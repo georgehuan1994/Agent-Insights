@@ -1,6 +1,6 @@
-import type { IEntry, IRecordLine, IRound } from "../replay/model.js";
+import type { IClaudeLine, TNativeEntry, TNativeRound, TRecordLine } from "../shared/replay.js";
 import { protectLine } from "../shared/privacy.js";
-import type { IClaudeSource } from "./source.js";
+import type { TClaudeSource } from "./source.js";
 
 /** Claude Code 记录中尚未校验的字段集合 */
 type TFields = Record<string, unknown>;
@@ -11,34 +11,37 @@ type TUnique<T> = Map<string, T | null>;
 /** 工具调用或返回的回放条目及其关联标识 */
 interface ITool {
 	/** 调用条目或独立的返回条目 */
-	item: IEntry;
+	item: TNativeEntry;
 
 	/** 发起调用的助手消息 UUID，如 `123e4567-e89b-12d3-a456-426614174001`，缺失时记为空字符串 */
 	assistant: string;
+}
 
-	/** 工具返回中的子代理 ID，如 `demo01`，调用条目省略此字段，返回未提供 ID 时记为空字符串 */
-	agent?: string;
+/** 工具返回中用于复核派发关系的信息 */
+interface IToolResult extends ITool {
+	/** 工具返回中的子代理 ID，如 `demo01`，未提供时记为空字符串 */
+	agent: string;
 }
 
 /** 单个 Claude Code 文件中的回放条目及关联索引 */
 interface IEvidence {
 	/** 按物理行和内容块顺序排列的回放条目 */
-	items: IEntry[];
+	items: TNativeEntry[];
 
 	/** 标记新一轮对话开始的用户输入条目 */
-	starts: Set<IEntry>;
+	starts: Set<TNativeEntry>;
 
 	/** 按 `tool_use` 块的 `id` 索引的调用，键如 `call_demo01` */
 	calls: TUnique<ITool>;
 
 	/** 按 `tool_result` 块的 `tool_use_id` 索引的返回，键如 `call_demo01` */
-	results: TUnique<ITool>;
+	results: TUnique<IToolResult>;
 
 	/** 按组合键索引的摘要、文件快照、工具调用和队列回执，调用键如 `["调用","123e4567-e89b-12d3-a456-426614174001"]` */
-	lines: TUnique<IRecordLine>;
+	lines: TUnique<TRecordLine>;
 
 	/** 各条目待关联的证据键列表，单个队列回执键如 `["队列","123e4567-e89b-12d3-a456-426614174002","batch01"]` */
-	links: Map<IEntry, string[]>;
+	links: Map<TNativeEntry, string[]>;
 }
 
 /**
@@ -128,12 +131,12 @@ function resultStatus(row: TFields, block: TFields, result: TFields): string {
  * @param block 原始 `message.content` 数组中从 0 开始的下标，按整行展示时省略
  * @returns 带定位键的回放条目，整行的键如 `A-12`，内容块的键如 `A-12-1`
  */
-function entry(label: string, line: IRecordLine, row: TFields, kind: string, title: string, value: string, block?: number): IEntry {
+function entry(label: string, line: IClaudeLine, row: TFields, kind: string, title: string, value: string, block?: number): TNativeEntry {
 	const time = Date.parse(text(row.timestamp));
 
 	// 原始块下标参与定位，隐藏部分内容块后仍能回到同一位置
 	const suffix = block === undefined ? "" : "-" + block;
-	return { key: label + "-" + line.line + suffix, kind, title, text: value,
+	return { origin: "native", key: label + "-" + line.line + suffix, kind, title, text: value,
 		time: Number.isFinite(time) ? time : undefined, lines: [block === undefined ? line : { ...line, block }] };
 }
 
@@ -144,7 +147,7 @@ function entry(label: string, line: IRecordLine, row: TFields, kind: string, tit
  * @param row 已遮盖的消息记录
  * @param line 物理来源
  */
-function message(stream: IEvidence, label: string, row: TFields, line: IRecordLine): void {
+function message(stream: IEvidence, label: string, row: TFields, line: IClaudeLine): void {
 	const assistant = row.type === "assistant";
 	const content = fields(row.message).content;
 	const array = Array.isArray(content);
@@ -162,7 +165,7 @@ function message(stream: IEvidence, label: string, row: TFields, line: IRecordLi
 	for (const [i, part] of blocks.entries()) {
 		const block = fields(part);
 		const index = array ? i : undefined;
-		let item: IEntry;
+		let item: TNativeEntry;
 		if (assistant && block.type === "tool_use") {
 			const name = text(block.name) || "工具调用";
 			item = entry(label, { ...line, label: "调用" }, row, "function_call", name, preview(fields(block.input)), index);
@@ -226,11 +229,11 @@ function message(stream: IEvidence, label: string, row: TFields, line: IRecordLi
  * @param row 已遮盖的附件记录
  * @param line 附件所在行
  */
-function queued(stream: IEvidence, label: string, row: TFields, line: IRecordLine): void {
+function queued(stream: IEvidence, label: string, row: TFields, line: IClaudeLine): void {
 	const attachment = fields(row.attachment);
 	const origin = fields(attachment.origin);
 	if (attachment.isMeta || attachment.type !== "queued_command") return;
-	let item: IEntry;
+	let item: TNativeEntry;
 
 	// 排队的输入在当前轮中交付，按写入位置展示且不另开一轮
 	if (origin.kind === "human" && attachment.humanTurn === true) {
@@ -256,7 +259,7 @@ function queued(stream: IEvidence, label: string, row: TFields, line: IRecordLin
  * @param stream 仅在本次重建中有效的索引
  * @param index 从 0 开始的原始行下标
  */
-function collect(source: IClaudeSource, stream: IEvidence, index: number): void {
+function collect(source: TClaudeSource, stream: IEvidence, index: number): void {
 	const raw = source.raw[index]!;
 	const data: TFields = JSON.parse(raw);
 
@@ -270,7 +273,8 @@ function collect(source: IClaudeSource, stream: IEvidence, index: number): void 
 	// 在提取文本、状态和关联键之前完成遮盖，避免原始敏感字段进入回放
 	const protectedLine = protectLine(raw);
 	const row: TFields = protectedLine.masked ? JSON.parse(protectedLine.raw) : data;
-	const line: IRecordLine = { line: index + 1, offset: source.offsets[index]!, label: "消息", ...protectedLine };
+	const line: IClaudeLine = { sourceKind: "claude", line: index + 1, offset: source.offsets[index]!,
+		label: "消息", ...protectedLine };
 	const label = source.label;
 	if (row.type === "user" && row.isCompactSummary) {
 		// 压缩摘要作为边界的关联证据保存，避免将其误作用户输入
@@ -308,8 +312,8 @@ function collect(source: IClaudeSource, stream: IEvidence, index: number): void 
  * @param peers 经核验的 Agent 调用 ID 到子代理 ID 的映射
  * @returns 已并入调用条目的返回集合，生成时间线时可跳过这些独立返回
  */
-function connect(stream: IEvidence, peers: Map<string, string>): Set<IEntry> {
-	const merged = new Set<IEntry>();
+function connect(stream: IEvidence, peers: Map<string, string>): Set<TNativeEntry> {
+	const merged = new Set<TNativeEntry>();
 
 	// 扫描完整个文件后再查找关联行，避免遗漏出现在条目之后的证据
 	for (const [item, keys] of stream.links) {
@@ -355,21 +359,21 @@ function connect(stream: IEvidence, peers: Map<string, string>): Set<IEntry> {
  * @param source 已通过身份和完整性检查的单文件快照
  * @param peers 主会话中经核验的 `toolUseId` 到 `agentId` 的映射，如 `call_demo01` 对应 `demo01`
  */
-export function reconstructClaude(source: IClaudeSource, peers: Map<string, string>): IRound[] {
+export function reconstructClaude(source: TClaudeSource, peers: Map<string, string>): TNativeRound[] {
 	const stream: IEvidence = { items: [], starts: new Set(), calls: new Map(), results: new Map(),
 		lines: new Map(), links: new Map() };
 
 	// 先收集所有事件再建立关联，以便识别重复键和乱序返回
 	for (let index = 0; index < source.raw.length; index++) collect(source, stream, index);
 	const merged = connect(stream, peers);
-	const rounds: IRound[] = [];
-	let round: IRound | undefined;
+	const rounds: TNativeRound[] = [];
+	let round: TNativeRound | undefined;
 
 	// 首个独立条目建立初始轮次，此后仅在用户直接输入的首个可见块处另开一轮
 	for (const item of stream.items) {
 		if (merged.has(item)) continue;
 		if (!round || stream.starts.has(item)) {
-			round = { id: item.key, source: source.label, entries: [] };
+			round = { role: "native", id: item.key, source: source.label, entries: [] };
 			rounds.push(round);
 		}
 		round.entries.push(item);

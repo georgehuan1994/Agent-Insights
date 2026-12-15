@@ -55,12 +55,15 @@ test("六个分区的普通文件和嵌套目录遵循相同的依赖方向", as
 
 test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async () => {
 	for (const [file, code, expected = rule] of [
-		["shared/catalog.ts", 'import type { ICatalog } from "../codex/catalog.js"'],
+		["shared/catalog.ts", 'import { readCatalog } from "../codex/catalog.js"'],
 		["shared/provider.ts", 'import { providers } from "../web/providers.js"'],
 		["shared/privacy.ts", 'import { readFileSync } from "node:fs"', "import/no-nodejs-modules"],
 		["shared/node/errors.ts", 'import { readSnapshot } from "../../codex/rollout.js"'],
 		["claude/source.ts", 'import { sourceStamp } from "../codex/source.js"'],
 		["shared/replay.ts", 'export * from "../web/protocol.js"'],
+		["claude/catalog.ts", 'import { readCatalog } from "../codex/catalog.js"'],
+		["ued/catalog.ts", 'import { readCatalog } from "../codex/catalog.js"'],
+		["claude/events.ts", 'import { buildReplay } from "../replay/model.js"'],
 		["shared/node/source.ts", 'import { scanClaude } from "../../claude/source.js"'],
 		["shared/fields.ts", 'import "./node/errors.js"'],
 		["shared/node/read.ts", 'import { value } from "./fixture.js"', "no-restricted-imports"],
@@ -75,7 +78,7 @@ test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async ()
 		["web/library.ts", 'import "../replay/build.js"'],
 		["web/ui/helpers.ts", 'import { resolve } from "path"', "import/no-nodejs-modules"],
 		["replay/view.ts", 'await import("node:fs/promises")', "import/no-nodejs-modules"],
-		["replay/client.ts", 'import { buildReplay } from "./model.js"', "no-restricted-imports"],
+		["replay/client.ts", 'import { buildReplay } from "./model.js"'],
 		["replay/model.ts", 'import { mount } from "./client.js"'],
 		["replay/stream.ts", 'import { el } from "../web/library.js"'],
 		["replay/format.ts", 'import "../shared/node/source.js"'],
@@ -86,29 +89,29 @@ test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async ()
 
 test("同名类型只能在所属模块中复用，临时授权不能扩大到其他调用方或符号", async () => {
 	for (const [file, code, expected = rule] of [
-		["claude/events.ts", 'import type { IEvidence as Raw } from "../codex/rollout.js"'],
-		["claude/source.ts", 'import { ReadFailure, type IEvidence } from "../codex/rollout.js"'],
-		["claude/source.ts", 'import type { IEvidence } from "../codex/./rollout.js"', "no-restricted-imports"],
+		["claude/events.ts", 'import type { TEvidence as Raw } from "../codex/rollout.js"'],
+		["claude/source.ts", 'import { ReadFailure, type TEvidence } from "../codex/rollout.js"'],
+		["claude/source.ts", 'import type { TEvidence } from "../codex/./rollout.js"', "no-restricted-imports"],
 		["claude/events.ts", 'await import("../codex/rollout.js")'],
 		["ued/native.ts", 'import type { ISegment } from "../codex/reconstruct.js"'],
 		["codex/relations.ts", 'import type { ISegment } from "../ued/protocol.js"'],
-		["web/server.ts", 'import type { IEvidence } from "../codex/rollout.js"'],
+		["web/server.ts", 'import type { TEvidence } from "../codex/rollout.js"'],
 		["web/cache.ts", 'import type { ISnapshot } from "../codex/rollout.js"'],
 		["web/worker.ts", 'import { createApp } from "./server.js"'],
-		["web/server.ts", 'import type { ILoaded } from "./worker.js"'],
-		["replay/model.ts", 'import { IEvidence } from "../codex/rollout.js"', "no-restricted-imports"],
-		["replay/model.ts", 'export type { IEvidence as Raw } from "../codex/rollout.js"', "no-restricted-syntax"],
+		["web/server.ts", 'import type { TWorkerLoaded } from "./worker.js"'],
+		["replay/model.ts", 'import { TEvidence } from "../codex/rollout.js"', "no-restricted-imports"],
+		["replay/model.ts", 'export type { TEvidence as Raw } from "../codex/rollout.js"', "no-restricted-syntax"],
 		["ued/observations.ts", 'import * as ui from "../web/providers.js"'],
 		["ued/replay.ts", 'import { providers } from "../web/providers.js"'],
 		["ued/native.ts", 'import { loadSession } from "../codex/source.js"', "no-restricted-imports"],
-		["claude/source.test.ts", 'import type { IEvidence } from "../codex/rollout.js"'],
+		["claude/source.test.ts", 'import type { TEvidence } from "../codex/rollout.js"'],
 	]) await verify(file, code, expected);
 });
 
 test("嵌套路径、动态导入、类型查询与 Worker 入口使用同一依赖规则", async () => {
 	for (const [file, code, expected = rule] of [
 		["codex/nested/a.ts", 'import "../../ued/../claude/source.js"'],
-		["claude/events.ts", 'type T = import("../codex/rollout.js").IEvidence', "@typescript-eslint/consistent-type-imports"],
+		["claude/events.ts", 'type T = import("../codex/rollout.js").TEvidence', "@typescript-eslint/consistent-type-imports"],
 		["claude/events.ts", 'import raw = require("../codex/rollout.js")', "@typescript-eslint/no-require-imports"],
 		["claude/events.ts", 'require("../codex/rollout.js")', "@typescript-eslint/no-require-imports"],
 		["ued/observations.ts", 'await import("../web/providers.js")'],
@@ -127,7 +130,7 @@ test("嵌套路径、动态导入、类型查询与 Worker 入口使用同一依
 
 test("允许同模块引用、共享数据、原生核验、离线构建和集成测试", async () => {
 	for (const [file, code] of [
-		["codex/relations.ts", 'import type { IEvidence } from "./rollout.js"'],
+		["codex/relations.ts", 'import type { TEvidence } from "./rollout.js"'],
 		["ued/protocol.ts", 'interface ISegment { active: boolean }'],
 		["shared/catalog.ts", 'import type { TProvider } from "./provider.js"'],
 		["ued/observations.ts", 'import { providerRoutes } from "../shared/provider.js"'],
@@ -136,7 +139,7 @@ test("允许同模块引用、共享数据、原生核验、离线构建和集�
 		["shared/node/source.ts", 'import { lstatSync } from "node:fs"'],
 		["claude/source.ts", 'import { ReadFailure } from "../shared/node/errors.js"'],
 		["ued/native.ts", 'import { scanRollouts, type ISourceFile } from "../codex/source.js"'],
-		["replay/model.ts", 'import type { IEvidence as CodexEvidence } from "../codex/rollout.js"'],
+		["replay/model.ts", 'import type { TEvidence as CodexEvidence } from "../codex/rollout.js"'],
 		["web/cache.ts", 'new Worker(new URL("./worker-entry.mjs", import.meta.url))'],
 		["ued/indexer.mjs", 'await tsImport("./catalog.ts", import.meta.url)'],
 		["replay/build.ts", 'import { loadSession } from "../codex/source.js"'],

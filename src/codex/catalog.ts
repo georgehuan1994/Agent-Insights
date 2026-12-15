@@ -2,68 +2,9 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
+import type { TCodexCatalog, TCodexSession, IFileBranch } from "../shared/catalog.js";
 import { rolloutFilename } from "./rollout.js";
 import { scanRollouts } from "./source.js";
-
-/** 会话目录中可单独打开的分支 */
-export interface IBranch {
-	/** 分支标识，Codex 使用文件名中的物理 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
-	id: string;
-
-	/**
-	 * 服务端定位分支所用的本机文件路径或宿主目录键
-	 * 本机文件路径如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl`
-	 * 宿主目录键如 `claude~demo01`
-	 */
-	path: string;
-}
-
-/** 列表展示和打开会话所需的目录信息 */
-export interface ISessionInfo {
-	/**
-	 * 会话目录中的条目标识
-	 * Codex 逻辑线程和 Claude Code 主会话如 `123e4567-e89b-12d3-a456-426614174000`
-	 * Claude Code 子代理如 `123e4567-e89b-12d3-a456-426614174000~demo01`
-	 * UED 会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3`
-	 */
-	id: string;
-
-	/** 会话列表中的显示标题 */
-	name: string;
-
-	/**
-	 * 用于列表分组的工作目录或 UED 启动时间，缺失时为空字符串
-	 * 工作目录如 `D:\Projects\demo`，UED 窗口的启动时间如 `20260102T030405`
-	 */
-	cwd: string;
-
-	/** 最近活动时间戳，单位为毫秒 */
-	updated: number;
-
-	/** 是否已归档 */
-	archived: boolean;
-
-	/** 是否单独列入子代理或宿主窗口分组 */
-	child: boolean;
-
-	/** 直属父线程或 Claude Code 主会话的 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
-	parent?: string;
-
-	/** 可唯一定位的分支列表，来源缺失或冲突时可为空 */
-	branches: IBranch[];
-
-	/** 默认打开的分支标识，无法确定时省略，Codex 物理分支如 `123e4567-e89b-12d3-a456-426614174001` */
-	preferred?: string;
-}
-
-/** 本机会话目录及其加载状态 */
-export interface ICatalog {
-	/** 按最近活动时间排序的会话条目 */
-	items: ISessionInfo[];
-
-	/** 是否因 Codex 状态库不可用而降级加载 */
-	degraded: boolean;
-}
 
 /** 名称索引中单个线程的最新有效记录 */
 interface IIndexEntry {
@@ -243,12 +184,20 @@ function physicalName(path: string): string {
 }
 
 /**
+ * 确认目录项至少有一个可选的物理分支
+ * @param branches 已排除物理 ID 冲突的候选
+ */
+function hasBranches(branches: IFileBranch[]): branches is [IFileBranch, ...IFileBranch[]] {
+	return branches.length > 0;
+}
+
+/**
  * 选择会话默认打开的物理分支
  * @param branches 可用分支候选
  * @param hint 状态库中的 `rollout_path`，可能仍指向迁移前的文件
  * @returns 默认分支的物理 ID，缺少明确依据时返回 undefined
  */
-function preferredBranch(branches: IBranch[], hint: unknown): string | undefined {
+function preferredBranch(branches: IFileBranch[], hint: unknown): string | undefined {
 	if (branches.length === 1) return branches[0]?.id;
 
 	// 多分支时只用库中旧路径的文件名匹配已枚举的文件，不按修改时间猜测
@@ -283,7 +232,7 @@ function modified(paths: string[]): number {
  * @param left 第一条会话
  * @param right 第二条会话
  */
-function byActivity(left: ISessionInfo, right: ISessionInfo): number {
+function byActivity(left: TCodexSession, right: TCodexSession): number {
 	return right.updated - left.updated || left.id.localeCompare(right.id);
 }
 
@@ -291,19 +240,19 @@ function byActivity(left: ISessionInfo, right: ISessionInfo): number {
  * 汇总本机 Codex 会话并生成按最近活动时间排序的目录
  * @param home Codex 根目录，取自 `CODEX_HOME` 或用户目录下的 `.codex`，如 `D:\.codex`
  */
-export function readCatalog(home: string): ICatalog {
+export function readCatalog(home: string): TCodexCatalog {
 	// 合并文件目录、状态库和名称索引中的线程，即使文件缺失也保留目录条目
 	const files = scanRollouts(join(home, "sessions"));
 	const state = readState(home);
 	const names = indexNames(home);
 	const ids = new Set([...files.threads.keys(), ...names.keys(), ...(state?.threads.keys() ?? [])]);
-	const items: ISessionInfo[] = [];
+	const items: TCodexSession[] = [];
 	for (const id of ids) {
 		const row = state?.threads.get(id) ?? {};
 		const index = names.get(id);
 		const parent = state?.parents.get(id);
 		const paths = files.threads.get(id) ?? [];
-		const branches: IBranch[] = [];
+		const branches: IFileBranch[] = [];
 
 		// 状态库未标明归档情况时，只有找到文件且全部位于归档目录才视为已归档
 		let archived = paths.length > 0;
@@ -312,7 +261,7 @@ export function readCatalog(home: string): ICatalog {
 			const physical = rolloutFilename.exec(basename(path))?.[2] ?? id;
 
 			// 相同物理 ID 的冲突文件不可通过仅含 ID 的请求区分
-			if (files.physical.get(physical)?.length === 1) branches.push({ id: physical, path });
+			if (files.physical.get(physical)?.length === 1) branches.push({ kind: "file", id: physical, path });
 		}
 
 		// 优先采用状态库的活动时间，缺失时依次使用文件修改时间和名称更新时间
@@ -320,11 +269,17 @@ export function readCatalog(home: string): ICatalog {
 			|| modified(paths) || index?.updated || 0;
 
 		// 优先展示可用的会话名称，再尝试标题，最后用线程 ID 前缀区分会话
-		items.push({
-			id, name: caption(row.name) || index?.name || caption(row.title) || "Codex · " + id.slice(0, 8),
+		const item = {
+			provider: "codex" as const, id,
+			name: caption(row.name) || index?.name || caption(row.title) || "Codex · " + id.slice(0, 8),
 			cwd: workspace(row.cwd), updated, archived: row.archived == null ? archived : row.archived === 1,
-			child: !!parent || childSource(row), parent, branches, preferred: preferredBranch(branches, row.rollout_path),
-		});
+			...(parent || childSource(row) ? { child: true, parent } as const : { child: false } as const),
+		};
+
+		// 缺少可选文件的目录项不携带首选分支
+		items.push(hasBranches(branches)
+			? { ...item, branches, preferred: preferredBranch(branches, row.rollout_path) }
+			: { ...item, branches: [] });
 	}
-	return { items: items.sort(byActivity), degraded: !state };
+	return { provider: "codex", items: items.sort(byActivity), degraded: !state };
 }

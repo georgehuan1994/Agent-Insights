@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { sampleClaude } from "../claude/fixture.js";
-import type { IRecordLine } from "../replay/model.js";
-import type { IChangeResult, IDirectory, ILoaded, ISearchResult } from "../web/protocol.js";
+import type { TDisplayLine } from "../shared/replay.js";
+import type { IChangeResult, TDirectory, ILoaded, ISearchResult } from "../web/protocol.js";
 import { createApp } from "../web/server.js";
 import { sampleHost } from "./fixture.js";
 
@@ -63,10 +63,13 @@ async function hostApi(t: TestContext): Promise<void> {
 	const native = "/api/claude/sessions/" + inner;
 
 	// 在目录中同时查找外层会话和独立窗口入口
-	const list = await get<IDirectory>(origin);
+	const list = await get<TDirectory<"ued">>(origin);
 	assert.ok(list.items.some((r) => r.id === "claude~" + outer && r.name.includes("变更调查")));
 	const window = list.items.find((r) => r.child);
 	assert.ok(window);
+	assert.equal(window.cwd, "20261215T101500");
+	assert.deepEqual(window.branches, [window.id]);
+	assert.ok(!("kind" in window || "run" in window || "provider" in window));
 
 	// 两个来源均已启用，使用真实存在的会话 ID 检查相似目录前缀仍被拒绝
 	await get(origin + "-extra/claude~" + outer, 404);
@@ -76,6 +79,15 @@ async function hostApi(t: TestContext): Promise<void> {
 	const { replay, snapshot } = await get<ILoaded>(target);
 	assert.equal(replay.provider, "ued");
 	const entries = replay.rounds.flatMap((r) => r.entries);
+
+	// 目录键沿用原有的 thread 字段，内部来源和事件标识不进入 HTTP 响应
+	assert.equal(replay.files.find((file) => file.label === "W1")?.thread, window.id);
+	assert.equal(replay.files.find((file) => file.label === "F1")?.thread, "claude~" + outer);
+	assert.ok(replay.files.every((file) => !("role" in file || "window" in file || "key" in file)));
+	assert.ok(replay.rounds.every((round) => !("role" in round)));
+	assert.ok(entries.every((item) => !("origin" in item) && item.lines.every((line) => !("sourceKind" in line))));
+
+	// 分别检查工具调用、权限请求和历史回放的状态
 	const call = entries.find((e) => e.key === "W1-3")!;
 	assert.equal(call.status, "failed");
 	assert.equal(entries.find((e) => e.key === "W1-4")?.status, "cancelled");
@@ -98,8 +110,9 @@ async function hostApi(t: TestContext): Promise<void> {
 
 	// 按快照读取已遮盖的协议帧，并通过更新行检索所属工具条目
 	const qs = "?snapshot=" + snapshot;
-	const frame = await get<IRecordLine>(target + "/records/W1/3" + qs);
+	const frame = await get<TDisplayLine>(target + "/records/W1/3" + qs);
 	assert.ok(frame.masked && frame.projected);
+	assert.ok(!("sourceKind" in frame));
 	assert.equal(JSON.parse(frame.raw).params.update.title, "Read left.ts");
 	assert.equal((await get<ISearchResult>(target + "/search" + qs + "&q=W1:7")).matches[call.key], 7);
 

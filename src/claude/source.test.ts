@@ -94,7 +94,8 @@ function lines(t: TestContext): void {
 	// 追加以不完整 UTF-8 字符结尾的 JSON 片段，模拟写入尚未完成
 	appendFileSync(path, Buffer.from([123, 34, 228, 184]));
 	const [source] = loadClaudeSession(home, sessionId, path);
-	assert.ok(source);
+	assert.equal(source.role, "main");
+	assert.ok(!("meta" in source));
 	assert.equal(source.label, "A");
 	assert.equal(source.thread, sessionId);
 	assert.equal(source.version, "2.1.287");
@@ -142,26 +143,39 @@ function links(t: TestContext): void {
 	appendFileSync(path, call("y") + call("x") + result("x", first) + result("y"));
 	const a = child(sub, first, "x");
 	const b = child(sub, second, "y");
+	const files = scanClaude(home);
+	const main = files.find(file => file.kind === "main");
+	assert.ok(main && !("agentId" in main));
+	const agent = files.find(file => file.path === a);
+	assert.equal(agent?.kind, "agent");
+	assert.equal(agent.agentId, first);
+
+	// 附属子代理必须带有显示名和一整组已核验的派发元数据
 	const [root, stopped, normal] = loadClaudeSession(home, sessionId, path);
-	assert.equal(root?.label, "A");
-	assert.equal(stopped?.label, "S1");
-	assert.equal(stopped?.path, b);
-	assert.equal(stopped?.toolUseId, "y");
-	assert.equal(stopped?.stoppedByUser, true);
-	assert.equal(normal?.label, "S2");
-	assert.equal(normal?.path, a);
-	assert.equal(normal?.thread, first);
-	assert.equal(normal?.agent, "Explore · 111111");
-	assert.ok(normal?.metaPath);
-	assert.equal(normal.metaStamp, sourceStamp(normal.metaPath));
+	assert.equal(root.role, "main");
+	assert.equal(root.label, "A");
+	assert.equal(stopped?.role, "agent");
+	assert.equal(stopped.label, "S1");
+	assert.equal(stopped.path, b);
+	assert.equal(stopped.meta.toolUseId, "y");
+	assert.equal(stopped.meta.stoppedByUser, true);
+	assert.equal(normal?.role, "agent");
+	assert.equal(normal.label, "S2");
+	assert.equal(normal.path, a);
+	assert.equal(normal.thread, first);
+	assert.equal(normal.agent, "Explore · 111111");
+	assert.equal(normal.meta.metaPath, a.slice(0, -6) + ".meta.json");
+	assert.equal(normal.meta.metaStamp, sourceStamp(normal.meta.metaPath));
 	assert.doesNotMatch(JSON.stringify(normal), /PRIVATE_DESCRIPTION/);
 
 	// 独立打开同一子文件后，它应成为当前回放的首个来源
 	const [direct] = loadClaudeSession(home, sessionId + "~" + first, a);
-	assert.equal(direct?.label, "A");
-	assert.equal(direct?.thread, first);
-	assert.equal(direct?.agent, undefined);
-	assert.equal(direct?.toolUseId, "x");
+	assert.equal(direct.role, "standalone");
+	assert.equal(direct.label, "A");
+	assert.equal(direct.thread, first);
+	assert.ok(!("agent" in direct));
+	assert.equal(direct.meta?.toolUseId, "x");
+	assert.deepEqual(direct.meta, normal.meta);
 }
 
 /**
@@ -174,6 +188,11 @@ function conflicts(t: TestContext): void {
 	const a = child(sub, first);
 	appendFileSync(path, call("x"));
 	assert.equal(load().length, 1);
+
+	// 派发元数据缺失时只允许单独打开子文件
+	const [direct] = loadClaudeSession(home, sessionId + "~" + first, a);
+	assert.equal(direct.role, "standalone");
+	assert.equal(direct.meta, undefined);
 
 	// 补齐元数据后逐一制造重复、错序和归属冲突，主会话仍应可读
 	child(sub, first, "x");

@@ -108,7 +108,10 @@ function pairings(t: TestContext): void {
 	assert.deepEqual(run.outputs.get(3), [file.rows[5]]);
 	assert.deepEqual(run.outputs.get(4), [file.rows[4]]);
 	assert.deepEqual(run.outputs.get(8), [file.rows[8], file.rows[9]]);
-	assert.equal(run.turns.get("A")?.events[4]?.line, 7);
+	const orphan = run.turns.get("A")?.events[4];
+	assert.equal(orphan?.kind, "function_call_output");
+	assert.equal(orphan.line, 7);
+	assert.equal(orphan.ref, undefined);
 	assert.equal(run.turns.get("B")?.events[0]?.line, 16);
 	assert.equal(run.turns.get("B")?.stop, undefined);
 }
@@ -243,8 +246,10 @@ function timing(t: TestContext): void {
 		+ event(5, "task_complete", "B") + event(6, "turn_aborted", "B");
 	const { turns } = reconstruct(readSnapshot(fixture(t, log)).file);
 	assert.equal(turns.get("A")?.stop?.line, 3);
-	assert.equal(turns.get("A")?.events.at(-1)?.line, 5);
-	assert.equal(turns.get("A")?.events.at(-1)?.exit, 0);
+	const command = turns.get("A")?.events.at(-1);
+	assert.equal(command?.kind, "CommandExecution");
+	assert.equal(command.line, 5);
+	assert.equal(command.exit, 0);
 	assert.deepEqual(turns.get("B")?.events, []);
 	assert.equal(turns.get("B")?.stop, undefined);
 }
@@ -285,6 +290,10 @@ function boundaries(t: TestContext): void {
 	// 只把用量记录的归属改成子线程，就能证明继承边界覆盖了本地活动
 	const conflict = meta + row(1, "token_usage_record", { thread_id: child }) + start;
 	expectFailure(fixture(t, conflict, child), "boundary-conflict", 1);
+
+	// 即使新版条目类型尚未识别，完成事件提供的执行线程也能证明边界冲突
+	const unknown = row(1, "event_msg", { type: "item_completed", thread_id: child, item: { type: "FutureItem" } });
+	expectFailure(fixture(t, meta + unknown + start, child), "boundary-conflict", 1);
 }
 
 /**

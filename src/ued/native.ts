@@ -4,34 +4,62 @@ import { scanClaude } from "../claude/source.js";
 import type { TBackend } from "../shared/provider.js";
 import { ReadFailure } from "../shared/node/errors.js";
 import { iterateLocalSession, scanRollouts, type ISourceFile } from "../codex/source.js";
-import { buildReplay, type IEntry, type IOrigin, type IRecordLine, type IReplay } from "../replay/model.js";
+import { buildReplay } from "../replay/model.js";
+import type { TNativeEntry, TNativeOrigin, TNativeReplay, TRecordLine } from "../shared/replay.js";
 
 /** 按事件类别和 ID 分组的原生匹配候选表，键如 `tool:call_demo01`、`message:msg_demo01` */
-type TMatches = Map<string, INativeMatch[]>;
+type TMatches = Map<string, TNativeMatch[]>;
 
 /** 用于核对宿主事件的一条原生回放记录及其关联信息 */
-export interface INativeMatch {
+interface IMatchBase {
 	/** 原生记录中未加类别前缀的标识，消息如 `msg_demo01`，工具调用如 `call_demo01` */
 	id: string;
 
-	/** 关联对象类别，区分工具调用、助手消息和文件变更 */
-	kind: "tool" | "message" | "change";
-
 	/** 已过滤敏感内容的原生回放条目 */
-	item: IEntry;
+	item: TNativeEntry;
 
 	/** 条目所在的原生文件及行号范围 */
-	source: IOrigin;
+	source: TNativeOrigin;
+}
+
+/** Claude Code 工具声明及能唯一分配给当前调用的返回信息 */
+interface IClaudeMatch extends IMatchBase {
+	/** 原生工具来自 Claude Code 的消息内容块 */
+	backend: "claude";
+
+	/** 仅索引工具调用 */
+	kind: "tool";
 
 	/** Claude Code 工具声明中的名称，如 `Edit` */
 	name?: string;
 
 	/** 仅用于比对的文件路径列表，单个路径如 `D:\Projects\demo\app.ts` */
-	paths: string[];
+	paths: [] | [string];
 
 	/** 可唯一归属于本次工具返回的结构化补丁 */
 	patch?: unknown[];
 }
+
+/** Codex 完成事件与响应项按对象类型分别建立索引 */
+type TCodexMatch = IMatchBase & {
+	/** 原生事件来自 Codex 的会话记录 */
+	backend: "codex";
+} & ({
+	/** 模型工具调用、命令执行或助手消息 */
+	kind: "tool" | "message";
+
+	/** 这两类事件仅按标识和内容匹配 */
+	paths: [];
+} | {
+	/** 可关联多个宿主变更批次的文件变更 */
+	kind: "change";
+
+	/** 当前变更涉及的全部文件路径，如 `D:\Projects\demo\app.ts` */
+	paths: string[];
+});
+
+/** 原生候选按后端和事件类型限定可用的核对依据 */
+export type TNativeMatch = IClaudeMatch | TCodexMatch;
 
 /**
  * 选出唯一且与历史文件名提示一致的原生文件路径
@@ -66,12 +94,12 @@ function unique(paths: string[], transcripts: string[]): string | undefined {
  * @returns 通过身份校验的回放，未配置后端或未找到文件时返回 undefined
  */
 export function readNative(backend: TBackend, session: string, sessions: string, claudeHome: string | undefined,
-	transcripts: string[], stamps: Map<string, string>): IReplay | undefined {
+	transcripts: string[], stamps: Map<string, string>): TNativeReplay | undefined {
 	// Claude Code 从已配置的目录枚举主会话，排除独立子代理文件
 	if (backend === "claude") {
 		if (!claudeHome) return;
 		const paths: string[] = [];
-		for (const file of scanClaude(claudeHome)) if (!file.agentId && file.id === session) paths.push(file.path);
+		for (const file of scanClaude(claudeHome)) if (file.kind === "main" && file.id === session) paths.push(file.path);
 		const path = unique(paths, transcripts);
 		return path ? buildClaudeReplay(claudeHome, session, path, stamps) : undefined;
 	}
@@ -114,7 +142,7 @@ export function readNative(backend: TBackend, session: string, sessions: string,
  * @param line 原生回放引用
  * @param source 当前轮次的文件
  */
-function record(line: IRecordLine, source: IOrigin): Record<string, unknown> {
+function record(line: TRecordLine, source: TNativeOrigin): Record<string, unknown> {
 	// 排除宿主附加的记录以及超出当前文件或行号范围的引用
 	if (!line.raw || line.projected || (line.source && line.source !== source.label)
 		|| line.line < source.first || line.line > source.last) return {};
@@ -145,7 +173,7 @@ function identifier(value: unknown): string | undefined {
  * @param standalone 是否通过子代理入口单独打开
  * @returns 通过会话和内容块校验的调用信息，无法确认调用身份时返回 undefined
  */
-function claude(item: IEntry, source: IOrigin, session: string, standalone = false): INativeMatch | undefined {
+function claude(item: TNativeEntry, source: TNativeOrigin, session: string, standalone = false): IClaudeMatch | undefined {
 	const [line, result] = item.lines;
 
 	// 只有记录了原始内容块位置的工具调用可用于匹配
@@ -166,7 +194,7 @@ function claude(item: IEntry, source: IOrigin, session: string, standalone = fal
 
 	// 仅记录明确提供且未被遮盖的文件路径
 	const path = use.input?.file_path;
-	const match: INativeMatch = { kind: "tool", id, source, item, name: typeof use.name === "string" ? use.name : undefined,
+	const match: IClaudeMatch = { backend: "claude", kind: "tool", id, source, item, name: typeof use.name === "string" ? use.name : undefined,
 		paths: typeof path === "string" && path !== "〔内容已遮盖〕" ? [path] : [] };
 
 	// 没有可核对的路径或返回块时，仅保留调用信息
@@ -192,7 +220,7 @@ function claude(item: IEntry, source: IOrigin, session: string, standalone = fal
  * @param source 原生轮次的来源
  * @returns 可用于关联的原生记录，没有有效标识或事件类型不匹配时返回 undefined
  */
-function codex(item: IEntry, source: IOrigin): INativeMatch | undefined {
+function codex(item: TNativeEntry, source: TNativeOrigin): TCodexMatch | undefined {
 	// 只索引能与宿主事件对应的模型调用和执行条目
 	const call = item.kind === "function_call" || item.kind === "custom_tool_call";
 	if (!call && !["AgentMessage", "CommandExecution", "McpToolCall", "FileChange"].includes(item.kind)) return;
@@ -204,7 +232,7 @@ function codex(item: IEntry, source: IOrigin): INativeMatch | undefined {
 		if (data.thread_id && data.thread_id !== source.thread) continue;
 		if (call && row.type === "response_item" && data.type === item.kind) {
 			const id = identifier(data.call_id);
-			if (id) return { kind: "tool", id, source, item, paths: [] };
+			if (id) return { backend: "codex", kind: "tool", id, source, item, paths: [] };
 		}
 
 		// 执行条目以完成事件中的对象 ID 为准
@@ -214,9 +242,9 @@ function codex(item: IEntry, source: IOrigin): INativeMatch | undefined {
 
 		// 文件变更保留所有涉及的路径，供宿主逐个批次核对
 		if (item.kind === "FileChange") {
-			return { kind: "change", id, source, item, paths: Object.keys(fields(event.changes)) };
+			return { backend: "codex", kind: "change", id, source, item, paths: Object.keys(fields(event.changes)) };
 		}
-		return { kind: item.kind === "AgentMessage" ? "message" : "tool", id, source, item, paths: [] };
+		return { backend: "codex", kind: item.kind === "AgentMessage" ? "message" : "tool", id, source, item, paths: [] };
 	}
 }
 
@@ -225,7 +253,7 @@ function codex(item: IEntry, source: IOrigin): INativeMatch | undefined {
  * @param index 当前索引
  * @param match 待添加的单条原生证据
  */
-function append(index: TMatches, match: INativeMatch): void {
+function append(index: TMatches, match: TNativeMatch): void {
 	// 同一类别和标识下保留全部候选，避免后来的记录覆盖先前的记录
 	const key = match.kind + ":" + match.id;
 	const entries = index.get(key) ?? [];
@@ -236,16 +264,18 @@ function append(index: TMatches, match: INativeMatch): void {
 /**
  * 为指定会话建立可与宿主事件比对的原生记录索引
  * @param replay 原生快照，尚未清除行原文
- * @param backend 与原生快照对应的后端
  * @param session 原生主会话或逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
  * @returns 按类别与标识查找全部候选的索引，工具调用的键如 `tool:call_demo01`
  */
-export function nativeIndex(replay: IReplay, backend: TBackend, session: string): TMatches {
+export function nativeIndex(replay: TNativeReplay, session: string): TMatches {
+	const backend = replay.provider;
 	const index: TMatches = new Map();
-	const sources = new Map<string, IOrigin>();
+	const sources = new Map<string, TNativeOrigin>();
 
 	// 通过轮次的来源简称找回原生文件
-	for (const source of replay.files) sources.set(source.label, source);
+	for (const source of replay.files) {
+		if (source.role === "main" || source.role === "agent" || source.role === "standalone") sources.set(source.label, source);
+	}
 	for (const round of replay.rounds) {
 		const source = sources.get(round.source);
 
@@ -255,6 +285,7 @@ export function nativeIndex(replay: IReplay, backend: TBackend, session: string)
 		// 先按轮次建立局部索引，防止跨轮合并相同 ID 的事件
 		const local: TMatches = new Map();
 		for (const item of round.entries) {
+			if (item.origin !== "native") continue;
 			const match = backend === "claude" ? claude(item, source, session, replay.standaloneAgent) : codex(item, source);
 			if (match) append(local, match);
 		}

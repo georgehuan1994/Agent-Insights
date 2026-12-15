@@ -1,7 +1,7 @@
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
-import type { ICatalog, ISessionInfo } from "../codex/catalog.js";
+import type { TClaudeCatalog, TClaudeSession } from "../shared/catalog.js";
 import { protectLine } from "../shared/privacy.js";
-import { agentMeta, scanClaude, type IClaudeFile } from "./source.js";
+import { agentMeta, scanClaude, type IMainFile } from "./source.js";
 
 /** Claude Code 主会话的目录预览信息 */
 interface IPreview {
@@ -102,7 +102,7 @@ function collect(preview: IPreview, bytes: Buffer, session: string, head: boolea
  * @param file 主文件的枚举结果
  * @param size 文件字节数
  */
-function sample(file: IClaudeFile, size: number): IPreview {
+function sample(file: IMainFile, size: number): IPreview {
 	const fd = openSync(file.path, "r");
 	try {
 		const preview: IPreview = {};
@@ -146,7 +146,7 @@ function sample(file: IClaudeFile, size: number): IPreview {
  * @param left 前一条记录
  * @param right 后一条记录
  */
-function byActivity(left: ISessionInfo, right: ISessionInfo): number {
+function byActivity(left: TClaudeSession, right: TClaudeSession): number {
 	// 同一时刻修改的会话按逻辑 ID 排序，保持列表顺序稳定
 	return right.updated - left.updated || left.id.localeCompare(right.id);
 }
@@ -155,18 +155,17 @@ function byActivity(left: ISessionInfo, right: ISessionInfo): number {
  * 构建按最近活动时间排列的 Claude Code 会话目录
  * @param home Claude Code 配置根目录，如 `D:\.claude`
  */
-export function readClaudeCatalog(home: string): ICatalog {
-	const catalog = new Map<string, ISessionInfo>();
+export function readClaudeCatalog(home: string): TClaudeCatalog {
+	const catalog = new Map<string, TClaudeSession>();
 	const projects = new Map<string, string>();
 	for (const file of scanClaude(home)) {
-		const { id, path, agentId } = file;
+		const { id, path } = file;
+		const relation = file.kind === "agent" ? { child: true, parent: file.session } as const : { child: false } as const;
 		const duplicate = catalog.get(id);
 		if (duplicate) {
 			// 同一标识对应多个副本时清空分支和预览，避免打开错误的项目
-			duplicate.branches = [];
-			duplicate.preferred = undefined;
-			duplicate.cwd = "";
-			duplicate.name = "Claude Code · " + id.slice(0, 8);
+			catalog.set(id, { provider: "claude", id, name: "Claude Code · " + id.slice(0, 8),
+				cwd: "", updated: duplicate.updated, archived: false, ...relation, branches: [] });
 			continue;
 		}
 		try {
@@ -174,17 +173,16 @@ export function readClaudeCatalog(home: string): ICatalog {
 			if (!stat.isFile()) continue;
 
 			// 仅采样主会话正文，子代理名称取自元数据
-			const preview = agentId ? undefined : sample(file, stat.size);
+			const preview = file.kind === "main" ? sample(file, stat.size) : undefined;
 
 			// 主会话依次使用自定义标题、自动标题、首问和会话 ID 缩写
-			const name = agentId
-				? (agentMeta(file)?.type ?? "Agent") + " · " + agentId.slice(-6)
+			const name = file.kind === "agent"
+				? (agentMeta(file)?.type ?? "Agent") + " · " + file.agentId.slice(-6)
 				: preview?.custom || preview?.auto || preview?.prompt || "Claude Code · " + id.slice(0, 8);
 			projects.set(id, file.project);
 			catalog.set(id, {
-				id, name, cwd: preview?.cwd ?? "", updated: Math.floor(stat.mtimeMs),
-				archived: false, child: !!agentId, parent: agentId ? file.session : undefined,
-				branches: [{ id, path }], preferred: id,
+				provider: "claude", id, name, cwd: preview?.cwd ?? "", updated: Math.floor(stat.mtimeMs),
+				archived: false, ...relation, branches: [{ kind: "file", id, path }], preferred: id,
 			});
 		} catch {
 			// 文件可能在扫描后被移走，保留其他可读会话
@@ -195,9 +193,9 @@ export function readClaudeCatalog(home: string): ICatalog {
 	// 目录收集完成后，再让可定位的子代理沿用同一项目中主会话的工作目录
 	const items = [...catalog.values()];
 	for (const item of items) {
-		if (item.parent && item.preferred && projects.get(item.id) === projects.get(item.parent)) {
+		if (item.child && item.preferred && projects.get(item.id) === projects.get(item.parent)) {
 			item.cwd = catalog.get(item.parent)?.cwd ?? "";
 		}
 	}
-	return { items: items.sort(byActivity), degraded: false };
+	return { provider: "claude", items: items.sort(byActivity), degraded: false };
 }

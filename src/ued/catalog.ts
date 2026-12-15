@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, type Dirent } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { ICatalog, ISessionInfo } from "../codex/catalog.js";
+import type { THostCatalog, THostSession } from "../shared/catalog.js";
 import { sourceStamp } from "../shared/node/source.js";
 import { ReadFailure } from "../shared/node/errors.js";
 import { protectLine } from "../shared/privacy.js";
@@ -35,8 +35,8 @@ export interface IHistoryRow {
 	transcript?: string;
 }
 
-/** 一个 UED 窗口的协议日志及其会话索引 */
-export interface IWindowLog {
+/** 枚举窗口日志时取得的文件元数据 */
+interface IWindowInfo {
 	/** 由启动时间和窗口名组成的窗口标识，如 `window~20260102T030405~window-3` */
 	id: string;
 
@@ -51,13 +51,28 @@ export interface IWindowLog {
 
 	/** 日志最后修改的时间戳，单位为毫秒 */
 	updated: number;
-
-	/** 窗口中外层会话和内层 SDK 会话的目录键，未索引时缺省，单个键如 `claude~demo01` */
-	sessions?: string[];
-
-	/** 窗口日志是否读取或解析失败 */
-	missing?: boolean;
 }
+
+/** 刚枚举到且尚未交给索引线程处理的窗口 */
+interface IPendingWindow extends IWindowInfo {
+	/** 当前尚无会话索引 */
+	state: "pending";
+}
+
+/** 窗口索引线程返回的结果，成功读取的空窗口与不可读窗口分开处理 */
+type TIndexedWindow = IWindowInfo & ({
+	/** 已完成会话索引 */
+	state: "ready";
+
+	/** 外层会话和内层 SDK 会话的目录键，可为空数组，单个键如 `claude~demo01` */
+	sessions: string[];
+} | {
+	/** 窗口日志读取或解析失败 */
+	state: "failed";
+});
+
+/** 窗口日志及其当前索引状态 */
+export type TWindowLog = IPendingWindow | TIndexedWindow;
 
 /** 构建一次宿主回放所需的本地数据来源 */
 export interface IHostSources {
@@ -68,7 +83,7 @@ export interface IHostSources {
 	history: IHistoryRow[];
 
 	/** 本次回放涉及的窗口日志 */
-	logs: IWindowLog[];
+	logs: TWindowLog[];
 
 	/** 已找到变更索引或清单的会话 ID，不含后端前缀，如 `demo01` */
 	changes: string[];
@@ -77,7 +92,7 @@ export interface IHostSources {
 /** 宿主目录缓存的窗口日志和文件变更索引 */
 interface IObservationIndex {
 	/** 已枚举的窗口日志及其索引状态 */
-	logs: IWindowLog[];
+	logs: TWindowLog[];
 
 	/** 各会话的文件变更索引位置和更新时间 */
 	changes: {
@@ -153,7 +168,7 @@ function read(home: string, path: string, stamp: string, limit: number): string 
  * @param home UED 根目录，如 `D:\Universe Editor`
  * @param log 受信任的窗口描述
  */
-export function windowFrames(home: string, log: IWindowLog): ReturnType<typeof parseProtocol> {
+export function windowFrames(home: string, log: TWindowLog): ReturnType<typeof parseProtocol> {
 	const raw = read(home, log.path, log.stamp, 64 * 1024 * 1024);
 
 	// 未换行的末行可能仍在写入，留到下一次快照解析
@@ -165,19 +180,20 @@ export function windowFrames(home: string, log: IWindowLog): ReturnType<typeof p
  * @param home UED 根目录，如 `D:\Universe Editor`
  * @param log 待建立索引的窗口日志
  */
-export function indexWindow(home: string, log: IWindowLog): IWindowLog {
+export function indexWindow(home: string, log: IPendingWindow): TIndexedWindow {
 	try {
 		const ids = new Set<string>();
 
 		// 分别收集外层会话和原生会话，使用后端名称区分相同的 ID
 		for (const frame of windowFrames(home, log)) {
+			if (frame.type === "Gap") continue;
 			if (validId(frame.session)) ids.add(frame.backend + "~" + frame.session);
 			if (validId(frame.inner)) ids.add(frame.backend + "~" + frame.inner);
 		}
-		return { ...log, sessions: [...ids] };
+		return { ...log, state: "ready", sessions: [...ids] };
 	} catch {
 		// 读取失败时保留窗口入口，并标明索引不可用
-		return { ...log, missing: true, sessions: [] };
+		return { ...log, state: "failed" };
 	}
 }
 
@@ -235,13 +251,13 @@ function scan(home: string): {
 	states: Map<string, string>;
 
 	/** 扫描到的窗口日志 */
-	logs: IWindowLog[];
+	logs: IPendingWindow[];
 
 	/** 用于检测变更清单和会话索引变化的名称与版本序列 */
 	manifests: string[]
 } {
 	const states = new Map<string, string>();
-	const logs: IWindowLog[] = [];
+	const logs: IPendingWindow[] = [];
 	const manifests: string[] = [];
 	const root = children(home);
 	if (!root.length) return { states, logs, manifests };
@@ -261,7 +277,7 @@ function scan(home: string): {
 			if (!win.isDirectory() || !/^window-\d+$/.test(win.name)) continue;
 			const path = join(base, run.name, win.name, "acpProtocol.log");
 			const stamp = sourceStamp(path);
-			if (stamp) logs.push({ id: "window~" + run.name + "~" + win.name, path, stamp,
+			if (stamp) logs.push({ state: "pending", id: "window~" + run.name + "~" + win.name, path, stamp,
 				updated: Number(stamp.split(":")[3]) / 1e6, label: "W" + (logs.length + 1) });
 		}
 	}
@@ -288,13 +304,11 @@ function scan(home: string): {
  * 为宿主会话或窗口构造一条目录记录
  * @param id 宿主目录键，会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3`
  * @param name 展示标题
- * @param cwd 分组依据，会话的工作目录如 `D:\Projects\demo`，窗口的启动时间如 `20260102T030405`
  * @param updated 最近活动的时间戳，单位为毫秒
- * @param child 是否为独立窗口入口
  */
-function row(id: string, name: string, cwd: string, updated: number, child = false): ISessionInfo {
+function row(id: string, name: string, updated: number): Omit<THostSession, "kind" | "child"> {
 	// 使用逻辑目录键加载会话，避免把状态文件中的路径用作加载参数
-	return { id, name, cwd, updated, child, archived: false, preferred: id, branches: [{ id, path: id }] };
+	return { provider: "ued", id, name, updated, archived: false, preferred: id, branches: [{ kind: "host", id }] };
 }
 
 /** 维护 UED 会话目录并为回放筛选相关数据来源 */
@@ -335,22 +349,23 @@ export class HostDirectory {
 		if (this.pending || this.closed) return;
 
 		// 比较状态、变更索引和日志版本，跳过未变动的目录
-		const { states, logs, manifests } = scan(this.home);
-		const version = JSON.stringify([[...states], manifests, logs.map((log) => [log.id, log.stamp])]);
+		const { states, logs: windows, manifests } = scan(this.home);
+		const version = JSON.stringify([[...states], manifests, windows.map((log) => [log.id, log.stamp])]);
 		if (this.version === version) return;
 		this.version = version;
 		this.history = histories(this.home, states);
 
 		// 复用路径和版本均未改变的窗口索引，其余窗口加入解析队列
 		const previous = new Map(this.index.logs.map((log) => [log.path, log]));
-		const queue: IWindowLog[] = [];
-		for (const log of logs) {
+		const queue: IPendingWindow[] = [];
+		const byPath = new Map<string, number>();
+		const logs: TWindowLog[] = windows.map((log, index) => {
 			const prior = previous.get(log.path);
-			if (prior?.stamp === log.stamp && prior.sessions) {
-				log.sessions = prior.sessions;
-				log.missing = prior.missing;
-			} else queue.push(log);
-		}
+			if (prior?.stamp === log.stamp && prior.state !== "pending") return { ...prior, label: log.label };
+			byPath.set(log.path, index);
+			queue.push(log);
+			return log;
+		});
 
 		// 先发布现有目录，新增窗口的会话列表由后台线程逐个补齐
 		this.index = { logs, changes: manifests.length ? listChanges(this.home) : [] };
@@ -361,10 +376,9 @@ export class HostDirectory {
 			execArgv: [], workerData: { home: this.home, logs: queue }, resourceLimits: { maxOldGenerationSizeMb: 512 },
 		});
 		this.worker = worker;
-		const byPath = new Map(queue.map((log) => [log.path, log]));
 		this.pending = new Promise<void>((done) => {
 			// 按日志路径把每个窗口的结果写回当前索引
-			worker.on("message", (log: IWindowLog) => Object.assign(byPath.get(log.path)!, log));
+			worker.on("message", (log: TIndexedWindow) => { logs[byPath.get(log.path)!] = log; });
 
 			// 线程出错时清空版本，允许下一次请求重新扫描
 			worker.on("error", () => { this.version = ""; });
@@ -379,9 +393,9 @@ export class HostDirectory {
 	}
 
 	/** 生成按最近活动时间倒序排列的宿主会话和窗口列表 */
-	public catalog(): ICatalog {
+	public catalog(): THostCatalog {
 		this.refresh();
-		const rows = new Map<string, ISessionInfo>();
+		const rows = new Map<string, THostSession>();
 
 		/**
 		 * 将一条会话记录合并到当前目录
@@ -396,8 +410,10 @@ export class HostDirectory {
 			const product = kind === "codex" ? "Codex" : kind === "claude" ? "Claude Code" : "文件追踪";
 
 			// 同一会话只保留一个入口，仅用时间不早于现有记录的非空标题覆盖展示信息
-			if (!old || (name && time >= old.updated)) rows.set(id, row(id, product + " · " + (name || sid!.slice(0, 8)), cwd, time));
-			else old.updated = Math.max(time, old.updated);
+			if (!old || (name && time >= old.updated)) {
+				const base = row(id, product + " · " + (name || sid!.slice(0, 8)), time);
+				rows.set(id, kind === "changes" ? { ...base, kind, child: false } : { ...base, kind: "session", child: false, cwd });
+			} else old.updated = Math.max(time, old.updated);
 		}
 
 		// 先使用历史中的会话名称和工作目录
@@ -406,9 +422,10 @@ export class HostDirectory {
 		// 每个窗口都有独立入口，再补入只出现在日志中的会话
 		for (const log of this.index.logs) {
 			const [, run, win] = log.id.split("~");
-			const title = log.label + " · " + win + (log.missing ? " · 不可读" : !log.sessions ? " · 未索引" : " · " + log.sessions.length + " 个会话");
-			rows.set(log.id, row(log.id, title, run!, log.updated, true));
-			for (const id of log.sessions ?? []) if (!rows.has(id)) session(id, log.updated);
+			const title = log.label + " · " + win + (log.state === "failed" ? " · 不可读" : log.state === "pending" ? " · 未索引" : " · " + log.sessions.length + " 个会话");
+			rows.set(log.id, { ...row(log.id, title, log.updated), kind: "window", run: run!, child: true });
+			if (log.state !== "ready") continue;
+			for (const id of log.sessions) if (!rows.has(id)) session(id, log.updated);
 		}
 
 		// 变更记录找不到对应后端会话时，单独列出文件追踪入口
@@ -417,7 +434,7 @@ export class HostDirectory {
 				session("changes~" + file.session, file.updated);
 			}
 		}
-		return { items: [...rows.values()].sort((a, b) => b.updated - a.updated), degraded: false };
+		return { provider: "ued", items: [...rows.values()].sort((a, b) => b.updated - a.updated), degraded: false };
 	}
 
 	/** 刷新目录并等待当前窗口索引任务结束 */
@@ -437,9 +454,11 @@ export class HostDirectory {
 		const target = key.startsWith("ued:") ? key.slice(4) : key.startsWith("claude:") ? "claude~" + key.slice(7).split("~")[0] : "codex~" + key;
 
 		// 从目标所在窗口扩展到同窗会话，以便关联内外层记录
-		const logs = this.index.logs.filter((log) => log.id === target || log.sessions?.includes(target));
+		const logs = this.index.logs.filter((log) => log.id === target || (log.state === "ready" && log.sessions.includes(target)));
 		const ids = new Set([target]);
-		for (const log of logs) for (const id of log.sessions ?? []) ids.add(id);
+		for (const log of logs) {
+			if (log.state === "ready") for (const id of log.sessions) ids.add(id);
+		}
 
 		// 去掉后端前缀，按完整会话 ID 匹配文件变更
 		const candidates = new Set([...ids].map((id) => id.split("~")[1]));

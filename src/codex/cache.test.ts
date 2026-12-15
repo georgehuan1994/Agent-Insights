@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import type { TSelectedTarget } from "../shared/catalog.js";
 import { ReplayCache } from "../web/cache.js";
 
 const first = "00000000-0000-0000-0000-000000000001";
@@ -30,14 +31,20 @@ function fixture(t: TestContext): [string, ReplayCache] {
 	return [root, cache];
 }
 
+/** 缓存测试中可直接追加记录的 Codex 文件目标 */
+type TSample = TSelectedTarget & {
+	/** 样本所属产品 */
+	provider: "codex";
+};
+
 /**
  * 写入包含工具调用、返回和私密字段的测试会话
  * @param home 隔离的测试目录
  * @param id 写入文件名和首行的逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
  * @param branch 追加到文件名的物理分支 ID，如 `123e4567-e89b-12d3-a456-426614174001`，留空时沿用线程 ID
- * @returns 写入的会话文件路径
+ * @returns 包含逻辑线程 ID 和已写入物理分支的加载目标
  */
-function sample(home: string, id: string, branch = ""): string {
+function sample(home: string, id: string, branch = ""): TSample {
 	const path = join(home, "sessions", "rollout-2026-01-01T00-00-00-" + id + (branch ? "_" + branch : "") + ".jsonl");
 
 	// 在首行、可见调用和隐藏的推理记录中分别放置可识别的私密标记
@@ -52,7 +59,7 @@ function sample(home: string, id: string, branch = ""): string {
 	let raw = "";
 	for (const line of lines) raw += JSON.stringify(line) + "\n";
 	writeFileSync(path, raw);
-	return path;
+	return { provider: "codex", id, branch: { kind: "file", id: branch || id, path } };
 }
 
 /**
@@ -61,8 +68,8 @@ function sample(home: string, id: string, branch = ""): string {
  */
 async function records(t: TestContext): Promise<void> {
 	const [root, cache] = fixture(t);
-	const path = sample(root, first);
-	const { replay, snapshot } = await cache.load(first, path);
+	const target = sample(root, first);
+	const { replay, snapshot } = await cache.load(target);
 
 	// 初始回放中的行引用保留遮盖状态，完整返回内容需按行读取
 	const call = replay.rounds[0]?.entries[1];
@@ -97,32 +104,32 @@ async function records(t: TestContext): Promise<void> {
  */
 async function updating(t: TestContext): Promise<void> {
 	const [root, cache] = fixture(t);
-	const path = sample(root, first);
+	const target = sample(root, first);
 	const other = sample(root, first, second);
 
 	// 同一文件重复读取复用快照，同一线程的另一分支单独缓存
-	const before = await cache.load(first, path);
-	assert.equal((await cache.load(first, path)).snapshot, before.snapshot);
-	const fork = await cache.load(first, other);
+	const before = await cache.load(target);
+	assert.equal((await cache.load(target)).snapshot, before.snapshot);
+	const fork = await cache.load(other);
 	assert.notEqual(fork.snapshot, before.snapshot);
 	assert.equal(await cache.changes(first, before.snapshot), false);
 
 	// 仅原分支检测到追加，旧快照尚不可见新行
-	appendFileSync(path, JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "t" } }) + "\n");
+	appendFileSync(target.branch.path, JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "t" } }) + "\n");
 	assert.equal(await cache.changes(first, before.snapshot), true);
 	assert.equal(await cache.changes(first, fork.snapshot), false);
 	await assert.rejects(cache.record(first, before.snapshot, "A", 6), /not-found/);
 
 	// 重新加载后替换对应分支的旧快照
-	const after = await cache.load(first, path);
+	const after = await cache.load(target);
 	assert.notEqual(before.snapshot, after.snapshot);
 	await assert.rejects(cache.record(first, before.snapshot, "A", 4), /expired/);
 	assert.equal((await cache.record(first, after.snapshot, "A", 6)).line, 6);
 	assert.equal(await cache.changes(first, fork.snapshot), false);
 
 	// 追加损坏的记录使刷新失败，上次成功的快照仍可用
-	appendFileSync(path, "INVALID_RECORD\n");
-	await assert.rejects(cache.load(first, path), /invalid-source/);
+	appendFileSync(target.branch.path, "INVALID_RECORD\n");
+	await assert.rejects(cache.load(target), /invalid-source/);
 	assert.equal((await cache.record(first, after.snapshot, "A", 6)).line, 6);
 }
 
@@ -132,14 +139,14 @@ async function updating(t: TestContext): Promise<void> {
  */
 async function children(t: TestContext): Promise<void> {
 	const [root, cache] = fixture(t);
-	const path = sample(root, first);
-	appendFileSync(path, JSON.stringify({ type: "event_msg", payload: {
+	const target = sample(root, first);
+	appendFileSync(target.branch.path, JSON.stringify({ type: "event_msg", payload: {
 		type: "item_completed", thread_id: first, turn_id: "t",
 		item: { type: "SubAgentActivity", kind: "started", agent_thread_id: second },
 	} }) + "\n");
 
 	// 将继承轮次放在第 2 行，让子代理自己的轮次从第 3 行开始
-	const child = sample(root, second);
+	const child = sample(root, second).branch.path;
 	writeFileSync(child, [
 		JSON.stringify({ type: "session_meta", ordinal: 0,
 			payload: { id: second, parent_thread_id: first, subagent_history_start_ordinal: 2 } }),
@@ -148,7 +155,7 @@ async function children(t: TestContext): Promise<void> {
 	].join("\n") + "\n");
 
 	// 父级活动可以访问，子文件只开放本地行并保留原始行号
-	const { replay, snapshot } = await cache.load(first, path);
+	const { replay, snapshot } = await cache.load(target);
 	assert.equal(replay.files[1]?.first, 3);
 	assert.equal(replay.rounds[1]?.id, "sub");
 	assert.equal((await cache.record(first, snapshot, "A", 6)).line, 6);
@@ -167,24 +174,24 @@ async function children(t: TestContext): Promise<void> {
  */
 async function cancellation(t: TestContext): Promise<void> {
 	const [root, cache] = fixture(t);
-	const path = sample(root, first);
+	const target = sample(root, first);
 
 	// 两个请求同时等待同一文件，取消首个请求后另一个仍可完成
 	const controller = new AbortController();
-	const one = cache.load(first, path, controller.signal);
-	const two = cache.load(first, path);
+	const one = cache.load(target, controller.signal);
+	const two = cache.load(target);
 	controller.abort();
 	await assert.rejects(one, /aborted/);
 	assert.equal((await two).replay.rounds.length, 1);
-	await assert.rejects(cache.load(first, path, controller.signal), /aborted/);
+	await assert.rejects(cache.load(target, controller.signal), /aborted/);
 
 	// 单独取消另一份文件的唯一请求，再确认缓存关闭后拒绝新请求
 	const single = new AbortController();
-	const last = cache.load(second, sample(root, second), single.signal);
+	const last = cache.load(sample(root, second), single.signal);
 	single.abort();
 	await assert.rejects(last, /aborted/);
 	await cache.close();
-	await assert.rejects(cache.load(first, path), /expired/);
+	await assert.rejects(cache.load(target), /expired/);
 }
 
 /**
@@ -193,13 +200,13 @@ async function cancellation(t: TestContext): Promise<void> {
  */
 async function limits(t: TestContext): Promise<void> {
 	const [root, cache] = fixture(t);
-	const a = await cache.load(first, sample(root, first));
-	const b = await cache.load(second, sample(root, second));
-	await cache.load(third, sample(root, third));
+	const a = await cache.load(sample(root, first));
+	const b = await cache.load(sample(root, second));
+	await cache.load(sample(root, third));
 
 	// 缓存满时访问首个快照，使第二个快照在下一次加载时被淘汰
 	await cache.record(first, a.snapshot, "A", 3);
-	await cache.load(fourth, sample(root, fourth));
+	await cache.load(sample(root, fourth));
 	await assert.rejects(cache.changes(second, b.snapshot), /expired/);
 	assert.equal(await cache.changes(first, a.snapshot), false);
 }

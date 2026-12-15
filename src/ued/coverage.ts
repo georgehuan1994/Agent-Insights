@@ -1,5 +1,5 @@
 import { win32 } from "node:path";
-import type { IEntry } from "../replay/model.js";
+import type { TNativeEntry } from "../shared/replay.js";
 
 /** 单份原生补丁文本的长度上限，单位为 UTF-16 码元 */
 const maxText = 2 * 1024 * 1024;
@@ -16,7 +16,7 @@ const header = /^@@ -\d{1,9}(?:,(\d{1,9}))? \+\d{1,9}(?:,(\d{1,9}))? @@(?: .*)?\
  * @param path 宿主批次中的文件路径，仅供字符串比较
  * @returns 原生统一差异文本，证据不足或冲突时返回 undefined
  */
-function nativeDiff(item: IEntry, path: string): string | undefined {
+function nativeDiff(item: TNativeEntry, path: string): string | undefined {
 	// 只处理路径有效且记录行数未超限的文件变更
 	if (item.kind !== "FileChange" || !path || path.includes("\0") || path.length > 8192 || item.lines.length > 1024) return;
 
@@ -86,7 +86,7 @@ function matches(candidate: unknown, old: string[], next: string[]): boolean {
  * @param hunks 宿主保留的补丁段数组，单段的 `lines` 按先删后增排列，如 `["-old","-","+new","+"]`
  * @returns 唯一匹配时的覆盖范围说明，无法确定时返回空字符串
  */
-export function coverage(item: IEntry, path: string, hunks: unknown[]): string {
+export function coverage(item: TNativeEntry, path: string, hunks: unknown[]): string {
 	// 只有单段宿主补丁能与原生补丁逐段比对
 	if (hunks.length !== 1) return "";
 	const diff = nativeDiff(item, path);

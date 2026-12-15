@@ -112,7 +112,8 @@ function fragments(t: TestContext): void {
 	// 核对批次与基线的实际路径，并确认基线正文未进入回放
 	const stamps = new Map<string, string>();
 	const [record] = readChanges(home, session, stamps);
-	assert.ok(record);
+	assert.ok(record?.available);
+	assert.equal(record.schemaVersion, 2);
 	assert.equal(record.indexPath, index);
 	assert.equal(record.fileIndex, 0);
 	assert.equal(record.batchPath, entry);
@@ -162,6 +163,7 @@ function inline(t: TestContext): void {
 	const stamps = new Map<string, string>();
 	const files = readChanges(home, session, stamps);
 	assert.equal(files.length, 3);
+	assert.ok(files.every((file) => file.available && file.schemaVersion === 3));
 
 	// 创建空文件允许补丁数组为空，另一文件仅保留已遮盖的批次
 	assert.deepEqual(files[0]?.batches[0], { ...create, batchIndex: 0 });
@@ -193,7 +195,8 @@ function gaps(t: TestContext): void {
 	rmSync(entry);
 	const stamps = new Map<string, string>();
 	const [missing] = readChanges(home, session, stamps);
-	assert.equal(missing?.batchCount, 1);
+	assert.ok(missing?.available);
+	assert.equal(missing.batchCount, 1);
 	assert.equal(missing?.batches.length, 0);
 	assert.match(missing?.warning ?? "", /基线.*批次/);
 	assert.equal(stamps.get(baseline), "");
@@ -212,6 +215,7 @@ function gaps(t: TestContext): void {
 	write(entry, { batches: [null, { toolCallId: "ok", hunks: [{ bad: true }, patch] }] });
 	write(index, { schemaVersion: 2, sessionId: session, files: [null, { ...file, batchCount: 2 }] });
 	const files = readChanges(home, session, stamps);
+	assert.ok(files.every((file) => file.available));
 	assert.ok(files[0]?.warning);
 	assert.equal(files[1]?.fileIndex, 1);
 	assert.match(files[1]?.warning ?? "", /批次格式.*补丁格式/);
@@ -235,7 +239,8 @@ function invalid(t: TestContext): void {
 		{ schemaVersion: 3, sessionId: session, files: [file] }]) {
 		write(index, data);
 		const [bad] = readChanges(home, session, stamps);
-		assert.equal(bad?.fileIndex, -1);
+		assert.equal(bad?.available, false);
+		assert.equal(bad.fileIndex, -1);
 		assert.ok(bad?.warning);
 		assert.equal(stamps.has(single), false);
 	}
@@ -281,7 +286,8 @@ function links(t: TestContext): void {
 	symlinkSync(relocated, dir, kind);
 	const stamps = new Map<string, string>();
 	const [blocked] = readChanges(home, session, stamps);
-	assert.ok(blocked?.warning);
+	assert.ok(blocked?.available);
+	assert.ok(blocked.warning);
 	assert.equal(blocked?.batches.length, 0);
 	assert.equal(stamps.has(entry), false);
 
@@ -319,9 +325,12 @@ function scopes(t: TestContext): void {
 	// 工作区的缺失告警与全局的有效批次不能相互覆盖
 	for (const item of files) {
 		if (item.indexPath === manifest) {
+			assert.equal(item.available, false);
 			assert.equal(item.fileIndex, -1);
 			assert.ok(item.warning);
 		} else {
+			assert.equal(item.available, true);
+			assert.equal(item.schemaVersion, 3);
 			assert.equal(item.indexPath, other);
 			assert.equal(item.warning, undefined);
 			assert.equal(item.batches[0]?.toolCallId, batch.toolCallId);

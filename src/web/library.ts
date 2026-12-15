@@ -1,7 +1,7 @@
 import { Archive, ChevronRight, Folder, FolderOpen, GitBranch, MessageSquare, Network, PanelLeft,
 	ChevronsDownUp, ChevronsUpDown, PanelsTopLeft, X } from "lucide";
 import { el, get, icon } from "../replay/view.js";
-import type { IDirectory, TSessionRow } from "./protocol.js";
+import type { TDirectory, TSessionRow } from "./protocol.js";
 import type { TProvider } from "../shared/provider.js";
 import { providers } from "./providers.js";
 
@@ -232,7 +232,7 @@ export function mark(row: TSessionRow, reveal: boolean): void {
  * 用最新目录更新侧栏列表和索引状态提示
  * @param data 最新目录
  */
-export function updateDirectory(data: IDirectory): void {
+export function updateDirectory(data: TDirectory): void {
 	get("degraded").hidden = !data.degraded;
 
 	// 替换列表节点后恢复原滚动位置，沿用已有的目录折叠状态

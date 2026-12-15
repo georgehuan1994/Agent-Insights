@@ -14,8 +14,8 @@ const uuid: string = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 export const rolloutFilename: RegExp = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-(" + uuid
 	+ ")(?:_(" + uuid + "))?\\.jsonl(\\.zst)?$", "i");
 
-/** 单条 Codex 记录的原文位置、事件类型与关联信息 */
-export interface IEvidence {
+/** Codex 原始记录的物理位置和写入时间 */
+interface IPosition {
 	/** 原文件行号，从 1 开始 */
 	line: number;
 
@@ -27,34 +27,122 @@ export interface IEvidence {
 
 	/** 记录写入时间戳，单位为毫秒 */
 	time?: number;
+}
 
-	/** 回放事件类型，如 `function_call`、`CommandExecution`、`agent_started`，未识别时为 `unknown` */
-	kind: string;
+/** 模型发起的调用和工具返回共用的关联信息 */
+interface IToolRecord extends IPosition {
+	/** 工具记录来自模型响应 */
+	type: "response_item";
+
+	/** 工具调用 ID，如 `call_demo01`，缺失时仍展示记录但不配对 */
+	ref?: string;
+}
+
+/** 模型发起的工具调用 */
+export interface ICall extends IToolRecord {
+	/** 工具调用采用的协议 */
+	kind: "function_call" | "custom_tool_call";
+}
+
+/** 工具调用的返回记录 */
+export interface IResult extends IToolRecord {
+	/** 与调用协议对应的返回类型 */
+	kind: "function_call_output" | "custom_tool_call_output";
+}
+
+/** 可携带显式轮次 ID 的记录 */
+interface ITurnRecord extends IPosition {
+	/** 记录中声明的轮次 ID，如 `turn_demo01` */
+	turn?: string;
+}
+
+/** 界面条目的完成事件，未知条目也保留执行线程和起止时间 */
+type TCompleted = ITurnRecord & {
+	/** 由 `event_msg` 载荷识别的完成事件 */
+	type: "item_completed";
 
 	/** 记录中声明的执行线程 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	owner?: string;
-
-	/** 记录中声明的轮次 ID，如 `turn_demo01` */
-	turn?: string;
-
-	/** 关联原始记录的标识，工具调用 ID 如 `call_demo01`，助手消息 ID 如 `msg_demo01` */
-	ref?: string;
-
-	/** 活动涉及的代理线程 ID，如 `123e4567-e89b-12d3-a456-426614174002` */
-	peer?: string;
 
 	/** 条目开始时间戳，单位为毫秒 */
 	start?: number;
 
 	/** 条目完成时间戳，单位为毫秒 */
 	finish?: number;
+} & ({
+	/** 助手消息 */
+	kind: "AgentMessage";
+
+	/** 对应的原始消息 ID，如 `msg_demo01` */
+	ref?: string;
+} | {
+	/** 命令执行事件 */
+	kind: "CommandExecution";
 
 	/** 命令进程的退出码 */
 	exit?: number;
+} | {
+	/** 子代理的活动类型 */
+	kind: "agent_started" | "agent_interacted" | "agent_completed" | "agent_other";
 
-	/** 轮次完成记录中的总耗时，单位为毫秒 */
-	duration?: number;
+	/** 活动涉及的代理线程 ID，如 `123e4567-e89b-12d3-a456-426614174002` */
+	peer?: string;
+} | {
+	/** 其他可见条目和未识别的完成事件 */
+	kind: "FileChange" | "McpToolCall" | "CollabAgentToolCall" | "ContextCompaction"
+		| "UserMessage" | "ImageView" | "Plan" | "Extension" | "unknown";
+});
+
+/** 轮次事件或未识别的事件通知 */
+interface IEvent extends ITurnRecord {
+	/** 原始执行事件 */
+	type: "event_msg";
 }
+
+/** 轮次的开始记录 */
+export interface ITurnStart extends IEvent {
+	/** 轮次开始 */
+	kind: "task_started";
+}
+
+/** 轮次的结束记录，仅正常完成时可带总耗时 */
+export type TTurnEnd = IEvent & ({
+	/** 轮次中止 */
+	kind: "turn_aborted";
+} | {
+	/** 轮次正常结束 */
+	kind: "task_complete";
+
+	/** 轮次总耗时，单位为毫秒 */
+	duration?: number;
+});
+
+/** 单条 Codex 记录，先区分来源类别，再按已识别的事件类型读取专属字段 */
+export type TEvidence = ICall | IResult | TCompleted | ITurnStart | TTurnEnd | (IPosition & {
+	/** 不参与工具配对的模型响应 */
+	type: "response_item";
+
+	/** 原始消息或其他未识别的响应 */
+	kind: "message" | "unknown";
+}) | (IEvent & {
+	/** 未识别的执行事件 */
+	kind: "unknown";
+}) | (ITurnRecord & ({
+	/** 仅用于核验历史边界的用量记录 */
+	type: "token_usage_record";
+
+	/** 不生成时间线条目 */
+	kind: "unknown";
+
+	/** 用量所属的执行线程 ID */
+	owner?: string;
+} | {
+	/** 不属于模型响应、执行事件和用量的外层记录 */
+	type: "other";
+
+	/** 会话元数据、上下文压缩或未知记录 */
+	kind: "session_meta" | "compacted" | "unknown";
+}));
 
 /** 分支从另一份物理文件继承的历史前缀范围 */
 interface IPrefix {
@@ -95,7 +183,7 @@ export interface IRollout {
 	base?: IPrefix;
 
 	/** 按原文件顺序排列的记录元数据，包含文件中继承的历史 */
-	rows: IEvidence[];
+	rows: TEvidence[];
 }
 
 /**
@@ -141,65 +229,76 @@ function prefix(value: unknown): IPrefix | undefined {
 	return { source, until, offset };
 }
 
-const events = new Set(["task_started", "turn_aborted", "task_complete"]);
-const responses = new Set(["function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"]);
-const items = new Set(["CommandExecution", "FileChange", "McpToolCall", "CollabAgentToolCall",
-	"ContextCompaction", "AgentMessage", "UserMessage", "ImageView", "Plan", "Extension"]);
+/**
+ * 从完成事件中提取条目类型、执行线程和关联信息
+ * @param row 含轮次归属的行记录
+ * @param data `item_completed` 事件载荷
+ */
+function completed(row: ITurnRecord, data: Record<string, unknown>): TCompleted {
+	const item = object(data.item);
+	const name = id(item.type);
+
+	// 执行线程和起止时间来自外层事件，未识别的条目也可能证明继承边界冲突
+	const base = { ...row, type: "item_completed" as const, owner: id(data.thread_id),
+		start: count(data.started_at_ms) || undefined, finish: count(data.completed_at_ms) || undefined };
+	switch (name) {
+		case "AgentMessage":
+			return { ...base, kind: name, ref: id(item.id) };
+		case "CommandExecution": {
+			const exit = item.exit_code;
+			return { ...base, kind: name, exit: typeof exit === "number" && Number.isSafeInteger(exit) ? exit : undefined };
+		}
+		case "SubAgentActivity": {
+			// 未识别的活动仍保留代理标识，用于查找直属子文件
+			const action = item.kind;
+			const kind = action === "started" || action === "interacted" || action === "completed"
+				? `agent_${action}` as const : "agent_other";
+			return { ...base, kind, peer: id(item.agent_thread_id) };
+		}
+		case "FileChange":
+		case "McpToolCall":
+		case "CollabAgentToolCall":
+		case "ContextCompaction":
+		case "UserMessage":
+		case "ImageView":
+		case "Plan":
+		case "Extension":
+			return { ...base, kind: name };
+		default:
+			return { ...base, kind: "unknown" };
+	}
+}
 
 /**
  * 从原始记录中提取回放所需的事件类型和关联信息
- * @param row 待补充事件信息的行记录
+ * @param position 行号、字节偏移、序号和写入时间
  * @param type 外层记录的类型，如 `event_msg`、`response_item`
  * @param data 外层记录的载荷，如 `{"type":"task_started","turn_id":"turn_demo01"}`
  */
-function project(row: IEvidence, type: string, data: Record<string, unknown>): void {
-	const tag = id(data.type) ?? "";
+function project(position: IPosition, type: string, data: Record<string, unknown>): TEvidence {
+	const tag = id(data.type);
 
-	// 模型响应只记录调用标识和消息类型，参数、结果及正文仍保留在原始行中
+	// 模型响应不采用载荷中的轮次，调用与返回只提取关联标识
 	if (type === "response_item") {
-		if (responses.has(tag)) {
-			row.kind = tag;
-			row.ref = id(data.call_id);
-		} else if (tag === "message") {
-			row.kind = tag;
+		if (tag === "function_call" || tag === "custom_tool_call"
+			|| tag === "function_call_output" || tag === "custom_tool_call_output") {
+			return { ...position, type, kind: tag, ref: id(data.call_id) };
 		}
-		return;
+		return { ...position, type, kind: tag === "message" ? tag : "unknown" };
 	}
-	row.turn = id(data.turn_id);
+	const row = { ...position, turn: id(data.turn_id) };
 	if (type === "event_msg") {
-		// 轮次的开始、完成和中止由事件类型标识，完成事件还可能提供耗时
-		if (tag !== "item_completed") {
-			if (events.has(tag)) row.kind = tag;
-			if (tag === "task_complete") row.duration = count(data.duration_ms);
-			return;
-		}
-
-		// 完成条目的实际类型来自 item，所属线程和时间则由外层记录提供
-		const item = object(data.item);
-		const name = id(item.type) ?? "";
-		if (items.has(name)) row.kind = name;
-		row.owner = id(data.thread_id);
-		if (name === "AgentMessage") row.ref = id(item.id);
-		row.start = count(data.started_at_ms) || undefined;
-		row.finish = count(data.completed_at_ms) || undefined;
-		if (name === "CommandExecution" && typeof item.exit_code === "number" && Number.isSafeInteger(item.exit_code)) {
-			row.exit = item.exit_code;
-		}
-
-		// 把子代理活动拆成启动、交互和完成，无法识别的活动保留为其他类型
-		if (name === "SubAgentActivity") {
-			row.peer = id(item.agent_thread_id);
-			row.kind = ["started", "interacted", "completed"].includes(id(item.kind) ?? "")
-				? "agent_" + String(item.kind) : "agent_other";
-		}
-		return;
+		// 条目完成与整个轮次完成使用不同的时间字段
+		if (tag === "item_completed") return completed(row, data);
+		if (tag === "task_complete") return { ...row, type, kind: tag, duration: count(data.duration_ms) };
+		return { ...row, type, kind: tag === "task_started" || tag === "turn_aborted" ? tag : "unknown" };
 	}
-	if (type === "session_meta" || type === "compacted") row.kind = type;
 	if (type === "token_usage_record") {
 		// 用量记录中的线程 ID 仍能证明子代理继承边界与本地执行冲突
-		row.owner = id(data.thread_id);
 		if (data.usage != null) object(data.usage);
+		return { ...row, type, kind: "unknown", owner: id(data.thread_id) };
 	}
+	return { ...row, type: "other", kind: type === "session_meta" || type === "compacted" ? type : "unknown" };
 }
 
 /**
@@ -209,7 +308,7 @@ function project(row: IEvidence, type: string, data: Record<string, unknown>): v
  * @param physical 物理文件 ID，取文件名中的最后一个 UUID，只有一个 UUID 时与线程 ID 相同
  */
 function decode(raw: Buffer, thread: string, physical: string): IRollout {
-	const rows: IEvidence[] = [];
+	const rows: TEvidence[] = [];
 	const file: IRollout = { id: physical, thread, rows };
 	const utf8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -250,9 +349,7 @@ function decode(raw: Buffer, thread: string, physical: string): IRollout {
 			if ((record.ordinal != null && ordinal === undefined) || (line > 1 && (previous === undefined
 				? ordinal !== undefined : ordinal !== previous + 1))) throw new ReadFailure("ordinal");
 			const ms = Date.parse(id(record.timestamp) ?? "");
-			const row: IEvidence = { line, end, ordinal, time: Number.isFinite(ms) ? ms : undefined, kind: "unknown" };
-			project(row, type, data);
-			rows.push(row);
+			rows.push(project({ line, end, ordinal, time: Number.isFinite(ms) ? ms : undefined }, type, data));
 		} catch (error) {
 			// 为结构错误补充实际行号，避免向上层传递异常中的原文
 			throw new ReadFailure(error instanceof ReadFailure ? error.message : "shape", line);
@@ -271,7 +368,9 @@ function decode(raw: Buffer, thread: string, physical: string): IRollout {
 		// 检查继承范围内是否已经出现明确属于当前线程的记录
 		for (const row of rows) {
 			if (row.kind === "session_meta") metadataCount++;
-			if (row.owner === thread && row.ordinal !== undefined && row.ordinal < file.boundary) localEvidence = true;
+			if ("owner" in row && row.owner === thread && row.ordinal !== undefined && row.ordinal < file.boundary) {
+				localEvidence = true;
+			}
 		}
 
 		// 兼容旧版子代理把起点标在末行之后的情况，保留明确属于本线程的记录

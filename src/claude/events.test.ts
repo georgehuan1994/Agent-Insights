@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { IEntry } from "../replay/model.js";
+import type { TEntry } from "../shared/replay.js";
 import { reconstructClaude } from "./events.js";
-import type { IClaudeSource } from "./source.js";
+import type { TClaudeSource } from "./source.js";
 
 /**
  * 将测试记录组装为包含原始行和字节偏移的文件快照
  * @param rows 按物理顺序排列的测试记录
  */
-function source(...rows: unknown[]): IClaudeSource {
+function source(...rows: unknown[]): TClaudeSource {
 	const raw: string[] = [];
 	const offsets: number[] = [];
 	let offset = 0;
@@ -20,7 +20,7 @@ function source(...rows: unknown[]): IClaudeSource {
 		// 按 UTF-8 字节数累计偏移，并为每行的 CRLF 预留两个字节
 		offset += Buffer.byteLength(line) + 2;
 	}
-	return { label: "A", path: "sample.jsonl", raw, offsets, thread: "sample", version: "test", stamp: "1" };
+	return { role: "main", label: "A", path: "sample.jsonl", raw, offsets, thread: "sample", version: "test", stamp: "1" };
 }
 
 /**
@@ -54,7 +54,7 @@ function result(id: string, toolUseResult?: unknown): object {
  * 按顺序提取条目类型并检查页面定位键是否唯一
  * @param entries 回放中的可见条目
  */
-function kinds(entries: IEntry[]): string[] {
+function kinds(entries: TEntry[]): string[] {
 	const keys = new Set<string>();
 	const values: string[] = [];
 	for (const item of entries) {
@@ -74,6 +74,7 @@ function mixedBlocks(): void {
 	);
 	const rounds = reconstructClaude(sample, new Map());
 	assert.equal(rounds.length, 1);
+	assert.equal(rounds[0]?.role, "native");
 	const entries = rounds[0]!.entries;
 	assert.deepEqual(kinds(entries), Array(4).fill("function_call"));
 
@@ -81,6 +82,9 @@ function mixedBlocks(): void {
 	const returns = [2, 5, 3, 4];
 	for (const [index, item] of entries.entries()) {
 		const [request, output] = item.lines;
+		assert.equal(item.origin, "native");
+		assert.equal(request?.sourceKind, "claude");
+		assert.equal(output?.sourceKind, "claude");
 		assert.equal(request?.line, 1);
 		assert.equal(request?.block, index + 1);
 		assert.equal(request?.masked, true);
@@ -175,7 +179,8 @@ function agents(): void {
 	// 子代理文件只将首行未标注来源的输入识别为委派任务
 	const child = source({ type: "user", agentId: "child", message: { content: "受委派的任务" } }, result("a"),
 		{ type: "user", agentId: "child", message: { content: "未标注的附加内容" } });
-	assert.deepEqual(kinds(reconstructClaude(child, new Map())[0]!.entries), ["AgentTask", "function_call_output"]);
+	const rounds = reconstructClaude({ ...child, role: "standalone", label: "A", thread: "child" }, new Map());
+	assert.deepEqual(kinds(rounds[0]!.entries), ["AgentTask", "function_call_output"]);
 }
 
 /** 验证对话轮次划分以及排队回执和压缩摘要的关联 */

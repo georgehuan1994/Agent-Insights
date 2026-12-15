@@ -33,6 +33,7 @@ function physicalRows(): void {
 
 	// 未知方法和正文中的字段名应保留，日志头的缩写不能代替完整会话 ID
 	assert.equal(rows.length, 5);
+	assert.equal(rows[0]?.type, "Notification");
 	assert.equal(rows[0]?.method, "UNKNOWN");
 	assert.equal(rows[0]?.session, undefined);
 	assert.equal(rows[0]?.time, 3723400);
@@ -40,15 +41,34 @@ function physicalRows(): void {
 
 	// 损坏行、空行和被省略的大帧各占一个物理位置
 	assert.equal(rows[1]?.offset, Buffer.byteLength(first));
+	assert.equal(rows[1]?.type, "Gap");
 	assert.equal(rows[1]?.gap, "invalid");
 	assert.equal(rows[2]?.type, "Gap");
+	assert.equal(rows[3]?.type, "Gap");
 	assert.equal(rows[3]?.gap, "elided");
+	assert.equal(rows[4]?.type, "Notification");
 	assert.equal(rows[4]?.line, 5);
 	assert.equal(rows[4]?.offset, Buffer.byteLength(first + bad + last));
 	assert.equal(rows[4]?.tool, "t");
 	assert.deepEqual(parseProtocol(""), []);
 }
 test("parseProtocol 保留 UNKNOWN、缺口和 UTF-8 字节位置", physicalRows);
+
+/** 验证请求和响应的编号约束以及不同帧类别允许的正文字段 */
+function frameKinds(): void {
+	// 缺少编号的请求或响应、正文字段不符的帧均不能参加配对
+	const rows = parseProtocol([prompt.replace(" (2)", ""), end.replace(" (2)", ""), prompt.replace("params=", "result="),
+		end.replace("result=", "params="), update.replace("params=", "error="), update, update.replace(" params=", " (002) params=")].join("\n"));
+	assert.deepEqual(rows.map((f) => f.type), ["Gap", "Gap", "Gap", "Gap", "Gap", "Notification", "Notification"]);
+	assert.ok(rows.slice(0, 5).every((f) => f.type === "Gap" && f.gap === "invalid" && !("pair" in f)));
+
+	// 通知无论是否带编号都能独立展示，保留编号的原始拼写
+	assert.equal(rows[5]?.type, "Notification");
+	assert.equal(rows[5].id, undefined);
+	assert.equal(rows[6]?.type, "Notification");
+	assert.equal(rows[6].id, "002");
+}
+test("parseProtocol 校验帧编号和正文字段，通知允许省略编号", frameKinds);
 
 /** 验证双向同号请求的响应配对和标签校正 */
 function reverseRpc(): void {
@@ -58,21 +78,29 @@ function reverseRpc(): void {
 
 	// 先发送不在选项中的选择，再发送有效选择，外层提问仍未闭合
 	const events = [prompt, request, decision.replace("once", "missing"), decision, update];
-	assert.equal(parseProtocol(events.join("\n"))[4]?.phase, undefined);
+	const pending = parseProtocol(events.join("\n"))[4];
+	assert.equal(pending?.type, "Notification");
+	assert.equal(pending.phase, undefined);
 
 	// 补齐外层响应后才可确认提问区间，两个方向的请求各自配对
 	const rows = parseProtocol([...events, end.replace("session/prompt", "?")].join("\n"));
+	assert.equal(rows[0]?.type, "Request");
+	assert.equal(rows[1]?.type, "Request");
+	assert.equal(rows[2]?.type, "Response");
 	assert.equal(rows[0]?.pair, 6);
 	assert.equal(rows[1]?.pair, 4);
 	assert.equal(rows[2]?.pair, undefined);
 
 	// 校正方法时保留原始标签，并从请求补回工具和会话标识
+	assert.equal(rows[3]?.type, "Response");
 	assert.equal(rows[3]?.method, "session/request_permission");
 	assert.equal(rows[3]?.originalMethod, "session/prompt");
 	assert.equal(rows[3]?.tool, "t");
 	assert.equal(rows[3]?.session, "outer");
+	assert.equal(rows[4]?.type, "Notification");
 	assert.equal(rows[4]?.phase, "prompt");
 	assert.equal(rows[4]?.phaseCandidate, true);
+	assert.equal(rows[5]?.type, "Response");
 	assert.equal(rows[5]?.originalMethod, "?");
 	assert.equal(rows[5]?.phaseStart, 1);
 	assert.equal(rows[5]?.duration, 12);
@@ -87,6 +115,7 @@ function scopedInit(): void {
 		send + "Request 'initialize' (0) params={}", update].join("\n"));
 
 	// 初始化只影响同一连接和会话中此后出现的记录
+	assert.ok(rows.every((row) => row.type !== "Gap"));
 	assert.equal(rows[0]?.inner, undefined);
 	assert.equal(rows[2]?.inner, "inner");
 	assert.equal(rows[2]?.innerLine, 2);
@@ -113,6 +142,7 @@ function intervals(): void {
 		load, update, receive + "Response 'session/load' (1) ERROR error={}"].join("\n"));
 
 	// 重叠区域无法指定唯一请求，加载结束后只剩交互区间
+	assert.ok(rows.every((row) => row.type !== "Gap"));
 	assert.equal(rows[1]?.phase, "load");
 	assert.equal(rows[3]?.phase, "ambiguous");
 	assert.equal(rows[3]?.phaseStart, undefined);
@@ -122,8 +152,11 @@ function intervals(): void {
 
 	// 失败响应可以配对但不能建立加载区间，重复请求号也不能强行配对
 	assert.equal(rows[12]?.phase, undefined);
+	assert.equal(rows[13]?.type, "Response");
 	assert.equal(rows[13]?.pair, 12);
-	assert.equal(parseProtocol([load, load, result].join("\n"))[2]?.pair, undefined);
+	const duplicate = parseProtocol([load, load, result].join("\n"))[2];
+	assert.equal(duplicate?.type, "Response");
+	assert.equal(duplicate.pair, undefined);
 }
 test("parseProtocol 区分 load、resume、重叠 prompt 和失败响应", intervals);
 
@@ -135,10 +168,12 @@ function newSession(): void {
 		receive + `Request 'elicitation/create' (1) params={"sessionId":"outer","toolCallId":"t"}`,
 		send + `Response '?' (1) result={"action":"accept","content":{}}`];
 	const rows = parseProtocol(events.join("\n").replaceAll("claude-code#", "codex#"));
+	assert.equal(rows[0]?.type, "Request");
 	assert.equal(rows[0]?.session, "outer");
 	assert.equal(rows[0]?.backend, "codex");
 
 	// 根据返回的操作识别询问响应，并补齐会话和工具标识
+	assert.equal(rows[3]?.type, "Response");
 	assert.equal(rows[3]?.method, "elicitation/create");
 	assert.equal(rows[3]?.session, "outer");
 	assert.equal(rows[3]?.tool, "t");

@@ -1,26 +1,47 @@
-import type { ISessionInfo } from "../codex/catalog.js";
-import type { IReplay } from "../replay/model.js";
+import type { TProvider } from "../shared/provider.js";
+import type { TSessionInfo, THostSession } from "../shared/catalog.js";
+import type { TDisplayReplay } from "../shared/replay.js";
 
-/** 浏览器会话列表中的单条会话信息 */
-export type TSessionRow = Omit<ISessionInfo, "branches"> & {
-	/**
-	 * 当前会话可选的分支 ID 列表
-	 * Codex 使用物理 ID，如 `123e4567-e89b-12d3-a456-426614174001`，UED 使用目录键，如 `claude~demo01`
-	 */
-	branches: string[];
-};
+/** 按目录项的具体分支投影，隐藏产品标记、文件路径和宿主内部分类 */
+type TPublicRow<S extends TSessionInfo> = S extends TSessionInfo ? Pick<S, "id" | "name" | "updated" | "child" | "archived" | "preferred"> & {
+	/** 工作目录或窗口启动时间，如 `20260102T030405`，缺失时为空字符串 */
+	cwd: string;
 
-/** 会话目录接口返回的列表及索引状态 */
-export interface IDirectory {
+	/** 仅保留可选择的分支 ID，如 `claude~demo01` */
+	branches: S extends THostSession ? [string] : S["provider"] extends "claude"
+		? S["branches"] extends [] ? [] : [string]
+		: string[];
+} & (S extends THostSession ? {
+	/** 宿主窗口虽单独分组，但没有父线程 */
+	parent?: never;
+} : Pick<S, "parent" & keyof S>) : never;
+
+/** 按当前请求路由选择浏览器可见的会话信息 */
+export type TSessionRow<P extends TProvider = TProvider> = TPublicRow<Extract<TSessionInfo, {
+	/** 当前目录所属产品 */
+	provider: P;
+}>>;
+
+/** 按请求路由区分目录，产品标识不重复写入响应 */
+export type TDirectory<P extends TProvider = TProvider> = P extends "codex" ? {
 	/** 当前产品可供浏览的本机会话和子项 */
-	items: TSessionRow[];
+	items: TSessionRow<"codex">[];
 
-	/** 是否因部分来源不可用而使用了备用索引或不完整的目录 */
+	/** 是否因状态库不可用而退回文件扫描 */
 	degraded: boolean;
 
-	/** 启动服务的终端所在的 Codex 逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`，未在目录中匹配时省略 */
+	/** 启动服务的终端所在的逻辑线程 ID，未在目录中匹配时省略 */
 	current?: string;
-}
+} : P extends "claude" | "ued" ? {
+	/** 本产品已枚举的会话或窗口 */
+	items: TSessionRow<P>[];
+
+	/** 仅 Codex 目录可能降级 */
+	degraded: false;
+
+	/** 没有启动终端的线程标记 */
+	current?: never;
+} : never;
 
 /** 会话详情接口返回的回放快照 */
 export interface ILoaded {
@@ -28,7 +49,7 @@ export interface ILoaded {
 	snapshot: string;
 
 	/** 省去原始行正文的时间线和来源信息 */
-	replay: IReplay;
+	replay: TDisplayReplay;
 }
 
 /** 当前快照的搜索结果 */

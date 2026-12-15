@@ -8,6 +8,9 @@ import { readSnapshot, rolloutFilename, type IRollout } from "./rollout.js";
 
 /** 回放中单个会话来源的文件信息和逐行原文 */
 export interface ISourceFile {
+	/** 当前回放中来源属于主链还是附属子代理 */
+	role: "main" | "agent";
+
 	/** 文件来源标签，主分支按历史顺序编号，如 `A`、`B`，直属子代理如 `S1`、`S2` */
 	label: string;
 
@@ -111,9 +114,10 @@ export function findRollout(sessions: string, id: string): string {
 /**
  * 读取会话来源并按记录的字节偏移提取逐行原文
  * @param path 本机绝对路径
+ * @param role 来源在本次回放中的角色，由主链或子代理加载过程确定
  * @param end 父级文件解压后要保留的前缀字节数，省略时读取全文件
  */
-function readSource(path: string, end?: number): ISourceFile {
+function readSource(path: string, role: ISourceFile["role"], end?: number): ISourceFile {
 	// 核对读取前后的文件版本，防止关联到同名替换文件
 	const stamp = sourceStamp(path);
 	if (!stamp) throw new ReadFailure("missing-rollout");
@@ -127,7 +131,7 @@ function readSource(path: string, end?: number): ISourceFile {
 		lines.push(raw.toString("utf8", start, row.end).replace(/\r?\n$/, ""));
 		start = row.end;
 	}
-	return { label: "", path, file, raw: lines, stamp };
+	return { role, label: "", path, file, raw: lines, stamp };
 }
 
 /**
@@ -144,12 +148,12 @@ function* children(main: ISourceFile[], threads: Map<string, string[]>): Generat
 	for (const { file } of main) {
 		// 只检查各文件的本地活动，避免重复加载继承历史中提到的代理
 		for (const row of file.rows.slice(localStart(file))) {
-			if (!row.peer || (row.owner && row.owner !== file.thread) || seen.has(row.peer)) continue;
+			if (!("peer" in row) || !row.peer || (row.owner && row.owner !== file.thread) || seen.has(row.peer)) continue;
 			const paths = threads.get(row.peer);
 			if (!paths?.[0] || paths.length !== 1) continue;
 			let child: ISourceFile;
 			try {
-				child = readSource(paths[0]);
+				child = readSource(paths[0], "agent");
 			} catch (error) {
 				// 保留主文件中的活动条目，单个子文件损坏不妨碍主线程阅读
 				if (error instanceof ReadFailure) continue;
@@ -186,7 +190,7 @@ function label(position: number): string {
  * @param files 父级物理文件与子代理候选表
  */
 function* assemble(path: string, files: IFileIndex): Generator<ISourceFile> {
-	const tip = readSource(path);
+	const tip = readSource(path, "main");
 	const { physical, threads } = files;
 	const sources = new Map<string, ISourceFile>();
 	const index = new Map<string, IRollout[]>();
@@ -198,7 +202,7 @@ function* assemble(path: string, files: IFileIndex): Generator<ISourceFile> {
 		index.set(current.file.id, [current.file]);
 		const base = current.file.base;
 		if (!base || sources.has(base.source)) break;
-		current = readSource(unique(physical.get(base.source)), base.offset);
+		current = readSource(unique(physical.get(base.source)), "main", base.offset);
 	}
 
 	// 除字节边界外，还必须核对父子文件两侧的 ordinal、物理 ID 及引用环

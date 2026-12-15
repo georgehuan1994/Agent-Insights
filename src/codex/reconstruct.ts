@@ -1,4 +1,4 @@
-import type { IEvidence, IRollout } from "./rollout.js";
+import type { ICall, IResult, IRollout, ITurnStart, TEvidence, TTurnEnd } from "./rollout.js";
 
 /** 分支历史中取自单个物理文件的连续记录 */
 export interface ISegment {
@@ -63,13 +63,13 @@ export function localStart(file: IRollout): number {
 /** 本地轮次的起止记录及所属事件 */
 interface ITurn {
 	/** 唯一标识轮次开始的 `task_started` 记录 */
-	start: IEvidence;
+	start: ITurnStart;
 
 	/** 轮次结束记录，如 `task_complete` 或 `turn_aborted`，缺失、重复或早于开始记录时省略 */
-	stop?: IEvidence;
+	stop?: TTurnEnd;
 
 	/** 归入该轮次的事件，按文件中的行号排列 */
-	events: IEvidence[];
+	events: TEvidence[];
 }
 
 /** 单个物理文件中重建的轮次和工具调用结果 */
@@ -78,7 +78,7 @@ interface IRun {
 	turns: Map<string, ITurn>;
 
 	/** 工具调用行号到同轮返回记录列表的映射 */
-	outputs: Map<number, IEvidence[]>;
+	outputs: Map<number, IResult[]>;
 }
 
 /**
@@ -87,7 +87,7 @@ interface IRun {
  * @param key 需要唯一匹配的关联键，轮次如 `turn_demo01`，工具调用如 `function_call/call_demo01`
  * @param row 待登记的原始记录
  */
-function add(index: Map<string, IEvidence | null>, key: string, row: IEvidence): void {
+function add<T extends TEvidence>(index: Map<string, T | null>, key: string, row: T): void {
 	// 重复键一律标为冲突，避免用后出现的记录覆盖原候选
 	index.set(key, index.has(key) ? null : row);
 }
@@ -96,7 +96,7 @@ function add(index: Map<string, IEvidence | null>, key: string, row: IEvidence):
  * 判断记录是否为模型发起的工具调用
  * @param row 当前物理行
  */
-export function isCall(row: IEvidence): boolean {
+export function isCall(row: TEvidence): row is ICall {
 	return row.kind === "function_call" || row.kind === "custom_tool_call";
 }
 
@@ -104,7 +104,7 @@ export function isCall(row: IEvidence): boolean {
  * 判断记录是否为工具调用的返回结果
  * @param row 当前物理行
  */
-function isResult(row: IEvidence): boolean {
+function isResult(row: TEvidence): row is IResult {
 	return row.kind === "function_call_output" || row.kind === "custom_tool_call_output";
 }
 
@@ -115,10 +115,10 @@ function isResult(row: IEvidence): boolean {
 export function reconstruct(file: IRollout): IRun {
 	// 跳过继承的上下文，避免把父线程的终态当作本地轮次的结束
 	const rows = file.rows.slice(localStart(file));
-	const starts = new Map<string, IEvidence | null>();
-	const ends = new Map<string, IEvidence | null>();
-	const requests = new Map<string, IEvidence | null>();
-	const results = new Map<string, IEvidence[]>();
+	const starts = new Map<string, ITurnStart | null>();
+	const ends = new Map<string, TTurnEnd | null>();
+	const requests = new Map<string, ICall | null>();
+	const results = new Map<string, IResult[]>();
 
 	// 在整个本地片段内检查唯一性，避免丢弃未归组的记录后误配同键调用
 	for (const row of rows) {
@@ -149,7 +149,7 @@ export function reconstruct(file: IRollout): IRun {
 
 	// 按文件顺序跟踪尚未结束的轮次，记录工具调用和返回各自所属的轮次
 	const open = new Set<string | undefined>();
-	const placement = new Map<IEvidence, ITurn>();
+	const placement = new Map<ICall | IResult, ITurn>();
 	for (const row of rows) {
 		if (row.kind === "task_started") {
 			open.add(row.turn);
@@ -163,14 +163,15 @@ export function reconstruct(file: IRollout): IRun {
 
 		// 显式轮次可接收晚到的事件，未指定轮次时只归入唯一尚未结束的轮次
 		const inferred = open.size === 1 ? open.values().next().value : undefined;
-		const key = row.turn ?? inferred;
+		const key = row.type === "response_item" ? inferred : row.turn ?? inferred;
 		const turn = key ? turns.get(key) : undefined;
-		if (!turn || row.line < turn.start.line || (row.owner && row.owner !== file.thread)) continue;
+		if (!turn || row.line < turn.start.line) continue;
+		if (row.type === "item_completed" && row.owner && row.owner !== file.thread) continue;
 		turn.events.push(row);
 		if (isCall(row) || isResult(row)) placement.set(row, turn);
 	}
 
-	const outputs = new Map<number, IEvidence[]>();
+	const outputs = new Map<number, IResult[]>();
 	for (const [key, call] of requests) {
 		if (!call) continue;
 		const turn = placement.get(call);
@@ -182,7 +183,7 @@ export function reconstruct(file: IRollout): IRun {
 		 * 判断返回记录是否位于同一轮次的调用之后
 		 * @param result 同一协议和调用键下的返回
 		 */
-		function matches(result: IEvidence): boolean {
+		function matches(result: IResult): boolean {
 			return result.line > line && placement.get(result) === turn;
 		}
 

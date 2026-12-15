@@ -4,7 +4,7 @@ import { type IconNode, Aperture, UserRound, Terminal, Wrench, FileDiff, Network
 	CircleCheck, CircleDashed, Globe, ArrowUpRight, ChevronRight, X, Unplug, PanelsTopLeft, MessageSquare,
 	ShieldQuestion, History, Eye, TriangleAlert } from "lucide";
 import { providerRoutes } from "../shared/provider.js";
-import type { IEntry, IRound } from "./model.js";
+import type { TDisplayEntry, TDisplayRound } from "../shared/replay.js";
 import { clock, duration, el, icon } from "./view.js";
 
 /** 原生会话的时间线筛选项，数组下标对应分组编号 */
@@ -17,7 +17,7 @@ export const hostGroups = ["全部", "会话", "历史加载", "权限", "执行
  * 判断时间线条目是否包含指向 UED 会话的链接
  * @param item 待检查的时间线条目
  */
-export function linkedHost(item: IEntry): boolean {
+export function linkedHost(item: TDisplayEntry): boolean {
 	for (const link of item.links ?? []) if (link.href.startsWith("#" + providerRoutes.ued.path + "/")) return true;
 	return false;
 }
@@ -28,7 +28,7 @@ export function linkedHost(item: IEntry): boolean {
  * @param round 宿主记录所属的请求范围
  * @returns 对应的 hostGroups 数组下标
  */
-export function hostGroup(item: IEntry, round: IRound): number {
+export function hostGroup(item: TDisplayEntry, round: TDisplayRound): number {
 	// 证据缺口优先单列，加载历史时收到的其他事件归入历史加载
 	if (item.kind === "ued_gap") return 6;
 	if (item.kind === "ued_history" || round.kind === "load") return 2;
@@ -45,7 +45,7 @@ export function hostGroup(item: IEntry, round: IRound): number {
  * @param item 时间线条目
  * @returns 对应的 groups 数组下标
  */
-export function group(item: IEntry): number {
+export function group(item: TDisplayEntry): number {
 	if (item.kind === "UserMessage" || item.kind === "AgentMessage" || item.kind === "AgentTask") return 1;
 	if (item.kind.includes("_call")) return 2;
 	return 3;
@@ -55,7 +55,7 @@ export function group(item: IEntry): number {
  * 按照事件类型选择图标
  * @param item 时间线条目
  */
-function shape(item: IEntry): IconNode {
+function shape(item: TDisplayEntry): IconNode {
 	switch (item.kind) {
 		case "ued_session": return PanelsTopLeft;
 		case "ued_tool": return Wrench;
@@ -102,7 +102,7 @@ function markdown(text: string): DocumentFragment {
  * @param item 时间线条目
  * @param source 所在分组的默认来源短名，如 `A`、`W1`
  */
-function badge(item: IEntry, source: string): HTMLElement {
+function badge(item: TDisplayEntry, source: string): HTMLElement {
 	const lines: string[] = [];
 	const host = item.kind.startsWith("ued_");
 
@@ -145,7 +145,7 @@ function badge(item: IEntry, source: string): HTMLElement {
  * @param index 当前视图中筛选前的轮次序号，从 1 开始
  * @param child 可供进入的子代理文件短名，如 `S1`
  */
-export function tile(item: IEntry, round: IRound, index: number, child?: string): HTMLElement {
+export function tile(item: TDisplayEntry, round: TDisplayRound, index: number, child?: string): HTMLElement {
 	const type = group(item);
 	const row = el("article", "entry type" + type + " " + item.kind);
 	if (item.kind.startsWith("ued_")) row.classList.add("observation");

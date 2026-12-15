@@ -4,11 +4,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { ReadFailure } from "../shared/node/errors.js";
 import { sourceStamp } from "../shared/node/source.js";
 
-/** 已校验的 Claude Code 会话文件快照，包含原文、位置和关联元数据 */
-export interface IClaudeSource {
-	/** 回放中的文件短名，选定文件为 `A`，附属子代理按派发顺序编号，如 `S1` */
-	label: string;
-
+/** 已通过身份和版本校验的单文件内容 */
+interface IContent {
 	/** 通过来源验证的本机绝对路径，如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl` */
 	path: string;
 
@@ -18,40 +15,15 @@ export interface IClaudeSource {
 	/** 各行首字节在 UTF-8 文件中的偏移量，数组下标从 0 开始 */
 	offsets: number[];
 
-	/**
-	 * 回放中的线程标识
-	 * 主文件取 `sessionId`，如 `123e4567-e89b-12d3-a456-426614174000`
-	 * 子文件取 `agentId`，如 `demo01`
-	 */
-	thread: string;
-
-	/** 由类型名和代理 ID 末六位组成的显示名称，如 `Explore · demo01`，单独打开子文件时省略 */
-	agent?: string;
-
 	/** 事件中首个非空的客户端版本号，如 `2.1.287`，未提供时为空字符串 */
 	version: string;
 
 	/** 读取快照时的文件版本标记，如 `1:42:1024:1767323045000000000:1767323045000000000` */
 	stamp: string;
-
-	/** 子代理元数据中指向主会话 Agent 调用的 ID，如 `call_demo01` */
-	toolUseId?: string;
-
-	/** 子代理元数据文件的绝对路径，文件名如 `agent-demo01.meta.json` */
-	metaPath?: string;
-
-	/** 元数据文件的版本标记，格式与 `stamp` 相同 */
-	metaStamp?: string;
-
-	/** 是否有用户主动停止子代理的明确记录 */
-	stoppedByUser?: boolean;
 }
 
-/** 从 Claude Code 项目目录枚举出的主会话或子代理文件 */
-export interface IClaudeFile {
-	/** 目录条目的逻辑 ID，子代理以 `~` 连接主会话 ID 和代理 ID，如 `123e4567-e89b-12d3-a456-426614174000~demo01` */
-	id: string;
-
+/** 项目目录中会话文件的身份与位置 */
+interface IFile {
 	/**
 	 * 枚举得到的 JSONL 文件绝对路径
 	 * 子代理文件如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000\subagents\agent-demo01.jsonl`
@@ -63,10 +35,31 @@ export interface IClaudeFile {
 
 	/** 所属主会话的 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	session: string;
+}
+
+/** 项目目录下以会话 UUID 命名的主文件 */
+export interface IMainFile extends IFile {
+	/** 主会话文件 */
+	kind: "main";
+
+	/** 主会话目录标识，与 `session` 相同 */
+	id: string;
+}
+
+/** 主会话的 subagents 目录中的子代理文件 */
+interface IAgentFile extends IFile {
+	/** 子代理文件 */
+	kind: "agent";
+
+	/** 用 `~` 连接主会话 ID 和代理 ID 的目录标识，如 `123e4567-e89b-12d3-a456-426614174000~demo01` */
+	id: `${string}~${string}`;
 
 	/** 从子文件名提取的代理 ID，如 `agent-demo01.jsonl` 中的 `demo01` */
-	agentId?: string;
+	agentId: string;
 }
+
+/** 从 Claude Code 项目目录枚举出的主会话或子代理文件 */
+export type TClaudeFile = IMainFile | IAgentFile;
 
 /** 子代理元数据文件中的派发信息和文件版本 */
 interface IMeta {
@@ -85,6 +78,57 @@ interface IMeta {
 	/** 是否在元数据中明确记录了用户中止 */
 	stoppedByUser?: boolean;
 }
+
+/** 打开主会话时的首个文件快照 */
+interface IMainSource extends IContent {
+	/** 主会话 */
+	role: "main";
+
+	/** 选定文件的短名 */
+	label: "A";
+
+	/** 会话 ID，取自 `sessionId`，如 `123e4567-e89b-12d3-a456-426614174000` */
+	thread: string;
+}
+
+/** 子代理快照使用代理 ID 区分同一主会话下的多个任务 */
+interface IAgentContent extends IContent {
+	/** 代理 ID，取自 `agentId`，如 `demo01` */
+	thread: string;
+}
+
+/** 直接从目录打开的子代理快照，无需主会话的派发证据 */
+interface IStandaloneSource extends IAgentContent {
+	/** 独立打开的子代理 */
+	role: "standalone";
+
+	/** 选定文件的短名 */
+	label: "A";
+
+	/** 经核验的派发元数据，文件缺失或内容无效时省略 */
+	meta?: IMeta;
+}
+
+/** 通过主会话派发记录和元数据交叉核验的子代理快照 */
+interface IAttachedSource extends IAgentContent {
+	/** 随主会话加载的子代理 */
+	role: "agent";
+
+	/** 按派发顺序从 1 开始编号的文件短名，如 `S1` */
+	label: `S${number}`;
+
+	/** 由类型名和代理 ID 末六位组成的显示名称，如 `Explore · demo01` */
+	agent: string;
+
+	/** 与主会话中的唯一调用对应的派发元数据 */
+	meta: IMeta;
+}
+
+/** 已校验的 Claude Code 会话文件快照 */
+export type TClaudeSource = IMainSource | IStandaloneSource | IAttachedSource;
+
+/** 一次加载只返回一个独立子代理，或主会话及其直接子代理 */
+type TClaudeSources = readonly [IStandaloneSource] | readonly [IMainSource, ...IAttachedSource[]];
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const agentFile = /^agent-([a-zA-Z0-9_-]{1,96})\.(jsonl|meta\.json)$/;
@@ -139,9 +183,9 @@ export function childStamp(mainPath: string): string {
  * 枚举 Claude Code 主会话和子代理的 JSONL 文件
  * @param home Claude Code 配置根目录，如 `D:\.claude`
  */
-export function scanClaude(home: string): IClaudeFile[] {
+export function scanClaude(home: string): TClaudeFile[] {
 	const root = resolve(home, "projects");
-	const files: IClaudeFile[] = [];
+	const files: TClaudeFile[] = [];
 	for (const folder of list(root)) {
 		if (!folder.isDirectory()) continue;
 		const project = join(root, folder.name);
@@ -149,7 +193,7 @@ export function scanClaude(home: string): IClaudeFile[] {
 			// 主会话只接受项目目录下以 UUID 命名的文件
 			if (entry.isFile() && entry.name.endsWith(".jsonl")) {
 				const id = entry.name.slice(0, -6);
-				if (uuid.test(id)) files.push({ id, path: join(project, entry.name), session: id, project });
+				if (uuid.test(id)) files.push({ kind: "main", id, path: join(project, entry.name), session: id, project });
 			}
 
 			// 仅进入会话目录下的 subagents，避免将工具输出或备份纳入回放
@@ -159,7 +203,8 @@ export function scanClaude(home: string): IClaudeFile[] {
 			for (const child of list(sub)) {
 				if (!child.isFile() || !child.name.endsWith(".jsonl")) continue;
 				const agentId = agentFile.exec(child.name)?.[1];
-				if (agentId) files.push({ id: session + "~" + agentId, path: join(sub, child.name), project, session, agentId });
+				if (agentId) files.push({ kind: "agent", id: `${session}~${agentId}`, path: join(sub, child.name),
+					project, session, agentId });
 			}
 		}
 	}
@@ -171,8 +216,7 @@ export function scanClaude(home: string): IClaudeFile[] {
  * @param file 已枚举的子代理文件
  * @returns 可用于关联调用的元数据，缺失或无效时返回 undefined
  */
-export function agentMeta(file: IClaudeFile): IMeta | undefined {
-	if (!file.agentId) return undefined;
+export function agentMeta(file: IAgentFile): IMeta | undefined {
 	const metaPath = file.path.slice(0, -6) + ".meta.json";
 	const metaStamp = sourceStamp(metaPath);
 	if (!metaStamp) return undefined;
@@ -202,6 +246,21 @@ interface IDispatch {
 
 /** 子代理派发索引，键为工具调用 ID，如 `call_demo01`，值为 null 时无法唯一确认派发关系 */
 type TCalls = Map<string, IDispatch | null>;
+
+/** 读取主文件时收集派发关系，读取子文件时复核已有的元数据 */
+type TReadFile = (IMainFile & {
+	/** 仅属于当前主文件的派发索引 */
+	calls: TCalls;
+}) | (IAgentFile & {
+	/** 读取正文前已校验的元数据，单独打开时可缺失 */
+	meta?: IMeta;
+});
+
+/** 具有派发凭据、待与主会话调用匹配的子文件 */
+interface ICandidate extends IAgentFile {
+	/** 关联派发调用所需的元数据 */
+	meta: IMeta;
+}
 
 /**
  * 将消息中的子代理调用和回执登记到主会话的派发索引
@@ -239,12 +298,12 @@ function dispatch(index: TCalls, value: Record<string, unknown>): void {
  * @param file 目录白名单中的文件
  * @param data 已读取的 UTF-8 字节
  * @param stamp 读取前后核对一致的文件版本标记
- * @param calls 用于收集主会话派发关系的可选索引
  */
-function decode(file: IClaudeFile, data: Buffer, stamp: string, calls?: TCalls): IClaudeSource {
+function decode(file: TReadFile, data: Buffer, stamp: string): IContent {
 	const raw: string[] = [];
 	const offsets: number[] = [];
 	const utf8 = new TextDecoder("utf-8", { fatal: true });
+	const agentId = file.kind === "agent" ? file.agentId : undefined;
 	let version = "";
 	let identified = false;
 
@@ -269,13 +328,13 @@ function decode(file: IClaudeFile, data: Buffer, stamp: string, calls?: TCalls):
 		if (typeof event.type !== "string" || !event.type) throw new ReadFailure("shape", line);
 
 		// 主会话的文件历史记录可以省略 sessionId，其余记录须与文件身份一致
-		const history = !file.agentId && (event.type === "file-history-delta" || event.type === "file-history-snapshot");
-		if ((event.sessionId !== file.session && !(history && event.sessionId === undefined)) || event.agentId !== file.agentId) {
+		const history = file.kind === "main" && (event.type === "file-history-delta" || event.type === "file-history-snapshot");
+		if ((event.sessionId !== file.session && !(history && event.sessionId === undefined)) || event.agentId !== agentId) {
 			throw new ReadFailure("identity-conflict", line);
 		}
 		if (event.sessionId === file.session) identified = true;
 		if (!version && typeof event.version === "string") version = event.version;
-		if (calls) dispatch(calls, event);
+		if (file.kind === "main") dispatch(file.calls, event);
 		raw.push(text);
 		offsets.push(begin);
 		begin = end + 1;
@@ -283,16 +342,14 @@ function decode(file: IClaudeFile, data: Buffer, stamp: string, calls?: TCalls):
 
 	// 至少一条记录须明确给出所属会话，避免仅凭文件名确认归属
 	if (!identified) throw new ReadFailure(raw.length ? "identity-conflict" : "empty");
-	return { label: "A", path: file.path, raw, offsets, thread: file.agentId ?? file.session, version, stamp };
+	return { path: file.path, raw, offsets, version, stamp };
 }
 
 /**
- * 读取会话文件并将已核验的子代理元数据附加到快照
- * @param file 已验证来源
- * @param calls 用于收集主会话派发关系的调用索引
- * @param meta 关联子代理时使用的元数据
+ * 读取会话文件，确认正文和关联元数据在读取期间没有改写
+ * @param file 目录中已验证的文件及对应的派发索引或元数据
  */
-function read(file: IClaudeFile, calls?: TCalls, meta?: IMeta): IClaudeSource {
+function read(file: TReadFile): IContent {
 	const stamp = sourceStamp(file.path);
 	if (!stamp) throw new ReadFailure("missing-rollout");
 	try {
@@ -300,14 +357,11 @@ function read(file: IClaudeFile, calls?: TCalls, meta?: IMeta): IClaudeSource {
 		if (lstatSync(file.path).size > maxBytes) throw new ReadFailure("size");
 		const bytes = readFileSync(file.path);
 		if (sourceStamp(file.path) !== stamp) throw new ReadFailure("changed");
-		const parsed = decode(file, bytes, stamp, calls);
-		if (meta) {
-			// 合并派发信息前再次确认元数据未变
-			if (sourceStamp(meta.metaPath) !== meta.metaStamp) throw new ReadFailure("changed");
-			parsed.toolUseId = meta.toolUseId;
-			parsed.metaPath = meta.metaPath;
-			parsed.metaStamp = meta.metaStamp;
-			parsed.stoppedByUser = meta.stoppedByUser;
+		const parsed = decode(file, bytes, stamp);
+
+		// 元数据早于正文读取，合并前再次核对版本
+		if (file.kind === "agent" && file.meta && sourceStamp(file.meta.metaPath) !== file.meta.metaStamp) {
+			throw new ReadFailure("changed");
 		}
 		return parsed;
 	} catch (error) {
@@ -325,45 +379,49 @@ function read(file: IClaudeFile, calls?: TCalls, meta?: IMeta): IClaudeSource {
  * 子代理文件如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000\subagents\agent-demo01.jsonl`
  * @returns 以选定文件开头的快照列表，独立打开子代理时仅含该文件
  */
-export function loadClaudeSession(home: string, id: string, path: string): IClaudeSource[] {
+export function loadClaudeSession(home: string, id: string, path: string): TClaudeSources {
 	// 重新枚举并核对目录标识和路径，防止选中重复或已变更的来源
 	const all = scanClaude(home);
-	const ids = new Map<string, IClaudeFile | null>();
+	const ids = new Map<string, TClaudeFile | null>();
 	for (const file of all) ids.set(file.id, ids.has(file.id) ? null : file);
 	const selected = ids.get(id);
 	if (!selected || selected.path !== path) throw new ReadFailure("missing-rollout");
 
 	// 独立打开子代理时无需读取父会话
-	if (selected.agentId) return [read(selected, undefined, agentMeta(selected))];
+	if (selected.kind === "agent") {
+		const meta = agentMeta(selected);
+		const content = read({ ...selected, meta });
+		return [{ ...content, role: "standalone", label: "A", thread: selected.agentId, ...(meta && { meta }) }];
+	}
 
+	// 主会话先建立派发索引，再按派发顺序追加子代理
 	const calls: TCalls = new Map();
-	const sources = [read(selected, calls)];
-	const unique = new Map<string, IClaudeFile | null>();
-	const metadata = new Map<string, IMeta>();
+	const content = read({ ...selected, calls });
+	const main: IMainSource = { ...content, role: "main", label: "A", thread: selected.session };
+	const unique = new Map<string, ICandidate | null>();
 
 	// 只保留同一项目和主会话下的候选子文件，多个文件共用派发 ID 时标记冲突
 	for (const file of all) {
-		if (!file.agentId || selected.project !== file.project || selected.session !== file.session || !ids.get(file.id)) continue;
+		if (file.kind !== "agent" || selected.project !== file.project || selected.session !== file.session
+			|| !ids.get(file.id)) continue;
 		const meta = agentMeta(file);
 		if (!meta) continue;
-		unique.set(meta.toolUseId, unique.has(meta.toolUseId) ? null : file);
-		metadata.set(meta.toolUseId, meta);
+		unique.set(meta.toolUseId, unique.has(meta.toolUseId) ? null : { ...file, meta });
 	}
 
 	// 按主会话调用顺序关联唯一的子文件，有回执 ID 时再与文件名交叉核对
+	const children: IAttachedSource[] = [];
 	for (const [key, call] of calls) {
 		const file = unique.get(key);
-		const meta = metadata.get(key);
-		if (!file || !meta || !call || (call.result && call.result !== file.agentId)) continue;
+		if (!file || !call || (call.result && call.result !== file.agentId)) continue;
 		try {
-			const child = read(file, undefined, meta);
-			child.label = "S" + sources.length;
-			child.agent = (meta.type ?? "Agent") + " · " + child.thread.slice(-6);
-			sources.push(child);
+			const agent = (file.meta.type ?? "Agent") + " · " + file.agentId.slice(-6);
+			children.push({ ...read(file), role: "agent", label: `S${children.length + 1}`,
+				thread: file.agentId, agent, meta: file.meta });
 		} catch (error) {
 			// 独立损坏的子文件不应阻止用户回看主会话
 			if (!(error instanceof ReadFailure)) throw error;
 		}
 	}
-	return sources;
+	return [main, ...children];
 }

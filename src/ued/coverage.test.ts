@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { IEntry } from "../replay/model.js";
+import type { TNativeEntry } from "../shared/replay.js";
 import { coverage } from "./coverage.js";
 
 /** 原生变更事件中的文件路径 */
@@ -20,12 +20,12 @@ const patch = { oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: ["-ol
  * @param text 原生事件中的统一差异文本
  * @param extra 同一事件中其他路径下的变更
  */
-function entry(text: string, extra: Record<string, unknown> = {}): IEntry {
+function entry(text: string, extra: Record<string, unknown> = {}): TNativeEntry {
 	const changes = { [path]: { type: "update", move_path: null, unified_diff: text }, ...extra };
 	const item = { type: "FileChange", id: "example", status: "completed", changes };
 	const raw = JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item } });
-	return { key: "event", title: "文件变更", kind: "FileChange", text: "", lines: [
-		{ label: "事件", line: 1, offset: 0, masked: false, raw },
+	return { origin: "native", key: "event", title: "文件变更", kind: "FileChange", text: "", lines: [
+		{ sourceKind: "codex", label: "事件", line: 1, offset: 0, masked: false, raw },
 	] };
 }
 
@@ -38,7 +38,7 @@ function single(): void {
 	const item = entry(text, { "C:/other.ts": { type: "update", unified_diff: diff } });
 
 	// 附加的宿主记录即使被遮盖，也不应影响原生行的比对
-	item.lines.push({ ...item.lines[0]!, projected: true, masked: true });
+	item.lines.push({ sourceKind: "window", projected: true, masked: true, label: "窗口", line: 1, offset: 0, raw: item.lines[0]!.raw });
 	assert.equal(coverage(item, alias, [block]), "批次匹配原生第 1/1 段，不能据此还原整份文件。");
 
 	// 路径一致时仍须核对内容、起始行和换行形式

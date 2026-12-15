@@ -1,21 +1,21 @@
 import { ChevronDown, ChevronRight, FileJson2, GitBranch, Minimize2, Maximize2 } from "lucide";
-import type { IEntry, IOrigin, IRecordLine, IReplay, IRound } from "./model.js";
+import type { TDisplayEntry, TDisplayOrigin, TDisplayLine, TDisplayReplay, TDisplayRound } from "../shared/replay.js";
 import { group, groups, hostGroup, hostGroups, linkedHost, tile } from "./stream.js";
 import { clearRecord, clock, el, get, icon, inspect, restoreRecord, setupCode, setupIcons, type TReadRecord } from "./view.js";
 
 /** 可供选择的时间线条目及其展示和定位信息 */
 interface ISelection {
 	/** 当前筛选结果中的时间线条目 */
-	item: IEntry;
+	item: TDisplayEntry;
 
 	/** 条目所属分组的默认来源文件 */
-	file: IOrigin;
+	file: TDisplayOrigin;
 
 	/** 对应的时间线节点 */
 	node: HTMLElement;
 
 	/** 检索或来源导航指定的记录页签 */
-	record?: IRecordLine;
+	record?: TDisplayLine;
 }
 
 /** 在线回放的快照读取和检索接口 */
@@ -33,7 +33,7 @@ export interface IReplayReader {
 }
 
 /** 当前展示的回放快照 */
-let replay: IReplay;
+let replay: TDisplayReplay;
 
 /** 在线快照读取接口，离线查看时省略 */
 let reader: IReplayReader | undefined;
@@ -48,10 +48,10 @@ let hits: Record<string, number> | undefined;
 let codeScroll: number | undefined;
 
 /** 按快照内文件短名索引的来源文件 */
-const files = new Map<string, IOrigin>();
+const files = new Map<string, TDisplayOrigin>();
 
 /** 按线程 ID 索引的附属子代理文件 */
-const children = new Map<string, IOrigin>();
+const children = new Map<string, TDisplayOrigin>();
 const stream = get("stream");
 const query = get<HTMLInputElement>("query");
 const picker = get<HTMLDialogElement>("picker");
@@ -70,7 +70,7 @@ let filter = 0;
 let selected = "";
 
 /** 当前分支在筛选前的全部轮次或观察分组 */
-let active: IRound[] = [];
+let active: TDisplayRound[] = [];
 
 /** 用于前后导航的可见条目定位键列表 */
 let keys: string[] = [];
@@ -128,13 +128,13 @@ interface IReturnPoint {
 /** 从来源文件跳转到时间线时要打开的分组、条目和记录 */
 interface IEvidenceTarget {
 	/** 首次引用该文件的轮次或观察分组 */
-	round: IRound;
+	round: TDisplayRound;
 
 	/** 需要选中的条目 */
-	item: IEntry;
+	item: TDisplayEntry;
 
 	/** 同一条目中指向该文件的页签 */
-	record: IRecordLine;
+	record: TDisplayLine;
 }
 
 /** 从子代理返回主会话时要恢复的视图状态 */
@@ -196,7 +196,7 @@ function next(): void { move(1); }
  * 选取打开轮次时优先展示的消息或事件
  * @param round 目标轮次
  */
-function firstMessage(round: IRound): IEntry | undefined {
+function firstMessage(round: TDisplayRound): TDisplayEntry | undefined {
 	for (const item of round.entries) if (item.kind === "UserMessage") return item;
 
 	// 没有用户消息时，Codex 尽量跳过开头的轮次标记，其他来源从首项开始
@@ -208,7 +208,7 @@ function firstMessage(round: IRound): IEntry | undefined {
  * @param rounds 当前分支的所有轮次
  * @returns 最近的 UED 输入请求或已完成轮次，均未找到时取最后一组
  */
-function landing(rounds: IRound[]): IRound | undefined {
+function landing(rounds: TDisplayRound[]): TDisplayRound | undefined {
 	for (const round of rounds.toReversed()) {
 		if (replay.provider === "ued" && round.kind === "prompt") return round;
 		if (round.entries.at(-1)?.kind === "task_complete") return round;
@@ -222,7 +222,7 @@ function landing(rounds: IRound[]): IRound | undefined {
  * @param source 当前分组的默认文件短名，如 `A`
  * @param term 已转为小写的查询词或行号表达式，如 `a:12[1]`
  */
-function matchLine(item: IEntry, source: string, term: string): IRecordLine | undefined {
+function matchLine(item: TDisplayEntry, source: string, term: string): TDisplayLine | undefined {
 	// 在线检索已由服务端筛选条目，未命中时无需再扫描关联行
 	if (!term || (reader && !hits?.[item.key])) return;
 
@@ -246,7 +246,7 @@ function matchLine(item: IEntry, source: string, term: string): IRecordLine | un
  * 创建 UED 宿主事件分组的标题和时间标记
  * @param round 宿主分组
  */
-function hostHeader(round: IRound): HTMLElement {
+function hostHeader(round: TDisplayRound): HTMLElement {
 	// 使用宿主请求或文件分组的实际名称，避免将历史加载等记录编号为对话轮次
 	const names = { load: "历史加载", resume: "恢复会话", prompt: "输入请求", session: "会话信息", files: "文件追踪", window: "窗口活动" };
 	const title = round.title || (round.kind ? names[round.kind] : "宿主记录");
@@ -263,7 +263,7 @@ function hostHeader(round: IRound): HTMLElement {
  * 判断指定轮次是否属于当前分支且含有 UED 关联
  * @param round 被检查的原生轮次
  */
-function hasLink(round: IRound): boolean {
+function hasLink(round: TDisplayRound): boolean {
 	const file = files.get(round.source);
 	if (!file || (agent ? file.label !== agent : file.agent)) return false;
 	return round.entries.some(linkedHost);
@@ -275,7 +275,7 @@ function hasLink(round: IRound): boolean {
  * @param align 是否把对应轮次的开头移到视口顶部
  * @param preferred 来源文件菜单选定的证据
  */
-function render(desired = "", align = false, preferred?: IRecordLine): void {
+function render(desired = "", align = false, preferred?: TDisplayLine): void {
 	const term = query.value.trim().toLowerCase();
 	const frag = document.createDocumentFragment();
 	const host = replay.provider === "ued";
@@ -420,7 +420,7 @@ async function showResults(desired = "", top?: number): Promise<void> {
  * @param round 目标轮次
  * @param target 跳转到附加证据的实际所在条目
  */
-function jump(label: string, round?: IRound, target?: IEvidenceTarget): void {
+function jump(label: string, round?: TDisplayRound, target?: IEvidenceTarget): void {
 	window.clearTimeout(searchTimer);
 	lookup?.abort();
 
@@ -499,7 +499,7 @@ function closePicker(): void { picker.close(); }
  * @param round 目标轮次
  * @param target 附加证据在时间线中的位置
  */
-function option(label: string, title: string, subtitle: string, file: IOrigin, round?: IRound, target?: IEvidenceTarget): void {
+function option(label: string, title: string, subtitle: string, file: TDisplayOrigin, round?: TDisplayRound, target?: IEvidenceTarget): void {
 	const button = el("button", "option");
 	const details = el("div");
 	details.append(el("strong", "", title), el("small", "", subtitle));
@@ -545,7 +545,7 @@ function showSources(): void {
 
 	// 分别记录文件的首个轮次和首次被引用的位置，兼容只作为关联证据出现的文件
 	const targets = new Map<string, IEvidenceTarget>();
-	const first = new Map<string, IRound>();
+	const first = new Map<string, TDisplayRound>();
 	for (const round of replay.rounds) {
 		if (!first.has(round.source)) first.set(round.source, round);
 		for (const item of round.entries) {
@@ -557,7 +557,7 @@ function showSources(): void {
 	}
 
 	// 区分主会话、子代理和仅提供关联记录的来源，宿主视图统一列出所有来源
-	const sections = new Map<string, IOrigin[]>();
+	const sections = new Map<string, TDisplayOrigin[]>();
 	for (const file of replay.files) {
 		const section = host ? "宿主与关联来源" : !first.has(file.label) && targets.has(file.label) ? "关联来源" :
 			file.agent || replay.standaloneAgent ? "子代理" : "主会话";
@@ -692,7 +692,7 @@ export function resetReplay(): void {
  * @param preserve 是否保留同一分支的选择和阅读位置
  * @param locator 首次打开在线回放时从链接读取的来源、行号和可选块下标，如 `A:12[1]`
  */
-export async function mount(data: IReplay, name: string, remote?: IReplayReader, preserve = false, locator?: string): Promise<void> {
+export async function mount(data: TDisplayReplay, name: string, remote?: IReplayReader, preserve = false, locator?: string): Promise<void> {
 	// 重建来源索引前先记住当前子代理的线程 ID
 	const peer = files.get(agent)?.thread;
 	if (!preserve) resetReplay();
@@ -749,7 +749,7 @@ export async function mount(data: IReplay, name: string, remote?: IReplayReader,
 	}
 
 	// 普通打开时只在主视图的轮次中选择默认阅读位置
-	const main: IRound[] = [];
+	const main: TDisplayRound[] = [];
 	for (const round of replay.rounds) if (!files.get(round.source)?.agent) main.push(round);
 	const initial = landing(main);
 	render(initial && firstMessage(initial)?.key, true);
@@ -777,7 +777,7 @@ document.onkeydown = shortcuts;
 // 离线页面直接读取模板内嵌的快照，在线页面由会话目录调用 mount
 const offline = document.getElementById("snapshot");
 if (offline?.textContent) {
-	const data: IReplay & {
+	const data: TDisplayReplay & {
 		/** 写入离线页面的会话显示名称 */
 		name: string
 	} = JSON.parse(offline.textContent);

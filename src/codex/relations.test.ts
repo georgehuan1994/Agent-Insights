@@ -63,7 +63,7 @@ function replay(t: TestContext, records: object[], boundary?: number): IRelation
 	const raw: string[] = [];
 	for (const record of [header, ...records]) raw.push(JSON.stringify({ ordinal: raw.length, ...record }));
 	writeFileSync(path, raw.join("\n") + "\n");
-	return relate({ label: "A", path, file: readSnapshot(path).file, raw });
+	return relate({ role: "main", label: "A", path, file: readSnapshot(path).file, raw });
 }
 
 /**

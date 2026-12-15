@@ -72,19 +72,24 @@ function named(t: TestContext): void {
 	utimesSync(second, 100, 100);
 	utimesSync(path, 200, 200);
 	utimesSync(base + ".jsonl", 150, 150);
-	const { items, degraded } = readClaudeCatalog(home);
+	const { provider, items, degraded } = readClaudeCatalog(home);
+	assert.equal(provider, "claude");
 	assert.equal(degraded, false);
 	assert.equal(items.length, 3);
+	assert.equal(items[0]?.provider, "claude");
+	assert.equal(items[0]?.child, false);
+	assert.ok(!("parent" in items[0]));
 	assert.equal(items[0]?.id, main);
 	assert.equal(items[0]?.name, "尾部 改名");
 	assert.equal(items[0]?.cwd, "E:\\work");
 	assert.equal(items[0]?.updated, 200000);
 	assert.equal(items[0]?.archived, false);
-	assert.deepEqual(items[0]?.branches, [{ id: main, path }]);
+	assert.deepEqual(items[0]?.branches, [{ kind: "file", id: main, path }]);
 	assert.equal(items[1]?.child, true);
 	assert.equal(items[1]?.parent, main);
 	assert.equal(items[1]?.id, main + "~" + agent);
 	assert.equal(items[1]?.preferred, items[1]?.id);
+	assert.deepEqual(items[1]?.branches, [{ kind: "file", id: main + "~" + agent, path: base + ".jsonl" }]);
 	assert.equal(items[1]?.name, "Explore · abcdef");
 	assert.equal(items[1]?.cwd, items[0]?.cwd);
 	assert.equal(items[2]?.name, "自动命名");
@@ -161,6 +166,17 @@ function duplicates(t: TestContext): void {
 	assert.equal(items[0]?.preferred, undefined);
 	assert.deepEqual(items[0]?.branches, []);
 	assert.doesNotMatch(JSON.stringify(items), /候选/);
+
+	// 子代理组合 ID 冲突时保留父项身份，但同样不能选中任何文件
+	for (const project of ["E--work", "copy"]) {
+		const sub = join(home, "projects", project, main, "subagents");
+		mkdirSync(sub, { recursive: true });
+		writeFileSync(join(sub, "agent-" + agent + ".jsonl"), "");
+	}
+	const child = readClaudeCatalog(home).items.find(item => item.child);
+	assert.equal(child?.parent, main);
+	assert.deepEqual(child.branches, []);
+	assert.ok(!("preferred" in child));
 }
 
 void test("readClaudeCatalog 从头尾提取 cwd 和重命名，按 mtime 排序并区分独立子代理", named);

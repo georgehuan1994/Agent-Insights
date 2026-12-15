@@ -11,6 +11,7 @@ import { createApp } from "../web/server.js";
 const thread = "11111111-1111-4111-8111-111111111111";
 const broken = "22222222-2222-4222-8222-222222222222";
 const missing = "33333333-3333-4333-8333-333333333333";
+const indexed = "55555555-5555-4555-8555-555555555555";
 const root = "/api/sessions";
 const detail = root + "/" + thread;
 const headers = { "X-Agent-Insights": "1" };
@@ -47,7 +48,10 @@ async function fixture(t: TestContext): Promise<IFixture> {
 	// 在同一目录放置有效和损坏的文件，便于检查单个会话读取失败时的影响
 	writeFileSync(file, records.join("\r\n") + "\r\n");
 	writeFileSync(prefix + broken + ".jsonl", "PRIVATE_BAD_JSON\n");
-	writeFileSync(join(home, "session_index.jsonl"), JSON.stringify({ id: thread, thread_name: "会话测试" }) + "\n");
+	writeFileSync(join(home, "session_index.jsonl"), [
+		JSON.stringify({ id: thread, thread_name: "会话测试" }),
+		JSON.stringify({ id: indexed, thread_name: "仅有索引" }),
+	].join("\n") + "\n");
 	const server = createApp(home);
 
 	/** 关闭 HTTP 服务并清理临时会话目录 */
@@ -116,7 +120,11 @@ async function replay(t: TestContext): Promise<void> {
 	const catalog = await list.json();
 	assert.equal(catalog.degraded, true);
 	assert.doesNotMatch(JSON.stringify(catalog), /rollout-|仅在原行可见/);
-	assert.ok(catalog.items.some(hasThread));
+	assert.equal("provider" in catalog, false);
+	const listed = catalog.items.find(hasThread);
+	assert.ok(listed);
+	assert.equal("provider" in listed, false);
+	assert.deepEqual(listed.branches, [thread]);
 
 	// 打开分支后应得到快照标识和行引用，工具返回仍保留在服务端
 	const result = await request(port, detail + "?branch=" + thread);
@@ -129,11 +137,20 @@ async function replay(t: TestContext): Promise<void> {
 	assert.equal(entry.key, "A-4");
 	assert.equal(entry.lines[1].raw, "");
 
+	// 线上快照和离线页面保持相同的 Codex 产品缺省值与公开字段
+	assert.equal("provider" in data.replay, false);
+	assert.equal("role" in data.replay.files[0], false);
+	assert.equal("role" in data.replay.rounds[0], false);
+	assert.equal("origin" in entry, false);
+	assert.equal("sourceKind" in entry.lines[1], false);
+
 	// 同一快照下，普通返回应保留原始空白，含私密字段的调用应已遮盖
 	const query = "?snapshot=" + encodeURIComponent(data.snapshot);
 	const line = await request(port, detail + "/records/A/5" + query);
 	assert.equal(line.status, 200);
-	assert.equal((await line.json()).raw, output);
+	const record = await line.json();
+	assert.equal(record.raw, output);
+	assert.equal("sourceKind" in record, false);
 	const masked = await request(port, detail + "/records/A/4" + query);
 	assert.equal((await masked.json()).masked, true);
 
@@ -153,6 +170,56 @@ async function replay(t: TestContext): Promise<void> {
 	const refreshed = await (await request(port, detail)).json();
 	assert.notEqual(refreshed.snapshot, data.snapshot);
 	assert.equal(refreshed.replay.rounds[0].entries.at(-1).kind, "task_complete");
+}
+
+/**
+ * 验证 HTTP 在无候选、显式空选择和多物理分支之间的处理顺序
+ * @param t 测试上下文
+ */
+async function branches(t: TestContext): Promise<void> {
+	const { port, file } = await fixture(t);
+
+	// 只有名称索引的线程仍出现在目录中，显式传空值也不能绕过空候选检查
+	const catalog = await (await request(port, root)).json();
+	const absent = catalog.items.find((item: Record<string, unknown>): boolean => item.id === indexed);
+	assert.ok(absent);
+	assert.deepEqual(absent.branches, []);
+	assert.equal("preferred" in absent, false);
+	const unavailable = await request(port, root + "/" + indexed + "?branch=");
+	assert.equal(unavailable.status, 404);
+	assert.equal((await unavailable.json()).error, "not-found");
+
+	// 单候选已有首选值，显式传空串仍要求选择，未知 ID 和本机路径都不能代替合法分支
+	const empty = await request(port, detail + "?branch=");
+	assert.equal(empty.status, 409);
+	assert.equal((await empty.json()).error, "choose-branch");
+	for (const branch of [missing, file]) {
+		const unknown = await request(port, detail + "?branch=" + encodeURIComponent(branch));
+		assert.equal(unknown.status, 404);
+		assert.equal((await unknown.json()).error, "not-found");
+	}
+
+	// 刷新目录加入第二个物理文件，无状态库指向时不能自动选择
+	const branch = "44444444-4444-4444-8444-444444444444";
+	const fork = file.replace(/\.jsonl$/, "_" + branch + ".jsonl");
+	writeFileSync(fork, records.join("\n") + "\n");
+	const refreshed = await (await request(port, root)).json();
+	const item = refreshed.items.find((row: Record<string, unknown>): boolean => row.id === thread);
+	assert.ok(item);
+	assert.deepEqual(item.branches.sort(), [thread, branch]);
+	assert.equal("preferred" in item, false);
+	const ambiguous = await request(port, detail);
+	assert.equal(ambiguous.status, 409);
+	assert.equal((await ambiguous.json()).error, "choose-branch");
+
+	// 按物理 ID 选定第二个文件，后续按逻辑线程 ID 读取同一快照
+	const selected = await request(port, detail + "?branch=" + branch);
+	assert.equal(selected.status, 200);
+	const data = await selected.json();
+	assert.equal(data.replay.files[0].path, fork);
+	assert.equal(data.replay.files[0].thread, thread);
+	const line = await request(port, detail + "/records/A/5?snapshot=" + encodeURIComponent(data.snapshot));
+	assert.equal((await line.json()).raw, output);
 }
 
 /**
@@ -181,7 +248,7 @@ async function rejected(t: TestContext): Promise<void> {
 	// 使用有效快照对照不存在的分支、无效快照、隐藏行及越界路径
 	const data = await (await request(port, detail)).json();
 	const query = "?snapshot=" + encodeURIComponent(data.snapshot);
-	for (const path of [root + "/" + missing, detail + "?branch=" + missing, detail + "/records/A/4?snapshot=unknown",
+	for (const path of [root + "/" + missing, detail + "/records/A/4?snapshot=unknown",
 		root + "/" + broken + "/records/A/4" + query, detail + "/records/A/4",
 		detail + "/records/A/1" + query, detail + "/records/A/3" + query, detail + "/records/A/100" + query,
 		detail + "/records/%2E%2E%2Fsession_index.jsonl/1" + query]) {
@@ -198,4 +265,5 @@ async function rejected(t: TestContext): Promise<void> {
 }
 
 void test("HTTP API 按快照从合成会话检索工具返回并检测 JSONL 追加", replay);
+void test("HTTP API 区分空候选、空选择和未指定的多分支，物理 ID 只用于选定文件", branches);
 void test("HTTP API 拒绝跨域、越界与隐藏行，坏文件不影响正常会话", rejected);

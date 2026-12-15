@@ -107,6 +107,7 @@ function branchView(t: TestContext): void {
 	const files = loadSession(c, sessions);
 	assert.equal(files.length, 3);
 	for (const [n, file] of files.entries()) {
+		assert.equal(file.role, "main");
 		assert.equal(file.label, "ABC"[n]);
 		assert.equal(file.path, [a, b, c][n]);
 		assert.deepEqual(file.raw, [[head], [second], [third]][n]);
@@ -138,6 +139,7 @@ function subagents(t: TestContext): void {
 	assert.equal(files.length, 2);
 	const sub = files[1];
 	assert.ok(sub);
+	assert.equal(sub.role, "agent");
 	assert.equal(sub.label, "S1");
 	assert.equal(sub.path, path);
 	assert.deepEqual(sub.raw, lines);
@@ -205,7 +207,9 @@ function acrossFolders(t: TestContext): void {
 	assert.equal(files.length, 2);
 	assert.equal(files[0]?.path, basePath);
 	assert.ok(files[1]?.stamp);
-	assert.equal(files[1]?.file.rows[1]?.peer, child);
+	const started = files[1]?.file.rows[1];
+	assert.equal(started?.kind, "agent_started");
+	assert.equal(started.peer, child);
 }
 
 void test("iterateLocalSession 能连接 archived_sessions 的历史前缀并跳过损坏子文件", acrossFolders);

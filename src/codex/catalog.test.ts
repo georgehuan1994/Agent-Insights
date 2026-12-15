@@ -5,8 +5,9 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
+import type { TCodexSession } from "../shared/catalog.js";
 import { sourceStamp } from "../shared/node/source.js";
-import { readCatalog, type ISessionInfo } from "./catalog.js";
+import { readCatalog } from "./catalog.js";
 import { iterateLocalSession } from "./source.js";
 
 const main = "00000000-0000-0000-0000-000000000001";
@@ -55,7 +56,7 @@ function stub(home: string, id: string, folder = "sessions", suffix = ".jsonl"):
  * @param items 列表结果
  * @param id 线程 ID
  */
-function lookup(items: ISessionInfo[], id: string): ISessionInfo {
+function lookup(items: TCodexSession[], id: string): TCodexSession {
 	for (const item of items) if (item.id === id) return item;
 	throw new Error("目标会话未列出");
 }
@@ -90,13 +91,16 @@ function metadata(t: TestContext): void {
 
 	// 目录应合并同一线程的两个分支，并根据旧文件名选中迁移后的分支
 	const list = readCatalog(home);
+	assert.equal(list.provider, "codex");
 	assert.equal(list.degraded, false);
 	assert.equal(list.items.length, 4);
 	const top = list.items[0]!;
+	assert.equal(top.provider, list.provider);
 	assert.equal(top.id, main);
 	assert.equal(top.cwd, "E:\\work");
 	assert.equal(top.preferred, branch);
 	assert.equal(top.branches.length, 2);
+	assert.deepEqual(top.branches.find((file): boolean => file.id === top.preferred), { kind: "file", id: branch, path: selected });
 
 	// 核对两种子线程的归类，确认缺失文件仍可列出且私密内容不会进入列表
 	assert.equal(lookup(list.items, child).parent, main);
@@ -104,6 +108,7 @@ function metadata(t: TestContext): void {
 	assert.equal(lookup(list.items, guardian).child, true);
 	assert.equal(lookup(list.items, missing).archived, true);
 	assert.deepEqual(lookup(list.items, missing).branches, []);
+	assert.equal(lookup(list.items, missing).preferred, undefined);
 	assert.doesNotMatch(JSON.stringify(list), /PRIVATE_|BROKEN_ROLLOUT/);
 }
 

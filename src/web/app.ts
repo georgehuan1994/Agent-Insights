@@ -1,8 +1,8 @@
 import { CircleAlert, LoaderCircle, RefreshCw, Inbox } from "lucide";
 import { mount, resetReplay, type IReplayReader } from "../replay/client.js";
 import { el, get, icon, clock } from "../replay/view.js";
-import type { IRecordLine } from "../replay/model.js";
-import type { IChangeResult, IDirectory, ILoaded, ISearchResult, TSessionRow } from "./protocol.js";
+import type { TDisplayLine } from "../shared/replay.js";
+import type { IChangeResult, TDirectory, ILoaded, ISearchResult, TSessionRow } from "./protocol.js";
 import { mark, setupLibrary, switchLibrary, updateDirectory } from "./library.js";
 import { providerFor, type TProvider } from "../shared/provider.js";
 import { providers } from "./providers.js";
@@ -154,7 +154,7 @@ function remote(target: IViewed): IReplayReader {
 	 * @param line 从 1 开始的物理行号或快照内记录序号
 	 * @param signal 请求取消信号
 	 */
-	function record(file: string, line: number, signal: AbortSignal): Promise<IRecordLine> {
+	function record(file: string, line: number, signal: AbortSignal): Promise<TDisplayLine> {
 		return read("/records/" + file + "/" + line + "?" + token, signal);
 	}
 
@@ -195,7 +195,7 @@ function branches(row: TSessionRow, selected?: string): void {
 /** 获取当前产品的会话目录并更新侧栏和连接状态 */
 async function readDirectory(): Promise<void> {
 	const { signal } = scope;
-	const result = await request<IDirectory>(directoryUrl, signal);
+	const result = await request<TDirectory>(directoryUrl, signal);
 
 	// 切换产品后丢弃旧目录响应，目录内容相同时跳过列表重绘
 	if (signal.aborted) return;
@@ -265,7 +265,7 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 			branches(item, tip);
 			if (!item.branches.length) throw new Error("not-found");
 			if (!tip) throw new Error("choose-branch");
-			if (!item.branches.includes(tip)) throw new Error("not-found");
+			if (!item.branches.some(branch => branch === tip)) throw new Error("not-found");
 		} else if (!indexing || tip !== id) throw new Error("not-found");
 
 		// 读取期间若用户已切换目标，丢弃迟到的响应

@@ -34,37 +34,31 @@ export interface IChangeBatch {
 	masked?: boolean;
 }
 
-/** 单个文件的变更记录及其来源和读取告警 */
-export interface IChangeFile {
+/** 已成功解析的变更索引中的一个文件，文件项自身仍可能有告警 */
+interface IIndexedFile {
+	/** 已确认索引版本和会话身份 */
+	available: true;
+
 	/** 工作区文件路径，仅用于展示和比对，如 `D:\Projects\demo\app.ts` */
 	path: string;
 
 	/**
-	 * 索引文件的绝对路径，索引缺失时指向声明它的清单
+	 * 索引文件的绝对路径
 	 * 分片索引如 `D:\Universe Editor\session-changes\global\sessions\a2fe121620c72cf2ceb0780753168023\index.json`
 	 */
 	indexPath: string;
 
-	/** 文件在原始 files 数组中的下标，从 0 开始，索引不可用时为 -1 */
+	/** 文件在原始 files 数组中的下标，从 0 开始 */
 	fileIndex: number;
 
 	/** 变更来源，文件监听为 `watched`，工具操作为 `agent`，无法识别时为 `unknown` */
-	origin: string;
-
-	/** 索引数据的格式版本，2 表示分片存储，3 表示单文件存储 */
-	schemaVersion?: 2 | 3;
+	origin: "agent" | "watched" | "unknown";
 
 	/** 基线状态，区分存在文本、明确为空和未声明 */
 	baseline?: "text" | "null";
 
 	/** 宿主声明的基线来源，取值为 `reported` 或 `git` */
-	baselineSource?: string;
-
-	/** 文本基线分片的绝对路径，相对索引目录的部分如 `baselines\0fd3fe479b5749ef35c143d3dee893cf.b2.json` */
-	baselinePath?: string;
-
-	/** 基线分片的版本标识，独立于批次版本，如 `b2` */
-	baselineGen?: string;
+	baselineSource?: "reported" | "git";
 
 	/** 宿主是否将文件标记为新建 */
 	created?: boolean;
@@ -78,15 +72,48 @@ export interface IChangeFile {
 	/** 批次分片或单文件索引的绝对路径，分片相对索引目录的部分如 `files\0fd3fe479b5749ef35c143d3dee893cf.g7.json` */
 	batchPath?: string;
 
-	/** 批次分片的版本标识，如 `g7` */
-	gen?: string;
-
 	/** 按原始顺序保留的可读取批次 */
 	batches: IChangeBatch[];
 
 	/** 读取文件变更时发现的异常说明 */
 	warning?: string;
 }
+
+/** 版本 2 索引分别引用基线和批次分片 */
+interface IShardedFile extends IIndexedFile {
+	/** 分片存储版本 */
+	schemaVersion: 2;
+
+	/** 文本基线分片的绝对路径，相对索引目录的部分如 `baselines\0fd3fe479b5749ef35c143d3dee893cf.b2.json` */
+	baselinePath?: string;
+
+	/** 基线分片的版本标识，独立于批次版本，如 `b2` */
+	baselineGen?: string;
+
+	/** 批次分片的版本标识，如 `g7` */
+	gen?: string;
+}
+
+/** 版本 3 索引将基线和批次内嵌在同一文件中 */
+interface IInlineFile extends IIndexedFile {
+	/** 单文件存储版本 */
+	schemaVersion: 3;
+}
+
+/** 文件变更条目或无法读取整个索引时的告警 */
+export type TChangeFile = IShardedFile | IInlineFile | {
+	/** 缺少可用的会话变更索引 */
+	available: false;
+
+	/** 不可用的索引文件路径，索引缺失时指向声明它的清单 */
+	indexPath: string;
+
+	/** 无法定位到单个文件时保留的特殊下标 */
+	fileIndex: -1;
+
+	/** 提示索引不可用的原因 */
+	warning: string;
+};
 
 /** 变更清单或索引中尚未校验各字段的 JSON 对象 */
 type TRow = Record<string, unknown>;
@@ -340,7 +367,7 @@ export function listChanges(home: string): IChangeIndex[] {
  * @param file 所属文件项
  * @param reason 可公开的固定提示
  */
-function warn(file: IChangeFile, reason: string): void {
+function warn(file: IIndexedFile, reason: string): void {
 	if (!file.warning?.includes(reason)) file.warning = file.warning ? file.warning + "、" + reason : reason;
 }
 
@@ -386,7 +413,7 @@ function hunk(value: unknown, batch: IChangeBatch): boolean {
  * @param file 已验证的索引项
  * @param source 分片或单文件中的批次数组
  */
-function batches(file: IChangeFile, source: unknown): void {
+function batches(file: IIndexedFile, source: unknown): void {
 	// 数组缺失或超限时停止展开，数量不符时仍保留现有批次
 	if (!Array.isArray(source)) return warn(file, "缺少批次数组");
 	if (source.length > 10000) return warn(file, "批次过多");
@@ -423,7 +450,7 @@ function batches(file: IChangeFile, source: unknown): void {
  * @param budget 本次读取剩余的字节数和文件数
  * @param stamps 本次会话的文件元数据标记
  */
-function fragments(file: IChangeFile, item: TRow, budget: IBudget, stamps: Map<string, string>): void {
+function fragments(file: IShardedFile, item: TRow, budget: IBudget, stamps: Map<string, string>): void {
 	// 先验证路径键，再用原值的摘要构造分片名
 	if (typeof item.key !== "string" || !item.key || item.key.length > 8192 || item.key.includes("\0")) {
 		return warn(file, "路径键无效");
@@ -473,7 +500,7 @@ function fragments(file: IChangeFile, item: TRow, budget: IBudget, stamps: Map<s
  * @param budget 整个会话共享的解码上限
  * @param stamps 参与原文展示的来源标记
  */
-function readIndex(path: string, session: string, budget: IBudget, stamps: Map<string, string>): IChangeFile[] {
+function readIndex(path: string, session: string, budget: IBudget, stamps: Map<string, string>): TChangeFile[] {
 	const data = row(document(path, budget, stamps).data);
 
 	// 根据磁盘布局确定预期版本，同时核对会话 ID 和文件数组
@@ -485,13 +512,13 @@ function readIndex(path: string, session: string, budget: IBudget, stamps: Map<s
 	// 所有存储范围共享文件项上限
 	if (data.files.length > budget.files) throw new Error("oversize");
 	budget.files -= data.files.length;
-	const files: IChangeFile[] = [];
+	const files: TChangeFile[] = [];
 
 	// 保留原始文件下标，使损坏项也能定位到索引中的记录
 	for (const [fileIndex, value] of data.files.entries()) {
 		const item = row(value);
 		const origin = item.origin === "agent" || item.origin === "watched" ? item.origin : "unknown";
-		const file: IChangeFile = { indexPath: path, fileIndex, schemaVersion, path: label(item.path, 8192),
+		const file: IShardedFile | IInlineFile = { available: true, indexPath: path, fileIndex, schemaVersion, path: label(item.path, 8192),
 			origin, batchCount: 0, batches: [] };
 		if (typeof item.created === "boolean") file.created = item.created;
 		if (typeof item.ignored === "boolean") file.ignored = item.ignored;
@@ -502,7 +529,7 @@ function readIndex(path: string, session: string, budget: IBudget, stamps: Map<s
 
 		// 路径或来源无效时保留告警，其余记录按存储版本展开批次
 		if (!file.path || origin === "unknown") warn(file, "缺少路径或文件来源");
-		else if (schemaVersion === 2) fragments(file, item, budget, stamps);
+		else if (file.schemaVersion === 2) fragments(file, item, budget, stamps);
 		else {
 			// 单文件格式内嵌基线和批次，只记录基线状态
 			file.batchPath = path;
@@ -521,8 +548,8 @@ function readIndex(path: string, session: string, budget: IBudget, stamps: Map<s
  * @param session 计算索引文件名摘要所用的原始会话 ID，如 `demo01`
  * @param stamps 从文件路径到版本标记的快照来源表，空字符串表示文件缺失或无法取得版本
  */
-export function readChanges(home: string, session: string, stamps: Map<string, string>): IChangeFile[] {
-	const files: IChangeFile[] = [];
+export function readChanges(home: string, session: string, stamps: Map<string, string>): TChangeFile[] {
+	const files: TChangeFile[] = [];
 
 	// 用经过校验的会话 ID 生成摘要，不接受外部传入的索引路径
 	if (!sessionId.test(session) || !label(session, 140)) return files;
@@ -550,7 +577,7 @@ export function readChanges(home: string, session: string, stamps: Map<string, s
 		}
 
 		// 用特殊下标表示索引不可用，避免把读取失败误判为没有变更
-		files.push({ path: "", indexPath: path, fileIndex: -1, origin: "unknown", batchCount: 0, batches: [],
+		files.push({ available: false, indexPath: path, fileIndex: -1,
 			warning: "变更索引缺失、损坏、身份冲突或超限" });
 	}
 	return files;

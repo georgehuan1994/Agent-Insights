@@ -74,18 +74,29 @@ function caption(value: unknown): string {
 以下示例分别说明分支的两种定位方式，以及查找 Codex 会话时使用的目录和逻辑线程 ID
 
 ```typescript
-/** 会话目录中可单独打开的分支 */
-export interface IBranch {
-	/** 分支标识，Codex 使用文件名中的物理 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
+/** 可通过本机文件打开的原生会话分支 */
+export interface IFileBranch {
+	/** 分支来源类别 */
+	kind: "file";
+
+	/** 文件分支标识，Codex 物理 ID 如 `123e4567-e89b-12d3-a456-426614174001` */
 	id: string;
 
-	/**
-	 * 服务端定位分支所用的本机文件路径或宿主目录键
-	 * 本机文件路径如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl`
-	 * 宿主目录键如 `claude~demo01`
-	 */
+	/** 经目录核验的本机文件绝对路径，如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl` */
 	path: string;
 }
+
+/** 通过宿主目录键打开的会话或窗口 */
+export interface IHostBranch {
+	/** 分支来源类别 */
+	kind: "host";
+
+	/** 宿主目录键，会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3` */
+	id: string;
+}
+
+/** 会话目录中可单独打开的分支 */
+export type TBranch = IFileBranch | IHostBranch;
 
 /**
  * 根据逻辑线程 ID 查找唯一匹配的本机会话文件路径

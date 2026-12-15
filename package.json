@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "tsx src/web/server.ts",
     "codex:replay": "tsx src/replay/build.ts",
-    "test": "node --import tsx --test src/codex/*.test.ts src/claude/*.test.ts src/ued/*.test.ts src/shared/*.test.ts src/shared/node/*.test.ts eslint/*.test.js",
+    "test": "node --import tsx --test src/codex/*.test.ts src/claude/*.test.ts src/ued/*.test.ts src/shared/*.test.ts src/shared/node/*.test.ts src/web/contracts.test.ts eslint/*.test.js",
     "test:web": "node --import tsx --test src/web/browser.test.ts",
     "check": "tsc --noEmit && eslint src eslint eslint.config.js --max-warnings 0"
   },

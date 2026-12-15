@@ -3,21 +3,21 @@ import { win32 } from "node:path";
 import type { TBackend } from "../shared/provider.js";
 import { sourceStamp } from "../shared/node/source.js";
 import { ReadFailure } from "../shared/node/errors.js";
-import type { IEntry, IRecordLine, IReplay, IRound } from "../replay/model.js";
+import type { TEntry, THostReplay, TNativeReplay, TRecordLine, TRound } from "../shared/replay.js";
 import { protectLine } from "../shared/privacy.js";
 import { readChanges } from "./changes.js";
 import { coverage } from "./coverage.js";
 import { windowFrames, type IHostSources } from "./catalog.js";
-import { addSource, appendWindow, jump, type IObservation } from "./observations.js";
-import { nativeIndex, readNative, type INativeMatch } from "./native.js";
+import { addSource, appendWindow, jump, type IToolObservation, type TObservation } from "./observations.js";
+import { nativeIndex, readNative, type TNativeMatch } from "./native.js";
 
 /** 从宿主数据构建的回放及其原生关联信息 */
 interface IProjection {
 	/** 按轮次分组的宿主回放 */
-	view: IReplay;
+	view: THostReplay;
 
 	/** 可与原生记录匹配的宿主事件 */
-	observations: IObservation[];
+	observations: TObservation[];
 
 	/** 各 JSON 来源文件已分配的最后一个展示行号 */
 	positions: Map<string, number>;
@@ -32,14 +32,14 @@ interface IProjection {
  * @param label 来源页签的名称，如 `批次 1`
  * @param value 已筛选的记录内容
  */
-function field(result: IProjection, path: string, session: string, location: string, label: string, value: unknown): IRecordLine {
+function field(result: IProjection, path: string, session: string, location: string, label: string, value: unknown): TRecordLine {
 	// 为每个文件独立分配展示行号，原始数组位置另存于 location
 	const line = (result.positions.get(path) ?? 0) + 1;
 	result.positions.set(path, line);
-	const source = addSource(result.view, { label: "F" + result.positions.size, path, thread: session, first: 1, last: line });
+	const source = addSource(result.view, { role: "structured", label: "F" + result.positions.size, path, key: session, first: 1, last: line });
 
 	// 只保存经过遮盖的字段副本，避免根据数组下标重新读取原件
-	return { source, line, location, offset: 0, projected: true, label, ...protectLine(JSON.stringify(value)) };
+	return { sourceKind: "structured", source, line, location, offset: 0, projected: true, label, ...protectLine(JSON.stringify(value)) };
 }
 
 /**
@@ -60,9 +60,9 @@ function appendHistory(context: IHostSources, target: string, result: IProjectio
 		// 同一会话可能出现在多个工作区，按文件和原数组下标分别保留
 		const tab = field(result, row.path, target, "acp.sessionHistory.entries[" + row.index + "]", "索引",
 			{ sessionIdOnAgent: target.split("~")[1], title: row.name, cwd: row.cwd, lastUsedAt: row.updated, transcriptPath: row.transcript });
-		const item: IEntry = { key: tab.source + "-history-" + row.index, title: row.name || "宿主会话", text: row.cwd || target,
+		const item: TEntry = { origin: "history", key: tab.source + "-history-" + row.index, title: row.name || "宿主会话", text: row.cwd || target,
 			kind: "ued_session", time: row.updated || undefined, lines: [tab], note: "历史索引只证明宿主保存过入口。执行记录以原生来源为准。" };
-		result.view.rounds.push({ source: tab.source!, id: item.key, title: "工作区历史", kind: "session", entries: [item] });
+		result.view.rounds.push({ role: "host", source: tab.source!, id: item.key, title: "工作区历史", kind: "session", entries: [item] });
 	}
 }
 
@@ -88,38 +88,40 @@ function appendFiles(context: IHostSources, target: string, outer: string, resul
 	const [backend, selected] = target.split("~");
 
 	// 仅按当前外层会话的工具 ID 建立候选表
-	const calls = new Map<string, IObservation[]>();
+	const calls = new Map<string, IToolObservation[]>();
 	for (const o of result.observations) {
 		if (o.outer === outer && o.kind === "tool") calls.set(o.id, [...(calls.get(o.id) ?? []), o]);
 	}
-	let round: IRound | undefined;
+	let round: TRound | undefined;
 	for (const file of readChanges(context.home, outer, stamps)) {
-		const { path, fileIndex, origin, baseline, baselineSource, batchCount, warning, gen, baselineGen, created, ignored } = file;
-		const watched = origin === "watched";
-
 		// 从内层会话查看外层索引时，只展示能通过调用 ID 关联的文件
-		if (outer !== selected && !file.batches.some((b) => calls.has(b.toolCallId))) continue;
+		if (outer !== selected && (!file.available || !file.batches.some((b) => calls.has(b.toolCallId)))) continue;
 
-		// 保留原数组位置，索引损坏时也提供可定位的告警条目
-		const location = fileIndex < 0 ? "索引不可用" : "data.files[" + fileIndex + "]";
+		// 保留原数组位置和旧版告警的展示字段，索引不可用时不构造虚假文件项
+		const { fileIndex, warning } = file;
+		const { path = "", origin = "unknown", batchCount = 0, baseline, baselineSource, created, ignored } = file.available ? file : {};
+		const { gen, baselineGen } = file.available && file.schemaVersion === 2 ? file : {};
+		const watched = origin === "watched";
+		const location = file.available ? "data.files[" + fileIndex + "]" : "索引不可用";
 		const index = field(result, file.indexPath, outer, location, "文件索引",
 			{ path, origin, baseline, baselineSource, created, ignored, batchCount, gen, baselineGen, warning });
 
 		// 每个物理索引单独分组，避免将不同工作区的批次混在一起
 		if (!round || round.source !== index.source) {
-			round = { source: index.source!, kind: "files", id: index.source + "-files", title: "文件追踪 · " + outer.slice(0, 8), entries: [] };
+			round = { role: "host", source: index.source!, kind: "files", id: index.source + "-files", title: "文件追踪 · " + outer.slice(0, 8), entries: [] };
 			result.view.rounds.push(round);
 		}
 
 		// 区分文件监听和工具变更，监听记录无法证明实际写入者
 		const reason = watched ? "文件监听可能同时分发给多个会话，无法证明实际写入者。"
 			: "文件批次反映宿主保留的变更范围，不能证明当前磁盘内容或完整撤销效果。";
-		const entry: IEntry = { key: index.source + "-file-" + fileIndex,
+		const entry: TEntry = { origin: "files", key: index.source + "-file-" + fileIndex,
 			kind: warning ? "ued_gap" : watched ? "ued_watch" : "ued_change",
-			title: watched ? "监听候选" : fileIndex < 0 ? "索引缺失" : "文件批次 · " + file.batches.length + " / " + batchCount,
+			title: watched ? "监听候选" : !file.available ? "索引缺失" : "文件批次 · " + file.batches.length + " / " + batchCount,
 			text: path, lines: [index], status: "基线 " + (baselineSource || "未报告") + (baseline === "null" ? " · 空值" : ""),
 			note: (warning ? warning + "。" : "") + reason };
 		round.entries.push(entry);
+		if (!file.available) continue;
 		for (const batch of file.batches) {
 			// 批次按实际文件和原始下标定位，内层视图还需逐批核对工具 ID
 			if (!file.batchPath || outer !== selected && !calls.has(batch.toolCallId)) continue;
@@ -172,7 +174,7 @@ function appendFiles(context: IHostSources, target: string, outer: string, resul
  * @param stamps 快照引用的文件版本表
  */
 function project(context: IHostSources, target: string, stamps: Map<string, string>): IProjection {
-	const view: IReplay = { provider: "ued", version: "ACP", created: Date.now(), rounds: [], files: [] };
+	const view: THostReplay = { provider: "ued", version: "ACP", created: Date.now(), rounds: [], files: [] };
 	const result: IProjection = { view, observations: [], positions: new Map() };
 
 	// 先组织宿主历史和协议事件，使回放可独立于原生文件查看
@@ -190,8 +192,8 @@ function project(context: IHostSources, target: string, stamps: Map<string, stri
 
 		// 日志不可读或所选窗口为空时，保留缺少记录的原因
 		const tab = field(result, log.path, target, "日志", "缺口", { available: false });
-		view.rounds.push({ source: tab.source!, kind: "window", title: "窗口日志", id: log.id, entries: [
-			{ key: log.id, kind: "ued_gap", title: "暂无可读的完整记录", text: "窗口为空、超限或日志不可用", lines: [tab] },
+		view.rounds.push({ role: "host", source: tab.source!, kind: "window", title: "窗口日志", id: log.id, entries: [
+			{ origin: "gap", key: log.id, kind: "ued_gap", title: "暂无可读的完整记录", text: "窗口为空、超限或日志不可用", lines: [tab] },
 		] });
 	}
 
@@ -211,7 +213,7 @@ function project(context: IHostSources, target: string, stamps: Map<string, stri
  * @param backend 所属原生产品
  * @returns 通过核对的唯一候选，没有明确匹配时返回 undefined
  */
-function match(index: Map<string, INativeMatch[]>, o: IObservation, backend: TBackend): INativeMatch | undefined {
+function match(index: Map<string, TNativeMatch[]>, o: TObservation, backend: TBackend): TNativeMatch | undefined {
 	// Codex 文件变更按变更 ID 查找，Claude Code 文件变更按工具 ID 查找
 	const kind = o.kind === "message" ? "message" : o.kind === "change" && backend === "codex" ? "change" : "tool";
 	const candidates = index.get(kind + ":" + o.id) ?? [];
@@ -221,8 +223,9 @@ function match(index: Map<string, INativeMatch[]>, o: IObservation, backend: TBa
 	const found = candidates[0]!;
 
 	// 复核工具名称、文件路径和消息全文，拒绝标识相同但内容冲突的记录
-	if (o.name && found.name && backend === "claude" && o.name !== found.name) return;
-	if (o.path && (o.kind === "change" || found.paths.length) && !found.paths.some((p) => samePath(p, o.path!))) return;
+	if (o.kind !== "change" && o.name && found.backend === "claude" && found.name && o.name !== found.name) return;
+	const path = o.kind === "permission" ? undefined : o.path;
+	if (path && (o.kind === "change" || found.paths.length) && !found.paths.some((p) => samePath(p, path))) return;
 	if (o.kind === "message" && found.item.text !== o.item.text) return;
 	return found;
 }
@@ -232,7 +235,7 @@ function match(index: Map<string, INativeMatch[]>, o: IObservation, backend: TBa
  * @param item 选中的条目
  * @param line 要追加的原始来源
  */
-function attach(item: IEntry, line: IRecordLine): void {
+function attach(item: TEntry, line: TRecordLine): void {
 	// 按来源、行号和块号去重，保留内容相同但物理位置不同的记录
 	if (!item.lines.some((v) => v.source === line.source && v.line === line.line && v.block === line.block)) item.lines.push({ ...line });
 }
@@ -245,8 +248,8 @@ function attach(item: IEntry, line: IRecordLine): void {
  * @param session 经原生文件核验的主会话或逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
  * @param fromHost 是否向宿主回放添加原生记录，为假时向原生回放添加宿主记录
  */
-function connect(projection: IProjection, native: IReplay, backend: TBackend, session: string, fromHost: boolean): void {
-	const index = nativeIndex(native, backend, session);
+function connect(projection: IProjection, native: TNativeReplay, backend: TBackend, session: string, fromHost: boolean): void {
+	const index = nativeIndex(native, session);
 	const host = projection.view;
 	const files = new Map(host.files.map((f) => [f.label, f]));
 	for (const o of projection.observations) {
@@ -256,13 +259,14 @@ function connect(projection: IProjection, native: IReplay, backend: TBackend, se
 		if (!n) continue;
 
 		// 将证据添加到当前浏览的一侧，宿主文件条目汇总各批次信息
-		const item = fromHost ? o.fileEntry ?? o.item : n.item;
+		const item = fromHost ? (o.kind === "change" ? o.fileEntry : o.item) : n.item;
+		const related = o.kind === "tool" ? o.related ?? [] : [];
 
 		// 区分同会话和 SDK 映射的跨会话关联，并记录匹配依据
 		const segmented = o.outer !== session;
 		const reason = segmented ? "SDK 初始化限定的跨会话候选" : "同会话";
 		const by = o.kind === "message" ? "消息 ID 与拼接文本" : o.kind === "change" ? "变更键与文件路径" : "工具 ID";
-		const equal = o.patch?.length && isDeepStrictEqual(n.patch, o.patch) ? "，非空补丁一致" : "";
+		const equal = n.backend === "claude" && o.kind !== "permission" && o.patch?.length && isDeepStrictEqual(n.patch, o.patch) ? "，非空补丁一致" : "";
 		let why = reason + " · " + by + equal + "。";
 
 		// 对 Codex 批次额外核对它覆盖了原生补丁的哪一段
@@ -273,7 +277,8 @@ function connect(projection: IProjection, native: IReplay, backend: TBackend, se
 		if (!item.note?.includes(why)) item.note = (item.note ?? "") + why;
 		if (fromHost) {
 			// 在宿主回放中登记原生文件并附上对应记录
-			const source = addSource(host, { ...n.source, label: "N" + (host.files.length + 1), agent: undefined });
+			const { path, thread, first, last } = n.source;
+			const source = addSource(host, { role: "evidence", label: "N" + (host.files.length + 1), path, thread, first, last });
 			for (const line of n.item.lines) attach(item, { ...line, source, label: "原生" + line.label });
 
 			// Claude Code 子代理使用独立入口，定位时保留物理行和内容块下标
@@ -285,21 +290,22 @@ function connect(projection: IProjection, native: IReplay, backend: TBackend, se
 
 			// 同时附上 SDK 初始化映射和相关索引，便于核对跨来源关联
 			if (o.init) attach(item, o.init);
-			for (const tab of o.related ?? []) attach(item, tab);
+			for (const tab of related) attach(item, tab);
 		} else {
 			// 原生回放只补充宿主来源记录和链接，保留原有执行状态
-			const refs = [...o.item.lines, ...(o.related ?? [])];
+			const history = o.kind !== "change" && o.history;
+			const refs = [...o.item.lines, ...related];
 			if (o.init) refs.push(o.init);
 			for (const tab of refs) {
 				const file = files.get(tab.source || o.source);
 				if (!file) continue;
 				const source = addSource(native, file);
-				attach(item, { ...tab, source, label: (o.history ? "历史 " : "UED ") + tab.label });
+				attach(item, { ...tab, source, label: (history ? "历史 " : "UED ") + tab.label });
 			}
 
 			// 文件批次定位到会话，其他事件定位到所属宿主入口
 			const first = o.item.lines[0]!;
-			jump(item, "UED · " + (o.history ? "历史回放" : o.kind === "change" ? "文件批次" : o.source),
+			jump(item, "UED · " + (history ? "历史回放" : o.kind === "change" ? "文件批次" : o.source),
 				o.kind === "change" ? backend + "~" + session : o.host, o.source + ":" + first.line);
 		}
 	}
@@ -314,7 +320,7 @@ function connect(projection: IProjection, native: IReplay, backend: TBackend, se
  * @param stamps 快照引用的文件版本表
  */
 export function buildHostReplay(context: IHostSources, target: string, sessions: string, claudeHome: string | undefined,
-	stamps: Map<string, string>): IReplay {
+	stamps: Map<string, string>): THostReplay {
 	const result = project(context, target, stamps);
 	const [backend, outer] = target.split("~");
 
@@ -359,7 +365,7 @@ export function buildHostReplay(context: IHostSources, target: string, sessions:
  * @param id 原生会话目录 ID，Claude Code 子代理如 `123e4567-e89b-12d3-a456-426614174000~demo01`
  * @param stamps 快照引用的文件版本表
  */
-export function observeNative(replay: IReplay, context: IHostSources, backend: TBackend, id: string, stamps: Map<string, string>): void {
+export function observeNative(replay: TNativeReplay, context: IHostSources, backend: TBackend, id: string, stamps: Map<string, string>): void {
 	// 原生子代理沿用主会话的宿主记录
 	const session = id.split("~")[0]!;
 

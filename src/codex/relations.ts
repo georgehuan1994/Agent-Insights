@@ -1,5 +1,5 @@
 import { isCall, reconstruct } from "./reconstruct.js";
-import type { IEvidence } from "./rollout.js";
+import type { TEvidence } from "./rollout.js";
 import type { ISourceFile } from "./source.js";
 
 /** 回放条目与同一文件中相关记录的对应关系 */
@@ -8,13 +8,13 @@ export interface IRelation {
 	turn: string;
 
 	/** 决定条目在时间线中位置的主记录 */
-	primary: IEvidence;
+	primary: TEvidence;
 
 	/** 与主记录关联的消息、工具返回或上下文压缩记录 */
-	links: IEvidence[];
+	links: TEvidence[];
 }
 
-const visible = new Set([
+const visible = new Set<TEvidence["kind"]>([
 	"UserMessage", "AgentMessage", "CommandExecution", "FileChange", "McpToolCall", "Extension",
 	"CollabAgentToolCall", "ImageView", "Plan", "ContextCompaction",
 	"agent_started", "agent_interacted", "agent_completed", "agent_other",
@@ -26,7 +26,7 @@ const visible = new Set([
  * @param source 经校验的同一份快照
  * @param event 保留物理行号的记录
  */
-function payload(source: ISourceFile, event: IEvidence): Record<string, unknown> {
+function payload(source: ISourceFile, event: TEvidence): Record<string, unknown> {
 	const raw = source.raw[event.line - 1];
 	return raw ? JSON.parse(raw).payload : {};
 }
@@ -47,7 +47,7 @@ function object(value: unknown): Record<string, unknown> {
  * @param kinds 与输入分段一一对应的来源标记列表，如 `["user.text"]`
  * @param event 紧随其后的候选条目
  */
-function matchesUser(source: ISourceFile, response: Record<string, unknown>, kinds: unknown, event: IEvidence): boolean {
+function matchesUser(source: ISourceFile, response: Record<string, unknown>, kinds: unknown, event: TEvidence): boolean {
 	const input = response.content;
 	const content = object(payload(source, event).item).content;
 
@@ -71,7 +71,7 @@ function matchesUser(source: ISourceFile, response: Record<string, unknown>, kin
  * @param id 助手消息或对应界面条目的 ID，如 `msg_demo01`
  * @param row 本次遇到的候选
  */
-function remember(index: Map<string, IEvidence | null>, id: string, row: IEvidence): void {
+function remember(index: Map<string, TEvidence | null>, id: string, row: TEvidence): void {
 	// 同一轮次内同类 ID 重复时标为冲突，避免关联到任意一条记录
 	index.set(id, index.has(id) ? null : row);
 }
@@ -83,12 +83,12 @@ function remember(index: Map<string, IEvidence | null>, id: string, row: IEviden
  * @param events 已排除子代理继承前缀的轮内事件
  * @returns 从可见条目行号到对应原始记录的映射
  */
-function counterparts(source: ISourceFile, turn: string, events: IEvidence[]): Map<number, IEvidence> {
-	const links = new Map<number, IEvidence>();
-	const assistants = new Map<string, IEvidence | null>();
-	const messages = new Map<string, IEvidence | null>();
-	const compacted: IEvidence[] = [];
-	const completed: IEvidence[] = [];
+function counterparts(source: ISourceFile, turn: string, events: TEvidence[]): Map<number, TEvidence> {
+	const links = new Map<number, TEvidence>();
+	const assistants = new Map<string, TEvidence | null>();
+	const messages = new Map<string, TEvidence | null>();
+	const compacted: TEvidence[] = [];
+	const completed: TEvidence[] = [];
 	for (const [i, row] of events.entries()) {
 		if (row.kind === "compacted") compacted.push(row);
 		if (row.kind === "ContextCompaction") completed.push(row);
@@ -143,7 +143,7 @@ export function relate(source: ISourceFile): IRelation[] {
 	for (const [turn, { start, stop, events }] of run.turns) {
 		items.push({ turn, primary: start, links: [] });
 		const linked = counterparts(source, turn, events);
-		const returned = new Set<IEvidence>();
+		const returned = new Set<TEvidence>();
 		for (const primary of events) {
 			if (isCall(primary)) {
 				// 将已配对的返回收进调用条目，避免在时间线上重复展示

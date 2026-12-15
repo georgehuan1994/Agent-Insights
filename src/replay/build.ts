@@ -4,7 +4,9 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { findRollout, loadSession } from "../codex/source.js";
-import { buildReplay, type IReplay } from "./model.js";
+import { buildReplay } from "./model.js";
+import type { TReplay } from "../shared/replay.js";
+import { projectReplay } from "../shared/projection.js";
 
 const base = dirname(fileURLToPath(import.meta.url));
 
@@ -37,7 +39,7 @@ function sessionName(home: string, thread: string): string {
  * @param data 本机可见条目
  * @param name 会话名
  */
-export function renderPage(data: IReplay, name: string): string {
+export function renderPage(data: TReplay, name: string): string {
 	const built = buildSync({ entryPoints: [join(base, "client.ts")], platform: "browser",
 		write: false, bundle: true, minify: true, target: "es2022", legalComments: "inline" });
 	const script = built.outputFiles[0]?.text;
@@ -48,7 +50,7 @@ export function renderPage(data: IReplay, name: string): string {
 	const page = readFileSync(join(base, "index.html"), "utf8");
 
 	// 转义数据中的左尖括号，避免记录内容提前关闭脚本标签
-	const payload = JSON.stringify({ ...data, name }).replaceAll("<", "\\u003c");
+	const payload = JSON.stringify({ ...projectReplay(data), name }).replaceAll("<", "\\u003c");
 
 	// 分割后拼接模板，避免将原始记录中的 $& 等序列解释为替换指令
 	return page.split("/*THEME*/").join(css).split("/*CLIENT*/").join(script).split("/*REPLAY*/").join(payload);

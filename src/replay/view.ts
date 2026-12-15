@@ -1,7 +1,7 @@
 import { createElement, type IconNode, Check, Copy, ExternalLink, Files, ArrowUp, ArrowDown, X, ArrowLeft,
 	ChevronRight, WrapText, Maximize2, Search, ArrowUpRight } from "lucide";
 import { isRouteId, matchProvider, providerRoutes } from "../shared/provider.js";
-import type { IEntry, IOrigin, IRecordLine } from "./model.js";
+import type { TDisplayEntry, TDisplayOrigin, TDisplayLine } from "../shared/replay.js";
 
 const icons: Record<string, IconNode> = {
 	Copy, ExternalLink, Files, ArrowUp, ArrowDown, X, ArrowLeft, ChevronRight, WrapText, Maximize2, Search,
@@ -157,10 +157,10 @@ function highlight(text: string, block?: number): void {
 let pretty = true;
 
 /** 当前已加载的完整展示记录 */
-let current: IRecordLine | undefined;
+let current: TDisplayLine | undefined;
 
 /** 当前选中的来源记录引用，正文可能还在读取中 */
-let chosen: IRecordLine | undefined;
+let chosen: TDisplayLine | undefined;
 
 /** 当前页签对应的来源文件路径 */
 let path = "";
@@ -177,7 +177,7 @@ let retrieval: AbortController | undefined;
  * @param line 从 1 开始的行号或快照内记录序号
  * @param signal 取消本次读取的信号
  */
-export type TReadRecord = (file: string, line: number, signal: AbortSignal) => Promise<IRecordLine>;
+export type TReadRecord = (file: string, line: number, signal: AbortSignal) => Promise<TDisplayLine>;
 
 /** 取消未完成的读取并清空来源记录面板 */
 export function clearRecord(): void {
@@ -206,7 +206,7 @@ export function clearRecord(): void {
  * @param item 重新渲染后的同一条目
  * @returns 匹配的记录，未曾选中或原记录已不存在时返回 undefined
  */
-export function restoreRecord(file: IOrigin, files: Map<string, IOrigin>, item: IEntry): IRecordLine | undefined {
+export function restoreRecord(file: TDisplayOrigin, files: Map<string, TDisplayOrigin>, item: TDisplayEntry): TDisplayLine | undefined {
 	if (!chosen) return;
 
 	// 文件短名可能在刷新后改变，需同时核对路径、行号、结构化位置和块号
@@ -243,7 +243,7 @@ function renderJson(): void {
  * @param reader 本机服务的按行读取入口，离线快照不传入
  * @param scroll 刷新后要恢复的垂直滚动位置，单位为像素
  */
-async function openRecord(button: HTMLElement, file: IOrigin, record: IRecordLine, reader?: TReadRecord, scroll?: number): Promise<void> {
+async function openRecord(button: HTMLElement, file: TDisplayOrigin, record: TDisplayLine, reader?: TReadRecord, scroll?: number): Promise<void> {
 	// 先取消旧请求，避免迟到的响应覆盖新页签
 	retrieval?.abort();
 	const request = new AbortController();
@@ -304,7 +304,7 @@ async function openRecord(button: HTMLElement, file: IOrigin, record: IRecordLin
 		}
 
 		// 同一行的多个条目共用正文，需沿用当前条目选中的块号
-		current = { ...data, block: record.block, projected: projected || data.projected };
+		current = data.projected ? data : { ...record, raw: data.raw, masked: data.masked };
 		renderJson();
 		if (scroll !== undefined) code.scrollTop = scroll;
 		copyButton.disabled = false;
@@ -341,7 +341,7 @@ function localLink(href: string): boolean {
  * 展示当前条目的关联依据、证据缺口和跳转入口
  * @param item 当前条目
  */
-function explain(item: IEntry): void {
+function explain(item: TDisplayEntry): void {
 	const box = get("relation");
 	const gap = item.kind === "ued_gap";
 	box.classList.toggle("gap", gap);
@@ -372,7 +372,7 @@ function explain(item: IEntry): void {
  * @param reader 动态获取当前快照原行
  * @param scroll 首次打开时恢复的滚动位置
  */
-export function inspect(item: IEntry, file: IOrigin, files: Map<string, IOrigin>, preferred?: IRecordLine, reader?: TReadRecord, scroll?: number): void {
+export function inspect(item: TDisplayEntry, file: TDisplayOrigin, files: Map<string, TDisplayOrigin>, preferred?: TDisplayLine, reader?: TReadRecord, scroll?: number): void {
 	clearRecord();
 	explain(item);
 	const tabs = get("records");

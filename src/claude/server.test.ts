@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createApp } from "../web/server.js";
-import type { IChangeResult, IDirectory, ILoaded, ISearchResult } from "../web/protocol.js";
-import type { IRecordLine } from "../replay/model.js";
+import type { IChangeResult, TDirectory, ILoaded, ISearchResult } from "../web/protocol.js";
+import type { TDisplayLine } from "../shared/replay.js";
 import { sampleClaude } from "./fixture.js";
 
 /**
@@ -61,20 +61,34 @@ async function api(t: TestContext): Promise<void> {
 		return JSON.parse(body);
 	}
 
+	// 目录只公开分支 ID，省略产品标记和文件路径
+	const directory = await read<TDirectory<"claude">>(root);
+	assert.equal(directory.items[0]?.name, "核对工具");
+	assert.deepEqual(directory.items[0].branches, [id]);
+	assert.ok(!("provider" in directory) && !("provider" in directory.items[0]));
+
 	// 先后加载同名会话，确认 Claude Code 时间线按调用 ID 关联乱序返回
-	assert.equal((await read<IDirectory>(root)).items[0]?.name, "核对工具");
 	const other = await read<ILoaded>(codex);
 	const data = await read<ILoaded>(path);
 	assert.equal(data.replay.provider, "claude");
+	assert.equal(data.replay.standaloneAgent, false);
 	assert.equal(data.replay.rounds.length, 1);
 	assert.equal(data.replay.rounds[0]?.entries[1]?.lines[1]?.line, 4);
 	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[1]?.line, 3);
 	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[0]?.raw, "");
 
+	// 公开回放保留内容块下标，构造阶段的判别字段不进入响应
+	const round = data.replay.rounds[0]!;
+	const entry = round.entries[2]!;
+	assert.equal(entry.lines[0]?.block, 2);
+	assert.ok(!("role" in data.replay.files[0]!) && !("role" in round));
+	assert.ok(!("origin" in entry) && !("sourceKind" in entry.lines[0]));
+
 	// 按快照读取已遮盖的可见行，并拒绝隐藏行、非法路径和跨产品快照
 	const query = "?snapshot=" + data.snapshot;
-	const row = await read<IRecordLine>(path + "/records/A/2" + query);
+	const row = await read<TDisplayLine>(path + "/records/A/2" + query);
 	assert.ok(row.masked);
+	assert.ok(!("block" in row) && !("sourceKind" in row));
 	assert.equal(JSON.parse(row.raw).message.content[2].id, "read-right");
 	await read(path + "/records/A/5" + query, 404);
 	await read(path + "/records/%2E%2E%2Fprojects/1" + query, 404);
@@ -100,6 +114,7 @@ async function api(t: TestContext): Promise<void> {
 	assert.equal((await read<IChangeResult>(check)).changed, true);
 	const next = await read<ILoaded>(path);
 	assert.equal(next.replay.files[1]?.label, "S1");
+	assert.equal(next.replay.files[1]?.agent, "Agent · child");
 	assert.equal(next.replay.rounds[0]?.entries.at(-1)?.peer, "child");
 
 	// 刷新目录后独立打开子代理，核对来源数量并验证旧主会话快照失效
@@ -107,11 +122,16 @@ async function api(t: TestContext): Promise<void> {
 	const standalone = await read<ILoaded>(path + "~child");
 	assert.equal(standalone.replay.standaloneAgent, true);
 	assert.equal(standalone.replay.files.length, 1);
+	assert.equal(standalone.replay.files[0]?.thread, "child");
+	assert.ok(!("agent" in standalone.replay.files[0]));
 	assert.equal(standalone.replay.rounds[0]?.entries[0]?.kind, "AgentTask");
 	await read(path + "/records/A/2" + query, 410);
 
-	// 只更新旁路元数据，主会话中的派发状态也应随之变化
+	// 只更新旁路元数据，独立快照应失效，主会话中的派发状态也应随之变化
+	const changes = path + "~child/changes?snapshot=" + standalone.snapshot;
+	assert.equal((await read<IChangeResult>(changes)).changed, false);
 	writeFileSync(meta, JSON.stringify({ toolUseId: "delegate", stoppedByUser: true }));
+	assert.equal((await read<IChangeResult>(changes)).changed, true);
 	const last = await read<ILoaded>(path);
 	assert.equal(last.replay.rounds[0]?.entries.at(-1)?.status, "子代理已被用户停止");
 }

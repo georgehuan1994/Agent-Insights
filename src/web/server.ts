@@ -3,13 +3,14 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReadFailure } from "../shared/node/errors.js";
-import { readCatalog, type ICatalog, type ISessionInfo } from "../codex/catalog.js";
+import { sessionKey, type TCatalog, type TCodexSession, type TClaudeSession, type THostSession, type TSessionInfo, type TSelectedTarget } from "../shared/catalog.js";
+import { readCatalog } from "../codex/catalog.js";
 import { readClaudeCatalog } from "../claude/catalog.js";
 import { HostDirectory } from "../ued/catalog.js";
 import { isRouteId, matchProvider, providerRoutes, type TProvider } from "../shared/provider.js";
 import { ReplayCache } from "./cache.js";
 import { assets } from "./assets.js";
-import type { IDirectory, TSessionRow } from "./protocol.js";
+import type { TDirectory, TSessionRow } from "./protocol.js";
 
 const host = "127.0.0.1";
 
@@ -24,11 +25,48 @@ const failures = new Map<string, number>([
  * 将本机会话元数据转换为浏览器目录项
  * @param item 本地目录记录
  */
-function publicRow(item: ISessionInfo): TSessionRow {
-	// 列表只暴露分支 ID，保留物理文件路径供服务端核验和读取
-	const branches: string[] = [];
-	for (const branch of item.branches) branches.push(branch.id);
-	return { ...item, branches };
+function publicRow(item: TCodexSession): TSessionRow<"codex"> {
+	const { id, name, updated, cwd, archived, preferred } = item;
+	const row = { id, name, updated, cwd, archived, preferred, branches: item.branches.map(branch => branch.id) };
+	return item.child ? { ...row, child: true, parent: item.parent } : { ...row, child: false };
+}
+
+/**
+ * 保留主会话与子代理的父子关系，冲突条目不提供候选
+ * @param item Claude Code 目录项
+ */
+function claudeRow(item: TClaudeSession): TSessionRow<"claude"> {
+	const { id, name, updated, cwd, archived } = item;
+	const relation = item.child ? { child: true, parent: item.parent } as const : { child: false } as const;
+	const row = { id, name, updated, cwd, archived, ...relation };
+	if (item.preferred === undefined) return { ...row, branches: [] };
+	return { ...row, preferred: item.preferred, branches: [item.branches[0].id] };
+}
+
+/**
+ * 将宿主窗口的启动时间放回浏览器用于列表分组的字段
+ * @param item 宿主目录项
+ */
+function hostRow(item: THostSession): TSessionRow<"ued"> {
+	const { id, name, updated, archived, child, preferred } = item;
+	const cwd = item.kind === "window" ? item.run : item.kind === "session" ? item.cwd : "";
+	return { id, name, updated, cwd, archived, child, preferred, branches: [item.branches[0].id] };
+}
+
+/**
+ * 按产品生成目录响应，只允许 Codex 标记启动终端所在的线程
+ * @param catalog 当前产品的服务端目录
+ */
+function publicDirectory(catalog: TCatalog): TDirectory {
+	switch (catalog.provider) {
+		case "claude": return { items: catalog.items.map(claudeRow), degraded: false };
+		case "ued": return { items: catalog.items.map(hostRow), degraded: false };
+		case "codex": {
+			const current = process.env.CODEX_THREAD_ID;
+			const items = catalog.items.map(publicRow);
+			return { items, degraded: catalog.degraded, current: items.find(item => item.id === current)?.id };
+		}
+	}
 }
 
 /**
@@ -58,12 +96,12 @@ function local(req: IncomingMessage): boolean {
 }
 
 /**
- * 从会话目录项查找选定分支的文件路径或宿主目录键
+ * 从会话目录项查找并核准回放的加载目标
  * @param item 本机目录项
  * @param branch 前端显式选择的分支 ID，UED 如 `claude~demo01`，为 `null` 时使用首选分支
- * @returns 经目录核准的本机文件路径，UED 直接返回所选分支的目录键
+ * @returns 携带原生会话 ID 和文件分支的目标，或只携带宿主分支的目标
  */
-function selectPath(item: ISessionInfo, branch: string | null): string {
+function selectTarget(item: TSessionInfo, branch: string | null): TSelectedTarget {
 	if (!item.branches.length) throw new ReadFailure("not-found");
 
 	// 未显式选择时只接受目录确认的首选分支，无法确定时要求用户选择
@@ -71,7 +109,11 @@ function selectPath(item: ISessionInfo, branch: string | null): string {
 	if (!id) throw new ReadFailure("choose-branch");
 
 	// 仅返回服务端枚举的来源，避免直接用请求参数读取文件
-	for (const file of item.branches) if (file.id === id) return file.path;
+	for (const selected of item.branches) {
+		if (selected.id !== id) continue;
+		if (selected.kind === "host") return { provider: "ued", branch: selected };
+		if (item.provider !== "ued") return { provider: item.provider, id: item.id, branch: selected };
+	}
 	throw new ReadFailure("not-found");
 }
 
@@ -87,7 +129,7 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 	const staticFiles = assets();
 	const hostIndex = uedHome ? new HostDirectory(uedHome) : undefined;
 	const cache = new ReplayCache(home, claudeHome, hostIndex);
-	const catalogs = new Map<TProvider, ICatalog>();
+	const catalogs = new Map<TProvider, TCatalog>();
 
 	/**
 	 * 按产品和会话路径处理目录、详情及快照查询
@@ -119,19 +161,13 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 			catalogs.set(provider, catalog);
 		}
 
-		// 仅当启动终端的线程确实出现在 Codex 目录中时才标为当前会话
-		if (listing) {
-			const current = provider === "codex" ? process.env.CODEX_THREAD_ID : undefined;
-			const items = catalog.items.map(publicRow);
-			const directory: IDirectory = { items, degraded: catalog.degraded };
-			for (const item of items) if (item.id === current) directory.current = current;
-			return directory;
-		}
+		// 目录投影只返回分支标识，文件路径保留在服务端
+		if (listing) return publicDirectory(catalog);
 
 		// 校验会话标识并区分产品，避免相同 UUID 的会话访问彼此的快照
 		const [thread, action, file, line] = parts;
 		if (!thread || !isRouteId(thread)) throw new ReadFailure("not-found");
-		const id = provider === "codex" ? thread : provider + ":" + thread;
+		const id = sessionKey(provider, thread);
 
 		// 详情请求只能打开当前目录中已确认的分支
 		if (parts.length === 1) {
@@ -139,12 +175,12 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 			 * 判断目录项是否对应请求的会话
 			 * @param row 本机目录行
 			 */
-			function byId(row: ISessionInfo): boolean {
+			function byId(row: TSessionInfo): boolean {
 				return row.id === thread;
 			}
 			const item = catalog.items.find(byId);
 			if (!item) throw new ReadFailure("not-found");
-			return cache.load(id, selectPath(item, args.get("branch")), signal);
+			return cache.load(selectTarget(item, args.get("branch")), signal);
 		}
 
 		// 后续变更检查、搜索和按行读取必须指向已加载的快照
