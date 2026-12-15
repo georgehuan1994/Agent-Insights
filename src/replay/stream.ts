@@ -12,7 +12,7 @@ export const groups = ["全部", "消息", "工具调用", "执行事件"];
  * @param item 时间线条目
  */
 export function group(item: Entry): number {
-	if (item.kind === "UserMessage" || item.kind === "AgentMessage") return 1;
+	if (item.kind === "UserMessage" || item.kind === "AgentMessage" || item.kind === "AgentTask") return 1;
 	if (item.kind.includes("_call")) return 2;
 	return 3;
 }
@@ -23,6 +23,8 @@ export function group(item: Entry): number {
  */
 function shape(item: Entry): IconNode {
 	switch (item.kind) {
+		case "AgentTask":
+		case "TaskNotification": return Network;
 		case "AgentMessage": return Aperture;
 		case "UserMessage": return UserRound;
 		case "FileChange": return FileDiff;
@@ -57,9 +59,15 @@ function markdown(text: string): DocumentFragment {
  * @param source 所在文件的短名
  */
 function badge(item: Entry, source: string): HTMLElement {
-	const lines: number[] = [];
-	for (const line of item.lines) lines.push(line.line);
-	if (lines.length === 2 && lines[0]! > lines[1]!) lines.reverse();
+	const lines: string[] = [];
+	for (const ref of item.lines) lines.push(String(ref.line) + (ref.block == null ? "" : "[" + ref.block + "]"));
+	if (item.kind === "function_call" && item.lines[0]?.block !== undefined) {
+		const address = source + " · L" + lines.join(" → L");
+		const chip = el("span", "ref blocks", address);
+		chip.title = address;
+		return chip;
+	}
+	if (lines.length === 2 && item.lines[0]!.line > item.lines[1]!.line) lines.reverse();
 	return el("span", "ref", source + " · L" + lines.join(", "));
 }
 

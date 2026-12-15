@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { chromium, type Page, type Route } from "playwright-core";
+import { sampleClaude } from "../claude/fixture.js";
 import { createApp } from "./server.js";
 
 const alpha = "11111111-1111-4111-8111-111111111111";
@@ -126,6 +127,55 @@ async function navigation(page: Page): Promise<void> {
 }
 
 /**
+ * 两个产品使用同一个合成线程 ID，切换时验证会话状态、块定位和历史恢复
+ * @param page 当前已打开 Codex 会话的页面
+ */
+async function products(page: Page): Promise<void> {
+	const claude = page.locator('[data-provider="claude"]');
+	const codex = page.locator('[data-provider="codex"]');
+	const row = page.locator('[data-key="A-2-2"]');
+	const archive = page.locator('[data-mode="archive"]');
+	await claude.click();
+	await row.waitFor();
+	assert.equal(await archive.isVisible(), false);
+	assert.equal(await page.locator(".claude-round").count(), 1);
+	assert.ok(page.url().endsWith("#/claude/sessions/" + alpha));
+	await row.click();
+	await page.locator(".focus-block").filter({ hasText: "read-right" }).waitFor();
+	assert.equal(await page.locator(".focus-block").filter({ hasText: "read-left" }).count(), 0);
+	assert.match(await page.locator("#meta").innerText(), /content\[2\]/);
+	assert.doesNotMatch(await page.locator("#code").innerText(), /HIDDEN_/);
+	await page.locator("#records button").last().click();
+	await page.locator("#code").getByText(/right output/).waitFor();
+	assert.equal(await page.locator("#sourceLine").textContent(), "L3");
+	await page.locator("#query").fill("A:2[1]");
+	await page.locator(".focus-block").filter({ hasText: "read-left" }).waitFor();
+	assert.equal(await page.locator(".entry").count(), 1);
+	await page.reload();
+	await row.waitFor();
+	await page.goBack();
+	await page.locator("#filename").filter({ hasText: "rollout-" }).waitFor();
+	assert.equal(await archive.isVisible(), true);
+	assert.equal(await page.locator("#query").inputValue(), "");
+	// 上次的目录即使晚到也不能覆盖当前产品
+	const list = "**/api/claude/sessions";
+	await page.route(list, delayed);
+	const requested = page.waitForRequest(list);
+	await claude.click();
+	await requested;
+	await codex.click();
+	await page.locator("#filename").filter({ hasText: "rollout-" }).waitFor();
+	await page.waitForTimeout(550);
+	assert.equal(await page.locator(".session").count(), 2);
+	assert.equal(await codex.getAttribute("aria-current"), "page");
+	await page.unroute(list, delayed);
+	await page.goto(page.url().split("#")[0] + "#/claude/sessions/" + alpha + "?at=A:2[2]");
+	await page.locator(".focus-block").filter({ hasText: "read-right" }).waitFor();
+	assert.equal(await page.locator(".entry").count(), 1);
+	assert.equal(await page.locator("#query").inputValue(), "A:2[2]");
+}
+
+/**
  * 启动独立服务和无头浏览器，不接触真实 CODEX_HOME
  * @param t 测试生命周期
  */
@@ -134,7 +184,8 @@ async function browserTest(t: TestContext): Promise<void> {
 	mkdirSync(join(home, "sessions"));
 	const file = fixture(home, alpha);
 	fixture(home, beta);
-	const server = createApp(home);
+	sampleClaude(home, alpha);
+	const server = createApp(home, home);
 	/** 清理用例专属的服务与临时文件 */
 	async function cleanup(): Promise<void> {
 		if (server.listening) {
@@ -164,6 +215,7 @@ async function browserTest(t: TestContext): Promise<void> {
 		await page.goto("http://127.0.0.1:" + address.port + "/#/sessions/" + alpha);
 		await updates(page, file);
 		await navigation(page);
+		await products(page);
 		assert.deepEqual(errors, []);
 	} finally {
 		await browser.close();

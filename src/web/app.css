@@ -11,7 +11,31 @@ body.web.nav-open { grid-template-columns:var(--library-width) 1px minmax(0,1fr)
 .web .brand { margin-right:4px }
 .web .appbar .divider { margin-inline:3px }
 .web #toggleNav[aria-expanded=true] { background:#f2f3fa; color:#484f69 }
-.web .vendor { font-size:14px }
+#providers { flex:none; display:flex; gap:2px; border-radius:9px; padding:3px; background:#f0f2f7 }
+#providers a { border-radius:6px; color:#646f84; text-decoration:none; padding:6px 12px; font-size:13px; line-height:18px; font-weight:550; white-space:nowrap }
+#providers a:hover { color:#222b43; background:#ffffff8c }
+#providers [aria-current=page] { color:#453cc6; background:white; box-shadow:0 1px 4px #23234b1c }
+#providers [data-provider=claude][aria-current=page] { color:#a44626 }
+.claude-round { display:flex }
+.web .ref.blocks { min-width:0; overflow:hidden; text-overflow:ellipsis }
+@container (max-width:560px) {
+	.web .type2:not(:has(.child)) .ref.blocks { display:inline }
+	.web .type2:not(:has(.child)) .ref.blocks ~ time { display:none }
+	.web .type2:has(.ref.blocks) strong { flex-shrink:0; max-width:34% }
+}
+@container (max-width:410px) {
+	.web .type2:not(:has(.child)) .info:has(.ref.blocks) { flex-wrap:wrap; row-gap:2px }
+}
+.AgentTask .body { white-space:pre-wrap }
+.AgentTask .glyph { background:#f4eafb; color:#9255be }
+.web .codebar:has(#records button:nth-child(3)) { flex-wrap:wrap; padding-bottom:5px }
+.web #records:has(button:nth-child(3)) { width:100%; gap:12px; overflow-x:auto; border-bottom:1px solid var(--rule) }
+.web #records:has(button:nth-child(3)) button { height:39px }
+.web #meta { flex-wrap:wrap; row-gap:0 }
+.web .entry:has(.child) .info { flex-wrap:wrap; row-gap:3px }
+.json-line.focus-block { background:#edecff; box-shadow:inset 3px 0 #7167df }
+.json-line.focus-block .gutter { background:transparent; color:#574ec3 }
+.json-line.focus-block:hover { background:#e6e4fe }
 .web #stamp { font-variant-numeric:tabular-nums }
 .web #sources { color:#3c4760 }
 .web #refresh { border-color:transparent; box-shadow:none; color:#53607a }
@@ -86,6 +110,11 @@ body:not(.nav-open) :is(#explorer,#sideGrip), #closeNav { display:none }
 	#branch { max-width:98px }
 	.web .appbar:has(#pending:not([hidden])) #name { display:none }
 	.web .appbar:has(#pending:not([hidden])) #branch:not([hidden]) { max-width:66px }
+}
+@media(max-width:590px) {
+	.web .appbar #name,.web .brand { display:none }
+	#providers a { padding-inline:7px; font-size:12px }
+	.web .appbar:has(#pending:not([hidden])) #pending { position:fixed; bottom:15px; right:14px; box-shadow:0 2px 10px #25205b33 }
 }
 @media(max-width:480px) {
 	.web #sources { font-size:0; gap:0; border:none; box-shadow:none }
