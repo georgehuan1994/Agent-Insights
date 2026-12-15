@@ -1,7 +1,7 @@
 import { parentPort, type MessagePort } from "node:worker_threads";
 import { ReadFailure } from "../shared/node/errors.js";
 import { iterateLocalSession, type ISourceFile } from "../codex/source.js";
-import { buildReplay } from "../replay/model.js";
+import { buildReplay } from "../codex/replay.js";
 import { childStamp } from "../claude/source.js";
 import { buildClaudeReplay } from "../claude/replay.js";
 import type { TClaudeReplay, TCodexReplay, THostReplay, TRecordLine, TReplay } from "../shared/replay.js";

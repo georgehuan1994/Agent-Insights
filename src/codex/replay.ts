@@ -1,9 +1,9 @@
 import type { TCodexReplay, TNativeEntry, TNativeOrigin, TNativeRound, TRecordLine } from "../shared/replay.js";
 import { protectLine } from "../shared/privacy.js";
-import { isCall, localStart } from "../codex/reconstruct.js";
-import { relate, type IRelation } from "../codex/relations.js";
-import type { TEvidence } from "../codex/rollout.js";
-import type { ISourceFile } from "../codex/source.js";
+import { isCall, localStart } from "./reconstruct.js";
+import { relate, type IRelation } from "./relations.js";
+import type { TEvidence } from "./rollout.js";
+import type { ISourceFile } from "./source.js";
 
 /**
  * 从 Codex 文件快照读取指定行并生成带定位信息的可展示记录

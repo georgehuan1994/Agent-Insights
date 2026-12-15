@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [产品定位](project.md) · [Stage 3 证据模型](stage-3/model.md) · [内置来源研究](stage-3/plugins.md)
 
-**公共依赖迁移已完成第一、二阶段。** 三种产品共用[目录契约](../src/shared/catalog.ts)与[回放模型](../src/shared/replay.ts)。[展示投影](../src/shared/projection.ts)把内部回放转换成 HTTP 和离线页面沿用的 JSON。第三阶段将把 Codex 回放组装移回产品目录，第四阶段再合并排序、字段读取和定位规则。这里的阶段指第 6 节的重构顺序，与产品路线中的 Stage 1 至 Stage 3 分开计数。
+**公共依赖迁移已完成前三个阶段。** 三种产品共用[目录契约](../src/shared/catalog.ts)与[回放模型](../src/shared/replay.ts)。[展示投影](../src/shared/projection.ts)把内部回放转换成 HTTP 和离线页面沿用的 JSON。[Codex 回放组装](../src/codex/replay.ts)已移回产品目录，第四阶段将合并排序、字段读取和定位规则。这里的阶段指第 6 节的重构顺序，与产品路线中的 Stage 1 至 Stage 3 分开计数。
 
 **分支由来源决定。** Codex 和 Claude Code 的 `IFileBranch` 持有核准的本机文件路径。UED 的 `IHostBranch` 只持有目录键，如 `claude~demo01`。[服务端](../src/web/server.ts)的 `selectTarget` 只从目录中选择分支，浏览器仍按分支 ID 请求加载。
 
@@ -12,19 +12,18 @@
 
 ```mermaid
 flowchart LR
-    web -->|目录与来源读取| codex
+    web -->|目录、来源读取与回放| codex
     web -->|目录、回放与目录摘要| claude
     web -->|宿主索引与关联| ued
-    web -->|界面与 Codex 组装| replay
+    web -->|回放界面| replay
     web -->|路由、模型、投影与读取| shared
-    ued -->|原生核验| codex
+    ued -->|原生核验与回放| codex
     ued -->|原生核验| claude
-    ued -->|Codex 组装| replay
     ued -->|路由、模型、遮盖与读取| shared
     claude -->|模型、读取与遮盖| shared
-    codex -->|目录模型与读取| shared
-    replay -->|离线入口与回放组装| codex
-    replay -->|模型、投影、路由与遮盖| shared
+    codex -->|模型、读取与遮盖| shared
+    replay -->|离线加载与组装| codex
+    replay -->|模型、投影与路由| shared
 ```
 
 [Claude 目录](../src/claude/catalog.ts)和[Claude 回放](../src/claude/replay.ts)直接使用公共类型。两个原生产品彼此独立，公共层没有指向产品或界面的依赖。图中每对有依赖关系的目录间都存在运行时导入。Web 和回放目录同时包含浏览器与 Node 入口，需要在文件级区分依赖。
@@ -35,7 +34,7 @@ flowchart LR
 | [共享目录](../src/shared/catalog.ts) | `TCatalog`、`TSessionInfo` 与 `TSelectedTarget` 限定产品、候选和加载目标 | 第二阶段已将目录契约从 Codex 的 SQLite 和文件枚举实现中分离 |
 | [回放数据](../src/shared/replay.ts)与[展示投影](../src/shared/projection.ts) | `TReplay` 供构造和关联使用，`projectReplay` 与 `projectLine` 输出可展示的数据 | 第二阶段已分离内部判别字段与现有公开字段 |
 | [解析线程](../src/web/worker.ts)、[缓存](../src/web/cache.ts)与 [HTTP](../src/web/protocol.ts) | `TWorkerLoaded` 带版本信息，缓存按 `TSlotState` 管理任务，浏览器接收 `ILoaded` | 第二阶段已区分线程、缓存与 HTTP 契约 |
-| [Codex 回放组装](../src/replay/model.ts) | `buildReplay` 仍在回放目录调用 Codex 的轮次和关系算法，UED 也通过它核验 Codex 来源 | 第三阶段迁回 Codex，移除 UED 对回放目录的依赖 |
+| [Codex 回放组装](../src/codex/replay.ts) | `buildReplay` 在产品内调用轮次和关系算法 | 第三阶段已移除 UED 对回放目录的依赖 |
 | [回放客户端](../src/replay/client.ts)、[链接检查](../src/replay/view.ts)与 [Worker 搜索](../src/web/worker.ts) | `matchLine`、`localLink`、`mount` 及 `search` 各自解析定位表达式 | 第四阶段提取共用规则，保留各入口的校验差异 |
 
 两类 Worker 各有一条显式启动链。[解析入口](../src/web/worker-entry.mjs)通过 `tsImport` 加载 [`web/worker.ts`](../src/web/worker.ts)，[窗口索引入口](../src/ued/indexer.mjs)加载 [`ued/catalog.ts`](../src/ued/catalog.ts) 中的 `indexWindow`。这两条路径都在各自目录内。检查依赖时还要单独检查 `new Worker` 的 URL 和打包入口。
@@ -55,7 +54,7 @@ src/
 │   └── node/
 │       ├── errors.ts    读取异常
 │       └── source.ts    普通文件的版本标记
-├── codex/               Codex 原生解析与回放组装（第三阶段迁入组装代码）
+├── codex/               Codex 原生解析与回放组装
 ├── claude/              Claude Code 原生解析与回放组装
 ├── ued/                 宿主观察与原生证据关联
 ├── replay/              回放界面与离线导出
@@ -68,7 +67,7 @@ src/
 | `shared/node/` | 公共纯模块和同层 Node 能力 | 不依赖产品和界面，不自行决定某个路径能否读取 |
 | `codex/`、`claude/` | 各自内部模块与公共模块 | 各自发现、校验、重建并生成 `TReplay`，两种原生解析互不依赖 |
 | `ued/` | 公共模块和两种原生来源的读取、回放入口 | 允许 `ued/native.ts` 核验原生记录，宿主观察主动引用纯路由定义，解除对 Web 的依赖 |
-| `replay/` | 界面使用公共纯模块，离线构建入口额外使用 Codex | `client.ts`、`stream.ts`、`view.ts` 可进浏览器包，`build.ts` 仅在 Node 运行。第三阶段前的 `model.ts` 仅供服务端和离线构建使用 |
+| `replay/` | 界面使用公共纯模块，离线构建入口额外使用 Codex | `client.ts`、`stream.ts`、`view.ts` 可进浏览器包，`build.ts` 仅在 Node 运行 |
 | `web/` | 服务端组合三种来源，浏览器使用公共纯模块、HTTP 类型与回放界面 | 客户端不得直接或间接加载文件系统、SQLite、Worker 实现或产品解析器 |
 
 保留现有内置产品分流、两类 Worker 的生命周期和本地只读模式。`web/server.ts` 选择目录，`web/worker.ts` 选择解析路径。此次设计不引入插件加载器、通用基类、持久化事件库或新的运行时依赖。
@@ -86,9 +85,9 @@ src/
 | 浏览器与 Node 隔离 | Web 和回放目录中，服务端文件单独列出，其余业务文件默认按浏览器代码检查。`import/no-nodejs-modules` 拦截 Node 内置模块，`no-restricted-globals` 限制 Node 全局变量，Web 协议与产品配置也不能引用页面或服务 |
 | 非标准加载入口 | TypeScript ESLint 的 `consistent-type-imports` 和 `no-require-imports` 要求显式导入类型和使用 ES 模块。核心规则 `no-restricted-syntax` 补充约束计算路径、受限入口的再导出、`tsImport` 和 `new Worker(new URL(...))` 的目标 |
 
-**临时放行项仅剩 Codex 回放组装。** `migration` 按调用文件、目标文件、原始符号和类型或值记录。第二阶段移除了目录及回放公共类型的放行项。[当前组装模块](../src/replay/model.ts)仍从 Codex 引用 `isCall`、`localStart`、`relate` 和类型 `IRelation`、`TEvidence`、`ISourceFile`。离线构建、解析 Worker、UED 原生核验和 Codex 回放测试通过该模块调用 `buildReplay`。第三阶段迁移这些导入后清空 `migration`。
+**产品入口按调用方授权。** [Codex 组装模块](../src/codex/replay.ts)在本产品内引用 `isCall`、`localStart`、`relate` 和类型 `IRelation`、`TEvidence`、`ISourceFile`。仅 `replay/build.ts`、`web/worker.ts` 和 `ued/native.ts` 可跨目录调用 `buildReplay`。Codex 回放测试从同一目录导入实现。第三阶段已移除全部临时放行项。
 
-**验证与升级。** 目录检查依赖成功的模块解析。`pnpm check` 同时运行 TypeScript 和 `import/no-unresolved`。[规则测试](../eslint/architecture.test.js) 在临时目录创建可解析的目标文件，核验分区间的依赖方向、混合导入和 Worker 入口，再用 TypeScript AST 检查失效的迁移项。
+**验证与升级。** 目录检查依赖成功的模块解析。`pnpm check` 同时运行 TypeScript 和 `import/no-unresolved`。[规则测试](../eslint/architecture.test.js) 在临时目录创建可解析的目标文件，核验分区间的依赖方向、混合导入和 Worker 入口，再用 TypeScript AST 逐项核对业务与集成测试入口清单，发现不再使用的授权。
 
 当前 `eslint-plugin-import@2.32.0` 的 ESLint 同伴依赖声明只到 9。[pnpm 配置](../pnpm-workspace.yaml) 只对已实测的 `2.32.0` 与 `eslint@10.17.0` 组合设置例外。升级时先检查插件声明，重新运行 `pnpm peers check`、`pnpm check` 和规则测试。上游支持项目版本后移除该例外。
 
@@ -315,7 +314,7 @@ export type TReply<T> = {
 | --- | --- | --- |
 | [Codex 目录](../src/codex/catalog.ts)、[文件解析](../src/codex/rollout.ts)与[来源加载](../src/codex/source.ts) | `readCatalog`、`rolloutFilename`、`IRollout`、`TEvidence`、`ICall`、`IResult`、`ITurnStart`、`TTurnEnd`、`ISourceFile`、`readSnapshot`、`scanRollouts`、`findRollout`、`loadSession`、`iterateLocalSession` | 核对逻辑线程与物理文件，处理压缩读取、历史前缀和直属子代理验证 |
 | [Codex 轮次](../src/codex/reconstruct.ts)与[关联](../src/codex/relations.ts) | `ISegment`、`history`、`localStart`、`isCall`、`reconstruct`、`IRelation`、`relate` | 保留继承边界、同轮配对、重复与冲突规则 |
-| [Codex 回放组装](../src/replay/model.ts) | `buildReplay` 及私有 `lineOf`、`content`、`preview`、`entriesFor` | 生成 `TCodexReplay`。第三阶段整体迁至 `codex/replay.ts`，同步更新导入方并移除 `replay/model.ts` |
+| [Codex 回放组装](../src/codex/replay.ts) | `buildReplay` 及私有 `lineOf`、`content`、`preview`、`entriesFor` | 生成 `TCodexReplay`，保持来源读取、轮次重建和条目组装在 Codex 内部完成 |
 | [Claude 目录](../src/claude/catalog.ts)与[来源加载](../src/claude/source.ts) | `TClaudeFile`、`IMainFile`、`TClaudeSource`、`readClaudeCatalog`、`scanClaude`、`agentMeta`、`childStamp`、`loadClaudeSession` | 核对会话身份、子代理派发与回执，维护正文、元数据和子代理目录版本 |
 | [Claude 事件](../src/claude/events.ts)与[回放](../src/claude/replay.ts) | `reconstructClaude`、`buildClaudeReplay` | 按输入分组和内容块配对，生成 `TClaudeReplay`，区分附属子代理和独立打开的子代理 |
 | [UED 目录](../src/ued/catalog.ts) | `HostDirectory`、`IHistoryRow`、`TWindowLog`、`IHostSources`、`validId`、`windowFrames`、`indexWindow` | `catalog` 提供渐进目录，`ready` 等待索引，`sources` 确定关联范围，`close` 停止索引线程 |
@@ -339,7 +338,7 @@ export type TReply<T> = {
 
 | 名称 | 保留差异或限定复用范围的理由 |
 | --- | --- |
-| `TEvidence`、`IEvidence`、`ISegment` | Codex 的 `TEvidence` 表示单条物理记录，Claude 的 `IEvidence` 是整份文件的关联索引。Codex 的 `ISegment` 表示历史片段，UED 的 `ISegment` 持有活动请求集合与 SDK 初始化帧。现有 `replay/model.ts` 对 Codex `TEvidence` 的临时依赖在第三阶段消除 |
+| `TEvidence`、`IEvidence`、`ISegment` | Codex 的 `TEvidence` 表示单条物理记录，Claude 的 `IEvidence` 是整份文件的关联索引。Codex 的 `ISegment` 表示历史片段，UED 的 `ISegment` 持有活动请求集合与 SDK 初始化帧。`TEvidence` 的使用范围已收回 Codex 目录 |
 | `TRow`、`object` | Codex 的 SQLite 行使用 `SQLOutputValue`，保留其类型。UED 变更行可用 `TFields`。Codex `rollout.object` 对非法输入抛出 `ReadFailure("shape")`，不能换成宽松字段读取 |
 | `caption`、`text` | Codex 与 Claude 的标题过滤规则不同。UED 先检查遮盖，再限制为 300 个码元，历史标题另截到 100。Claude 的 `text` 不截断。[UED 观察](../src/ued/observations.ts) 单次提取最多 8192 个 UTF-16 码元，连续消息分块合并后最多保留 64000 个 |
 | `decode`、`read`、`unique`、`children` | Codex 验证文件首行和序号，Claude 逐行核对会话与代理身份，UED 将损坏的协议行保留为缺口。Codex 找不到文件时抛错，UED 可保留缺少原生证据的观察。文件枚举、前缀读取和子代理遍历分别保留 |
@@ -389,13 +388,13 @@ export type TReply<T> = {
 
 ## 6. 分阶段迁移与验收
 
-第一、二阶段已完成，下一步迁移 Codex 回放组装。每阶段连同直接导入方、测试和相关 ESLint 放行项一起迁移，独立提交。出现回归时先回退该阶段，保留前一阶段可运行的状态。
+前三个阶段已完成，下一步合并重复逻辑。每阶段连同直接导入方、测试和相关 ESLint 放行项一起迁移，独立提交。出现回归时先回退该阶段，保留前一阶段可运行的状态。
 
 | 顺序 | 修改范围 | 通过条件 |
 | --- | --- | --- |
 | 1. 公共基础能力（已完成） | 迁移 `ReadFailure`、`sourceStamp`、`protectLine`。将产品标识、角色及路由移入公共模块，Web 保留界面配置 | 单个运行环境内异常类唯一。文件缺失、压缩记录、遮盖行为和旧链接回归通过，UED 不再导入 Web |
-| 2. 共享数据模型（已完成） | 迁移目录、回放、加载与关联判别联合。HTTP 与离线导出共用 [`projectReplay`](../src/shared/projection.ts)。同步 [Claude 目录断言](../src/claude/catalog.test.ts)与 [AGENTS 示例](../AGENTS.md) | 宿主不能取文件路径，目录不能混装来源，错误回复不能带结果。HTTP 和离线 JSON 与已有样本一致。`replay/model.ts` 暂留 Codex 组装 |
-| 3. 产品实现归位（待做） | 将 `buildReplay` 及其私有函数从 `replay/model.ts` 移至 `codex/replay.ts`，移除旧模块。仅向 `ued/native`、`web/worker` 和 `replay/build` 开放新的跨目录入口。更新 Codex 回放测试、ESLint 清单、本文及产品 Stage 1、Stage 2、Stage 3 中涉及旧路径的链接 | `migration` 清空，UED 不再依赖回放目录。Web、UED 核验和离线导出各自原有的来源读取范围保持不变 |
+| 2. 共享数据模型（已完成） | 迁移目录、回放、加载与关联判别联合。HTTP 与离线导出共用 [`projectReplay`](../src/shared/projection.ts)。同步 [Claude 目录断言](../src/claude/catalog.test.ts)与 [AGENTS 示例](../AGENTS.md) | 宿主不能取文件路径，目录不能混装来源，错误回复不能带结果。HTTP 和离线 JSON 与已有样本一致 |
+| 3. 产品实现归位（已完成） | 将 `buildReplay` 及其私有函数移至 `codex/replay.ts`，移除旧模块。仅向 `ued/native`、`web/worker` 和 `replay/build` 开放新的跨目录入口。更新 Codex 回放测试、ESLint 清单、本文及产品 Stage 1、Stage 2、Stage 3 中涉及旧路径的链接 | 已移除 `migration` 清单，UED 不再依赖回放目录。Web、UED 核验和离线导出各自原有的来源读取范围保持不变 |
 | 4. 重复逻辑收敛（待做） | 合并原生目录的 `byActivity`、宽松字段读取及定位规则。UED 的协议标识校验只在产品内部复用 | 同时间排序、严格解析报错、搜索与深链语法差异、块级搜索及无结果状态都经测试覆盖 |
 
 每阶段运行 `git diff --check`、`pnpm check`、`pnpm test` 和 `pnpm test:web`。[测试脚本](../package.json)已覆盖三种产品、公共层和 ESLint 规则，浏览器测试单独运行。第一阶段新增[文件版本](../src/shared/node/source.test.ts)、[单行遮盖](../src/shared/privacy.test.ts)和[产品路由](../src/shared/provider.test.ts)测试。第二阶段的[契约测试](../src/web/contracts.test.ts)覆盖编译期拒绝的组合及跨来源投影。

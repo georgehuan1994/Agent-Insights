@@ -4,7 +4,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { findRollout, loadSession } from "../codex/source.js";
-import { buildReplay } from "./model.js";
+import { buildReplay } from "../codex/replay.js";
 import type { TReplay } from "../shared/replay.js";
 import { projectReplay } from "../shared/projection.js";
 

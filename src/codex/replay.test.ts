@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadSession } from "./source.js";
 import { renderPage } from "../replay/build.js";
-import { buildReplay } from "../replay/model.js";
+import { buildReplay } from "./replay.js";
 import { projectReplay } from "../shared/projection.js";
 import type { TCodexReplay } from "../shared/replay.js";
 

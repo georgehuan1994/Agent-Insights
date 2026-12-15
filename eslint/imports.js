@@ -15,16 +15,7 @@ export const entries = [
 	[["ued/native"], "codex/source", "scanRollouts"],
 	[["ued/native", "web/worker"], "codex/source", "iterateLocalSession", "type ISourceFile"],
 	[["replay/build"], "codex/source", "findRollout", "loadSession"],
-];
-
-// 迁移时与原导入一起删除，测试会检查每项是否仍有实际引用
-export const migration = [
-	// 第三阶段，随 buildReplay 迁回 Codex 一起移除
-	[["replay/model"], "codex/reconstruct", "isCall", "localStart"],
-	[["replay/model"], "codex/relations", "relate", "type IRelation"],
-	[["replay/model"], "codex/rollout", "type TEvidence"],
-	[["replay/model"], "codex/source", "type ISourceFile"],
-	[["codex/replay.test", "replay/build", "ued/native", "web/worker"], "replay/model", "buildReplay"],
+	[["replay/build", "ued/native", "web/worker"], "codex/replay", "buildReplay"],
 ];
 
 // 集成测试使用明确的服务入口和样本，避免放开整个 Web 层

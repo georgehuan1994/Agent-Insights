@@ -4,7 +4,7 @@ import { scanClaude } from "../claude/source.js";
 import type { TBackend } from "../shared/provider.js";
 import { ReadFailure } from "../shared/node/errors.js";
 import { iterateLocalSession, scanRollouts, type ISourceFile } from "../codex/source.js";
-import { buildReplay } from "../replay/model.js";
+import { buildReplay } from "../codex/replay.js";
 import type { TNativeEntry, TNativeOrigin, TNativeReplay, TRecordLine } from "../shared/replay.js";
 
 /** 按事件类别和 ID 分组的原生匹配候选表，键如 `tool:call_demo01`、`message:msg_demo01` */

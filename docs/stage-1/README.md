@@ -26,7 +26,7 @@
 
 目录由 [catalog.ts](../../src/codex/catalog.ts) 读取，原始文本只在 [快照 Worker](../../src/web/worker.ts) 中按可见行索引。HTTP API 通过来源短名和行号定位，拒绝自定义文件路径。快照失效时需刷新，不能用旧行号查询新快照。
 
-[生成与操作说明](../../README.md#用自己的会话对照-jsonl) · [读取分支](../../src/codex/source.ts) · [关联记录](../../src/codex/relations.ts) · [本机展示模型](../../src/replay/model.ts)
+[生成与操作说明](../../README.md#用自己的会话对照-jsonl) · [读取分支](../../src/codex/source.ts) · [关联记录](../../src/codex/relations.ts) · [Codex 回放组装](../../src/codex/replay.ts) · [共享回放模型](../../src/shared/replay.ts)
 
 回放页读取选定分支的原始文件，不依赖 SQLite。它沿 `history_base` 核对序号与字节切点，去除分叉后未继承的尾段，再按子代理活动的线程 ID 找到直属文件。找不到唯一的父级历史时停止拼接。没有可核对的子文件时保留活动记录，隐藏进入按钮。子代理继承前缀不重复计入执行过程。
 

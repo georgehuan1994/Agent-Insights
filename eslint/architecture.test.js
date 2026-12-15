@@ -6,12 +6,12 @@ import test, { after } from "node:test";
 import { ESLint } from "eslint";
 import ts from "typescript";
 import config from "../eslint.config.js";
-import { migration } from "./imports.js";
+import { entries, integration } from "./imports.js";
 
 const directories = ["shared", "codex", "claude", "ued", "replay", "web"];
 const rule = "import/no-restricted-paths";
 
-// 解析器需要真实的目标文件。在独立目录补齐规划中的 shared 与嵌套路径，保留项目中的文件布局
+// 解析器需要真实的目标文件。在独立目录补齐嵌套路径，保留项目中的文件布局
 const cwd = mkdtempSync(join(realpathSync.native(tmpdir()), "insights-eslint-"));
 after(() => rmSync(cwd, { recursive: true, force: true }));
 const src = join(cwd, "src");
@@ -63,7 +63,7 @@ test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async ()
 		["shared/replay.ts", 'export * from "../web/protocol.js"'],
 		["claude/catalog.ts", 'import { readCatalog } from "../codex/catalog.js"'],
 		["ued/catalog.ts", 'import { readCatalog } from "../codex/catalog.js"'],
-		["claude/events.ts", 'import { buildReplay } from "../replay/model.js"'],
+		["claude/events.ts", 'import { buildReplay } from "../codex/replay.js"'],
 		["shared/node/source.ts", 'import { scanClaude } from "../../claude/source.js"'],
 		["shared/fields.ts", 'import "./node/errors.js"'],
 		["shared/node/read.ts", 'import { value } from "./fixture.js"', "no-restricted-imports"],
@@ -78,8 +78,8 @@ test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async ()
 		["web/library.ts", 'import "../replay/build.js"'],
 		["web/ui/helpers.ts", 'import { resolve } from "path"', "import/no-nodejs-modules"],
 		["replay/view.ts", 'await import("node:fs/promises")', "import/no-nodejs-modules"],
-		["replay/client.ts", 'import { buildReplay } from "./model.js"'],
-		["replay/model.ts", 'import { mount } from "./client.js"'],
+		["replay/client.ts", 'import { buildReplay } from "../codex/replay.js"'],
+		["codex/replay.ts", 'import { mount } from "../replay/client.js"'],
 		["replay/stream.ts", 'import { el } from "../web/library.js"'],
 		["replay/format.ts", 'import "../shared/node/source.js"'],
 		["web/assets.ts", 'import "../ued/fixture.js"'],
@@ -87,7 +87,7 @@ test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async ()
 	]) await verify(file, code, expected);
 });
 
-test("同名类型只能在所属模块中复用，临时授权不能扩大到其他调用方或符号", async () => {
+test("产品内部类型不能跨目录传播，受限入口只能由指定文件引用获准的符号", async () => {
 	for (const [file, code, expected = rule] of [
 		["claude/events.ts", 'import type { TEvidence as Raw } from "../codex/rollout.js"'],
 		["claude/source.ts", 'import { ReadFailure, type TEvidence } from "../codex/rollout.js"'],
@@ -99,8 +99,8 @@ test("同名类型只能在所属模块中复用，临时授权不能扩大到�
 		["web/cache.ts", 'import type { ISnapshot } from "../codex/rollout.js"'],
 		["web/worker.ts", 'import { createApp } from "./server.js"'],
 		["web/server.ts", 'import type { TWorkerLoaded } from "./worker.js"'],
-		["replay/model.ts", 'import { TEvidence } from "../codex/rollout.js"', "no-restricted-imports"],
-		["replay/model.ts", 'export type { TEvidence as Raw } from "../codex/rollout.js"', "no-restricted-syntax"],
+		["ued/native.ts", 'import { buildReplay, type TEvidence } from "../codex/replay.js"', "no-restricted-imports"],
+		["replay/build.ts", 'export { buildReplay } from "../codex/replay.js"', "no-restricted-syntax"],
 		["ued/observations.ts", 'import * as ui from "../web/providers.js"'],
 		["ued/replay.ts", 'import { providers } from "../web/providers.js"'],
 		["ued/native.ts", 'import { loadSession } from "../codex/source.js"', "no-restricted-imports"],
@@ -139,7 +139,10 @@ test("允许同模块引用、共享数据、原生核验、离线构建和集�
 		["shared/node/source.ts", 'import { lstatSync } from "node:fs"'],
 		["claude/source.ts", 'import { ReadFailure } from "../shared/node/errors.js"'],
 		["ued/native.ts", 'import { scanRollouts, type ISourceFile } from "../codex/source.js"'],
-		["replay/model.ts", 'import type { TEvidence as CodexEvidence } from "../codex/rollout.js"'],
+		["codex/replay.ts", 'import type { TEvidence } from "./rollout.js"'],
+		["ued/native.ts", 'import { buildReplay } from "../codex/replay.js"'],
+		["web/worker.ts", 'import { buildReplay } from "../codex/replay.js"'],
+		["replay/build.ts", 'import { buildReplay } from "../codex/replay.js"'],
 		["web/cache.ts", 'new Worker(new URL("./worker-entry.mjs", import.meta.url))'],
 		["ued/indexer.mjs", 'await tsImport("./catalog.ts", import.meta.url)'],
 		["replay/build.ts", 'import { loadSession } from "../codex/source.js"'],
@@ -150,8 +153,8 @@ test("允许同模块引用、共享数据、原生核验、离线构建和集�
 	]) await verify(file, code);
 });
 
-test("迁移清单中的每个临时放行项仍有对应的源码导入", () => {
-	for (const [callers, target, ...names] of migration) {
+test("业务和集成测试入口清单只授权实际使用的导入", () => {
+	for (const [callers, target, ...names] of [...entries, ...integration]) {
 		for (const from of callers) {
 			const file = new URL("../src/" + from + ".ts", import.meta.url);
 			const source = ts.createSourceFile(file.pathname, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
@@ -166,7 +169,7 @@ test("迁移清单中的每个临时放行项仍有对应的源码导入", () =>
 					used.add((type ? "type " : "") + (item.propertyName ?? item.name).text);
 				}
 			}
-			for (const name of names) assert.ok(used.has(name), "请删除失效的临时放行项 " + from + " -> " + target + " " + name);
+			for (const name of names) assert.ok(used.has(name), "请删除失效的入口授权 " + from + " -> " + target + " " + name);
 		}
 	}
 });

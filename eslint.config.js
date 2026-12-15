@@ -1,7 +1,7 @@
 import { join, posix } from "node:path";
 import importPlugin from "eslint-plugin-import";
 import tseslint from "typescript-eslint";
-import { entries, integration, migration } from "./eslint/imports.js";
+import { entries, integration } from "./eslint/imports.js";
 
 // target 为使用方，from 为禁止依赖的目录，except 相对 from
 const zones = [
@@ -14,11 +14,11 @@ const zones = [
 ];
 
 // 混合目录中的服务端入口单独授权，普通文件默认按浏览器代码检查
-const server = ["web/assets", "web/cache", "web/server", "web/worker", "replay/build", "replay/model"];
+const server = ["web/assets", "web/cache", "web/server", "web/worker", "replay/build"];
 const workers = { "web/cache": "./worker-entry.mjs", "ued/catalog": "./indexer.mjs" };
 const scripts = { "web/worker-entry": "./worker.ts", "ued/indexer": "./catalog.ts" };
 const imports = new Map();
-for (const [callers, target, ...names] of [...entries, ...integration, ...migration]) {
+for (const [callers, target, ...names] of [...entries, ...integration]) {
 	for (const caller of callers) {
 		if (!imports.has(caller)) imports.set(caller, new Map());
 		const paths = imports.get(caller);
@@ -75,7 +75,7 @@ function boundaries(caller = "", node = false) {
 				...zones.map(zone => ({ ...zone, except: [...zone.except, ...files] })),
 				{ target: ".", from: [...restricted, "ued/indexer.mjs", "web/worker-entry.mjs"] },
 				{ target: ["web/protocol.ts", "web/providers.ts"], from: "web", except: ["protocol.ts", "providers.ts"] },
-				{ target: [...server.map(file => file + ".ts"), "web/protocol.ts", "web/providers.ts"], from: "replay", except: ["model.ts", "build.ts"] },
+				{ target: [...server.map(file => file + ".ts"), "web/protocol.ts", "web/providers.ts"], from: "replay", except: ["build.ts"] },
 				...(node ? [] : [{ target: ["shared", "web", "replay"], from: "shared/node" }]),
 			],
 		}],
