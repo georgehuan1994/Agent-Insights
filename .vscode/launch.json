@@ -1,0 +1,22 @@
+{
+	"version": "0.2.0",
+	"configurations": [
+		{
+			"name": "Agent Insights: Debug Web Server",
+			"type": "node",
+			"request": "launch",
+			"runtimeExecutable": "node",
+			"runtimeArgs": ["--import", "tsx"],
+			"program": "${workspaceFolder}/src/web/server.ts",
+			"cwd": "${workspaceFolder}",
+			"console": "internalConsole",
+			"outputCapture": "std",
+			"skipFiles": ["<node_internals>/**"],
+			"serverReadyAction": {
+				"pattern": "Agent Insights\\s+(http://\\S+)",
+				"uriFormat": "%s",
+				"action": "openExternally"
+			}
+		}
+	]
+}
