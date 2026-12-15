@@ -27,8 +27,8 @@ function executable(): string {
 
 /**
  * 生成包含多组工具调用和返回记录的测试会话
- * @param home 临时数据根目录
- * @param id 合成线程标识
+ * @param home 临时数据根目录，需预先创建 `sessions` 子目录
+ * @param id 同时写入文件名和首行元数据的合成线程 UUID，如 `123e4567-e89b-12d3-a456-426614174000`
  * @returns 可继续追加事件的 JSONL 文件路径
  */
 function fixture(home: string, id: string): string {

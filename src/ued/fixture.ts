@@ -5,9 +5,9 @@ import { join } from "node:path";
 /**
  * 创建包含会话历史、协议日志和文件变更的临时 UED 数据集
  * @param root 临时 UED 目录
- * @param outer 宿主记录的外层会话 ID
- * @param inner 原生会话对应的 SDK 会话 ID
- * @returns 生成的窗口协议日志路径
+ * @param outer 宿主记录及变更索引共用的外层会话 ID，如 `demo01`
+ * @param inner SDK 初始化通知中与原生文件名对应的会话 ID，如 `123e4567-e89b-12d3-a456-426614174000`
+ * @returns 生成的窗口协议日志路径，相对临时目录为 `logs\20261215T101500\window-1\acpProtocol.log`
  */
 export function sampleHost(root: string, outer: string, inner: string): string {
 	const folder = join(root, "logs", "20261215T101500", "window-1");

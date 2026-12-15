@@ -4,7 +4,7 @@ import type { ISourceFile } from "./source.js";
 
 /** 回放条目与同一文件中相关记录的对应关系 */
 export interface IRelation {
-	/** 条目所属的轮次 ID */
+	/** 条目所属的轮次 ID，如 `turn_demo01` */
 	turn: string;
 
 	/** 决定条目在时间线中位置的主记录 */
@@ -44,7 +44,7 @@ function object(value: unknown): Record<string, unknown> {
  * 判断用户消息和界面条目是否表示同一次纯文本输入
  * @param source 原始行所在文件
  * @param response 候选的 response_item.message
- * @param kinds 每段输入的来源标记
+ * @param kinds 与输入分段一一对应的来源标记列表，如 `["user.text"]`
  * @param event 紧随其后的候选条目
  */
 function matchesUser(source: ISourceFile, response: Record<string, unknown>, kinds: unknown, event: IEvidence): boolean {
@@ -68,7 +68,7 @@ function matchesUser(source: ISourceFile, response: Record<string, unknown>, kin
 /**
  * 按消息 ID 登记助手消息或对应的界面条目
  * @param index 一种角色下的候选记录
- * @param id 消息或界面条目 ID
+ * @param id 助手消息或对应界面条目的 ID，如 `msg_demo01`
  * @param row 本次遇到的候选
  */
 function remember(index: Map<string, IEvidence | null>, id: string, row: IEvidence): void {

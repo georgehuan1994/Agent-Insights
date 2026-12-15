@@ -33,7 +33,7 @@ function folder(t: TestContext): string {
 /**
  * 在日期目录下写入标准命名的明文或压缩会话文件
  * @param sessions 测试专用目录
- * @param id 文件名中的标识段
+ * @param id 文件名中的线程 ID，另有物理分支 ID 时用下划线连接两者
  * @param body 合成 JSONL
  * @param compressed 是否以 Zstandard 帧保存
  * @returns 写入的会话文件路径
@@ -58,7 +58,7 @@ function line(ordinal: number, payload: object, type = "session_meta"): string {
 
 /**
  * 构造指向父级物理文件的历史前缀引用
- * @param thread_id 父级物理文件 ID
+ * @param thread_id 提供历史前缀的物理文件 ID，如 `123e4567-e89b-12d3-a456-426614174001`
  * @param end_ordinal_exclusive 前缀结束序号，不含该序号
  * @param end_byte_offset 前缀解压后的字节数
  */
@@ -69,9 +69,9 @@ function base(thread_id: string, end_ordinal_exclusive: number, end_byte_offset:
 /**
  * 构造主线程中记录的子代理活动事件
  * @param ordinal 序号
- * @param agent_thread_id 活动涉及的子代理线程 ID
- * @param kind 活动种类
- * @param owner 父级线程
+ * @param agent_thread_id 活动涉及的代理线程 ID，如 `123e4567-e89b-12d3-a456-426614174002`
+ * @param kind 活动原始类型，如 `started`、`interacted`、`completed`
+ * @param owner 发起活动的线程 ID，默认为根线程
  */
 function activity(ordinal: number, agent_thread_id: string, kind: string, owner = root): string {
 	return line(ordinal, {

@@ -6,10 +6,13 @@ import { ReadFailure, readSnapshot, rolloutFilename, type IRollout } from "./rol
 
 /** 回放中单个会话来源的文件信息和逐行原文 */
 export interface ISourceFile {
-	/** 来源标签，主分支依次为 A、B 等，直属子代理依次为 S1、S2 等 */
+	/** 文件来源标签，主分支按历史顺序编号，如 `A`、`B`，直属子代理如 `S1`、`S2` */
 	label: string;
 
-	/** 来源文件的本机绝对路径 */
+	/**
+	 * 来源文件的本机绝对路径
+	 * 主分支文件如 `D:\.codex\sessions\2026\01\02\rollout-2026-01-02T03-04-05-123e4567-e89b-12d3-a456-426614174000.jsonl`
+	 */
 	path: string;
 
 	/** 会话记录和历史边界，父级文件只包含选定分支引用的前缀 */
@@ -18,16 +21,16 @@ export interface ISourceFile {
 	/** 去除行结束符的原文列表，第 n 行对应下标 n - 1 */
 	raw: string[];
 
-	/** 读取时的文件版本标识，供服务端检测磁盘变更 */
+	/** 读取时的文件版本标识，供服务端检测磁盘变更，如 `1:42:1024:1767323045000000000:1767323045000000000` */
 	stamp?: string;
 }
 
 /** 按物理文件、逻辑线程和归档状态组织的本机会话索引 */
 interface IFileIndex {
-	/** 物理文件 ID 到全部候选路径的映射，包含冲突项 */
+	/** 物理文件 ID 到所有候选路径的映射，键取文件名中的最后一个 UUID */
 	physical: Map<string, string[]>;
 
-	/** 逻辑线程 ID 到各物理分支路径的映射 */
+	/** 逻辑线程 ID 到各分支路径的映射，键取文件名中的第一个 UUID */
 	threads: Map<string, string[]>;
 
 	/** 归档目录下的会话文件路径集合 */
@@ -36,7 +39,7 @@ interface IFileIndex {
 
 /**
  * 递归扫描指定目录并将会话文件加入索引
- * @param root 文件根目录
+ * @param root 当前扫描的目录，如 `D:\.codex\archived_sessions`
  * @param index 普通目录和归档目录共用的文件索引
  * @param archived 当前目录是否属于归档
  */
@@ -68,7 +71,7 @@ function scanDirectory(root: string, index: IFileIndex, archived: boolean): void
 
 /**
  * 建立本机 Codex 会话文件的路径索引
- * @param sessions 本机 Codex 的 sessions 目录
+ * @param sessions 本机 Codex 的会话目录，如 `D:\.codex\sessions`，目录名为 `sessions` 时一并扫描同级归档目录
  */
 export function scanRollouts(sessions: string): IFileIndex {
 	const root = resolve(sessions);
@@ -96,8 +99,8 @@ function unique(paths?: string[]): string {
 
 /**
  * 根据逻辑线程 ID 查找唯一匹配的本机会话文件路径
- * @param sessions 本机 Codex 的 sessions 目录
- * @param id 逻辑线程 ID
+ * @param sessions 本机 Codex 的会话目录，如 `D:\.codex\sessions`
+ * @param id 逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
  */
 export function findRollout(sessions: string, id: string): string {
 	return unique(scanRollouts(sessions).threads.get(id));
@@ -105,8 +108,9 @@ export function findRollout(sessions: string, id: string): string {
 
 /**
  * 根据磁盘文件的身份和元数据生成版本标识
- * @param path 经过目录匹配的本机文件
- * @returns 文件版本标识，路径不可访问或指向非常规文件时返回空字符串
+ * @param path 待检查的本机文件路径
+ * @returns 由设备号、inode、字节数、修改时间和状态变更时间组成的版本标识，两个时间均以纳秒为单位
+ * 普通文件如 `1:42:1024:1767323045000000000:1767323045000000000`，路径不可访问或指向非常规文件时返回空字符串
  */
 export function sourceStamp(path: string): string {
 	try {
@@ -122,7 +126,7 @@ export function sourceStamp(path: string): string {
 /**
  * 读取会话来源并按记录的字节偏移提取逐行原文
  * @param path 本机绝对路径
- * @param end 父级分支排他字节偏移
+ * @param end 父级文件解压后要保留的前缀字节数，省略时读取全文件
  */
 function readSource(path: string, end?: number): ISourceFile {
 	// 核对读取前后的文件版本，防止关联到同名替换文件
@@ -179,7 +183,7 @@ function* children(main: ISourceFile[], threads: Map<string, string[]>): Generat
 /**
  * 将主分支中的文件序号转换为字母标签
  * @param position 从 1 开始的分支顺序
- * @returns 从 A 开始的标签，第 26 个为 Z，第 27 个为 AA
+ * @returns 从 `A` 开始的标签，第 26 个为 `Z`，第 27 个为 `AA`
  */
 function label(position: number): string {
 	let value = "";
@@ -231,7 +235,8 @@ function* assemble(path: string, files: IFileIndex): Generator<ISourceFile> {
 /**
  * 加载离线导出所需的主分支和直属子代理文件
  * @param path 用户指定的末端文件路径
- * @param sessions 父级物理文件与子代理所在的 sessions 目录
+ * 相对路径如 `rollout-2026-01-02T03-04-05-123e4567-e89b-12d3-a456-426614174000.jsonl`
+ * @param sessions 查找父级文件和子代理的会话目录，如 `D:\.codex\sessions`
  */
 export function loadSession(path: string, sessions: string): ISourceFile[] {
 	// 离线导出允许指定目录外的末端文件，父级和子代理仍从本机目录索引中查找
@@ -240,8 +245,9 @@ export function loadSession(path: string, sessions: string): ISourceFile[] {
 
 /**
  * 为 Web 回放获取本机目录中所选分支的会话文件迭代器
- * @param path 服务端根据目录索引找到的文件路径
- * @param sessions 当前 Codex 的 sessions 根目录
+ * @param path 服务端从目录索引选定的分支绝对路径
+ * 未压缩文件如 `D:\.codex\sessions\2026\01\02\rollout-2026-01-02T03-04-05-123e4567-e89b-12d3-a456-426614174000.jsonl`
+ * @param sessions 本机 Codex 的会话目录，如 `D:\.codex\sessions`
  */
 export function iterateLocalSession(path: string, sessions: string): Iterable<ISourceFile> {
 	// 重新扫描本机目录，确认物理 ID 仍唯一且路径与服务端选中的文件一致

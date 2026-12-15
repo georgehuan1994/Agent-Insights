@@ -4,10 +4,11 @@ import { reconstructClaude } from "./events.js";
 
 /**
  * 为选定的 Claude Code 会话或子代理构建回放数据
- * @param home Claude Code 配置根目录
- * @param id 已枚举的主会话或独立子代理 ID
- * @param path 目录提供的物理路径
- * @param stamps 用于接收会话文件和派发元数据版本的缓存索引
+ * @param home Claude Code 配置根目录，如 `D:\.claude`
+ * @param id 主会话 ID 或子代理组合 ID，主会话如 `123e4567-e89b-12d3-a456-426614174000`
+ * @param path 目录中与 ID 对应的文件路径
+ * 主会话文件如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl`
+ * @param stamps 按文件绝对路径接收会话正文和子代理元数据版本标记的索引
  */
 export function buildClaudeReplay(home: string, id: string, path: string, stamps: Map<string, string>): IReplay {
 	const sources = loadClaudeSession(home, id, path);

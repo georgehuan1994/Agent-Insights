@@ -73,7 +73,7 @@ async function fixture(t: TestContext): Promise<IFixture> {
 /**
  * 向本地测试服务发送 GET 请求并返回响应状态和正文
  * @param port 当前用例的监听端口
- * @param path 包含查询参数的请求路径
+ * @param path 可带查询参数的请求路径，如 `/api/sessions/123e4567-e89b-12d3-a456-426614174000`
  * @param fields 本次请求使用的请求头
  */
 async function request(port: number, path: string, fields: Record<string, string> = headers): Promise<Response> {

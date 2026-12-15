@@ -10,13 +10,13 @@ import { parseProtocol } from "./protocol.js";
 
 /** 从 UED 历史记录提取的单条会话目录信息 */
 export interface IHistoryRow {
-	/** 由后端名称和外层会话 ID 组成的目录键 */
+	/** 由后端名称和外层会话 ID 组成的目录键，如 `claude~demo01` */
 	id: string;
 
-	/** 历史记录所在的状态文件路径 */
+	/** 历史记录所在的状态文件路径，如 `D:\Universe Editor\state.json` */
 	path: string;
 
-	/** 读取历史记录时的状态文件版本 */
+	/** 读取历史时的状态文件版本标记，如 `1:42:1024:1767323045000000000:1767323045000000000` */
 	stamp: string;
 
 	/** 历史记录在原数组中的下标，从 0 开始 */
@@ -25,34 +25,34 @@ export interface IHistoryRow {
 	/** 过滤敏感内容后的会话标题 */
 	name: string;
 
-	/** 用于显示和分组的工作目录 */
+	/** 用于显示和分组的工作目录，如 `D:\Projects\demo` */
 	cwd: string;
 
 	/** 最近活动的时间戳，单位为毫秒 */
 	updated: number;
 
-	/** 历史记录中的原生会话文件路径，仅用于匹配已枚举的文件 */
+	/** 历史记录中的原生会话路径，仅用于核对文件名，Claude 文件名如 `123e4567-e89b-12d3-a456-426614174000.jsonl` */
 	transcript?: string;
 }
 
 /** 一个 UED 窗口的协议日志及其会话索引 */
 export interface IWindowLog {
-	/** 由启动时间和窗口名组成的窗口标识 */
+	/** 由启动时间和窗口名组成的窗口标识，如 `window~20260102T030405~window-3` */
 	id: string;
 
-	/** 当前快照中的日志简称 */
+	/** 按快照内枚举顺序分配的日志简称，如 `W1` */
 	label: string;
 
-	/** 窗口协议日志的文件路径 */
+	/** 窗口协议日志的文件路径，如 `D:\Universe Editor\logs\20260102T030405\window-3\acpProtocol.log` */
 	path: string;
 
-	/** 日志文件的身份和版本标记 */
+	/** 日志文件的身份和版本标记，如 `1:42:1024:1767323045000000000:1767323045000000000` */
 	stamp: string;
 
 	/** 日志最后修改的时间戳，单位为毫秒 */
 	updated: number;
 
-	/** 窗口中外层会话和内层 SDK 会话的目录键，未索引时缺省 */
+	/** 窗口中外层会话和内层 SDK 会话的目录键，未索引时缺省，单个键如 `claude~demo01` */
 	sessions?: string[];
 
 	/** 窗口日志是否读取或解析失败 */
@@ -61,7 +61,7 @@ export interface IWindowLog {
 
 /** 构建一次宿主回放所需的本地数据来源 */
 export interface IHostSources {
-	/** 本机 UED 根目录 */
+	/** 本机 UED 根目录，如 `D:\Universe Editor` */
 	home: string;
 
 	/** 目标窗口或会话关联的历史记录 */
@@ -70,7 +70,7 @@ export interface IHostSources {
 	/** 本次回放涉及的窗口日志 */
 	logs: IWindowLog[];
 
-	/** 已找到变更索引或清单的会话 ID */
+	/** 已找到变更索引或清单的会话 ID，不含后端前缀，如 `demo01` */
 	changes: string[];
 }
 
@@ -81,10 +81,10 @@ interface IObservationIndex {
 
 	/** 各会话的文件变更索引位置和更新时间 */
 	changes: {
-		/** 文件变更所属的会话 ID */
+		/** 文件变更所属的会话 ID，如 `demo01` */
 		session: string;
 
-		/** 变更索引或清单的文件路径 */
+		/** 变更索引或清单的文件路径，如 `D:\Universe Editor\session-changes\global\manifest.json` */
 		path: string;
 
 		/** 索引最后修改的时间戳，单位为毫秒 */
@@ -94,7 +94,7 @@ interface IObservationIndex {
 
 /**
  * 判断会话标识能否用作本地会话 URL 的一部分
- * @param id 记录报告的标识
+ * @param id 记录中的单个会话 ID，如 `demo01`
  */
 export function validId(id: unknown): id is string {
 	return typeof id === "string" && /^[A-Za-z0-9_-]{1,140}$/.test(id);
@@ -117,7 +117,7 @@ function children(root: string): Dirent[] {
 /**
  * 读取指定版本的 UED 文件并返回 UTF-8 文本
  * @param home UED 数据根目录
- * @param path 已枚举文件
+ * @param path 已枚举的文件路径，如 `D:\Universe Editor\state.json`
  * @param stamp 枚举文件时记录的版本标记
  * @param limit 可读取的最大字节数
  */
@@ -150,7 +150,7 @@ function read(home: string, path: string, stamp: string, limit: number): string 
 
 /**
  * 读取窗口日志并把已写完的行解析为协议帧
- * @param home UED 根目录
+ * @param home UED 根目录，如 `D:\Universe Editor`
  * @param log 受信任的窗口描述
  */
 export function windowFrames(home: string, log: IWindowLog): ReturnType<typeof parseProtocol> {
@@ -162,7 +162,7 @@ export function windowFrames(home: string, log: IWindowLog): ReturnType<typeof p
 
 /**
  * 为一个窗口建立会话目录键索引
- * @param home UED 根目录
+ * @param home UED 根目录，如 `D:\Universe Editor`
  * @param log 待建立索引的窗口日志
  */
 export function indexWindow(home: string, log: IWindowLog): IWindowLog {
@@ -286,9 +286,9 @@ function scan(home: string): {
 
 /**
  * 为宿主会话或窗口构造一条目录记录
- * @param id 宿主目录键
+ * @param id 宿主目录键，会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3`
  * @param name 展示标题
- * @param cwd 用于分组的工作目录或启动时间
+ * @param cwd 分组依据，会话的工作目录如 `D:\Projects\demo`，窗口的启动时间如 `20260102T030405`
  * @param updated 最近活动的时间戳，单位为毫秒
  * @param child 是否为独立窗口入口
  */
@@ -299,7 +299,7 @@ function row(id: string, name: string, cwd: string, updated: number, child = fal
 
 /** 维护 UED 会话目录并为回放筛选相关数据来源 */
 export class HostDirectory {
-	/** 服务端指定的 UED 数据根目录绝对路径 */
+	/** 服务端指定的 UED 数据根目录绝对路径，如 `D:\Universe Editor` */
 	private readonly home: string;
 
 	/** 最近一次扫描得到的会话历史记录 */
@@ -308,7 +308,7 @@ export class HostDirectory {
 	/** 当前窗口日志和文件变更索引 */
 	private index: IObservationIndex = { logs: [], changes: [] };
 
-	/** 用于判断目录是否变化的文件版本组合 */
+	/** 状态文件、变更清单与索引、窗口日志的版本组合，扫描结果为空时为 `[[],[],[]]` */
 	private version = "";
 
 	/** 当前窗口索引任务的完成通知，空闲时缺省 */
@@ -322,7 +322,7 @@ export class HostDirectory {
 
 	/**
 	 * 初始化宿主目录并启动首次扫描
-	 * @param home 允许扫描的本机数据目录
+	 * @param home 允许扫描的 UED 数据根目录，如 `D:\Universe Editor`
 	 */
 	public constructor(home: string) {
 		this.home = resolve(home);
@@ -385,7 +385,7 @@ export class HostDirectory {
 
 		/**
 		 * 将一条会话记录合并到当前目录
-		 * @param id 包含后端或变更来源的会话目录键
+		 * @param id 会话目录键，后端会话如 `claude~demo01`，仅有文件追踪时如 `changes~demo01`
 		 * @param time 最近活动的时间戳，单位为毫秒
 		 * @param name 索引标题
 		 * @param cwd 工作目录
@@ -430,7 +430,7 @@ export class HostDirectory {
 
 	/**
 	 * 筛选指定会话或窗口所需的回放数据来源
-	 * @param key 缓存内的产品和会话键
+	 * @param key 服务端缓存键，UED 如 `ued:claude~demo01`，Claude Code 带 `claude:` 前缀，Codex 直接用线程 ID
 	 */
 	public sources(key: string): IHostSources {
 		// 把缓存键转换成窗口或会话目录键，Claude 子代理归入主会话

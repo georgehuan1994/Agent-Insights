@@ -12,7 +12,7 @@ export interface ISegment {
 /**
  * 解析指定分支的历史片段并按从根到末端的顺序排列
  * @param tip 选中的末端文件
- * @param index 物理 rollout ID 对应的候选文件，保留冲突
+ * @param index 按物理文件 ID 索引的全部候选文件，键如 `123e4567-e89b-12d3-a456-426614174001`
  * @returns 按顺序拼接所需的片段，引用成环、来源不唯一或切点不一致时返回 undefined
  */
 export function history(tip: IRollout, index: Map<string, IRollout[]>): ISegment[] | undefined {
@@ -62,10 +62,10 @@ export function localStart(file: IRollout): number {
 
 /** 本地轮次的起止记录及所属事件 */
 interface ITurn {
-	/** 唯一标识轮次开始的记录 */
+	/** 唯一标识轮次开始的 `task_started` 记录 */
 	start: IEvidence;
 
-	/** 轮次结束记录，缺失、重复或早于开始记录时省略 */
+	/** 轮次结束记录，如 `task_complete` 或 `turn_aborted`，缺失、重复或早于开始记录时省略 */
 	stop?: IEvidence;
 
 	/** 归入该轮次的事件，按文件中的行号排列 */
@@ -74,7 +74,7 @@ interface ITurn {
 
 /** 单个物理文件中重建的轮次和工具调用结果 */
 interface IRun {
-	/** 按轮次 ID 索引的本地轮次 */
+	/** 按轮次 ID 索引的本地轮次，键如 `turn_demo01` */
 	turns: Map<string, ITurn>;
 
 	/** 工具调用行号到同轮返回记录列表的映射 */
@@ -84,8 +84,8 @@ interface IRun {
 /**
  * 按关联键登记一条候选记录
  * @param index 以 null 标记重复键的候选索引
- * @param key 需要唯一匹配的非空键
- * @param row 新的物理证据
+ * @param key 需要唯一匹配的关联键，轮次如 `turn_demo01`，工具调用如 `function_call/call_demo01`
+ * @param row 待登记的原始记录
  */
 function add(index: Map<string, IEvidence | null>, key: string, row: IEvidence): void {
 	// 重复键一律标为冲突，避免用后出现的记录覆盖原候选

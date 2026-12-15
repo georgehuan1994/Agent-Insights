@@ -8,12 +8,12 @@ import { buildReplay, type IEntry, type IOrigin, type IRecordLine, type IReplay 
 /** 可与宿主日志关联的原生会话后端 */
 type TBackend = "claude" | "codex";
 
-/** 按事件类别和 ID 分组的原生匹配候选表 */
+/** 按事件类别和 ID 分组的原生匹配候选表，键如 `tool:call_demo01`、`message:msg_demo01` */
 type TMatches = Map<string, INativeMatch[]>;
 
 /** 用于核对宿主事件的一条原生回放记录及其关联信息 */
 export interface INativeMatch {
-	/** 原生会话中的消息、工具调用或文件变更 ID */
+	/** 原生记录中未加类别前缀的标识，消息如 `msg_demo01`，工具调用如 `call_demo01` */
 	id: string;
 
 	/** 关联对象类别，区分工具调用、助手消息和文件变更 */
@@ -25,10 +25,10 @@ export interface INativeMatch {
 	/** 条目所在的原生文件及行号范围 */
 	source: IOrigin;
 
-	/** 原生记录中明确给出的工具名称 */
+	/** Claude Code 工具声明中的名称，如 `Edit` */
 	name?: string;
 
-	/** 用于比对的文件路径列表，不作为读取路径 */
+	/** 仅用于比对的文件路径列表，单个路径如 `D:\Projects\demo\app.ts` */
 	paths: string[];
 
 	/** 可唯一归属于本次工具返回的结构化补丁 */
@@ -60,10 +60,10 @@ function unique(paths: string[], transcripts: string[]): string | undefined {
 /**
  * 按后端和会话 ID 读取原生回放
  * @param backend 宿主连接的原生后端
- * @param session 当前证据明确指向的会话 ID
- * @param sessions 本地 Codex 会话目录
- * @param claudeHome 可选的 Claude Code 根目录
- * @param transcripts 同后端、同会话的历史路径提示
+ * @param session 原生主会话或逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
+ * @param sessions 本地 Codex 会话目录，如 `D:\.codex\sessions`
+ * @param claudeHome 可选的 Claude Code 根目录，如 `D:\.claude`
+ * @param transcripts 同后端、同会话的历史路径提示，仅核对去掉 `.zst` 后的文件名
  * @param stamps 参与本次快照的原生文件版本
  * @returns 通过身份校验的回放，未配置后端或未找到文件时返回 undefined
  */
@@ -143,7 +143,7 @@ function identifier(value: unknown): string | undefined {
  * 从 Claude Code 工具调用及其返回中提取关联信息
  * @param item 已验证的原生工具条目
  * @param source 分块所在文件
- * @param session 目标主会话 ID
+ * @param session 目标主会话 ID，如 `123e4567-e89b-12d3-a456-426614174000`
  * @param standalone 是否通过子代理入口单独打开
  * @returns 通过会话和内容块校验的调用信息，无法确认调用身份时返回 undefined
  */
@@ -239,7 +239,8 @@ function append(index: TMatches, match: INativeMatch): void {
  * 为指定会话建立可与宿主事件比对的原生记录索引
  * @param replay 原生快照，尚未清除行原文
  * @param backend 与原生快照对应的后端
- * @param session 目标会话 ID
+ * @param session 原生主会话或逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
+ * @returns 按类别与标识查找全部候选的索引，工具调用的键如 `tool:call_demo01`
  */
 export function nativeIndex(replay: IReplay, backend: TBackend, session: string): TMatches {
 	const index: TMatches = new Map();

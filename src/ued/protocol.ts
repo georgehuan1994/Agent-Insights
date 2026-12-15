@@ -11,13 +11,13 @@ export interface IFrame {
 	/** 原始 UTF-8 文件中的行首字节偏移 */
 	offset: number;
 
-	/** 日志本地时钟距当天零时的毫秒数 */
+	/** 日志本地时钟距当天零时的毫秒数，如 `03:04:05.2` 对应 `11045200` */
 	time?: number;
 
 	/** 发送或接收该帧的原生后端，缺失连接标识时无法判定归属 */
 	backend: "codex" | "claude";
 
-	/** 当前日志内由后端和连接编号组成的标识 */
+	/** 当前日志内由后端原名和连接编号组成的标识，如 `claude-code#demo` */
 	channel: string;
 
 	/** 以宿主为视角的收发方向 */
@@ -26,19 +26,19 @@ export interface IFrame {
 	/** 协议帧类别，Gap 表示缺失或损坏的记录 */
 	type: "Request" | "Response" | "Notification" | "Gap";
 
-	/** 配对后使用的 RPC 方法名 */
+	/** 配对后使用的 RPC 方法名，如 `session/prompt`，缺失记录留空 */
 	method: string;
 
-	/** 校正响应标签前的原始方法名 */
+	/** 校正响应标签前的原始方法名，如 `?` */
 	originalMethod?: string;
 
-	/** 发起方向内的请求编号，以字符串保留精度 */
+	/** 同一连接和发起方向内的请求编号，以字符串保留原值，如 `0012` */
 	id?: string;
 
-	/** 从协议正文或配对帧取得的完整外层会话 ID */
+	/** 从协议正文或配对帧取得的完整外层会话 ID，如 `demo01` */
 	session?: string;
 
-	/** 同一连接和外层会话中最近一次 SDK 初始化声明的内层会话 ID */
+	/** 同一连接和外层会话中最近一次 SDK 初始化声明的内层会话 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	inner?: string;
 
 	/** 内层会话映射所依据的 SDK 初始化行号 */
@@ -56,7 +56,7 @@ export interface IFrame {
 	/** 与当前帧配对的请求或响应的物理行号 */
 	pair?: number;
 
-	/** 工具声明、更新或权限往返关联的工具调用 ID */
+	/** 工具声明、更新或权限往返关联的工具调用 ID，如 `call_demo01` */
 	tool?: string;
 
 	/** 协议正文对应的字段名 */
@@ -110,7 +110,7 @@ function identifier(value: unknown): string | undefined {
 /**
  * 解析并过滤协议正文，同时更新帧的遮盖状态
  * @param frame 接收遮盖状态的协议帧
- * @param raw 仅包含 params、result 或 error 的原始 JSON
+ * @param raw `params`、`result` 或 `error` 等号后的 JSON 正文，如 `{"sessionId":"demo01"}`
  */
 function payload(frame: IFrame, raw: string): TFields {
 	// 先应用与原生回放一致的通用遮盖规则
@@ -384,7 +384,8 @@ function segments(frames: IFrame[]): void {
 
 /**
  * 按物理行解析一份 ACP 日志，返回带配对和会话信息的协议帧
- * @param text 固定快照的 UTF-8 全文，保留原始换行
+ * @param text 窗口日志的 UTF-8 全文，保留原始换行
+ * 单行如 `[03:04:05] [info] [renderer:3] [claude-code#demo] ← Response 'session/load' (1) result={}`
  */
 export function parseProtocol(text: string): IFrame[] {
 	const frames: IFrame[] = [];

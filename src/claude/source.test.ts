@@ -45,9 +45,9 @@ function fixture(t: TestContext): IFixture {
 }
 
 /**
- * 生成主会话中的一行工具调用记录
- * @param id 派发 ID
- * @param name 工具名称
+ * 生成主会话中以换行符结尾的工具调用记录
+ * @param id 派发调用 ID，如 `call_demo01`
+ * @param name 工具名称，仅 `Agent` 调用可与子代理关联
  */
 function call(id: string, name = "Agent"): string {
 	return JSON.stringify({ type: "assistant", sessionId, uuid: "dispatch-" + id,
@@ -55,10 +55,10 @@ function call(id: string, name = "Agent"): string {
 }
 
 /**
- * 生成与指定派发消息对应的工具回执行
- * @param id 派发 ID
- * @param agentId 实际执行的代理 ID
- * @param sourceToolAssistantUUID 原始派发消息 ID
+ * 生成与指定派发消息对应的一行工具回执
+ * @param id 回执引用的派发调用 ID，如 `call_demo01`
+ * @param agentId 实际执行的子代理 ID，省略时模拟任务中止
+ * @param sourceToolAssistantUUID 原始派发消息 ID，默认在调用 ID 前加上 `dispatch-`，如 `dispatch-call_demo01`
  */
 function result(id: string, agentId?: string, sourceToolAssistantUUID = "dispatch-" + id): string {
 	return JSON.stringify({ type: "user", sessionId, sourceToolAssistantUUID, toolUseResult: agentId ? { agentId } : "stopped",
@@ -68,8 +68,8 @@ function result(id: string, agentId?: string, sourceToolAssistantUUID = "dispatc
 /**
  * 写入子代理会话和可选元数据，返回会话文件路径
  * @param sub 子代理所在目录
- * @param agentId 子代理 ID
- * @param toolUseId 关联派发键，省略时不创建元数据
+ * @param agentId 子代理 ID，如 `demo01` 对应文件 `agent-demo01.jsonl`
+ * @param toolUseId 元数据中关联主会话的派发调用 ID，如 `call_demo01`，省略时不创建元数据
  */
 function child(sub: string, agentId: string, toolUseId?: string): string {
 	const base = join(sub, "agent-" + agentId);

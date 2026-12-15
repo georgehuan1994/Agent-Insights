@@ -32,22 +32,22 @@ interface ISample {
 	/** 工作区会话清单路径 */
 	manifest: string;
 
-	/** v2 分片索引路径 */
+	/** v2 分片索引路径，相对 `sessions` 目录如 `bd7662a5eeb41614e720d477abfcb227\index.json` */
 	index: string;
 
-	/** v3 单文件索引的预留路径 */
+	/** v3 单文件索引的预留路径，文件名如 `bd7662a5eeb41614e720d477abfcb227.json` */
 	single: string;
 
-	/** 以原始路径键摘要命名的批次分片路径 */
+	/** 批次分片路径，相对索引目录如 `files\452252502f7a4e033374e0277feabeec.g7.json` */
 	entry: string;
 
-	/** 版本独立于批次的基线分片路径 */
+	/** 版本独立于批次的基线分片路径，相对索引目录如 `baselines\452252502f7a4e033374e0277feabeec.b2.json` */
 	baseline: string;
 }
 
 /**
  * 计算测试会话或文件分片的名称前缀
- * @param value 未经过路径规范化的原字符串
+ * @param value 原始会话 ID 或保留百分号编码的文件 URI
  */
 function prefix(value: string): string {
 	return createHash("sha256").update(value, "utf8").digest("hex").slice(0, 32);

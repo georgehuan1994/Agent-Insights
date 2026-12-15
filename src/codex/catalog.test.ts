@@ -35,9 +35,10 @@ function fixture(t: TestContext): string {
 /**
  * 创建符合会话命名规则的占位文件
  * @param home 临时根目录
- * @param id 线程或物理分支标记
- * @param folder 目录名
- * @param suffix 目标后缀
+ * @param id 文件名中的线程 ID，可在其后追加下划线和物理分支 ID
+ * 双 ID 的标识段如 `123e4567-e89b-12d3-a456-426614174000_123e4567-e89b-12d3-a456-426614174001`
+ * @param folder 相对测试根目录的子目录名，如 `archived_sessions`
+ * @param suffix 含格式扩展名的完整后缀，如 `.jsonl.zst`
  * @returns 占位文件的路径
  */
 function stub(home: string, id: string, folder = "sessions", suffix = ".jsonl"): string {

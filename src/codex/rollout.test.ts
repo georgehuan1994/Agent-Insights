@@ -16,8 +16,8 @@ const branch = "00000000-0000-0000-0000-000000000003";
  * 将测试数据写入临时目录中符合 Codex 命名规则的文件
  * @param t 测试上下文
  * @param data 合成字节或文本
- * @param name 逻辑和物理 ID 段
- * @param suffix 压缩后缀
+ * @param name 文件名中的逻辑线程 ID，可在其后追加下划线和物理文件 ID
+ * @param suffix 追加到 `.jsonl` 之后的压缩后缀，如 `.zst`，留空时使用明文文件名
  * @returns 临时会话文件的路径
  */
 function fixture(t: TestContext, data: string | Buffer, name = root, suffix = ""): string {
@@ -36,9 +36,9 @@ function fixture(t: TestContext, data: string | Buffer, name = root, suffix = ""
 
 /**
  * 生成一条以换行符结尾的 JSONL 记录
- * @param ordinal 文件内序号
- * @param type 外层标签
- * @param payload 结构字段
+ * @param ordinal 记录序号，分支可从非零值开始
+ * @param type 外层记录类型，如 `event_msg`
+ * @param payload 与记录类型对应的载荷
  */
 function row(ordinal: number, type: string, payload: object): string {
 	return JSON.stringify({ timestamp: "2026-01-01T00:00:00Z", ordinal, type, payload }) + "\n";
@@ -47,8 +47,8 @@ function row(ordinal: number, type: string, payload: object): string {
 /**
  * 构造指定轮次的开始、完成或中止事件
  * @param n 物理序号
- * @param type 开始或终态
- * @param turn 轮次编号
+ * @param type 轮次开始或结束的事件类型，如 `task_started`、`turn_aborted`
+ * @param turn 轮次 ID
  */
 function event(n: number, type: string, turn = "A"): string {
 	return row(n, "event_msg", { type, turn_id: turn });
@@ -57,8 +57,8 @@ function event(n: number, type: string, turn = "A"): string {
 /**
  * 构造带有私密文本标记的工具调用或返回记录
  * @param n 物理序号
- * @param type 调用或返回类型
- * @param key 调用 ID，省略时模拟缺少标识的记录
+ * @param type 调用或返回类型，如 `function_call`、`function_call_output`
+ * @param key 调用 ID，如 `call_demo01`，省略时模拟缺少标识的记录
  */
 function call(n: number, type: string, key?: string): string {
 	return row(n, "response_item", { type, call_id: key, input: "不可导出", output: "不可导出" });

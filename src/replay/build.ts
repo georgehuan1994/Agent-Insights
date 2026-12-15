@@ -10,9 +10,9 @@ const base = dirname(fileURLToPath(import.meta.url));
 
 /**
  * 查找指定 Codex 线程最近一次登记的名称
- * @param home 当前用户的 Codex 根目录
- * @param thread 末端线程 ID
- * @returns 会话名称，未找到时使用带线程 ID 缩写的默认标题
+ * @param home 本机 Codex 根目录，如 `D:\.codex`
+ * @param thread 末端文件对应的逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
+ * @returns 会话名称，未找到时使用带线程 ID 缩写的默认标题，如 `Codex · 123e4567`
  */
 function sessionName(home: string, thread: string): string {
 	const index = join(home, "session_index.jsonl");

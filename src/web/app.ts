@@ -8,16 +8,16 @@ import { providerFor, providers, type TProvider } from "./providers.js";
 
 /** 页面当前展示的会话分支、快照和初始定位信息 */
 interface IViewed {
-	/** 当前产品内的会话或窗口 ID */
+	/** 当前产品内的会话或窗口 ID，宿主会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3` */
 	id: string;
 
-	/** 所选物理分支的 ID */
+	/** 所选分支的 ID，Codex 取物理 ID，如 `123e4567-e89b-12d3-a456-426614174001`，宿主沿用目录键 */
 	branch: string;
 
-	/** 服务端为本次回放签发的快照 ID */
+	/** 服务端为本次回放签发的快照 ID，如 `123e4567-e89b-42d3-a456-426614174003` */
 	snapshot: string;
 
-	/** 链接中指定的原始行和可选内容块位置 */
+	/** 链接中 `at` 参数解码后的来源短名、行号和可选块下标，如 `A:12[1]` */
 	at?: string;
 }
 
@@ -51,7 +51,7 @@ let provider: TProvider = "codex";
 let directoryUrl = "/api" + providers[provider].path;
 let scope = new AbortController();
 
-/** 将地址栏中的哈希路由解析为当前站点的会话地址 */
+/** 将地址栏中的哈希路由解析为当前站点的会话地址，路由如 `#/ued/sessions/claude~demo01` */
 function routePath(): URL {
 	// 固定使用当前来源并去掉多余的前导斜杠，避免片段被解释为外部地址
 	return new URL(location.origin + "/" + location.hash.slice(1).replace(/^\/+/, ""));
@@ -76,7 +76,7 @@ function activeProvider(): HTMLAnchorElement {
 
 /**
  * 请求本地 API 并解析 JSON 响应
- * @param url 内部 API 路径
+ * @param url 内部 API 路径，如 `/api/ued/sessions/claude~demo01`
  * @param signal 用于取消过期查询的信号
  */
 async function request<T>(url: string, signal?: AbortSignal): Promise<T> {
@@ -125,7 +125,7 @@ function notify(text = "有新记录，点击更新"): void {
 
 /**
  * 创建绑定到指定快照的原始记录读取和搜索接口
- * @param target 所选线程的已加载版本
+ * @param target 已加载的会话或窗口及其快照信息
  */
 function remote(target: IViewed): IReplayReader {
 	// 固定本次查看的会话地址和快照 ID，使后续请求读取相同版本
@@ -134,7 +134,7 @@ function remote(target: IViewed): IReplayReader {
 
 	/**
 	 * 请求快照中的记录或搜索结果
-	 * @param suffix 行或查询资源
+	 * @param suffix 带快照参数的记录或检索路径，如 `/records/A/12?snapshot=123e4567-e89b-42d3-a456-426614174003`
 	 * @param signal 本次读取的取消信号
 	 */
 	async function read<T>(suffix: string, signal: AbortSignal): Promise<T> {
@@ -148,9 +148,9 @@ function remote(target: IViewed): IReplayReader {
 	}
 
 	/**
-	 * 按文件标签和行号读取快照中的原始记录
-	 * @param file 当前快照内的文件短名
-	 * @param line 从 1 开始的记录行号
+	 * 按来源短名和行号读取快照中的展示记录
+	 * @param file 当前快照内的文件短名，如 `A`、`S1`、`W1`
+	 * @param line 从 1 开始的物理行号或快照内记录序号
 	 * @param signal 请求取消信号
 	 */
 	function record(file: string, line: number, signal: AbortSignal): Promise<IRecordLine> {
@@ -159,7 +159,7 @@ function remote(target: IViewed): IReplayReader {
 
 	/**
 	 * 在当前快照中搜索并返回各条目的首个匹配行号
-	 * @param term 查询词或行号定位表达式
+	 * @param term 查询词或行号定位表达式，如 `A:12[1]`
 	 * @param signal 请求取消信号
 	 */
 	async function search(term: string, signal: AbortSignal): Promise<Record<string, number>> {
@@ -172,7 +172,7 @@ function remote(target: IViewed): IReplayReader {
 /**
  * 更新会话的物理分支选择器
  * @param row 当前会话的目录项
- * @param selected 选中的物理分支 ID
+ * @param selected 选中的分支 ID，Codex 物理分支如 `123e4567-e89b-12d3-a456-426614174001`
  */
 function branches(row: TSessionRow, selected?: string): void {
 	// 多个分支才需要选择，未确定分支时保留空选项
@@ -221,10 +221,10 @@ async function readDirectory(): Promise<void> {
 
 /**
  * 加载指定会话分支的快照并在页面中展示回放
- * @param id 请求的会话或窗口 ID
- * @param physical 地址栏中显式选中的物理分支 ID
+ * @param id 路由中的会话或窗口 ID，Codex 逻辑线程如 `123e4567-e89b-12d3-a456-426614174000`
+ * @param physical 链接中显式指定的分支 ID，如 `123e4567-e89b-12d3-a456-426614174001`，未指定时为 `null`
  * @param reveal 是否在侧栏中展开并定位该会话
- * @param at 可选的行定位参数
+ * @param at 从链接中读取的记录定位表达式，如 `A:12[1]`
  */
 async function openSession(id: string, physical: string | null, reveal: boolean, at?: string): Promise<void> {
 	let item = rows.get(id);

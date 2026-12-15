@@ -10,7 +10,7 @@ import type { HostDirectory, IHostSources } from "../ued/catalog.js";
 
 /** 缓存加载成功后交给本地服务的回放快照 */
 interface ISnapshot {
-	/** 服务端签发的快照 ID */
+	/** 服务端为本次快照生成的随机 UUID，如 `123e4567-e89b-42d3-a456-426614174003` */
 	snapshot: string;
 
 	/** 包含展示和定位信息的回放数据 */
@@ -19,16 +19,20 @@ interface ISnapshot {
 
 /** 单个会话分支的解析任务及其快照缓存状态 */
 interface ISlot {
-	/** 区分产品的会话或窗口 ID */
+	/**
+	 * 服务端区分产品的会话或窗口缓存键
+	 * Codex 直接使用逻辑线程 ID，Claude Code 加 `claude:` 前缀，如 `claude:123e4567-e89b-12d3-a456-426614174000`
+	 * UED 在宿主目录键前加 `ued:` 前缀，如 `ued:claude~demo01`
+	 */
 	id: string;
 
-	/** 分支对应的本机文件路径或宿主目录键 */
+	/** 分支对应的本机文件路径或宿主目录键，宿主会话如 `claude~demo01` */
 	path: string;
 
-	/** 序列化后的宿主来源信息，用于识别窗口或元数据变化 */
+	/** 用于比较宿主来源变化的 JSON 字符串，未启用 UED 时省略 */
 	scope?: string;
 
-	/** 唯一标识这份快照的随机 ID */
+	/** 唯一标识这份快照的随机 UUID，作为 `snapshot` 返回给浏览器 */
 	token: string;
 
 	/** 保存快照原始记录并处理查询的解析线程 */
@@ -40,13 +44,13 @@ interface ISlot {
 	/** 当前等待加载结果的请求数 */
 	waiters: number;
 
-	/** 快照加载完成后记录的各来源文件版本 */
+	/** 来源文件绝对路径到文件版本的映射，版本如 `1:42:1024:1767323045000000000:1767323045000000000` */
 	stamps?: Map<string, string>;
 
-	/** Claude 主会话的子代理目录版本标识 */
+	/** Claude Code 主会话的子代理目录摘要，无法确认目录时为空字符串，其他来源省略 */
 	children?: string;
 
-	/** 快照失效或解析线程异常退出时的错误码 */
+	/** 快照失效或解析线程异常退出时的错误码，如 `expired`、`worker` */
 	failure?: string;
 }
 
@@ -148,10 +152,10 @@ async function waitFor(slot: ISlot, signal?: AbortSignal): Promise<ILoaded> {
 
 /** 管理回放快照、解析线程和按快照发起的查询 */
 export class ReplayCache {
-	/** 本机 Codex 会话根目录 */
+	/** 本机 Codex 会话根目录，如 `D:\.codex\sessions` */
 	private readonly sessions: string;
 
-	/** 启用 Claude Code 时的配置根目录 */
+	/** 启用 Claude Code 时的配置根目录，如 `D:\.claude` */
 	private readonly claudeHome?: string;
 
 	/** 服务共享的只读宿主目录索引 */
@@ -165,8 +169,8 @@ export class ReplayCache {
 
 	/**
 	 * 初始化应用持有的快照缓存
-	 * @param home 本机 Codex 数据目录
-	 * @param claudeHome 启用 Claude Code 时的配置根目录
+	 * @param home 本机 Codex 根目录，如 `D:\.codex`
+	 * @param claudeHome 启用 Claude Code 时的配置根目录，如 `D:\.claude`
 	 * @param host 启用 UED 时的目录服务
 	 */
 	public constructor(home: string, claudeHome?: string, host?: HostDirectory) {
@@ -188,8 +192,8 @@ export class ReplayCache {
 
 	/**
 	 * 为选定分支启动解析线程并登记快照加载任务
-	 * @param id 区分产品的会话或窗口 ID
-	 * @param path 服务端核准的文件路径或宿主目录键
+	 * @param id 服务端缓存键，如 `ued:claude~demo01`
+	 * @param path 服务端核准的文件路径或宿主目录键，如 `claude~demo01`
 	 * @param sources 当前来源涉及的窗口和宿主历史
 	 */
 	private create(id: string, path: string, sources?: IHostSources): ISlot {
@@ -231,7 +235,7 @@ export class ReplayCache {
 
 	/**
 	 * 获取指定会话的有效快照并更新使用顺序
-	 * @param id 区分产品的会话或窗口 ID
+	 * @param id 待核对的会话或窗口缓存键，如 `ued:claude~demo01`
 	 * @param token 服务端签发的快照 ID
 	 */
 	private current(id: string, token: string): ISlot {
@@ -247,8 +251,8 @@ export class ReplayCache {
 
 	/**
 	 * 加载指定会话分支的回放快照
-	 * @param id 区分产品的会话或窗口 ID
-	 * @param path 从目录选出的文件路径或宿主目录键路径
+	 * @param id 服务端缓存键，Codex 直接使用线程 ID，Claude Code 和 UED 加产品前缀，如 `ued:claude~demo01`
+	 * @param path 从目录选出的本机文件路径或宿主目录键，如 `claude~demo01`
 	 * @param signal 请求中断信号
 	 */
 	public async load(id: string, path: string, signal?: AbortSignal): Promise<ISnapshot> {
@@ -295,11 +299,11 @@ export class ReplayCache {
 	}
 
 	/**
-	 * 按文件标签和行号读取快照中的一条原始记录
-	 * @param id 区分产品的会话或窗口 ID
-	 * @param snapshot 快照 ID
-	 * @param file 文件标签
-	 * @param line 从 1 开始的记录行号
+	 * 按来源短名和行号读取快照中的一条展示记录
+	 * @param id 该快照所属的会话或窗口缓存键，如 `ued:claude~demo01`
+	 * @param snapshot 加载时返回的快照 UUID
+	 * @param file 快照中的来源文件短名，如 `A`、`S1`、`W1`
+	 * @param line 从 1 开始的物理行号或快照内记录序号
 	 */
 	public async record(id: string, snapshot: string, file: string, line: number): Promise<IRecordLine> {
 		return ask(this.current(id, snapshot).worker, { action: "record", file, line });
@@ -307,9 +311,10 @@ export class ReplayCache {
 
 	/**
 	 * 搜索快照并返回各条目的首个匹配行号
-	 * @param id 区分产品的会话或窗口 ID
-	 * @param snapshot 快照 ID
-	 * @param term 字面搜索词或行号
+	 * @param id 该快照所属的会话或窗口缓存键，Claude Code 如 `claude:123e4567-e89b-12d3-a456-426614174000`
+	 * @param snapshot 加载时返回的快照 UUID
+	 * @param term 字面搜索词或行号定位表达式，如 `L12`、`A:12[1]`
+	 * @returns 条目定位键到首个匹配行号的映射，如 `{"A-12-1":12}`
 	 */
 	public async search(id: string, snapshot: string, term: string): Promise<Record<string, number>> {
 		return ask(this.current(id, snapshot).worker, { action: "search", term });
@@ -317,8 +322,8 @@ export class ReplayCache {
 
 	/**
 	 * 判断快照的来源文件或宿主记录范围是否已变化
-	 * @param id 区分产品的会话或窗口 ID
-	 * @param snapshot 快照 ID
+	 * @param id 该快照所属的会话或窗口缓存键，如 `ued:claude~demo01`
+	 * @param snapshot 加载时返回的快照 UUID
 	 */
 	public async changes(id: string, snapshot: string): Promise<boolean> {
 		const slot = this.current(id, snapshot);

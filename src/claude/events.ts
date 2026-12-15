@@ -13,10 +13,10 @@ interface ITool {
 	/** 调用条目或独立的返回条目 */
 	item: IEntry;
 
-	/** 发起调用的助手消息 UUID */
+	/** 发起调用的助手消息 UUID，如 `123e4567-e89b-12d3-a456-426614174001`，缺失时记为空字符串 */
 	assistant: string;
 
-	/** 返回中明确记载的子代理 ID */
+	/** 工具返回中的子代理 ID，如 `demo01`，调用条目省略此字段，返回未提供 ID 时记为空字符串 */
 	agent?: string;
 }
 
@@ -28,16 +28,16 @@ interface IEvidence {
 	/** 标记新一轮对话开始的用户输入条目 */
 	starts: Set<IEntry>;
 
-	/** 按工具调用 ID 索引的调用 */
+	/** 按 `tool_use` 块的 `id` 索引的调用，键如 `call_demo01` */
 	calls: TUnique<ITool>;
 
-	/** 按工具调用 ID 索引的返回 */
+	/** 按 `tool_result` 块的 `tool_use_id` 索引的返回，键如 `call_demo01` */
 	results: TUnique<ITool>;
 
-	/** 按关联键索引的摘要、文件快照、工具调用和队列回执 */
+	/** 按组合键索引的摘要、文件快照、工具调用和队列回执，调用键如 `["调用","123e4567-e89b-12d3-a456-426614174001"]` */
 	lines: TUnique<IRecordLine>;
 
-	/** 各条目待关联的证据键列表 */
+	/** 各条目待关联的证据键列表，单个队列回执键如 `["队列","123e4567-e89b-12d3-a456-426614174002","batch01"]` */
 	links: Map<IEntry, string[]>;
 }
 
@@ -68,7 +68,7 @@ function measurement(value: unknown): number | undefined {
 /**
  * 在索引中登记证据并标记重复的关联键
  * @param index 当前物理文件的唯一性索引
- * @param id 协议字段给出的关联键
+ * @param id 工具调用 ID 或按记录类别生成的组合键
  * @param evidence 该键对应的证据
  */
 function register<T>(index: TUnique<T>, id: string, evidence: T): void {
@@ -78,9 +78,10 @@ function register<T>(index: TUnique<T>, id: string, evidence: T): void {
 
 /**
  * 将记录类别和关联字段组合为索引键
- * @param type 关联类别
- * @param values 此类别所需的全部关联字段
- * @returns 组合键，任一字段缺失或已遮盖时返回空字符串
+ * @param type 关联类别，如 `队列`
+ * @param values 此类别所需的关联字段，队列记录依次传入命令 ID 和派送批次 ID
+ * @returns JSON 数组序列化后的组合键，任一字段缺失或已遮盖时返回空字符串
+ * 队列键如 `["队列","123e4567-e89b-12d3-a456-426614174002","batch01"]`
  */
 function key(type: string, ...values: unknown[]): string {
 	for (const value of values) if (!text(value) || value === "〔内容已遮盖〕") return "";
@@ -103,7 +104,7 @@ function preview(input: TFields): string {
 /**
  * 根据工具回执生成展示状态
  * @param row 返回所在的用户角色记录
- * @param block 独立的 tool_result 块
+ * @param block 单个 `tool_result` 内容块
  * @param result 能唯一归属该块的工具扩展信息
  */
 function resultStatus(row: TFields, block: TFields, result: TFields): string {
@@ -118,13 +119,14 @@ function resultStatus(row: TFields, block: TFields, result: TFields): string {
 
 /**
  * 为消息或内容块创建带来源位置的回放条目
- * @param label 当前流在回放中的短名
+ * @param label 来源文件短名，选定文件为 `A`，附属子代理如 `S1`
  * @param line 来源记录
  * @param row 已遮盖的记录字段
- * @param kind 回放类型
+ * @param kind 回放条目类型，工具调用如 `function_call`，独立返回如 `function_call_output`
  * @param title 角色或操作名称
  * @param value 可见文本或摘要
- * @param block 数组型 message.content 的物理下标
+ * @param block 原始 `message.content` 数组中从 0 开始的下标，按整行展示时省略
+ * @returns 带定位键的回放条目，整行的键如 `A-12`，内容块的键如 `A-12-1`
  */
 function entry(label: string, line: IRecordLine, row: TFields, kind: string, title: string, value: string, block?: number): IEntry {
 	const time = Date.parse(text(row.timestamp));
@@ -138,7 +140,7 @@ function entry(label: string, line: IRecordLine, row: TFields, kind: string, tit
 /**
  * 将消息中的可见内容块转换为回放条目并登记关联信息
  * @param stream 单文件索引
- * @param label 物理流短名
+ * @param label 来源文件短名，如 `A` 或 `S1`
  * @param row 已遮盖的消息记录
  * @param line 物理来源
  */
@@ -220,7 +222,7 @@ function message(stream: IEvidence, label: string, row: TFields, line: IRecordLi
 /**
  * 将轮中追加的用户输入或任务通知加入回放
  * @param stream 单文件索引
- * @param label 物理流短名
+ * @param label 来源文件短名，如 `A` 或 `S1`
  * @param row 已遮盖的附件记录
  * @param line 附件所在行
  */
@@ -303,7 +305,7 @@ function collect(source: IClaudeSource, stream: IEvidence, index: number): void 
 /**
  * 将关联原文、工具返回和子代理链接补充到对应条目
  * @param stream 本次扫描得到的候选集合
- * @param peers 已验证过的 Agent 派发关系
+ * @param peers 经核验的 Agent 调用 ID 到子代理 ID 的映射
  * @returns 已并入调用条目的返回集合，生成时间线时可跳过这些独立返回
  */
 function connect(stream: IEvidence, peers: Map<string, string>): Set<IEntry> {
@@ -351,7 +353,7 @@ function connect(stream: IEvidence, peers: Map<string, string>): Set<IEntry> {
 /**
  * 将单个 Claude Code 会话文件重建为按写入顺序排列的对话轮次
  * @param source 已通过身份和完整性检查的单文件快照
- * @param peers 该主文件内经核验的 toolUseId 到 agentId 映射
+ * @param peers 主会话中经核验的 `toolUseId` 到 `agentId` 的映射，如 `call_demo01` 对应 `demo01`
  */
 export function reconstructClaude(source: IClaudeSource, peers: Map<string, string>): IRound[] {
 	const stream: IEvidence = { items: [], starts: new Set(), calls: new Map(), results: new Map(),

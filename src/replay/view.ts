@@ -51,6 +51,7 @@ export function setupIcons(): void {
  * 将事件时间戳格式化为本地时间
  * @param ms 事件时间戳，单位为毫秒
  * @param date 是否同时展示日期
+ * @returns 本地时间，如 `03:04:05`，带日期时如 `1月2日 03:04:05`，时间戳缺失时返回 `—`
  */
 export function clock(ms?: number, date = false): string {
 	if (ms === undefined) return "—";
@@ -62,6 +63,7 @@ export function clock(ms?: number, date = false): string {
 /**
  * 将事件耗时格式化为毫秒、秒或分秒组合
  * @param ms 事件耗时，单位为毫秒
+ * @returns 格式化耗时，如 `250 ms`、`1.5 s`、`1m 5s`，耗时缺失时返回空字符串
  */
 export function duration(ms?: number): string {
 	if (ms === undefined) return "";
@@ -170,7 +172,7 @@ let retrieval: AbortController | undefined;
 
 /**
  * 从当前快照异步读取单条来源记录的函数类型
- * @param file 快照中的文件短名
+ * @param file 快照中的来源文件短名，如 `A`、`S1`、`W1`
  * @param line 从 1 开始的行号或快照内记录序号
  * @param signal 取消本次读取的信号
  */
@@ -314,7 +316,7 @@ async function openRecord(button: HTMLElement, file: IOrigin, record: IRecordLin
 
 /**
  * 判断链接是否指向允许访问的应用内会话位置
- * @param href 关联视角入口
+ * @param href 待校验的应用内会话链接，如 `#/ued/sessions/claude~demo01?at=W1%3A12`
  */
 function localLink(href: string): boolean {
 	const [path, query, extra] = href.split("?");

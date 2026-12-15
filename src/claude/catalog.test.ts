@@ -27,9 +27,9 @@ function fixture(t: TestContext): string {
 /**
  * 在指定项目中写入主会话样本并返回文件路径
  * @param home 临时根目录
- * @param sessionId 文件名与记录中的会话 ID
+ * @param sessionId 用作文件名主体和记录默认值的会话 ID，正常样本使用 UUID
  * @param rows 按写入顺序排列的事件对象
- * @param project 项目目录
+ * @param project `projects` 下的单层目录名，如 `D--demo`
  */
 function save(home: string, sessionId: string, rows: object[], project = "E--work"): string {
 	const dir = join(home, "projects", project);

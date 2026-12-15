@@ -5,13 +5,13 @@ import { validId, type IWindowLog } from "./catalog.js";
 
 /** 一条可与原生记录关联的宿主事件及其会话范围 */
 export interface IObservation {
-	/** 宿主协议中的外层会话 ID */
+	/** 宿主协议中的外层会话 ID，如 `demo01` */
 	outer: string;
 
-	/** 用于匹配原生记录的会话 ID，优先使用当前初始化区间的内层 ID */
+	/** 用于匹配原生记录的会话 ID，优先使用当前区间的 SDK 内层 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	session: string;
 
-	/** 协议中的工具调用、消息或变更标识 */
+	/** 工具调用、消息或变更标识，调用如 `call_demo01`，消息如 `msg_demo01` */
 	id: string;
 
 	/** 事件类别，决定后续使用的匹配规则 */
@@ -20,19 +20,19 @@ export interface IObservation {
 	/** 事件在宿主回放中的展示条目 */
 	item: IEntry;
 
-	/** 窗口日志或文件变更索引的来源简称 */
+	/** 来源文件简称，窗口日志如 `W1`，变更索引如 `F1` */
 	source: string;
 
-	/** 用于返回宿主会话的目录键 */
+	/** 用于返回宿主会话的目录键，如 `claude~demo01` */
 	host: string;
 
 	/** 事件是否来自历史加载区间 */
 	history?: boolean;
 
-	/** Claude Code 在协议中声明的工具名称 */
+	/** Claude Code 在协议中声明的工具名称，如 `Edit` */
 	name?: string;
 
-	/** 用于核对文件变更的路径 */
+	/** 用于核对文件变更的路径，如 `D:\Projects\demo\app.ts` */
 	path?: string;
 
 	/** 宿主工具返回或保存批次中的结构化补丁 */
@@ -44,7 +44,7 @@ export interface IObservation {
 	/** 与该事件关联的补充来源记录 */
 	related?: IRecordLine[];
 
-	/** 由连接、会话、请求区间和初始化位置组成的匹配范围 */
+	/** 由连接、外层会话、请求区间和 SDK 初始化行号组成的匹配范围，如 `claude-code#demo/demo01/12/13` */
 	scope?: string;
 
 	/** 汇集同一文件各批次证据的文件列表条目 */
@@ -55,6 +55,7 @@ export interface IObservation {
  * 向回放登记文件来源并返回其简称
  * @param replay 目标视图
  * @param origin 新增来源
+ * @returns 该路径首次登记的来源简称，如 `W1`、`F1` 或 `N2`
  */
 export function addSource(replay: IReplay, origin: IOrigin): string {
 	const existing = replay.files.find((f) => f.path === origin.path);
@@ -72,8 +73,8 @@ export function addSource(replay: IReplay, origin: IOrigin): string {
  * 为回放条目添加指向目标会话或窗口的跳转链接
  * @param item 需要显示链接的回放条目
  * @param label 链接文案
- * @param target 目标在目录中的标识
- * @param at 可选的来源、行号和内容块定位信息
+ * @param target 目标目录标识，宿主如 `claude~demo01`，Claude 子代理如 `123e4567-e89b-12d3-a456-426614174000~demo01`
+ * @param at 编码前的来源定位，窗口日志如 `W1:12`，原生内容块如 `A:12[1]`，留空时只打开目标
  * @param provider 目标所属的已注册数据源
  */
 export function jump(item: IEntry, label: string, target: string, at = "", provider: keyof typeof providers = "ued"): void {
@@ -117,8 +118,8 @@ function content(value: unknown): string {
 /**
  * 将协议帧转换为可定位的回放来源记录
  * @param frame 已解析并过滤敏感内容的协议帧
- * @param source 相应日志文件短名
- * @param label 来源页签的名称
+ * @param source 相应日志文件短名，如 `W1`
+ * @param label 来源页签的名称，如 `应答`
  */
 function record(frame: IFrame, source: string, label: string): IRecordLine {
 	const { data, kind, originalMethod, method, ...header } = frame;
@@ -145,7 +146,7 @@ const events: Record<string, string> = {
 /**
  * 生成协议事件在回放中的类别、标题和摘要
  * @param frame 帧头与已遮盖的正文
- * @param event 通知类型或协议方法名
+ * @param event 事件标识，优先取通知类型如 `tool_call_update`，缺省时取方法名如 `session/prompt`
  * @param tool 是否为工具声明或局部更新
  */
 function describe(frame: IFrame, event: string, tool: boolean): Pick<IEntry, "title" | "text" | "kind"> {
@@ -185,7 +186,7 @@ function describe(frame: IFrame, event: string, tool: boolean): Pick<IEntry, "ti
  * @param replay 宿主时间线
  * @param log 本次枚举的窗口
  * @param frames 仅属于该日志的帧
- * @param target 目标会话键或窗口键
+ * @param target 目标目录键，会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3`
  * @param observations 接收本窗口中可用于原生关联的事件
  */
 export function appendWindow(replay: IReplay, log: IWindowLog, frames: IFrame[], target: string, observations: IObservation[]): void {

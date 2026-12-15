@@ -48,7 +48,7 @@ async function api(t: TestContext): Promise<void> {
 
 	/**
 	 * 请求本地测试接口并解析已核对状态码的 JSON 响应
-	 * @param route 仅用于测试服务器的相对地址
+	 * @param route 相对于测试服务器根地址的接口路径，如 `/api/claude/sessions`
 	 * @param status 预期的 HTTP 状态码
 	 */
 	async function read<T>(route: string, status = 200): Promise<T> {

@@ -6,7 +6,10 @@ const maxBytes: number = 256 * 1024 * 1024;
 const magic: Buffer = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const uuid: string = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 
-/** Codex 会话文件名模式，依次捕获线程 ID、可选物理 ID 和可选压缩后缀 */
+/**
+ * Codex 会话文件名模式，依次捕获逻辑线程 ID、可选的物理文件 ID 和可选的压缩后缀
+ * 双 ID 的压缩文件如 `rollout-2026-01-02T03-04-05-123e4567-e89b-12d3-a456-426614174000_123e4567-e89b-12d3-a456-426614174001.jsonl.zst`
+ */
 export const rolloutFilename: RegExp = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-(" + uuid
 	+ ")(?:_(" + uuid + "))?\\.jsonl(\\.zst)?$", "i");
 
@@ -18,25 +21,25 @@ export interface IEvidence {
 	/** 解压后该行末尾下一字节的偏移量 */
 	end: number;
 
-	/** 记录中保存的序号，旧格式可省略 */
+	/** 记录中的连续序号，分支首行可从非零值开始，旧格式可省略 */
 	ordinal?: number;
 
 	/** 记录写入时间戳，单位为毫秒 */
 	time?: number;
 
-	/** 回放事件类型，未识别时为 unknown */
+	/** 回放事件类型，如 `function_call`、`CommandExecution`、`agent_started`，未识别时为 `unknown` */
 	kind: string;
 
-	/** 记录中声明的执行线程 ID */
+	/** 记录中声明的执行线程 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	owner?: string;
 
-	/** 记录中声明的轮次 ID */
+	/** 记录中声明的轮次 ID，如 `turn_demo01` */
 	turn?: string;
 
-	/** 工具调用或助手消息的关联 ID */
+	/** 关联原始记录的标识，工具调用 ID 如 `call_demo01`，助手消息 ID 如 `msg_demo01` */
 	ref?: string;
 
-	/** 活动涉及的子代理线程 ID */
+	/** 活动涉及的代理线程 ID，如 `123e4567-e89b-12d3-a456-426614174002` */
 	peer?: string;
 
 	/** 条目开始时间戳，单位为毫秒 */
@@ -54,10 +57,10 @@ export interface IEvidence {
 
 /** 分支从另一份物理文件继承的历史前缀范围 */
 interface IPrefix {
-	/** 提供历史前缀的物理文件 ID */
+	/** 提供历史前缀的物理文件 ID，取自 `history_base.thread_id`，如 `123e4567-e89b-12d3-a456-426614174001` */
 	source: string;
 
-	/** 前缀结束序号，不含该序号 */
+	/** 前缀结束序号，不含该序号，如 `12` 表示保留至序号 `11` */
 	until: number;
 
 	/** 历史前缀解压后的字节数 */
@@ -66,22 +69,22 @@ interface IPrefix {
 
 /** 一份 Codex 会话文件的身份、历史边界及逐行记录 */
 export interface IRollout {
-	/** 文件名末段的物理文件 ID */
+	/** 物理文件 ID，取文件名中的最后一个 UUID，如 `123e4567-e89b-12d3-a456-426614174001` */
 	id: string;
 
-	/** 经首行元数据确认的逻辑线程 ID */
+	/** 逻辑线程 ID，取文件名中经首行元数据确认的第一个 UUID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	thread: string;
 
-	/** 根会话 ID，可能与子线程自身的 ID 不同 */
+	/** 根会话 ID，取自 `session_id`，可能与子线程自身的 ID 不同 */
 	session?: string;
 
-	/** 子代理的直属父线程 ID */
+	/** 子代理的直属父线程 ID，取自 `parent_thread_id` */
 	parent?: string;
 
-	/** 创建当前分支时的来源线程 ID */
+	/** 创建当前分支时的来源线程 ID，取自 `forked_from_id` */
 	fork?: string;
 
-	/** 子线程自身历史的起始序号 */
+	/** 子线程本地记录的起始序号，取自 `subagent_history_start_ordinal` */
 	boundary?: number;
 
 	/** 是否检测到继承边界与本线程的活动记录冲突 */
@@ -101,7 +104,7 @@ export class ReadFailure extends Error {
 
 	/**
 	 * 根据错误类别和出错行号创建读取异常
-	 * @param reason 固定的异常分类
+	 * @param reason 读取失败的错误码，如 `identity-conflict`
 	 * @param line 出错行号，默认为 0
 	 */
 	public constructor(reason: string, line = 0) {
@@ -138,7 +141,8 @@ function count(value: unknown): number | undefined {
 
 /**
  * 解析分支元数据中的历史前缀引用
- * @param value 首条元数据的 history_base
+ * @param value 首行元数据中的历史前缀引用
+ * `history_base` 的取值如 `{"thread_id":"123e4567-e89b-12d3-a456-426614174001","end_ordinal_exclusive":12,"end_byte_offset":1024}`
  * @returns 物理文件 ID 及前缀边界，未声明历史前缀时返回 undefined
  */
 function prefix(value: unknown): IPrefix | undefined {
@@ -161,8 +165,8 @@ const items = new Set(["CommandExecution", "FileChange", "McpToolCall", "CollabA
 /**
  * 从原始记录中提取回放所需的事件类型和关联信息
  * @param row 待补充事件信息的行记录
- * @param type 外层记录的类型
- * @param data 外层记录的 payload
+ * @param type 外层记录的类型，如 `event_msg`、`response_item`
+ * @param data 外层记录的载荷，如 `{"type":"task_started","turn_id":"turn_demo01"}`
  */
 function project(row: IEvidence, type: string, data: Record<string, unknown>): void {
 	const tag = id(data.type) ?? "";
@@ -217,8 +221,8 @@ function project(row: IEvidence, type: string, data: Record<string, unknown>): v
 /**
  * 将 JSONL 字节解析为带有行号和字节偏移的会话记录
  * @param raw JSONL 字节
- * @param thread 文件名的首个 ID
- * @param physical 文件名的末个 ID
+ * @param thread 逻辑线程 ID，取文件名中的第一个 UUID
+ * @param physical 物理文件 ID，取文件名中的最后一个 UUID，只有一个 UUID 时与线程 ID 相同
  */
 function decode(raw: Buffer, thread: string, physical: string): IRollout {
 	const rows: IEvidence[] = [];
@@ -353,8 +357,9 @@ export interface ISnapshot {
 
 /**
  * 读取会话文件或指定的历史前缀，生成包含原文和行级元数据的快照
- * @param path Codex 标准名称的明文或压缩文件
- * @param end 上层分支声明的排他字节边界，省略时读取全文件
+ * @param path 按 Codex 规则命名的明文或压缩文件路径
+ * 归档压缩文件如 `D:\.codex\archived_sessions\rollout-2026-01-02T03-04-05-123e4567-e89b-12d3-a456-426614174000.jsonl.zst`
+ * @param end 分支要继承的前缀长度，按解压后的字节数计算，省略时读取全文件
  */
 export function readSnapshot(path: string, end?: number): ISnapshot {
 	const match = rolloutFilename.exec(basename(path));

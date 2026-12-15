@@ -25,9 +25,9 @@ export interface IReplayReader {
 
 	/**
 	 * 在当前快照中检索匹配的条目
-	 * @param term 关键词或行号定位表达式
+	 * @param term 关键词或行号定位表达式，如 `L12`、`A:12[1]`
 	 * @param signal 取消本次检索的信号
-	 * @returns 各命中条目的定位键与首个匹配行号的对应表
+	 * @returns 条目定位键到首个匹配行号的映射，如 `{"A-12-1":12}`
 	 */
 	search(term: string, signal: AbortSignal): Promise<Record<string, number>>;
 }
@@ -60,7 +60,7 @@ const picker = get<HTMLDialogElement>("picker");
 const visible = new Map<string, ISelection>();
 const mobile = matchMedia("(max-width: 760px)");
 
-/** 当前子代理的文件短名，空字符串表示主视图 */
+/** 当前子代理的文件短名，如 `S1`，空字符串表示主视图 */
 let agent = "";
 
 /** 当前筛选分组的下标，0 表示全部 */
@@ -112,7 +112,7 @@ function keepView(): void {
 
 /** 进入子代理前保留的主会话选择、筛选和滚动状态 */
 interface IReturnPoint {
-	/** 主会话中选定的条目定位键 */
+	/** 主会话中选定的条目定位键，如 `A-12-1` */
 	key: string;
 
 	/** 时间线垂直滚动位置，单位为像素 */
@@ -121,7 +121,7 @@ interface IReturnPoint {
 	/** 当前筛选分组的下标 */
 	filter: number;
 
-	/** 检索条件 */
+	/** 返回时要恢复的关键词或定位表达式，如 `A:12[1]` */
 	query: string;
 }
 
@@ -147,7 +147,7 @@ function dismiss(): void {
 
 /**
  * 选中时间线条目并在来源面板中打开对应记录
- * @param key 时间线条目的定位键
+ * @param key 时间线条目的定位键，如 `A-12-1`
  * @param scroll 选中条目时是否移动时间线
  * @param open 窄屏下是否立即显示右侧
  */
@@ -219,8 +219,8 @@ function landing(rounds: IRound[]): IRound | undefined {
 /**
  * 查找条目中与当前检索条件匹配的首条来源记录
  * @param item 时间线条目
- * @param source 当前文件标记
- * @param term 已转为小写的查询词或行号表达式
+ * @param source 当前分组的默认文件短名，如 `A`
+ * @param term 已转为小写的查询词或行号表达式，如 `a:12[1]`
  */
 function matchLine(item: IEntry, source: string, term: string): IRecordLine | undefined {
 	// 在线检索已由服务端筛选条目，未命中时无需再扫描关联行
@@ -416,7 +416,7 @@ async function showResults(desired = "", top?: number): Promise<void> {
 
 /**
  * 切换主会话或子代理并定位到指定轮次或关联记录
- * @param label 文件标记
+ * @param label 跳转目标的文件短名，如 `S1`
  * @param round 目标轮次
  * @param target 跳转到附加证据的实际所在条目
  */
@@ -492,7 +492,7 @@ function closePicker(): void { picker.close(); }
 
 /**
  * 在跳转菜单中添加带来源摘要的导航按钮
- * @param label 本地导航标记
+ * @param label 菜单左侧的标记，轮次序号如 `01`，文件短名如 `S1`
  * @param title 路径或会话摘要
  * @param subtitle 范围和时间
  * @param file 目标文件
@@ -690,7 +690,7 @@ export function resetReplay(): void {
  * @param name 会话名称
  * @param remote 在线版的原文和检索入口
  * @param preserve 是否保留同一分支的选择和阅读位置
- * @param locator 从本机链接第一次打开的文件行号和可选块号
+ * @param locator 首次打开在线回放时从链接读取的来源、行号和可选块下标，如 `A:12[1]`
  */
 export async function mount(data: IReplay, name: string, remote?: IReplayReader, preserve = false, locator?: string): Promise<void> {
 	// 重建来源索引前先记住当前子代理的线程 ID

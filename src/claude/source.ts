@@ -6,10 +6,10 @@ import { sourceStamp } from "../codex/source.js";
 
 /** 已校验的 Claude Code 会话文件快照，包含原文、位置和关联元数据 */
 export interface IClaudeSource {
-	/** 回放中的文件短名，A 表示选定文件，S1 起表示关联子文件 */
+	/** 回放中的文件短名，选定文件为 `A`，附属子代理按派发顺序编号，如 `S1` */
 	label: string;
 
-	/** 通过来源验证的本机绝对路径 */
+	/** 通过来源验证的本机绝对路径，如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl` */
 	path: string;
 
 	/** 按物理行保存的未改写文本，不含换行符 */
@@ -18,25 +18,29 @@ export interface IClaudeSource {
 	/** 各行首字节在 UTF-8 文件中的偏移量，数组下标从 0 开始 */
 	offsets: number[];
 
-	/** 线程标识，主文件取 sessionId，子文件取 agentId */
+	/**
+	 * 回放中的线程标识
+	 * 主文件取 `sessionId`，如 `123e4567-e89b-12d3-a456-426614174000`
+	 * 子文件取 `agentId`，如 `demo01`
+	 */
 	thread: string;
 
-	/** 附属子代理的显示名称，单独打开子文件时省略 */
+	/** 由类型名和代理 ID 末六位组成的显示名称，如 `Explore · demo01`，单独打开子文件时省略 */
 	agent?: string;
 
-	/** 首个带有版本号的事件所报告的版本 */
+	/** 事件中首个非空的客户端版本号，如 `2.1.287`，未提供时为空字符串 */
 	version: string;
 
-	/** 读取快照时的文件版本标记 */
+	/** 读取快照时的文件版本标记，如 `1:42:1024:1767323045000000000:1767323045000000000` */
 	stamp: string;
 
-	/** 子代理元数据提供的派发 ID */
+	/** 子代理元数据中指向主会话 Agent 调用的 ID，如 `call_demo01` */
 	toolUseId?: string;
 
-	/** 参与关联的元数据文件路径 */
+	/** 子代理元数据文件的绝对路径，文件名如 `agent-demo01.meta.json` */
 	metaPath?: string;
 
-	/** 读取元数据时的文件版本标记 */
+	/** 元数据文件的版本标记，格式与 `stamp` 相同 */
 	metaStamp?: string;
 
 	/** 是否有用户主动停止子代理的明确记录 */
@@ -45,34 +49,37 @@ export interface IClaudeSource {
 
 /** 从 Claude Code 项目目录枚举出的主会话或子代理文件 */
 export interface IClaudeFile {
-	/** 目录条目的逻辑 ID，子代理使用主会话 ID 与代理 ID 的组合 */
+	/** 目录条目的逻辑 ID，子代理以 `~` 连接主会话 ID 和代理 ID，如 `123e4567-e89b-12d3-a456-426614174000~demo01` */
 	id: string;
 
-	/** 枚举得到的文件绝对路径 */
+	/**
+	 * 枚举得到的 JSONL 文件绝对路径
+	 * 子代理文件如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000\subagents\agent-demo01.jsonl`
+	 */
 	path: string;
 
-	/** 文件归属的项目目录 */
+	/** 文件归属的项目目录，如 `D:\.claude\projects\D--demo` */
 	project: string;
 
-	/** 所属主会话的 ID */
+	/** 所属主会话的 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	session: string;
 
-	/** 子文件名中不含 agent- 前缀的 ID */
+	/** 从子文件名提取的代理 ID，如 `agent-demo01.jsonl` 中的 `demo01` */
 	agentId?: string;
 }
 
 /** 子代理元数据文件中的派发信息和文件版本 */
 interface IMeta {
-	/** 子代理的简短类型名称 */
+	/** 子代理的简短类型名称，如 `Explore` */
 	type?: string;
 
-	/** 元数据关联的调用 ID */
+	/** 元数据关联的 Agent 调用 ID，如 `call_demo01` */
 	toolUseId: string;
 
-	/** 已校验的元数据路径 */
+	/** 已校验的元数据绝对路径，文件名如 `agent-demo01.meta.json` */
 	metaPath: string;
 
-	/** 元数据读取时的文件标记 */
+	/** 读取元数据时由 `sourceStamp` 生成的文件版本标记 */
 	metaStamp: string;
 
 	/** 是否在元数据中明确记录了用户中止 */
@@ -99,8 +106,9 @@ function list(path: string): Dirent[] {
 
 /**
  * 计算主会话对应的子代理目录版本标记
- * @param mainPath 目录已验证的主会话 JSONL 路径
- * @returns 目录和候选文件的联合摘要，无法确认目录时返回空字符串
+ * @param mainPath 主会话文件的绝对路径，如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl`
+ * @returns 目录与候选文件的 SHA-256 摘要，无法核验目录时返回空字符串
+ * 摘要以 Base64URL 编码，如 `HURrUmq-vDX3JqaiHCX_rb32viFrbmoph3yVslwaH1E`
  */
 export function childStamp(mainPath: string): string {
 	if (!mainPath.endsWith(".jsonl") || !uuid.test(basename(mainPath, ".jsonl"))) return "";
@@ -129,7 +137,7 @@ export function childStamp(mainPath: string): string {
 
 /**
  * 枚举 Claude Code 主会话和子代理的 JSONL 文件
- * @param home Claude Code 配置根目录
+ * @param home Claude Code 配置根目录，如 `D:\.claude`
  */
 export function scanClaude(home: string): IClaudeFile[] {
 	const root = resolve(home, "projects");
@@ -185,14 +193,14 @@ export function agentMeta(file: IClaudeFile): IMeta | undefined {
 
 /** 主会话中一次子代理派发的调用与回执信息 */
 interface IDispatch {
-	/** 发起派发的助手消息 UUID */
+	/** 发起派发的助手消息 UUID，如 `123e4567-e89b-12d3-a456-426614174001` */
 	assistant?: string;
 
-	/** 回执中的子代理 ID，空字符串表示回执未提供 ID，缺失表示尚未收到回执 */
+	/** 回执中的子代理 ID，如 `demo01`，空字符串表示回执未提供 ID，缺失表示尚未收到回执 */
 	result?: string;
 }
 
-/** 按工具调用 ID 索引的子代理派发记录，null 表示无法唯一确认派发关系 */
+/** 子代理派发索引，键为工具调用 ID，如 `call_demo01`，值为 null 时无法唯一确认派发关系 */
 type TCalls = Map<string, IDispatch | null>;
 
 /**
@@ -230,7 +238,7 @@ function dispatch(index: TCalls, value: Record<string, unknown>): void {
  * 将会话文件解码为带原文和字节偏移的快照
  * @param file 目录白名单中的文件
  * @param data 已读取的 UTF-8 字节
- * @param stamp 读取前后的相同标记
+ * @param stamp 读取前后核对一致的文件版本标记
  * @param calls 用于收集主会话派发关系的可选索引
  */
 function decode(file: IClaudeFile, data: Buffer, stamp: string, calls?: TCalls): IClaudeSource {
@@ -281,7 +289,7 @@ function decode(file: IClaudeFile, data: Buffer, stamp: string, calls?: TCalls):
 /**
  * 读取会话文件并将已核验的子代理元数据附加到快照
  * @param file 已验证来源
- * @param calls 主流派发索引
+ * @param calls 用于收集主会话派发关系的调用索引
  * @param meta 关联子代理时使用的元数据
  */
 function read(file: IClaudeFile, calls?: TCalls, meta?: IMeta): IClaudeSource {
@@ -311,9 +319,10 @@ function read(file: IClaudeFile, calls?: TCalls, meta?: IMeta): IClaudeSource {
 
 /**
  * 加载选定的 Claude Code 会话文件及其可验证的直接子代理
- * @param home Claude Code 配置根目录
- * @param id 逻辑目录 ID
- * @param path 服务端从目录选定的物理路径
+ * @param home Claude Code 配置根目录，如 `D:\.claude`
+ * @param id 主会话 ID 或子代理组合 ID，子代理如 `123e4567-e89b-12d3-a456-426614174000~demo01`
+ * @param path 目录中与 ID 对应的文件路径
+ * 子代理文件如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000\subagents\agent-demo01.jsonl`
  * @returns 以选定文件开头的快照列表，独立打开子代理时仅含该文件
  */
 export function loadClaudeSession(home: string, id: string, path: string): IClaudeSource[] {

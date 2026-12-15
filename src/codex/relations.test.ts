@@ -11,7 +11,7 @@ const thread = "00000000-0000-0000-0000-000000000001";
 
 /**
  * 合成一个轮次事件
- * @param type 生命周期或条目类型
+ * @param type 轮次或条目事件的类型，如 `task_started`、`item_completed`
  * @param turn 所属轮次
  * @param item 可选的可见条目
  */
@@ -22,7 +22,7 @@ function event(type: string, turn = "T", item?: object): object {
 /**
  * 构造带有输入来源标记的候选用户消息
  * @param text 输入文本
- * @param kind 用户输入或环境信息
+ * @param kind 内容来源标记，用户输入如 `user.text`，环境信息如 `environments.environment_context`
  * @param turn 来源轮次
  */
 function input(text: string, kind = "user.text", turn = "T"): object {
@@ -34,8 +34,8 @@ function input(text: string, kind = "user.text", turn = "T"): object {
 
 /**
  * 构造带有调用 ID 的工具调用或返回记录
- * @param type 具体的消息类型
- * @param key 调用键
+ * @param type 工具调用或返回的类型，如 `custom_tool_call`、`custom_tool_call_output`
+ * @param key 调用与返回共用的 ID，如 `call_demo01`
  */
 function tool(type: string, key: string): object {
 	return { type: "response_item", payload: { type, call_id: key } };
@@ -45,7 +45,7 @@ function tool(type: string, key: string): object {
  * 写入合成会话并返回解析得到的回放关联记录
  * @param t 测试上下文
  * @param records 会话首行之后的记录
- * @param boundary 可选的子线程执行起点
+ * @param boundary 子线程本地记录的起始序号，如 `5` 表示从第 6 行开始
  */
 function replay(t: TestContext, records: object[], boundary?: number): IRelation[] {
 	const dir = mkdtempSync(join(tmpdir(), "insights-relations-"));

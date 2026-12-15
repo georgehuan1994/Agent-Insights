@@ -13,10 +13,10 @@ export interface ILoaded {
 	/** 省去原始行正文的时间线和行定位信息 */
 	replay: IReplay;
 
-	/** 读取快照时各来源路径对应的版本标识 */
+	/** 读取快照时各来源路径对应的文件版本标识，如 `1:42:1024:1767323045000000000:1767323045000000000` */
 	stamps: Map<string, string>;
 
-	/** 扫描 Claude 主会话前的子代理目录版本标识 */
+	/** 扫描 Claude Code 主会话前的子代理目录摘要，如 `HURrUmq-vDX3JqaiHCX_rb32viFrbmoph3yVslwaH1E` */
 	children?: string;
 }
 
@@ -31,31 +31,34 @@ export type TQuery = {
 	/** 宿主索引选出的记录目录和候选窗口 */
 	sources?: IHostSources;
 
-	/** 产品内的会话或窗口 ID */
+	/**
+	 * 产品内的会话或窗口 ID，已去掉缓存键的 `claude:` 或 `ued:` 前缀
+	 * Claude Code 子代理如 `123e4567-e89b-12d3-a456-426614174000~demo01`，宿主会话如 `claude~demo01`
+	 */
 	id: string;
 
-	/** 服务端从目录选出的文件路径或宿主目录键 */
+	/** 服务端从目录选出的本机文件路径或宿主目录键，如 `claude~demo01` */
 	path: string;
 
-	/** 本机 Codex 会话根目录 */
+	/** 本机 Codex 会话根目录，如 `D:\.codex\sessions` */
 	sessions: string;
 
-	/** 启用 Claude Code 时的配置根目录 */
+	/** 启用 Claude Code 时的配置根目录，如 `D:\.claude` */
 	claudeHome?: string;
 } | {
 	/** 按行读取快照记录的命令标识 */
 	action: "record";
 
-	/** 快照内的文件标签 */
+	/** 快照内的来源文件短名，如 `A`、`S1`、`W1` */
 	file: string;
 
-	/** 从 1 开始的记录行号 */
+	/** 从 1 开始的物理行号或快照内记录序号 */
 	line: number;
 } | {
 	/** 搜索快照的命令标识 */
 	action: "search";
 
-	/** 用户输入的关键词或行号定位表达式 */
+	/** 服务端转为小写后的关键词或行号定位表达式，如 `a:12[1]` */
 	term: string;
 };
 
@@ -70,14 +73,14 @@ interface IRequest {
 
 /** 解析线程对单次请求的响应 */
 export interface IReply {
-	/** 命令失败时返回的错误码 */
+	/** 命令失败时返回的错误码，如 `invalid-source`、`not-found` */
 	error?: string;
 
 	/** 命令成功时返回的快照信息、单行记录或搜索结果 */
 	value?: ILoaded | IRecordLine | Record<string, number>;
 }
 
-/** 当前快照中按文件标签和行号索引的可见记录 */
+/** 按来源短名和行号索引的可见记录，同一行的各内容块共用一个键，如 `A:12` */
 const lines = new Map<string, IRecordLine>();
 
 /** 当前解析线程供后续查询使用的回放快照 */
@@ -161,8 +164,8 @@ function contains(row: IRecordLine | undefined, ref: IRecordLine, needle: string
 /**
  * 按关键词或行号定位表达式搜索回放条目
  * @param replay 当前 Worker 持有的快照
- * @param term 输入的关键词、L19 或 C:19 等定位表达式
- * @returns 每个命中条目的定位键及其首个匹配行号
+ * @param term 关键词或行号定位表达式，如 `L12`、`A:12`、`A:12[1]`
+ * @returns 条目定位键到首个匹配行号的映射，如 `{"A-12-1":12}`
  */
 function search(replay: IReplay, term: string): Record<string, number> {
 	// 定位表达式可指定来源标签和内容块下标，其余输入按字面文本匹配

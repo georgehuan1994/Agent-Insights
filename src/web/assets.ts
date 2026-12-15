@@ -3,7 +3,7 @@ import { buildSync } from "esbuild";
 
 /** 本地服务可直接返回的静态资源 */
 interface IAsset {
-	/** HTTP 响应使用的 MIME 类型 */
+	/** HTTP 响应中包含字符集的内容类型，如 `text/html; charset=utf-8` */
 	type: string;
 
 	/** 资源的文本内容 */
@@ -12,7 +12,7 @@ interface IAsset {
 
 /**
  * 读取静态模板或样式文件的文本
- * @param relative 相对于当前模块的文件名
+ * @param relative 相对于当前模块的资源路径，如 `../replay/index.html`
  */
 function source(relative: string): string {
 	return readFileSync(new URL(relative, import.meta.url), "utf8");

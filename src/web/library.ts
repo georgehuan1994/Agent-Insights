@@ -29,8 +29,9 @@ function category(item: TSessionRow): TMode {
 }
 
 /**
- * 根据会话的工作目录生成分组键
- * @param item 会话行
+ * 根据工作目录或宿主窗口的启动时间生成侧栏分组键
+ * @param item 会话或窗口目录项
+ * @returns 归一化后的分组键，带盘符的路径如 `d:\projects\demo`，窗口启动时间如 `20260102T030405`
  */
 function pathKey(item: TSessionRow): string {
 	// 去掉末尾的目录分隔符，仅对带盘符的路径忽略大小写
@@ -94,7 +95,7 @@ function updateFold(): void {
 
 /**
  * 创建可折叠的工作目录分组及其会话列表
- * @param path 归一化的工作目录
+ * @param path 归一化的分组键，如 `d:\projects\demo`
  * @param rows 当前筛选条件下的子项
  */
 function folder(path: string, rows: TSessionRow[]): HTMLElement {

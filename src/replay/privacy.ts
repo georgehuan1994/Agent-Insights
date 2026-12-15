@@ -29,7 +29,7 @@ interface IProtectedLine {
 
 /**
  * 遮盖单行 JSON 记录中的敏感内容并返回展示文本和遮盖状态
- * @param raw 物理行的 UTF-8 内容，不含行末换行
+ * @param raw 不含行末换行的单行 JSON，可来自原始记录或结构化投影
  */
 export function protectLine(raw: string): IProtectedLine {
 	const record = JSON.parse(raw);
@@ -55,7 +55,7 @@ export function protectLine(raw: string): IProtectedLine {
 
 	/**
 	 * 将敏感字段值或受限内容块替换为可展示的占位内容
-	 * @param key 记录字段名
+	 * @param key 待检查的字段名，如 `thinking`、`signature`
 	 * @param value 待序列化的值
 	 */
 	function redact(key: string, value: unknown): unknown {

@@ -6,7 +6,7 @@ interface IProviderInfo {
 	/** 产品名称 */
 	name: string;
 
-	/** 浏览器地址和 API 共用的会话路径前缀 */
+	/** 哈希路由和 API 共用的路径前缀，Codex 如 `/sessions`，UED 如 `/ued/sessions` */
 	path: string;
 
 	/** 记录视角，native 表示原生执行，host 表示宿主观察 */
@@ -25,7 +25,7 @@ export const providers: Record<TProvider, IProviderInfo> = {
 
 /**
  * 根据会话路径确定所属产品
- * @param pathname 去除 API 或哈希前缀的路径
+ * @param pathname 去除 `/api` 或 `#` 前缀的路径，如 `/ued/sessions/claude~demo01`
  * @returns 匹配的产品标识，未匹配时返回 codex
  */
 export function providerFor(pathname: string): TProvider {

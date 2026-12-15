@@ -34,7 +34,7 @@ function publicRow(item: ISessionInfo): TSessionRow {
 /**
  * 向浏览器发送 JSON 格式的错误响应
  * @param response 当前请求的响应对象
- * @param reason 内部错误码
+ * @param reason 内部错误码，如 `choose-branch`、`expired`
  */
 function error(response: ServerResponse, reason: string): void {
 	// 未知异常统一映射为内部错误，避免把文件系统和解析细节发给浏览器
@@ -60,7 +60,8 @@ function local(req: IncomingMessage): boolean {
 /**
  * 从会话目录项查找选定分支的文件路径或宿主目录键
  * @param item 本机目录项
- * @param branch 前端显式选择的分支 ID
+ * @param branch 前端显式选择的分支 ID，UED 如 `claude~demo01`，为 `null` 时使用首选分支
+ * @returns 经目录核准的本机文件路径，UED 直接返回所选分支的目录键
  */
 function selectPath(item: ISessionInfo, branch: string | null): string {
 	if (!item.branches.length) throw new ReadFailure("not-found");
@@ -76,9 +77,9 @@ function selectPath(item: ISessionInfo, branch: string | null): string {
 
 /**
  * 创建提供会话目录和回放查询的本地只读服务
- * @param home Codex 数据根目录
- * @param claudeHome Claude Code 配置根目录，省略时关闭该来源
- * @param uedHome UED 数据目录，省略时关闭宿主来源
+ * @param home Codex 数据根目录，如 `D:\.codex`
+ * @param claudeHome Claude Code 配置根目录，如 `D:\.claude`，省略时关闭该来源
+ * @param uedHome UED 数据根目录，如 `D:\Universe Editor`，省略时关闭宿主来源
  * @returns 尚未监听端口的 HTTP 服务
  */
 export function createApp(home: string, claudeHome?: string, uedHome?: string): Server {
@@ -90,7 +91,7 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 
 	/**
 	 * 按产品和会话路径处理目录、详情及快照查询
-	 * @param url 解析后的同源地址
+	 * @param url 解析后的同源地址，详情路径如 `/api/ued/sessions/claude~demo01`
 	 * @param signal 客户端提前断开时触发的取消信号
 	 */
 	async function api(url: URL, signal: AbortSignal): Promise<unknown> {

@@ -46,7 +46,7 @@ async function hostApi(t: TestContext): Promise<void> {
 
 	/**
 	 * 请求本地接口，校验状态码并解析 JSON 响应
-	 * @param path 站内接口路径
+	 * @param path 相对于测试服务地址的接口路径，如 `/api/ued/sessions/claude~11111111-1111-4111-8111-111111111111`
 	 * @param status 预期状态码
 	 */
 	async function get<T>(path: string, status = 200): Promise<T> {

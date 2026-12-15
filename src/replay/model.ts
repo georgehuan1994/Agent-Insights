@@ -6,10 +6,10 @@ import type { ISourceFile } from "../codex/source.js";
 
 /** 回放条目关联的单条记录及其在来源中的位置 */
 export interface IRecordLine {
-	/** 记录所属来源的短名，省略时沿用当前分组的来源 */
+	/** 记录实际来源的短名，如 `W1`，省略时沿用当前分组的来源 */
 	source?: string;
 
-	/** 结构化文件中的记录位置，存在时 line 表示快照内序号 */
+	/** 结构化文件中的记录位置，如 `data.files[2].batches[0]`，此时 `line` 表示快照内序号 */
 	location?: string;
 
 	/** 是否为日志封装或结构化数据生成的展示记录 */
@@ -18,16 +18,16 @@ export interface IRecordLine {
 	/** 从 1 开始的物理行号或快照内序号 */
 	line: number;
 
-	/** 同一物理行的 message.content 分块下标，从 0 开始 */
+	/** `message.content` 的块下标，从 0 开始，如 `A:12[1]` 指向第 12 行的第二个块 */
 	block?: number;
 
-	/** 来源文件内的记录序号 */
+	/** Codex 来源记录自带的 `ordinal` 序号 */
 	ordinal?: number;
 
 	/** 行首在解压后字节流中的偏移量，结构化记录使用 0 */
 	offset: number;
 
-	/** 切换关联记录时显示的标签 */
+	/** 切换关联记录时显示的页签名称，如 `调用`、`返回` */
 	label: string;
 
 	/** 单行原文或遮盖后的 JSON，按需读取时初始为空字符串 */
@@ -47,14 +47,14 @@ export interface IEntry {
 		/** 链接的显示文字 */
 		label: string;
 
-		/** 应用内的哈希路由地址 */
+		/** 应用内的会话或窗口路由，如 `#/ued/sessions/claude~demo01` */
 		href: string;
 	}[];
 
-	/** 当前回放内唯一的条目定位键 */
+	/** 当前回放内唯一的条目定位键，整行如 `A-12`，内容块如 `A-12-1` */
 	key: string;
 
-	/** 回放使用的事件分类 */
+	/** 回放使用的事件分类，原生工具调用如 `function_call`，宿主工具观察如 `ued_tool` */
 	kind: string;
 
 	/** 列表中的动作或角色 */
@@ -66,16 +66,16 @@ export interface IEntry {
 	/** 主记录的时间戳，单位为毫秒 */
 	time?: number;
 
-	/** 未附日期的本地观察时间 */
+	/** 宿主日志中不含日期的观察时间，如 `03:04:05` */
 	clock?: string;
 
 	/** 事件的执行时长，单位为毫秒 */
 	duration?: number;
 
-	/** 执行状态或工具返回的可用性 */
+	/** 执行状态或工具返回的可用性，如 `exit 0`、`未见返回` */
 	status?: string;
 
-	/** 关联的子代理线程 ID */
+	/** 关联的代理标识，Codex 取线程 ID，如 `123e4567-e89b-12d3-a456-426614174002`，Claude Code 取代理 ID，如 `demo01` */
 	peer?: string;
 
 	/** 该条目可供切换查看的来源记录 */
@@ -90,10 +90,14 @@ export interface IRound {
 	/** 宿主事件的分组类型，省略时表示原生对话轮次 */
 	kind?: "load" | "resume" | "prompt" | "session" | "files" | "window";
 
-	/** 轮次或事件分组的定位标识 */
+	/**
+	 * 轮次或事件分组的定位标识
+	 * Codex 取轮次 ID，如 `turn_demo01`，Claude Code 取首个条目的键，如 `A-12-1`
+	 * UED 窗口内的请求分组用来源短名和起始行号标识，如 `W1-12`
+	 */
 	id: string;
 
-	/** 来源文件的页面短名 */
+	/** 分组的默认来源短名，主分支如 `A`，窗口日志如 `W1` */
 	source: string;
 
 	/** 按展示顺序排列的事件条目 */
@@ -102,16 +106,25 @@ export interface IRound {
 
 /** 回放来源文件的身份和可查看的记录范围 */
 export interface IOrigin {
-	/** 当前页面内的文件短名 */
+	/**
+	 * 当前页面内的来源文件短名
+	 * 原生主分支如 `A`，附属子代理如 `S1`
+	 * UED 窗口日志如 `W1`，结构化文件如 `F1`，宿主回放附加的原生文件如 `N2`
+	 */
 	label: string;
 
-	/** 来源文件的绝对路径 */
+	/** 来源文件的绝对路径，如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl` */
 	path: string;
 
-	/** 来源所属的线程、子代理或宿主记录标识 */
+	/**
+	 * 来源所属的线程、子代理或宿主记录标识
+	 * 原生线程如 `123e4567-e89b-12d3-a456-426614174000`，Claude Code 子代理如 `demo01`
+	 * UED 历史记录取目录键，如 `claude~demo01`，文件变更取外层会话 ID，如 `demo01`
+	 * 窗口日志取窗口标识，如 `window~20260102T030405~window-3`
+	 */
 	thread: string;
 
-	/** 附属子代理的显示名称或路径 */
+	/** 附属子代理的显示名称或代理路径，Claude Code 如 `Explore · demo01` */
 	agent?: string;
 
 	/** 本次回放采纳的首行行号 */
@@ -138,7 +151,7 @@ export interface IReplay {
 	/** 快照生成时间戳，单位为毫秒 */
 	created: number;
 
-	/** 来源客户端的版本号或协议标识 */
+	/** 来源客户端的版本号或协议标识，Claude Code 如 `2.1.287`，UED 使用 `ACP` */
 	version: string;
 }
 
@@ -146,7 +159,7 @@ export interface IReplay {
  * 从 Codex 文件快照读取指定行并生成带定位信息的可展示记录
  * @param source 已校验的单文件快照
  * @param row 物理来源行
- * @param label 对照标签
+ * @param label 来源记录的页签名称，如 `候选返回`
  */
 function lineOf(source: ISourceFile, row: IEvidence, label: string): IRecordLine {
 	const raw = source.raw[row.line - 1];
@@ -171,7 +184,7 @@ function content(value: unknown): string {
 
 /**
  * 从已遮盖的工具参数或脚本中提取简短预览
- * @param value 已通过遮盖处理的参数或脚本
+ * @param value 已通过遮盖处理的参数字符串或脚本，如 `{"cmd":"git status"}`
  */
 function preview(value: unknown): string {
 	if (typeof value !== "string") return "";

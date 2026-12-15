@@ -7,13 +7,13 @@ const maxText = 2 * 1024 * 1024;
 /** 单份原生补丁可解析的最大行数 */
 const maxLines = 50000;
 
-/** 提取统一差异格式中旧侧和新侧行数的段头模式 */
+/** 提取统一差异中新旧两侧行数的段头模式，段头中的行范围如 `-12,2 +12,3` */
 const header = /^@@ -\d{1,9}(?:,(\d{1,9}))? \+\d{1,9}(?:,(\d{1,9}))? @@(?: .*)?\r?$/;
 
 /**
  * 提取目标文件在原生 FileChange 中唯一可比对的更新补丁
  * @param item 原生回放条目
- * @param path 宿主批次的文件名，仅供字符串比较
+ * @param path 宿主批次中的文件路径，仅供字符串比较
  * @returns 原生统一差异文本，证据不足或冲突时返回 undefined
  */
 function nativeDiff(item: IEntry, path: string): string | undefined {
@@ -82,8 +82,8 @@ function matches(candidate: unknown, old: string[], next: string[]): boolean {
 /**
  * 计算宿主保存的批次对应原生补丁中的哪一段
  * @param item 已校验来源和标识的原生 FileChange
- * @param path 宿主文件路径，不访问文件系统
- * @param hunks 宿主保留的补丁段数组
+ * @param path 宿主文件路径，不访问文件系统，如 `D:\Projects\demo\app.ts`
+ * @param hunks 宿主保留的补丁段数组，单段的 `lines` 按先删后增排列，如 `["-old","-","+new","+"]`
  * @returns 唯一匹配时的覆盖范围说明，无法确定时返回空字符串
  */
 export function coverage(item: IEntry, path: string, hunks: unknown[]): string {

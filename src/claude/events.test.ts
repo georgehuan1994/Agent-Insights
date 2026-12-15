@@ -25,7 +25,7 @@ function source(...rows: unknown[]): IClaudeSource {
 
 /**
  * 模拟公开的工具调用块
- * @param id 当前文件内的调用 ID
+ * @param id 写入 `tool_use` 块的调用 ID，如 `call_demo01`
  * @param name 工具名称
  */
 function call(id: string, name = "Read"): object {
@@ -34,7 +34,7 @@ function call(id: string, name = "Read"): object {
 
 /**
  * 将多个内容块封装为一条助手消息
- * @param uuid 当前助手记录 ID
+ * @param uuid 助手消息 ID，同一消息中的多个工具调用共用此值
  * @param content 按顺序写入的内容块
  */
 function assistant(uuid: string, ...content: unknown[]): object {
@@ -43,7 +43,7 @@ function assistant(uuid: string, ...content: unknown[]): object {
 
 /**
  * 生成保留 user 角色的工具返回
- * @param id 结果声明的调用 ID
+ * @param id 写入 `tool_result` 块的 `tool_use_id`，如 `call_demo01`
  * @param toolUseResult 工具实现附加的结果元数据
  */
 function result(id: string, toolUseResult?: unknown): object {

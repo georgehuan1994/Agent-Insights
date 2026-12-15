@@ -4,8 +4,8 @@ import { join } from "node:path";
 /**
  * 创建用于验证内容遮盖、工具配对和子代理发现的 Claude Code 测试会话
  * @param home 当前测试的临时配置目录
- * @param sessionId 与 Codex 样本共用的合成 ID
- * @returns 供测试后续写入子代理文件的目录路径
+ * @param sessionId 写入主文件名和每条记录的合成会话 UUID，如 `123e4567-e89b-12d3-a456-426614174000`
+ * @returns 主会话对应的 `subagents` 目录路径，目录由调用方按需创建
  */
 export function sampleClaude(home: string, sessionId: string): string {
 	const project = join(home, "projects", "test");

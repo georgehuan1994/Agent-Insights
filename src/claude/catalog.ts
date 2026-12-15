@@ -5,7 +5,7 @@ import { agentMeta, scanClaude, type IClaudeFile } from "./source.js";
 
 /** Claude Code 主会话的目录预览信息 */
 interface IPreview {
-	/** 会话的工作目录 */
+	/** 会话的工作目录，如 `D:\demo`，已去除 Windows 扩展路径前缀 */
 	cwd?: string;
 
 	/** 用户自定义的会话标题 */
@@ -64,7 +64,7 @@ function question(value: unknown): string | undefined {
  * 从采样到的会话记录中补充目录预览信息
  * @param preview 当前会话的预览
  * @param bytes 一段以完整行开头和结尾的字节
- * @param session 主文件名中的 ID
+ * @param session 主文件名中去掉扩展名的会话 ID，如 `123e4567-e89b-12d3-a456-426614174000`
  * @param head 是否正在读取文件头部
  */
 function collect(preview: IPreview, bytes: Buffer, session: string, head: boolean): void {
@@ -153,7 +153,7 @@ function byActivity(left: ISessionInfo, right: ISessionInfo): number {
 
 /**
  * 构建按最近活动时间排列的 Claude Code 会话目录
- * @param home Claude Code 配置根目录
+ * @param home Claude Code 配置根目录，如 `D:\.claude`
  */
 export function readClaudeCatalog(home: string): ICatalog {
 	const catalog = new Map<string, ISessionInfo>();

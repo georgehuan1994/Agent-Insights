@@ -29,9 +29,9 @@ interface IProjection {
  * 将筛选后的结构化字段转换为可定位的回放来源记录
  * @param result 正在构建的宿主回放
  * @param path 从可信目录枚举出的文件路径
- * @param session 所属宿主会话
- * @param location 字段在原 JSON 记录中的位置
- * @param label 来源页签的名称
+ * @param session 来源所属的宿主标识，历史记录用目录键如 `claude~demo01`，文件变更用外层会话 ID 如 `demo01`
+ * @param location 字段在原 JSON 中的位置，内嵌批次如 `data.files[2].batches[0]`，分片批次如 `data.batches[0]`
+ * @param label 来源页签的名称，如 `批次 1`
  * @param value 已筛选的记录内容
  */
 function field(result: IProjection, path: string, session: string, location: string, label: string, value: unknown): IRecordLine {
@@ -47,7 +47,7 @@ function field(result: IProjection, path: string, session: string, location: str
 /**
  * 将选中会话的宿主历史记录追加到回放
  * @param context 所选会话的宿主数据来源
- * @param target 所选目录键
+ * @param target 所选目录键，如 `claude~demo01`
  * @param result 正在构建的宿主回放
  * @param stamps 快照引用的文件版本表
  */
@@ -81,8 +81,8 @@ function samePath(a: string, b: string): boolean {
 /**
  * 将宿主跟踪的文件和变更批次追加到回放，并关联对应的工具调用
  * @param context 包含变更数据根目录的宿主来源
- * @param target 所选目录键
- * @param outer 持有变更索引的外层会话
+ * @param target 所选会话目录键，如 `claude~demo01` 或 `changes~demo01`
+ * @param outer 持有变更索引的外层会话 ID，如 `demo01`
  * @param result 正在构建的宿主回放
  * @param stamps 快照监测的文件版本表
  */
@@ -170,7 +170,7 @@ function appendFiles(context: IHostSources, target: string, outer: string, resul
 /**
  * 根据宿主记录构建指定会话或独立窗口的回放
  * @param context 目标相关的历史记录、窗口和变更来源
- * @param target 宿主目录键
+ * @param target 宿主目录键，如 `claude~demo01` 或 `window~20260102T030405~window-3`
  * @param stamps 快照引用的文件版本表
  */
 function project(context: IHostSources, target: string, stamps: Map<string, string>): IProjection {
@@ -244,7 +244,7 @@ function attach(item: IEntry, line: IRecordLine): void {
  * @param projection 宿主回放及可关联的事件
  * @param native 原生会话快照
  * @param backend 来源类型
- * @param session 经过原生文件身份验证的完整会话号
+ * @param session 经原生文件核验的主会话或逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
  * @param fromHost 是否向宿主回放添加原生记录，为假时向原生回放添加宿主记录
  */
 function connect(projection: IProjection, native: IReplay, backend: TBackend, session: string, fromHost: boolean): void {
@@ -310,9 +310,9 @@ function connect(projection: IProjection, native: IReplay, backend: TBackend, se
 /**
  * 构建 UED 会话或窗口回放，并为支持的会话补充原生记录
  * @param context 可供当前回放使用的宿主数据来源
- * @param target 目录中已枚举的宿主键
- * @param sessions Codex 原生会话根目录
- * @param claudeHome 可选的 Claude Code 根目录
+ * @param target 已枚举的宿主目录键，会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3`
+ * @param sessions Codex 原生会话根目录，如 `D:\.codex\sessions`
+ * @param claudeHome 可选的 Claude Code 根目录，如 `D:\.claude`
  * @param stamps 快照引用的文件版本表
  */
 export function buildHostReplay(context: IHostSources, target: string, sessions: string, claudeHome: string | undefined,
@@ -358,7 +358,7 @@ export function buildHostReplay(context: IHostSources, target: string, sessions:
  * @param replay 原生时间线
  * @param context 该会话相关的窗口及宿主清单
  * @param backend 原生会话所属的后端
- * @param id 主线程或子流目录 ID
+ * @param id 原生会话目录 ID，Claude Code 子代理如 `123e4567-e89b-12d3-a456-426614174000~demo01`
  * @param stamps 快照引用的文件版本表
  */
 export function observeNative(replay: IReplay, context: IHostSources, backend: TBackend, id: string, stamps: Map<string, string>): void {

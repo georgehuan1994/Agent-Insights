@@ -7,22 +7,34 @@ import { scanRollouts } from "./source.js";
 
 /** 会话目录中可单独打开的分支 */
 export interface IBranch {
-	/** 分支标识，Codex 使用文件名中的物理 ID */
+	/** 分支标识，Codex 使用文件名中的物理 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	id: string;
 
-	/** 服务端定位分支所用的本机文件路径或宿主目录键 */
+	/**
+	 * 服务端定位分支所用的本机文件路径或宿主目录键
+	 * 本机文件路径如 `D:\.claude\projects\D--demo\123e4567-e89b-12d3-a456-426614174000.jsonl`
+	 * 宿主目录键如 `claude~demo01`
+	 */
 	path: string;
 }
 
 /** 列表展示和打开会话所需的目录信息 */
 export interface ISessionInfo {
-	/** 逻辑线程或宿主目录的标识 */
+	/**
+	 * 会话目录中的条目标识
+	 * Codex 逻辑线程和 Claude Code 主会话如 `123e4567-e89b-12d3-a456-426614174000`
+	 * Claude Code 子代理如 `123e4567-e89b-12d3-a456-426614174000~demo01`
+	 * UED 会话如 `claude~demo01`，窗口如 `window~20260102T030405~window-3`
+	 */
 	id: string;
 
 	/** 会话列表中的显示标题 */
 	name: string;
 
-	/** 用于列表分组的工作目录或宿主运行标识，缺失时为空字符串 */
+	/**
+	 * 用于列表分组的工作目录或 UED 启动时间，缺失时为空字符串
+	 * 工作目录如 `D:\Projects\demo`，UED 窗口的启动时间如 `20260102T030405`
+	 */
 	cwd: string;
 
 	/** 最近活动时间戳，单位为毫秒 */
@@ -34,13 +46,13 @@ export interface ISessionInfo {
 	/** 是否单独列入子代理或宿主窗口分组 */
 	child: boolean;
 
-	/** 直属父线程 ID */
+	/** 直属父线程或 Claude Code 主会话的 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
 	parent?: string;
 
 	/** 可唯一定位的分支列表，来源缺失或冲突时可为空 */
 	branches: IBranch[];
 
-	/** 默认打开的分支标识，无法确定时省略 */
+	/** 默认打开的分支标识，无法确定时省略，Codex 物理分支如 `123e4567-e89b-12d3-a456-426614174001` */
 	preferred?: string;
 }
 
@@ -49,7 +61,7 @@ export interface ICatalog {
 	/** 按最近活动时间排序的会话条目 */
 	items: ISessionInfo[];
 
-	/** 是否因状态库不可用而降级加载 */
+	/** 是否因 Codex 状态库不可用而降级加载 */
 	degraded: boolean;
 }
 
@@ -78,7 +90,7 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
  * 判断路径是否指向普通文件
- * @param path 待检查的数据库或名称索引路径
+ * @param path 待检查的数据库或名称索引路径，如 `D:\.codex\state_5.sqlite`
  */
 function regular(path: string): boolean {
 	try {
@@ -209,7 +221,8 @@ function childSource(row: TRow): boolean {
 
 /**
  * 将工作目录转换为会话列表的分组路径
- * @param value 库中记录的 cwd
+ * @param value 状态库中记录的工作目录，如 `\\?\D:\Projects\demo`
+ * @returns 去除扩展路径前缀和控制字符后的分组路径，如 `D:\Projects\demo`，非字符串返回空字符串
  */
 function workspace(value: unknown): string {
 	if (typeof value !== "string") return "";
@@ -221,7 +234,8 @@ function workspace(value: unknown): string {
 
 /**
  * 提取用于比对物理分支的规范文件名
- * @param path 数据库路径或已经枚举的实际路径
+ * @param path 状态库中的路径或已枚举的文件路径
+ * @returns 去除压缩后缀的小写文件名，如 `rollout-2026-01-02T03-04-05-123e4567-e89b-12d3-a456-426614174000.jsonl`
  */
 function physicalName(path: string): string {
 	// 统一路径分隔符和大小写，忽略压缩后缀以匹配归档前的文件名
@@ -231,7 +245,7 @@ function physicalName(path: string): string {
 /**
  * 选择会话默认打开的物理分支
  * @param branches 可用分支候选
- * @param hint 库中记录的路径
+ * @param hint 状态库中的 `rollout_path`，可能仍指向迁移前的文件
  * @returns 默认分支的物理 ID，缺少明确依据时返回 undefined
  */
 function preferredBranch(branches: IBranch[], hint: unknown): string | undefined {
@@ -275,7 +289,7 @@ function byActivity(left: ISessionInfo, right: ISessionInfo): number {
 
 /**
  * 汇总本机 Codex 会话并生成按最近活动时间排序的目录
- * @param home CODEX_HOME 或用户目录下的 .codex
+ * @param home Codex 根目录，取自 `CODEX_HOME` 或用户目录下的 `.codex`，如 `D:\.codex`
  */
 export function readCatalog(home: string): ICatalog {
 	// 合并文件目录、状态库和名称索引中的线程，即使文件缺失也保留目录条目

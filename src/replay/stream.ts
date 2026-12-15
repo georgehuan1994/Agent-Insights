@@ -99,7 +99,7 @@ function markdown(text: string): DocumentFragment {
 /**
  * 创建显示来源位置和关联数量的时间线标记
  * @param item 时间线条目
- * @param source 所在文件的短名
+ * @param source 所在分组的默认来源短名，如 `A`、`W1`
  */
 function badge(item: IEntry, source: string): HTMLElement {
 	const lines: string[] = [];
@@ -141,8 +141,8 @@ function badge(item: IEntry, source: string): HTMLElement {
  * 创建一条可选中的消息、执行条目或轮次分隔线
  * @param item 时间线条目
  * @param round 所属轮次
- * @param index 当前线程内的轮次序号
- * @param child 可供进入的子文件标记
+ * @param index 当前视图中筛选前的轮次序号，从 1 开始
+ * @param child 可供进入的子代理文件短名，如 `S1`
  */
 export function tile(item: IEntry, round: IRound, index: number, child?: string): HTMLElement {
 	const type = group(item);

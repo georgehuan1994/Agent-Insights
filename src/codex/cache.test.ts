@@ -33,8 +33,8 @@ function fixture(t: TestContext): [string, ReplayCache] {
 /**
  * 写入包含工具调用、返回和私密字段的测试会话
  * @param home 隔离的测试目录
- * @param id 逻辑线程 ID
- * @param branch 可选的物理分支 ID
+ * @param id 写入文件名和首行的逻辑线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`
+ * @param branch 追加到文件名的物理分支 ID，如 `123e4567-e89b-12d3-a456-426614174001`，留空时沿用线程 ID
  * @returns 写入的会话文件路径
  */
 function sample(home: string, id: string, branch = ""): string {

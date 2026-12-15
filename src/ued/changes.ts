@@ -6,10 +6,10 @@ import { protectLine } from "../replay/privacy.js";
 
 /** 一个存储范围内会话文件变更索引的位置和更新时间 */
 export interface IChangeIndex {
-	/** 变更所属的 UED 会话 ID */
+	/** 变更所属的 UED 会话 ID，不含后端前缀，如 `demo01` */
 	session: string;
 
-	/** 分片索引、单文件索引或引用缺失索引的清单路径 */
+	/** 变更索引的绝对路径，索引缺失时指向清单，如 `D:\Universe Editor\session-changes\global\manifest.json` */
 	path: string;
 
 	/** 来源文件最后修改的时间戳，单位为毫秒 */
@@ -21,10 +21,10 @@ export interface IChangeBatch {
 	/** 批次在原始 batches 数组中的下标，从 0 开始 */
 	batchIndex: number;
 
-	/** 宿主记录的工具调用或派生变更标识，无有效标识时为空字符串 */
+	/** 宿主记录的变更标识，无效时为空字符串，工具调用如 `call_demo01`，派生文档如 `explore-result-demo01` */
 	toolCallId: string;
 
-	/** 包含变更坐标和已过滤文本的补丁段列表 */
+	/** 包含变更坐标和已过滤文本的补丁段列表，段内的 `lines` 如 `["-old","+new"]` */
 	hunks: unknown[];
 
 	/** 该批次是否创建文件 */
@@ -36,16 +36,19 @@ export interface IChangeBatch {
 
 /** 单个文件的变更记录及其来源和读取告警 */
 export interface IChangeFile {
-	/** 工作区文件路径，仅用于展示和比对 */
+	/** 工作区文件路径，仅用于展示和比对，如 `D:\Projects\demo\app.ts` */
 	path: string;
 
-	/** 索引文件的绝对路径，索引缺失时指向声明它的清单 */
+	/**
+	 * 索引文件的绝对路径，索引缺失时指向声明它的清单
+	 * 分片索引如 `D:\Universe Editor\session-changes\global\sessions\a2fe121620c72cf2ceb0780753168023\index.json`
+	 */
 	indexPath: string;
 
 	/** 文件在原始 files 数组中的下标，从 0 开始，索引不可用时为 -1 */
 	fileIndex: number;
 
-	/** 变更来源，区分文件监听、工具操作和未知来源 */
+	/** 变更来源，文件监听为 `watched`，工具操作为 `agent`，无法识别时为 `unknown` */
 	origin: string;
 
 	/** 索引数据的格式版本，2 表示分片存储，3 表示单文件存储 */
@@ -54,13 +57,13 @@ export interface IChangeFile {
 	/** 基线状态，区分存在文本、明确为空和未声明 */
 	baseline?: "text" | "null";
 
-	/** 宿主声明的基线来源，取值为 reported 或 git */
+	/** 宿主声明的基线来源，取值为 `reported` 或 `git` */
 	baselineSource?: string;
 
-	/** 分片存储中的基线文件路径 */
+	/** 文本基线分片的绝对路径，相对索引目录的部分如 `baselines\0fd3fe479b5749ef35c143d3dee893cf.b2.json` */
 	baselinePath?: string;
 
-	/** 基线分片的版本标识 */
+	/** 基线分片的版本标识，独立于批次版本，如 `b2` */
 	baselineGen?: string;
 
 	/** 宿主是否将文件标记为新建 */
@@ -72,10 +75,10 @@ export interface IChangeFile {
 	/** 索引声明的批次数，可能与实际读取的数量不同 */
 	batchCount: number;
 
-	/** 包含批次数据的分片或单文件索引路径 */
+	/** 批次分片或单文件索引的绝对路径，分片相对索引目录的部分如 `files\0fd3fe479b5749ef35c143d3dee893cf.g7.json` */
 	batchPath?: string;
 
-	/** 批次分片的版本标识 */
+	/** 批次分片的版本标识，如 `g7` */
 	gen?: string;
 
 	/** 按原始顺序保留的可读取批次 */
@@ -132,7 +135,8 @@ function label(value: unknown, limit: number): string {
 
 /**
  * 计算定位变更索引或分片所需的 32 位十六进制摘要
- * @param key 原始路径键或会话 ID
+ * @param key 用于计算摘要的原始标识，路径键如 `file:///D:/Projects/demo/app.ts`，会话 ID 如 `demo01`
+ * @returns SHA-256 摘要的前 32 个十六进制字符，`demo01` 对应 `a2fe121620c72cf2ceb0780753168023`
  */
 function digest(key: string): string {
 	// 按原始 UTF-8 字节计算摘要，保留大小写和路径分隔符的差异
@@ -252,7 +256,7 @@ function scopes(home: string): string[] {
 
 /**
  * 从清单建立会话 ID 摘要到原始 ID 的映射
- * @param scope 当前 UED 存储范围
+ * @param scope 当前 UED 变更存储目录，如 `D:\Universe Editor\session-changes\global`
  * @param budget 本次枚举共享的读取额度
  */
 function manifest(scope: string, budget: IBudget): Map<string, string> {
@@ -276,8 +280,8 @@ function manifest(scope: string, budget: IBudget): Map<string, string> {
 
 /**
  * 根据会话 ID 的摘要查找变更索引路径
- * @param root 当前范围的 sessions 子目录
- * @param hash 会话 ID 摘要
+ * @param root 当前范围的会话索引目录，如 `D:\Universe Editor\session-changes\global\sessions`
+ * @param hash 会话 ID 摘要，如 `a2fe121620c72cf2ceb0780753168023`
  * @param stamps 跟踪索引位置和版本变化的快照标记表
  * @returns 已找到的索引路径，两种布局都不存在时返回 undefined
  */
@@ -295,7 +299,7 @@ function candidate(root: string, hash: string, stamps?: Map<string, string>): st
 
 /**
  * 列出所有存储范围中可定位的会话变更索引
- * @param home UED 配置根目录
+ * @param home UED 数据根目录，如 `D:\Universe Editor`
  */
 export function listChanges(home: string): IChangeIndex[] {
 	const result: IChangeIndex[] = [];
@@ -464,8 +468,8 @@ function fragments(file: IChangeFile, item: TRow, budget: IBudget, stamps: Map<s
 
 /**
  * 将一个会话索引解析为文件变更列表
- * @param path 选中的物理索引
- * @param session 已由目录确定的后端会话标识
+ * @param path 已选中的索引路径，单文件布局的文件名如 `a2fe121620c72cf2ceb0780753168023.json`
+ * @param session 已由目录确定的 UED 会话 ID，如 `demo01`
  * @param budget 整个会话共享的解码上限
  * @param stamps 参与原文展示的来源标记
  */
@@ -513,9 +517,9 @@ function readIndex(path: string, session: string, budget: IBudget, stamps: Map<s
 
 /**
  * 汇总指定会话在各个存储范围内的文件变更
- * @param home UED 配置根目录
- * @param session 后端会话 ID
- * @param stamps 用于服务端轮询的快照来源表
+ * @param home UED 数据根目录，如 `D:\Universe Editor`
+ * @param session 计算索引文件名摘要所用的原始会话 ID，如 `demo01`
+ * @param stamps 从文件路径到版本标记的快照来源表，空字符串表示文件缺失或无法取得版本
  */
 export function readChanges(home: string, session: string, stamps: Map<string, string>): IChangeFile[] {
 	const files: IChangeFile[] = [];
