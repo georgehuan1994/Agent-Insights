@@ -4,7 +4,7 @@
 
 **本地 Web 应用支持 Codex、Claude Code 和 Universe Editor（UED）。** 从原生会话回看执行，或从 UED 窗口核对权限、历史加载与文件变更。选中一条记录后，可在右侧查看它的来源和关联依据。Nano CLI 暂停产品开发，保留为研究用的可控环境。
 
-[立项背景与路线](docs/project.md) · [Stage 0 跨产品调查](docs/stage-0/README.md) · [Stage 1 Codex 事件重建](docs/stage-1/README.md) · [Stage 2 Claude Code 事件重建](docs/stage-2/README.md) · [Stage 3 UED 与统一事件模型](docs/stage-3/README.md)
+[立项背景与路线](docs/project.md) · [公共依赖与工程架构设计（草案）](docs/architecture.md) · [Stage 0 跨产品调查](docs/stage-0/README.md) · [Stage 1 Codex 事件重建](docs/stage-1/README.md) · [Stage 2 Claude Code 事件重建](docs/stage-2/README.md) · [Stage 3 UED 与统一事件模型](docs/stage-3/README.md)
 
 ## 启动本地 Web 应用
 

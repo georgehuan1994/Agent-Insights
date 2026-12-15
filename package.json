@@ -8,15 +8,17 @@
   "scripts": {
     "dev": "tsx src/web/server.ts",
     "codex:replay": "tsx src/replay/build.ts",
-    "test": "node --import tsx --test src/codex/*.test.ts src/claude/*.test.ts src/ued/*.test.ts",
+    "test": "node --import tsx --test src/codex/*.test.ts src/claude/*.test.ts src/ued/*.test.ts eslint/*.test.js",
     "test:web": "node --import tsx --test src/web/browser.test.ts",
-    "check": "tsc --noEmit && eslint src --max-warnings 0"
+    "check": "tsc --noEmit && eslint src eslint eslint.config.js --max-warnings 0"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
     "dompurify": "^3.5.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.0.0",
+    "eslint-import-resolver-typescript": "^4.4.6",
+    "eslint-plugin-import": "^2.32.0",
     "lucide": "^1.91.0",
     "marked": "^18.4.1",
     "playwright-core": "^1.66.0",
