@@ -96,14 +96,29 @@ async function copy(value: string, message: string): Promise<void> {
 /**
  * 从已通过解析的 JSON 切分词元，用文本节点隔离可执行内容
  * @param text 格式化文本或保留转义的原行
+ * @param block 需要定位的 message.content 数组下标
  */
-function highlight(text: string): void {
+function highlight(text: string, block?: number): void {
 	const code = get("code");
 	const frag = document.createDocumentFragment();
 	const tokens = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|true|false|null/gi;
 	let n = 0;
+	let inMessage = false;
+	let inContent = false;
+	let index = -1;
+	let focus: HTMLElement | undefined;
 	for (const source of text.split("\n")) {
 		const line = el("div", "json-line");
+		// 两格缩进来自本地 JSON.stringify，按层级区分工具参数内嵌的其它 content 数组
+		if (block !== undefined) {
+			if (/^  \S/.test(source)) inMessage = source === '  "message": {';
+			if (inMessage && /^    \S/.test(source)) inContent = source === '    "content": [';
+			if (inContent && /^      [^\s}\]]/.test(source)) index++;
+			if (inContent && index === block) {
+				line.classList.add("focus-block");
+				focus ??= line;
+			}
+		}
 		const value = el("span", "json-value");
 		let cursor = 0;
 		for (const match of source.matchAll(tokens)) {
@@ -119,6 +134,7 @@ function highlight(text: string): void {
 	}
 	code.replaceChildren(frag);
 	code.scrollTo(0, 0);
+	if (focus && index > 0) code.scrollTop = focus.getBoundingClientRect().top - code.getBoundingClientRect().top - 50;
 }
 
 let pretty = true;
@@ -149,7 +165,7 @@ function renderJson(): void {
 	get("raw").textContent = current.masked ? "单行" : "原文";
 	get("notice").hidden = !current.masked;
 	rendered = pretty ? JSON.stringify(JSON.parse(current.raw), null, 2) : current.raw;
-	highlight(rendered);
+	highlight(rendered, pretty ? current.block : undefined);
 }
 
 /**
@@ -159,7 +175,7 @@ function renderJson(): void {
  * @param reader 本机服务的按行读取入口，离线快照不传入
  * @param scroll 用户更新当前快照前的阅读位置
  */
-async function openRecord(button: HTMLElement, record: RecordLine, reader?: ReadRecord, scroll = 0): Promise<void> {
+async function openRecord(button: HTMLElement, record: RecordLine, reader?: ReadRecord, scroll?: number): Promise<void> {
 	retrieval?.abort();
 	const request = new AbortController();
 	retrieval = request;
@@ -173,6 +189,7 @@ async function openRecord(button: HTMLElement, record: RecordLine, reader?: Read
 		.replaceAll("#", "%23").replaceAll("?", "%3F") + ":" + record.line;
 	const meta = get("meta");
 	meta.replaceChildren(el("span", "line-no", "原文件 L" + record.line));
+	if (record.block !== undefined) meta.append(el("span", "", "content[" + record.block + "]"));
 	if (record.ordinal !== undefined) meta.append(el("span", "", "ordinal " + record.ordinal));
 	meta.append(el("span", "", "偏移 " + record.offset.toLocaleString("zh-CN") + " B"), el("div", "grow"), el("span", "", "UTF-8"));
 	const copyButton = get<HTMLButtonElement>("copy");
@@ -186,9 +203,9 @@ async function openRecord(button: HTMLElement, record: RecordLine, reader?: Read
 			data = await reader(get("filelabel").textContent ?? "", record.line, request.signal);
 			if (request.signal.aborted) return;
 		}
-		current = data;
+		current = { ...data, block: record.block };
 		renderJson();
-		code.scrollTop = scroll;
+		if (scroll !== undefined) code.scrollTop = scroll;
 		copyButton.disabled = false;
 	} catch {
 		if (request.signal.aborted) return;
@@ -205,7 +222,7 @@ async function openRecord(button: HTMLElement, record: RecordLine, reader?: Read
  * @param reader 动态获取当前快照原行
  * @param scroll 首次打开时恢复的滚动位置
  */
-export function inspect(item: Entry, file: Origin, line?: number, reader?: ReadRecord, scroll = 0): void {
+export function inspect(item: Entry, file: Origin, line?: number, reader?: ReadRecord, scroll?: number): void {
 	path = file.path;
 	const split = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
 	get("directory").textContent = path.slice(0, split);
@@ -216,11 +233,13 @@ export function inspect(item: Entry, file: Origin, line?: number, reader?: ReadR
 	tabs.replaceChildren();
 	for (const record of item.lines) {
 		const button = el("button");
-		button.append(record.label, el("span", "line-chip", "L" + record.line));
+		const suffix = record.block === undefined ? "" : "[" + record.block + "]";
+		button.append(record.label, el("span", "line-chip", "L" + record.line + suffix));
+		if (suffix) button.title = "原文件 L" + record.line + " · message.content" + suffix;
 		/** 保留左侧选择，只切换右侧对应行 */
 		function switchRecord(): void {
 			void openRecord(button, record, reader, scroll);
-			scroll = 0;
+			scroll = undefined;
 		}
 		button.onclick = switchRecord;
 		tabs.append(button);

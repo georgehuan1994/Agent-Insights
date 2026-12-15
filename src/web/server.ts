@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReadFailure } from "../codex/rollout.js";
 import { readCatalog, type Catalog, type SessionInfo } from "../codex/catalog.js";
+import { readClaudeCatalog } from "../claude/catalog.js";
 import { ReplayCache } from "./cache.js";
 import { assets } from "./assets.js";
 import type { Directory, SessionRow } from "./protocol.js";
@@ -64,11 +65,12 @@ function selectPath(item: SessionInfo, branch: string | null): string {
 /**
  * 创建只读本地应用，只有启动入口负责绑定地址
  * @param home Codex 数据根目录
+ * @param claudeHome Claude Code 配置根目录，合成用例未指定时不读取真实用户目录
  */
-export function createApp(home: string): Server {
+export function createApp(home: string, claudeHome?: string): Server {
 	const staticFiles = assets();
-	const cache = new ReplayCache(home);
-	let catalog: Catalog | undefined;
+	const cache = new ReplayCache(home, claudeHome);
+	const catalogs = new Map<string, Catalog>();
 
 	/**
 	 * 列表请求重新读取轻量索引，其他操作按不可变快照查找
@@ -77,25 +79,35 @@ export function createApp(home: string): Server {
 	 */
 	async function api(url: URL, signal: AbortSignal): Promise<unknown> {
 		const args = url.searchParams;
-		if (url.pathname === "/api/sessions") {
-			catalog = readCatalog(home);
-			const current = process.env.CODEX_THREAD_ID;
+		const claude = url.pathname.startsWith("/api/claude/");
+		const path = claude ? url.pathname.slice("/api/claude".length) : url.pathname.slice("/api".length);
+		if (path !== "/sessions" && !path.startsWith("/sessions/")) throw new ReadFailure("not-found");
+		if (claude && !claudeHome) throw new ReadFailure("not-found");
+		const provider = claude ? "claude" : "codex";
+		let catalog = catalogs.get(provider);
+		if (!catalog || path === "/sessions") {
+			catalog = claude && claudeHome ? readClaudeCatalog(claudeHome) : readCatalog(home);
+			catalogs.set(provider, catalog);
+		}
+		if (path === "/sessions") {
+			const current = claude ? undefined : process.env.CODEX_THREAD_ID;
 			const items = catalog.items.map(publicRow);
 			const directory: Directory = { items, degraded: catalog.degraded };
 			for (const item of items) if (item.id === current) directory.current = current;
 			return directory;
 		}
-		const parts = url.pathname.split("/");
-		const id = parts[3];
-		if (parts[2] !== "sessions" || !id) throw new ReadFailure("not-found");
+		const parts = ("/api" + path).split("/");
+		const thread = parts[3];
+		if (!thread || !/^[a-zA-Z0-9_~-]+$/.test(thread)) throw new ReadFailure("not-found");
+		// 不同产品即使碰巧使用同一 UUID，也不能访问彼此的快照
+		const id = claude ? "claude:" + thread : thread;
 		if (parts.length === 4) {
-			catalog ??= readCatalog(home);
 			/**
 			 * 目录 ID 是唯一允许的会话入口
 			 * @param row 本机目录行
 			 */
 			function byId(row: SessionInfo): boolean {
-				return row.id === id;
+				return row.id === thread;
 			}
 			const item = catalog.items.find(byId);
 			if (!item) throw new ReadFailure("not-found");
@@ -167,7 +179,7 @@ export function createApp(home: string): Server {
 /** 在本地回环地址启动开发服务 */
 function start(): void {
 	const home = process.env.CODEX_HOME || join(homedir(), ".codex");
-	const app = createApp(home);
+	const app = createApp(home, process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
 	const port = 4317;
 	/** 输出可复制的本机地址 */
 	function ready(): void { console.log("Agent Insights   http://" + host + ":" + port + "/"); }

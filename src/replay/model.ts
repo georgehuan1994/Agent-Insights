@@ -1,3 +1,4 @@
+import { protectLine } from "./privacy.js";
 import { isCall, localStart } from "../codex/reconstruct.js";
 import { relate, type Relation } from "../codex/relations.js";
 import type { Evidence } from "../codex/rollout.js";
@@ -6,6 +7,8 @@ import type { SourceFile } from "../codex/source.js";
 export interface RecordLine {
 	/** 在未压缩文件中的物理行号 */
 	line: number;
+	/** 同一物理行的 message.content 分块下标，从 0 开始 */
+	block?: number;
 	/** 记录序号，不能单独作为跨文件定位键 */
 	ordinal?: number;
 	/** 行首在解压后原始字节流中的位置 */
@@ -21,7 +24,7 @@ export interface RecordLine {
 export interface Entry {
 	/** 由来源和主记录行号生成的页面定位键 */
 	key: string;
-	/** Stage 1 的事件分类 */
+	/** 回放使用的事件分类 */
 	kind: string;
 	/** 列表中的动作或角色 */
 	title: string;
@@ -40,7 +43,7 @@ export interface Entry {
 }
 
 export interface Round {
-	/** 原始 turn_id */
+	/** 原始 turn_id 或有消息证据的轮次定位键 */
 	id: string;
 	/** 来源文件的页面短名 */
 	source: string;
@@ -53,7 +56,7 @@ export interface Origin {
 	label: string;
 	/** 绝对路径 */
 	path: string;
-	/** 首行确定的线程 */
+	/** 校验过来源身份的线程或子代理 ID */
 	thread: string;
 	/** 子代理路径，主分支为空 */
 	agent?: string;
@@ -64,6 +67,10 @@ export interface Origin {
 }
 
 export interface Replay {
+	/** 通过目录直接打开一个独立子代理，没有载入父会话 */
+	standaloneAgent?: boolean;
+	/** 解析来源，离线 Codex 快照可以省略 */
+	provider?: "codex" | "claude";
 	/** 主线程及直接子代理的文件目录 */
 	files: Origin[];
 	/** 只包含可查看的消息与执行记录 */
@@ -72,21 +79,6 @@ export interface Replay {
 	created: number;
 	/** 选取的客户端版本 */
 	version: string;
-}
-
-const restricted = /^(?:encrypted_content|raw_content|base_instructions|developer_instructions|creator_(?:user|account)_id|authorization|api[_-]?key|access_token|refresh_token|cookie|password)$/i;
-const embedded = /(?:<\|(?:im_start|channel)\|>|<system-reminder>|"role"\s*:\s*"(?:system|developer)"|-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk|ghp|gho|github_pat)[-_][\w-]{24,}|Bearer\s+[\w.-]{20,}|(?:api[_-]?key|password|access_token)\s*[:=]\s*["']?[a-z0-9._-]{16,})/i;
-const hidden = "〔内容已遮盖〕";
-
-/**
- * 工具返回也可能包含转义过的嵌套记录，避免再次暴露内部上下文或凭据
- * @param text 需要检查的字符串
- */
-function privateText(text: string): boolean {
-	const normalized = text.replaceAll("\\\"", "\"");
-	return embedded.test(normalized)
-		|| /"(?:base_instructions|developer_instructions|creator_user_id|raw_content|encrypted_content)"\s*:\s*(?:"|\[|\{)/i.test(normalized)
-		|| /data:image\/[\w+.-]+;base64,/i.test(text);
 }
 
 /**
@@ -98,30 +90,8 @@ function privateText(text: string): boolean {
 function lineOf(source: SourceFile, row: Evidence, label: string): RecordLine {
 	const raw = source.raw[row.line - 1];
 	if (!raw) throw new Error("来源行缺失");
-	const record = JSON.parse(raw);
-	let masked = false;
-	// 压缩包内可能嵌入整个上下文，不能把这段历史复制到页面
-	if (row.kind === "compacted") {
-		const data = record.payload;
-		record.payload = { window_number: data.window_number, compaction_response_id: data.compaction_response_id,
-			replacement_history: hidden };
-		masked = true;
-	}
-	/**
-	 * 在序列化之前移除受保护的值，包括工具输出中嵌入的凭据
-	 * @param key 当前字段名
-	 * @param value 当前字段值
-	 */
-	function redact(key: string, value: unknown): unknown {
-		if (value != null && (restricted.test(key) || (typeof value === "string" && privateText(value)))) {
-			masked = true;
-			return hidden;
-		}
-		return value;
-	}
-	const cleaned = JSON.stringify(record, redact);
 	return { line: row.line, ordinal: row.ordinal, offset: source.file.rows[row.line - 2]?.end ?? 0,
-		label, raw: masked ? cleaned : raw, masked };
+		label, ...protectLine(raw) };
 }
 
 /**

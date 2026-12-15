@@ -25,7 +25,7 @@ let replay: Replay;
 let reader: ReplayReader | undefined;
 let lookup: AbortController | undefined;
 let hits: Record<string, number> | undefined;
-let codeScroll = 0;
+let codeScroll: number | undefined;
 const files = new Map<string, Origin>();
 const children = new Map<string, Origin>();
 const stream = get("stream");
@@ -101,7 +101,7 @@ function select(key: string, scroll = false, open = true): void {
 	get<HTMLButtonElement>("prev").disabled = key === keys[0];
 	get<HTMLButtonElement>("next").disabled = key === keys.at(-1);
 	inspect(item, file, line, reader?.record, codeScroll);
-	codeScroll = 0;
+	codeScroll = undefined;
 	if (open && mobile.matches) document.body.classList.add("reading");
 }
 
@@ -125,7 +125,7 @@ function next(): void { move(1); }
  */
 function firstMessage(round: Round): Entry | undefined {
 	for (const item of round.entries) if (item.kind === "UserMessage") return item;
-	return round.entries[1] ?? round.entries[0];
+	return replay.provider === "claude" ? round.entries[0] : round.entries[1] ?? round.entries[0];
 }
 
 /**
@@ -174,6 +174,7 @@ function render(desired = "", align = false): void {
 		const file = files.get(round.source);
 		if (!file || (agent ? file.label !== agent : file.agent)) continue;
 		active.push(round);
+		let divider = replay.provider === "claude";
 		for (const item of round.entries) {
 			const type = group(item);
 			const line = matchLine(item, file.label, term);
@@ -181,6 +182,14 @@ function render(desired = "", align = false): void {
 			counts[0]!++;
 			counts[type]!++;
 			if (filter && filter !== type) continue;
+			// Claude Code 的轮次由消息分组得到，分隔线本身没有可供点击的原始行
+			if (divider) {
+				const header = el("div", "task_started claude-round");
+				header.append(el("b", "", "第 " + active.length + " 轮"), el("span", "", "按输入分组"),
+					el("time", "", clock(round.entries[0]?.time, true)));
+				frag.append(header);
+				divider = false;
+			}
 			const child = item.peer ? children.get(item.peer)?.label : undefined;
 			const node = tile(item, round, active.length, child);
 			numbers.set(item.key, active.length);
@@ -197,7 +206,7 @@ function render(desired = "", align = false): void {
 		button.dataset.tab = String(value);
 		get("filters").append(button);
 	}
-	get("context").textContent = agent ? files.get(agent)?.agent?.split("/").at(-1) || agent : "会话回放";
+	get("context").textContent = agent ? files.get(agent)?.agent?.split("/").at(-1) || agent : replay.standaloneAgent ? "子代理回放" : "会话回放";
 	get("back").hidden = !agent;
 	get("rounds").replaceChildren(active.length + " 轮", icon(ChevronDown));
 	get("noRecord").hidden = !!keys.length;
@@ -222,7 +231,11 @@ function render(desired = "", align = false): void {
 	if (align) {
 		const start = active[(numbers.get(target) ?? 1) - 1]?.entries[0];
 		const block = start ? visible.get(start.key) : undefined;
-		if (block) stream.scrollTop = block.node.offsetTop - 6;
+		if (block) {
+			const header = block.node.previousElementSibling;
+			stream.scrollTop = (header instanceof HTMLElement && header.classList.contains("claude-round")
+				? header : block.node).offsetTop - 6;
+		}
 	} else if (target !== keys[0]) {
 		const row = visible.get(target);
 		if (row) stream.scrollTop = row.node.offsetTop - 60;
@@ -367,16 +380,18 @@ function showRounds(): void {
 
 /** 浏览实际物理路径，标明主分支和子代理使用的范围 */
 function showSources(): void {
-	get("pickerTitle").textContent = "来源文件 · Codex " + replay.version;
+	get("pickerTitle").textContent = "来源文件 · " + (replay.provider === "claude" ? "Claude Code " : "Codex ") + replay.version;
 	const choices = get("choices");
 	choices.replaceChildren();
 	for (const child of [false, true]) {
-		const header = el("h3", "", child ? "子代理" : "主会话");
-		header.prepend(icon(child ? GitBranch : FileJson2));
+		if (child && !children.size) continue;
+		const subagent = child || replay.standaloneAgent;
+		const header = el("h3", "", subagent ? "子代理" : "主会话");
+		header.prepend(icon(subagent ? GitBranch : FileJson2));
 		choices.append(header);
 		for (const file of replay.files) {
 			if (Boolean(file.agent) !== child) continue;
-			const scope = (file.agent || "主分支") + " · L" + file.first + "–" + file.last;
+			const scope = (file.agent || (replay.standaloneAgent ? "独立查看" : "主分支")) + " · L" + file.first + "–" + file.last;
 			let first: Round | undefined;
 			for (const round of replay.rounds) if (round.source === file.label) { first = round; break; }
 			option(file.label, file.path, scope, file, first);
@@ -469,7 +484,7 @@ export function resetReplay(): void {
 	selected = "";
 	query.value = "";
 	hits = undefined;
-	codeScroll = 0;
+	codeScroll = undefined;
 	visible.clear();
 	stream.replaceChildren();
 }
@@ -480,8 +495,9 @@ export function resetReplay(): void {
  * @param name 会话名称
  * @param remote 在线版的原文和检索入口
  * @param preserve 更新同一分支时保留选择和阅读位置
+ * @param locator 从本机链接第一次打开的文件行号和可选块号
  */
-export async function mount(data: Replay, name: string, remote?: ReplayReader, preserve = false): Promise<void> {
+export async function mount(data: Replay, name: string, remote?: ReplayReader, preserve = false, locator?: string): Promise<void> {
 	const peer = files.get(agent)?.thread;
 	if (!preserve) resetReplay();
 	window.clearTimeout(searchTimer);
@@ -496,6 +512,7 @@ export async function mount(data: Replay, name: string, remote?: ReplayReader, p
 	}
 	document.title = name + " · Agent Insights";
 	get("name").textContent = name;
+	query.setAttribute("aria-label", "搜索内容、ID 或 " + (data.provider === "claude" ? "A:10" : "C:10") + " 这样的行号");
 	get("stamp").textContent = (remote ? "读取于 " : "本机快照 · ") + clock(replay.created, true).slice(0, -3);
 	get("nfiles").textContent = String(replay.files.length);
 	// 新增的子文件可能改变 S 编号，按线程身份恢复，避免跳到同编号的其他子代理
@@ -515,6 +532,14 @@ export async function mount(data: Replay, name: string, remote?: ReplayReader, p
 		return;
 	}
 	agent = "";
+	// 只接受行号定位表达式，不把任意地址栏内容写进检索请求
+	const label = /^([a-z]+\d*):[1-9]\d*(?:\[\d+\])?$/i.exec(locator ?? "")?.[1]?.toUpperCase();
+	if (remote && locator && label && locator.length <= 64) {
+		if (files.get(label)?.agent) agent = label;
+		query.value = locator;
+		await showResults();
+		return;
+	}
 	const main: Round[] = [];
 	for (const round of replay.rounds) if (!files.get(round.source)?.agent) main.push(round);
 	const initial = landing(main);

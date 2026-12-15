@@ -12,6 +12,7 @@ const searchFolded = new Set<string>();
 let mode: Mode = "normal";
 let items: SessionRow[] = [];
 let active = "";
+let prefix = "#/sessions/";
 let groups = new Map<string, SessionRow[]>();
 
 /**
@@ -50,7 +51,7 @@ function when(ms: number): string {
  */
 function session(row: SessionRow): HTMLAnchorElement {
 	const link = el("a", "session");
-	link.href = "#/sessions/" + row.id;
+	link.href = prefix + row.id;
 	link.dataset.id = row.id;
 	link.setAttribute("aria-current", row.id === active ? "page" : "false");
 	const details = [row.name, row.cwd, row.id, new Date(row.updated).toLocaleString("zh-CN")];
@@ -257,6 +258,24 @@ function find(): void {
 	searchFolded.clear();
 	draw();
 	list.scrollTop = 0;
+}
+
+/**
+ * 切换产品时清除不属于新目录的筛选、折叠和选中状态
+ * @param claude 是否显示 Claude Code 会话
+ */
+export function switchLibrary(claude: boolean): void {
+	prefix = claude ? "#/claude/sessions/" : "#/sessions/";
+	active = "";
+	items = [];
+	search.value = "";
+	mode = "normal";
+	folded.clear();
+	searchFolded.clear();
+	get("explorer").setAttribute("aria-label", (claude ? "Claude Code" : "Codex") + " 会话目录");
+	get("categories").querySelector<HTMLButtonElement>('[data-mode="archive"]')!.hidden = claude;
+	get("degraded").hidden = true;
+	draw();
 }
 
 /** 初始化侧边导航 */

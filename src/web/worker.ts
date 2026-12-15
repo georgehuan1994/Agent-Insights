@@ -2,12 +2,16 @@ import { parentPort, type MessagePort } from "node:worker_threads";
 import { ReadFailure } from "../codex/rollout.js";
 import { iterateLocalSession, type SourceFile } from "../codex/source.js";
 import { buildReplay, type RecordLine, type Replay } from "../replay/model.js";
+import { childStamp } from "../claude/source.js";
+import { buildClaudeReplay } from "../claude/replay.js";
 
 export interface Loaded {
 	/** 仅携带时间线和行定位信息，原文保留在 Worker */
 	replay: Replay;
 	/** 与文件读取使用同一时点的元数据，用于后续的轻量轮询 */
 	stamps: Map<string, string>;
+	/** Claude 主流在扫描前记录的子代理目录版本，包含当时不存在的空目录 */
+	children?: string;
 }
 
 export type Query = {
@@ -19,6 +23,8 @@ export type Query = {
 	path: string;
 	/** 本机 sessions 根目录 */
 	sessions: string;
+	/** 存在时按 Claude Code 的目录和事件协议解析 */
+	claudeHome?: string;
 } | {
 	/** 读取页面中可见的原始行 */
 	action: "record";
@@ -67,18 +73,37 @@ function load(query: Extract<Query, { action: "load" }>): Loaded {
 			source.raw.length = 0;
 		}
 	}
-	const replay = buildReplay(sources());
+	const children = query.claudeHome && !query.id.includes("~") ? childStamp(query.path) : undefined;
+	const replay = query.claudeHome ? buildClaudeReplay(query.claudeHome, query.id, query.path, stamps) : buildReplay(sources());
 	if (!stamps.has(query.path)) throw new ReadFailure("missing-rollout");
 	for (const round of replay.rounds) {
 		for (const item of round.entries) {
 			for (const line of item.lines) {
-				lines.set(round.source + ":" + line.line, { ...line });
+				// 同行多个工具共用完整原文，分块下标仅属于各自的时间线条目
+				const key = round.source + ":" + line.line;
+				if (!lines.has(key)) lines.set(key, { ...line, block: undefined });
 				line.raw = "";
 			}
 		}
 	}
 	model = replay;
-	return { replay, stamps };
+	return { replay, stamps, children };
+}
+
+/**
+ * 混合行的公共字段适用于所有块，块内的工具 ID 和参数只命中对应条目
+ * @param row 包含遮盖后原文的物理行
+ * @param ref 当前条目对该行的引用
+ * @param needle 小写查询词
+ */
+function contains(row: RecordLine | undefined, ref: RecordLine, needle: string): boolean {
+	if (!row?.raw.toLowerCase().includes(needle)) return false;
+	if (ref.block === undefined) return true;
+	const record = JSON.parse(row.raw);
+	const blocks = record.message?.content;
+	if (!Array.isArray(blocks) || blocks.length < 2) return true;
+	record.message.content = [blocks[ref.block]];
+	return JSON.stringify(record).toLowerCase().includes(needle);
 }
 
 /**
@@ -88,16 +113,16 @@ function load(query: Extract<Query, { action: "load" }>): Loaded {
  */
 function search(replay: Replay, term: string): Record<string, number> {
 	const needle = term.trim().toLowerCase();
-	const location = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)$/.exec(needle);
+	const location = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/.exec(needle);
 	const hits: Record<string, number> = {};
 	for (const round of replay.rounds) {
 		if (location?.[1] && location[1] !== round.source.toLowerCase()) continue;
 		for (const item of round.entries) {
 			for (const ref of item.lines) {
 				const row = lines.get(round.source + ":" + ref.line);
-				if (location ? ref.line === Number(location[2])
+				if (location ? ref.line === Number(location[2]) && (!location[3] || ref.block === Number(location[3]))
 					: item.title.toLowerCase().includes(needle) || item.text.toLowerCase().includes(needle)
-						|| row?.raw.toLowerCase().includes(needle)) {
+						|| contains(row, ref, needle)) {
 					hits[item.key] = ref.line;
 					break;
 				}

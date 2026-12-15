@@ -3,7 +3,7 @@ import { mount, resetReplay, type ReplayReader } from "../replay/client.js";
 import { el, get, icon, clock } from "../replay/view.js";
 import type { RecordLine } from "../replay/model.js";
 import type { ChangeResult, Directory, Loaded, SearchResult, SessionRow } from "./protocol.js";
-import { mark, setupLibrary, updateDirectory } from "./library.js";
+import { mark, setupLibrary, switchLibrary, updateDirectory } from "./library.js";
 
 interface Viewed {
 	/** 逻辑线程 ID */
@@ -12,6 +12,8 @@ interface Viewed {
 	branch: string;
 	/** 服务端确认的快照 */
 	snapshot: string;
+	/** 初次打开时的原始行定位，手动刷新沿用实际阅读位置 */
+	at?: string;
 }
 
 const rows = new Map<string, SessionRow>();
@@ -40,7 +42,19 @@ let fingerprint = "";
 let routed = false;
 let chosen = "";
 
-const directoryUrl = "/api/sessions";
+let claude = false;
+let directoryUrl = "/api/sessions";
+let scope = new AbortController();
+
+/** 解析浏览器内的产品和会话路径，避免把地址栏内容当作外部 URL */
+function routePath(): URL {
+	return new URL(location.origin + "/" + location.hash.slice(1).replace(/^\/+/, ""));
+}
+
+/** 两种协议各自保留上一次会话入口，浏览器历史仍绑定到完整地址 */
+function activeProvider(): HTMLAnchorElement {
+	return get("providers").querySelector<HTMLAnchorElement>(claude ? '[data-provider="claude"]' : '[data-provider="codex"]')!;
+}
 
 /**
  * 所有请求均限于同一来源，忽略响应中的非预期错误正文
@@ -152,11 +166,12 @@ function branches(row: SessionRow, selected?: string): void {
  * @param id 请求的逻辑线程
  * @param physical 地址栏中显式选中的物理 ID
  * @param reveal 在列表定位该会话
+ * @param at 可选的行定位参数
  */
-async function openSession(id: string, physical: string | null, reveal: boolean): Promise<void> {
+async function openSession(id: string, physical: string | null, reveal: boolean, at?: string): Promise<void> {
 	const item = rows.get(id);
 	const tip = physical || item?.preferred;
-	const preserve = !!viewed && viewed.id === id && viewed.branch === tip;
+	const preserve = !!viewed && viewed.id === id && viewed.branch === tip && viewed.at === at;
 	loading?.abort();
 	const controller = new AbortController();
 	loading = controller;
@@ -170,7 +185,7 @@ async function openSession(id: string, physical: string | null, reveal: boolean)
 		get("name").textContent = item?.name ?? "";
 		get("stamp").textContent = "";
 		get("nfiles").textContent = "";
-		document.title = "Agent Insights · Codex";
+		document.title = "Agent Insights · " + activeProvider().textContent;
 		panel("正在读取会话", "正在核对分支和原始记录", true);
 	}
 	try {
@@ -183,11 +198,11 @@ async function openSession(id: string, physical: string | null, reveal: boolean)
 		const response = await request<Loaded>(directoryUrl + "/" + id + "?branch=" + tip, controller.signal);
 		if (controller.signal.aborted) return;
 		if (!response.replay.rounds.length) throw new Error("empty");
-		viewed = { id, branch: tip, snapshot: response.snapshot };
+		viewed = { id, branch: tip, snapshot: response.snapshot, at };
 		panes.hidden = false;
 		status.hidden = true;
 		sources.disabled = false;
-		await mount(response.replay, item.name, remote(viewed), preserve);
+		await mount(response.replay, item.name, remote(viewed), preserve, at);
 	} catch (cause) {
 		if (controller.signal.aborted) return;
 		if (preserve) notify(explanation(cause));
@@ -205,23 +220,26 @@ async function openSession(id: string, physical: string | null, reveal: boolean)
  * @param reveal 是否在侧栏显示选中会话
  */
 async function route(reveal: boolean): Promise<void> {
-	const url = new URL(location.hash.slice(1) || "/", location.origin);
-	let id = url.pathname.split("/")[2] || "";
+	const url = routePath();
+	let id = url.pathname.split("/")[claude ? 3 : 2] || "";
 	if (!id && initial) {
 		id = initial;
-		history.replaceState(null, "", "#/sessions/" + id);
+		history.replaceState(null, "", "#" + directoryUrl.slice(4) + "/" + id);
 	}
 	routed = true;
 	if (!id) {
-		panel("选择会话", "未找到本机 Codex 会话，请检查 CODEX_HOME 后刷新");
+		panel("选择会话", claude ? "未找到 Claude Code 会话，请检查 CLAUDE_CONFIG_DIR 下的 projects 目录" : "未找到本机 Codex 会话，请检查 CODEX_HOME 后刷新");
 		return;
 	}
-	await openSession(id, url.searchParams.get("branch"), reveal);
+	if (rows.has(id)) activeProvider().hash = location.hash;
+	await openSession(id, url.searchParams.get("branch"), reveal, url.searchParams.get("at") ?? undefined);
 }
 
 /** 只在目录实际变化时替换列表，保留滚动和展开状态 */
 async function readDirectory(): Promise<void> {
-	const result = await request<Directory>(directoryUrl);
+	const { signal } = scope;
+	const result = await request<Directory>(directoryUrl, signal);
+	if (signal.aborted) return;
 	const key = JSON.stringify(result);
 	if (fingerprint !== key) {
 		fingerprint = key;
@@ -241,32 +259,59 @@ async function readDirectory(): Promise<void> {
 
 /** 合并同时到达的轮询和手动刷新 */
 async function sync(): Promise<void> {
+	const { signal } = scope;
 	if (!directoryRequest) directoryRequest = readDirectory();
 	try {
 		await directoryRequest;
 	} catch {
+		if (signal.aborted) return;
 		get("statusText").textContent = "连接中断";
 		get("localStatus").classList.add("down");
 		if (!rows.size) panel("无法连接本地服务", "检查 pnpm dev 是否正在运行，稍后将自动重试");
 	} finally {
-		directoryRequest = undefined;
+		if (!signal.aborted) directoryRequest = undefined;
 	}
 }
 
 /** 立即更新列表和当前解析，读取期间发生的导航以当前地址为准 */
 async function refresh(): Promise<void> {
+	const { signal } = scope;
 	await sync();
-	if (rows.size || fingerprint) await route(!routed);
+	if (!signal.aborted && fingerprint) await route(!routed);
 }
 
 /** 用户选择会话，浏览器后退或前进 */
 function navigate(): void {
+	const next = /^\/claude\/sessions(?:\/|$)/.test(routePath().pathname);
+	if (next !== claude || !get("providers").querySelector("[aria-current=page]")) {
+		// 中断上个产品所有请求，即使两个目录中恰有同一 UUID 也不能沿用旧快照
+		scope.abort();
+		scope = new AbortController();
+		directoryRequest = undefined;
+		loading?.abort();
+		viewed = undefined;
+		resetReplay();
+		claude = next;
+		directoryUrl = claude ? "/api/claude/sessions" : "/api/sessions";
+		fingerprint = initial = chosen = "";
+		routed = false;
+		rows.clear();
+		branch.hidden = pending.hidden = true;
+		for (const id of ["name", "stamp", "nfiles", "updated"]) get(id).textContent = "";
+		switchLibrary(claude);
+		const active = activeProvider();
+		for (const link of get("providers").children) link.setAttribute("aria-current", link === active ? "page" : "false");
+		document.title = "Agent Insights · " + active.textContent;
+		panel("正在读取目录", "正在查找本机 " + active.textContent + " 会话", true);
+		void refresh();
+		return;
+	}
 	if (fingerprint) void route(!get("list").querySelector('a[href="' + CSS.escape(location.hash) + '"]'));
 }
 
 /** 将物理分支一并写入浏览器历史 */
 function chooseBranch(): void {
-	if (chosen && branch.value) location.hash = "/sessions/" + chosen + "?branch=" + branch.value;
+	if (chosen && branch.value) location.hash = directoryUrl.slice(4) + "/" + chosen + "?branch=" + branch.value;
 }
 
 /** 仅比较当前快照的来源文件状态 */
@@ -287,8 +332,9 @@ async function checkChanges(): Promise<void> {
 /** 重新发现新增会话，首次连接失败或空库时自动恢复 */
 async function discover(): Promise<void> {
 	if (document.hidden) return;
+	const { signal } = scope;
 	await sync();
-	if (rows.size && !chosen && !loading) await route(true);
+	if (!signal.aborted && rows.size && !chosen && !loading) await route(true);
 }
 
 let discoveryTimer: number;
@@ -310,6 +356,6 @@ refreshButton.onclick = refresh;
 pending.onclick = refresh;
 branch.onchange = chooseBranch;
 window.onhashchange = navigate;
-panel("正在读取目录", "正在查找本机 Codex 会话", true);
+navigate();
 document.addEventListener("visibilitychange", observe);
 observe();

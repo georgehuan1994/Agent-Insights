@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { createApp } from "../web/server.js";
+import type { ChangeResult, Directory, Loaded, SearchResult } from "../web/protocol.js";
+import type { RecordLine } from "../replay/model.js";
+import { sampleClaude } from "./fixture.js";
+
+/**
+ * 通过完整的浏览器 API 验证两种协议使用同一 UUID、混合行定位及子流延迟落盘
+ * @param t 负责释放测试独占的服务和合成文件
+ */
+async function api(t: TestContext): Promise<void> {
+	const id = "11111111-1111-4111-8111-111111111111";
+	const home = mkdtempSync(join(tmpdir(), "insights-dual-"));
+	const server = createApp(home, home);
+	/** 停止服务后清理本用例生成的目录 */
+	async function cleanup(): Promise<void> {
+		if (server.listening) {
+			const closed = once(server, "close");
+			server.close();
+			server.closeAllConnections();
+			await closed;
+		}
+		rmSync(home, { recursive: true, force: true });
+	}
+	t.after(cleanup);
+	const sub = sampleClaude(home, id);
+	mkdirSync(join(home, "sessions"));
+	writeFileSync(join(home, "sessions", "rollout-2026-01-01T00-00-00-" + id + ".jsonl"), [
+		JSON.stringify({ type: "session_meta", payload: { id } }),
+		JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "first" } }),
+	].join("\n") + "\n");
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address !== "string");
+	const base = "http://127.0.0.1:" + address.port;
+	const root = "/api/claude/sessions";
+	const path = root + "/" + id;
+	const codex = "/api/sessions/" + id;
+	/**
+	 * 所有响应都检查是否泄漏原文中的私密标记
+	 * @param route 仅用于测试服务器的相对地址
+	 * @param status 期望状态
+	 */
+	async function read<T>(route: string, status = 200): Promise<T> {
+		const response = await fetch(base + route, { headers: { "X-Agent-Insights": "1" } });
+		const body = await response.text();
+		assert.equal(response.status, status, route);
+		assert.doesNotMatch(body, /HIDDEN_/);
+		return JSON.parse(body);
+	}
+	assert.equal((await read<Directory>(root)).items[0]?.name, "核对工具");
+	const other = await read<Loaded>(codex);
+	const data = await read<Loaded>(path);
+	assert.equal(data.replay.provider, "claude");
+	assert.equal(data.replay.rounds.length, 1);
+	assert.equal(data.replay.rounds[0]?.entries[1]?.lines[1]?.line, 4);
+	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[1]?.line, 3);
+	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[0]?.raw, "");
+	const query = "?snapshot=" + data.snapshot;
+	const row = await read<RecordLine>(path + "/records/A/2" + query);
+	assert.ok(row.masked);
+	assert.equal(JSON.parse(row.raw).message.content[2].id, "read-right");
+	await read(path + "/records/A/5" + query, 404);
+	await read(path + "/records/%2E%2E%2Fprojects/1" + query, 404);
+	await read(path + "/records/A/2?snapshot=" + other.snapshot, 410);
+	await read(codex + "/records/A/2" + query, 410);
+	const search = path + "/search" + query + "&q=";
+	assert.deepEqual((await read<SearchResult>(search + "A:2")).matches, { "A-2-1": 2, "A-2-2": 2 });
+	for (const term of ["read-right", "A:2[2]"]) {
+		assert.deepEqual((await read<SearchResult>(search + term)).matches, { "A-2-2": 2 });
+	}
+	assert.deepEqual((await read<SearchResult>(search + "HIDDEN_")).matches, {});
+	const check = path + "/changes" + query;
+	assert.equal((await read<ChangeResult>(check)).changed, false);
+	// 主文件没有写入，子代理文件与旁路元数据在首次读取后才产生
+	mkdirSync(sub, { recursive: true });
+	const child = { sessionId: id, agentId: "child", type: "user", isSidechain: true, message: { content: "子任务" } };
+	writeFileSync(join(sub, "agent-child.jsonl"), JSON.stringify(child) + "\n");
+	const meta = join(sub, "agent-child.meta.json");
+	writeFileSync(meta, JSON.stringify({ toolUseId: "delegate" }));
+	assert.equal((await read<ChangeResult>(check)).changed, true);
+	const next = await read<Loaded>(path);
+	assert.equal(next.replay.files[1]?.label, "S1");
+	assert.equal(next.replay.rounds[0]?.entries.at(-1)?.peer, "child");
+	await read(root);
+	const standalone = await read<Loaded>(path + "~child");
+	assert.equal(standalone.replay.standaloneAgent, true);
+	assert.equal(standalone.replay.files.length, 1);
+	assert.equal(standalone.replay.rounds[0]?.entries[0]?.kind, "AgentTask");
+	await read(path + "/records/A/2" + query, 410);
+	writeFileSync(meta, JSON.stringify({ toolUseId: "delegate", stoppedByUser: true }));
+	const last = await read<Loaded>(path);
+	assert.equal(last.replay.rounds[0]?.entries.at(-1)?.status, "子代理已被用户停止");
+}
+
+void test("Claude API 隔离同名 Codex 快照，按行与分块检索并发现延迟落盘的子代理", api);

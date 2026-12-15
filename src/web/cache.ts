@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { ReadFailure } from "../codex/rollout.js";
+import { childStamp } from "../claude/source.js";
 import { sourceStamp } from "../codex/source.js";
 import type { RecordLine, Replay } from "../replay/model.js";
 import type { Loaded, Query, Reply } from "./worker.js";
@@ -28,6 +29,8 @@ interface Slot {
 	waiters: number;
 	/** 就绪后写入快照对应的来源标识 */
 	stamps?: Map<string, string>;
+	/** Claude 主文件可能不再追加，但新派发的子文件刚刚落盘 */
+	children?: string;
 	/** 关闭或 Worker 异常退出的原因 */
 	failure?: string;
 }
@@ -79,6 +82,7 @@ function ask<T>(worker: Worker, query: Query): Promise<T> {
  */
 function changed(slot: Slot): boolean {
 	if (!slot.stamps) return false;
+	if (slot.children !== undefined && childStamp(slot.path) !== slot.children) return true;
 	for (const [path, stamp] of slot.stamps) {
 		if (sourceStamp(path) !== stamp) return true;
 	}
@@ -113,6 +117,8 @@ async function waitFor(slot: Slot, signal?: AbortSignal): Promise<Loaded> {
 export class ReplayCache {
 	/** 本机正常会话目录 */
 	private readonly sessions: string;
+	/** 由启动参数指定的 Claude Code 根目录 */
+	private readonly claudeHome?: string;
 	/** 包含正在解析任务的 LRU */
 	private readonly slots = new Map<string, Slot>();
 	/** 关闭后不再创建新的任务 */
@@ -121,9 +127,11 @@ export class ReplayCache {
 	/**
 	 * 初始化应用持有的快照缓存
 	 * @param home 本机 Codex 数据目录
+	 * @param claudeHome 启用 Claude Code 时的配置根目录
 	 */
-	constructor(home: string) {
+	constructor(home: string, claudeHome?: string) {
 		this.sessions = join(home, "sessions");
+		this.claudeHome = claudeHome;
 	}
 
 	/**
@@ -147,8 +155,10 @@ export class ReplayCache {
 		const worker = new Worker(new URL("./worker-entry.mjs", import.meta.url), {
 			execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 1536 },
 		});
+		const claude = id.startsWith("claude:");
 		const slot: Slot = { id, path, worker, token: randomUUID(), waiters: 0,
-			ready: ask<Loaded>(worker, { action: "load", id, path, sessions: this.sessions }) };
+			ready: ask<Loaded>(worker, { action: "load", id: claude ? id.slice(7) : id, path,
+				sessions: this.sessions, claudeHome: claude ? this.claudeHome : undefined }) };
 		const all = this.slots;
 		/**
 		 * 隐藏系统异常附带的路径和执行栈，仅暴露资源类错误
@@ -200,9 +210,10 @@ export class ReplayCache {
 		slot ??= this.create(id, path);
 		slot.waiters++;
 		try {
-			const { replay, stamps } = await waitFor(slot, signal);
+			const { replay, stamps, children } = await waitFor(slot, signal);
 			if (signal?.aborted) throw new ReadFailure("aborted");
 			slot.stamps = stamps;
+			slot.children = children;
 			this.current(id, slot.token);
 			for (const old of this.slots.values()) {
 				if (old !== slot && old.id === id && old.path === path && old.stamps) void this.release(old);
