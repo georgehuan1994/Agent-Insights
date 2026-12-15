@@ -1,0 +1,7 @@
+node_modules/
+*.tsbuildinfo
+# 原始会话、索引与本机导出
+*.jsonl
+*.jsonl.zst
+*.sqlite*
+.local/

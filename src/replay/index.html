@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Agent Insights · Codex 会话回放</title>
+<style>/*THEME*/</style>
+</head>
+<body>
+<header class="appbar">
+	<div class="brand">
+		<svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+			<rect width="32" height="32" rx="9" fill="#4f46e5"/>
+			<path d="m6 17 4-5 4 6 5-10 3 9h4" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+			<path d="M8 23h16" stroke="#b8baff" stroke-width="2.3" stroke-linecap="round"/>
+		</svg>
+		<span>Agent Insights</span>
+	</div>
+	<!--SIDEBAR_TOGGLE-->
+	<span class="divider"></span>
+	<span class="vendor">Codex</span><i data-i="ChevronRight" class="crumb"></i>
+	<span id="name"></span>
+	<div class="grow"></div>
+	<span id="stamp"></span>
+	<!--WEB_CONTROLS-->
+	<button id="sources" class="outline"><i data-i="Files"></i>来源文件<span class="count" id="nfiles"></span></button>
+</header>
+<!--EXPLORER-->
+<main id="panes">
+	<section id="conversation" aria-label="会话回放">
+		<div class="pane-head">
+			<button id="back" class="icon" aria-label="返回主会话" title="返回主会话" hidden><i data-i="ArrowLeft"></i></button>
+			<h2 id="context">会话回放</h2>
+			<button id="rounds" class="round-button"></button>
+			<div class="grow"></div>
+			<label class="search">
+				<i data-i="Search"></i>
+				<input id="query" type="search" maxlength="1024" autocomplete="off" placeholder="搜索内容、行号" aria-label="搜索内容、ID 或 C:10 这样的行号">
+				<kbd>/</kbd>
+			</label>
+		</div>
+		<nav id="filters" class="tabs" aria-label="筛选时间线"></nav>
+		<div id="stream"></div>
+	</section>
+	<div id="resize" role="separator" aria-orientation="vertical" aria-label="调整左右区域宽度" tabindex="0"></div>
+	<section id="inspector" aria-label="JSONL 来源">
+		<div class="pane-head">
+			<button id="close-mobile" class="icon" title="返回对话" aria-label="返回对话"><i data-i="ArrowLeft"></i></button>
+			<h2>原始记录</h2>
+			<span class="tag">JSONL</span>
+			<div class="grow"></div>
+			<span id="position"></span>
+			<button class="icon" id="prev" title="上一项 ↑" aria-label="上一项"><i data-i="ArrowUp"></i></button>
+			<button class="icon" id="next" title="下一项 ↓" aria-label="下一项"><i data-i="ArrowDown"></i></button>
+			<span class="divider"></span>
+			<button class="icon" id="expand" aria-label="展开或恢复原始记录" title="展开或恢复"><i data-i="Maximize2"></i></button>
+		</div>
+		<div id="detail">
+			<div class="pathstrip">
+				<div id="location">
+					<div class="pathline"><span id="filelabel"></span><span id="directory"></span></div>
+					<div class="pathline"><span id="filename"></span><span id="sourceLine"></span></div>
+				</div>
+				<button class="icon" id="copyPath" title="复制文件路径" aria-label="复制文件路径"><i data-i="Copy"></i></button>
+				<a class="icon" id="open" title="在 VS Code 定位原始行" aria-label="在 VS Code 定位原始行"><i data-i="ExternalLink"></i></a>
+			</div>
+			<div class="codebar">
+				<nav class="tabs" id="records" aria-label="对应的来源行"></nav>
+				<div class="grow"></div>
+				<div class="modes"><button id="pretty">格式化</button><button id="raw">原文</button></div>
+				<button id="wrap" class="icon" title="自动换行" aria-label="自动换行" aria-pressed="true"><i data-i="WrapText"></i></button>
+				<button id="copy" class="icon" title="复制显示的 JSON" aria-label="复制显示的 JSON"><i data-i="Copy"></i></button>
+			</div>
+			<div id="notice" hidden>部分字段已遮盖，可在本机原文件核对</div>
+			<div id="code" class="wrapped" tabindex="0" aria-label="JSON 内容"></div>
+			<footer id="meta"></footer>
+		</div>
+		<div id="noRecord" class="empty" hidden>没有匹配的记录</div>
+	</section>
+</main>
+<dialog id="picker" aria-labelledby="pickerTitle">
+	<div class="pane-head"><h2 id="pickerTitle"></h2><div class="grow"></div><button class="icon" id="close" title="关闭" aria-label="关闭"><i data-i="X"></i></button></div>
+	<div id="choices"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script id="snapshot" type="application/json">/*REPLAY*/</script>
+<script>/*CLIENT*/</script>
+</body>
+</html>

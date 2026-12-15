@@ -1,0 +1,3 @@
+# 使用包管理器安装的本机二进制，无需运行安装脚本
+allowBuilds:
+  esbuild: false

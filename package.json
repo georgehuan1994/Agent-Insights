@@ -1,0 +1,28 @@
+{
+  "name": "agent-insights",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.2"
+  },
+  "scripts": {
+    "dev": "tsx src/web/server.ts",
+    "codex:study": "tsx src/codex/study.ts",
+    "codex:replay": "tsx src/replay/build.ts",
+    "test": "node --import tsx --test src/codex/*.test.ts",
+    "test:web": "node --import tsx --test src/web/browser.test.ts",
+    "check": "tsc --noEmit && eslint src --max-warnings 0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "dompurify": "^3.5.1",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.0.0",
+    "lucide": "^1.91.0",
+    "marked": "^18.4.1",
+    "playwright-core": "^1.66.0",
+    "tsx": "^4.21.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.60.0"
+  }
+}

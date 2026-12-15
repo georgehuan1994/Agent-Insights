@@ -1,0 +1,26 @@
+<div id="shade" hidden></div>
+<aside id="explorer" aria-label="Codex 会话目录">
+	<div class="library-title">
+		<h2>会话列表</h2>
+		<span id="total" class="count"></span>
+		<div class="grow"></div>
+		<button id="fold" class="icon" title="折叠所有目录" aria-label="折叠所有目录"></button>
+		<button id="closeNav" class="icon" aria-label="收起会话列表"></button>
+	</div>
+	<label class="search session-find">
+		<i data-i="Search"></i>
+		<input type="search" id="findSession" placeholder="搜索会话、目录或 ID" aria-label="搜索会话名称、工作目录或线程 ID" autocomplete="off">
+	</label>
+	<nav id="categories" aria-label="会话类别">
+		<button data-mode="normal">会话</button>
+		<button data-mode="archive">已归档</button>
+		<button data-mode="agents">子代理</button>
+	</nav>
+	<div id="degraded" hidden>索引暂不可用，按本地文件列出</div>
+	<div id="list" aria-label="按工作目录分组的会话"></div>
+	<div id="localStatus"><span class="dot"></span><span id="statusText">本机只读</span><div class="grow"></div><time id="updated"></time></div>
+</aside>
+<div id="sideGrip" role="separator" aria-label="调整会话列表宽度" aria-orientation="vertical" tabindex="0"></div>
+<div id="panelStatus" hidden role="status">
+	<div id="stateContent"></div>
+</div>

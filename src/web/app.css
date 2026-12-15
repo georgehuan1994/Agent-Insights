@@ -1,0 +1,96 @@
+/* 目录和两栏回放共用顶栏，侧栏宽度不影响回放内部的分栏比例 */
+body.web {
+	--library:clamp(260px,20.5vw,340px);
+	--library-bg:#f7f8fc;
+	--library-width:min(var(--library),calc(100vw - 790px));
+	grid-template-columns:0 0 minmax(0,1fr);
+	grid-template-areas:"appbar appbar appbar" "sidebar grip panes";
+}
+body.web.nav-open { grid-template-columns:var(--library-width) 1px minmax(0,1fr) }
+.web .appbar { grid-area:appbar; gap:12px; padding-inline:20px; z-index:2; background:white }
+.web .brand { margin-right:4px }
+.web .appbar .divider { margin-inline:3px }
+.web #toggleNav[aria-expanded=true] { background:#f2f3fa; color:#484f69 }
+.web .vendor { font-size:14px }
+.web #stamp { font-variant-numeric:tabular-nums }
+.web #sources { color:#3c4760 }
+.web #refresh { border-color:transparent; box-shadow:none; color:#53607a }
+.web #refresh:hover { background:#f3f5fb }
+.web #refresh.busy svg,.spin { animation:turn 1.1s linear infinite }
+@keyframes turn { to { transform:rotate(360deg) } }
+#pending { color:#483dcc; font-weight:500; background:#eeedff; font-size:13px; padding:6px 12px; overflow:hidden; text-overflow:ellipsis }
+#pending:hover { background:#e3dfff }
+#branch { font:12px/1.4 var(--mono); padding:6px; max-width:175px; color:#4748b7; border:1px solid #d8daed; border-radius:6px; background:#fafaff }
+#panes,#panelStatus { grid-area:panes; min-width:0 }
+#panelStatus { display:grid; place-items:center; background:linear-gradient(145deg,#fff,#f9faff) }
+#stateContent { color:#5c6981; text-align:center; max-width:min(420px,90%); padding:30px 0 }
+#stateContent h2 { margin-top:14px; color:var(--ink); font-size:19px }
+#stateContent p { margin:9px 0 0; font-size:14px }
+#stateContent svg { width:32px; height:32px; margin:auto; color:var(--indigo) }
+#explorer { grid-area:sidebar; display:flex; flex-direction:column; min-height:0; min-width:0; background:var(--library-bg); color:#30394f }
+#sideGrip { grid-area:grip; background:#dfe3ed; position:relative; touch-action:none; z-index:2 }
+#sideGrip:after { content:""; cursor:col-resize; position:absolute; inset:0 -4px }
+#sideGrip:hover,#sideGrip:focus-visible { background:#6562df }
+body:not(.nav-open) :is(#explorer,#sideGrip), #closeNav { display:none }
+.library-title { display:flex; align-items:center; min-height:61px; gap:9px; padding:0 14px 0 19px }
+.library-title h2 { color:var(--ink) }
+.library-title .count { background:#e8ebf3; color:#626f84 }
+.session-find { flex-shrink:0; width:auto; margin-inline:15px; background:white; border-color:#dfe3ed; height:35px }
+#categories { display:flex; flex:none; gap:3px; margin:14px 15px 12px; align-items:center; background:#e9ecf4; padding:3px; border-radius:8px }
+#categories button { font-size:12.5px; line-height:27px; flex:1; font-weight:500; color:#657088; border-radius:6px }
+#categories [aria-pressed=true] { color:#4542bd; background:white; box-shadow:0 1px 3px #23234b1a }
+#degraded { background:#fef4df; color:#8c571c; padding:7px 14px; font-size:12px }
+#list { flex:1; overflow:auto; padding:0 9px 20px; scroll-padding-block:12px }
+.workspace { margin-block:3px 7px }
+.folder, .session { gap:8px; display:flex; justify-content:flex-start; align-items:center; width:100%; text-align:left; min-width:0 }
+.folder { color:#46536d; padding:8px 8px 8px 3px; font-weight:600; gap:6px; font-size:13px }
+.folder svg { color:#71819e; width:16px }
+.folder svg:first-child { width:14px; transition:transform .14s ease }
+.folder[aria-expanded=true] svg:first-child { transform:rotate(90deg) }
+.folder-name,.session-name { min-width:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.folder-total { font-size:12px; font-weight:400; color:#7c879d; font-variant-numeric:tabular-nums }
+.session { text-decoration:none; font-size:13px; line-height:20px; border-radius:7px; margin-block:1px; padding:8px 8px 8px 23px; color:#495771; position:relative }
+.session svg { color:#8c99af; width:14px; height:14px }
+.session time { font-size:11.5px; color:#7d899f }
+.session:hover,.folder:hover { background:#ecf0f8 }
+.session[aria-current=page] { color:#4137bf; background:#e8e9ff; font-weight:600 }
+.session[aria-current=page]:before { content:""; width:3px; height:15px; border-radius:4px; background:#6359dd; position:absolute; left:7px }
+.session[aria-current=page] :is(svg,time) { color:#5b54cd; font-weight:500 }
+#localStatus { border-top:1px solid #e2e6ef; display:flex; align-items:center; gap:7px; height:40px; padding:0 16px; color:#657189; font-size:12px; flex-shrink:0; white-space:nowrap }
+.dot { border-radius:50%; width:7px; height:7px; background:#159674; box-shadow:0 0 0 3px #15967413 }
+.down .dot { background:#c37027; box-shadow:none }
+#updated { font-size:11.5px }
+#shade { position:fixed; inset:0; z-index:5; background:#18244438 }
+#panes .body pre { word-break:break-word }
+@container (min-width:456px) and (max-width:530px) {
+	#filters { gap:12px }
+	#records { gap:9px }
+	.codebar { gap:4px }
+	.modes button { padding-inline:7px }
+}
+@media(max-width:1220px) {
+	.web #stamp { display:none }
+}
+@media(max-width:1100px) {
+	body.web.nav-open { grid-template-columns:0 0 minmax(0,1fr) }
+	#explorer { position:fixed; inset:0 auto 0 0; width:min(355px,90vw); box-shadow:4px 0 24px #16173313; z-index:6 }
+	#sideGrip { display:none }
+	#closeNav { display:flex }
+}
+@media(max-width:760px) {
+	.web .appbar { gap:5px; padding:0 9px }
+	.web .appbar .brand span,.web .appbar #refresh span,.web .appbar #nfiles { display:none }
+	.web #refresh,.web #sources { padding-inline:6px; font-size:12px }
+	.web .appbar #name { display:block; font-size:12px }
+	#pending { padding:5px 7px; font-size:12px; flex-shrink:0; max-width:144px }
+	#branch { max-width:98px }
+	.web .appbar:has(#pending:not([hidden])) #name { display:none }
+	.web .appbar:has(#pending:not([hidden])) #branch:not([hidden]) { max-width:66px }
+}
+@media(max-width:480px) {
+	.web #sources { font-size:0; gap:0; border:none; box-shadow:none }
+}
+@media(prefers-reduced-motion:reduce) {
+	.folder svg:first-child { transition:none }
+	.web #refresh.busy svg,.spin { animation:none }
+}
