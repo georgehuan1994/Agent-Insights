@@ -4,37 +4,46 @@ import { basename, dirname, join, resolve } from "node:path";
 import { history, localStart } from "./reconstruct.js";
 import { ReadFailure, readSnapshot, rolloutFilename, type IRollout } from "./rollout.js";
 
+/** 回放中单个会话来源的文件信息和逐行原文 */
 export interface ISourceFile {
-	/** 主分支按顺序标为 A、B 等，直属子代理标为 S1、S2 等 */
+	/** 来源标签，主分支依次为 A、B 等，直属子代理依次为 S1、S2 等 */
 	label: string;
-	/** 用于定位原件的本机绝对路径 */
+
+	/** 来源文件的本机绝对路径 */
 	path: string;
-	/** 主分支仅含所选分叉前缀，子文件保留原始行号和继承边界 */
+
+	/** 会话记录和历史边界，父级文件只包含选定分支引用的前缀 */
 	file: IRollout;
-	/** 第 n 行对应下标 n - 1，保留原始空白并去除行结束符 */
+
+	/** 去除行结束符的原文列表，第 n 行对应下标 n - 1 */
 	raw: string[];
-	/** 文件读取前后保持一致的元数据，仅供服务端检测磁盘变更 */
+
+	/** 读取时的文件版本标识，供服务端检测磁盘变更 */
 	stamp?: string;
 }
 
+/** 按物理文件、逻辑线程和归档状态组织的本机会话索引 */
 interface IFileIndex {
-	/** history_base 引用的物理文件 ID，保留冲突候选 */
+	/** 物理文件 ID 到全部候选路径的映射，包含冲突项 */
 	physical: Map<string, string[]>;
-	/** 线程 ID 可能对应多个物理文件 */
+
+	/** 逻辑线程 ID 到各物理分支路径的映射 */
 	threads: Map<string, string[]>;
-	/** DB 不可用时可由所属目录判断归档状态 */
+
+	/** 归档目录下的会话文件路径集合 */
 	archived: Set<string>;
 }
 
 /**
- * 逐层枚举真实目录下的普通文件，不跟随符号链接或 Windows 目录联接
+ * 递归扫描指定目录并将会话文件加入索引
  * @param root 文件根目录
- * @param index 两个来源共用的物理索引
+ * @param index 普通目录和归档目录共用的文件索引
  * @param archived 当前目录是否属于归档
  */
 function scanDirectory(root: string, index: IFileIndex, archived: boolean): void {
 	let entries: Dirent[];
 	try {
+		// 只遍历真实目录，避免跟随符号链接或 Windows 目录联接
 		if (!lstatSync(root).isDirectory()) return;
 		entries = readdirSync(root, { withFileTypes: true });
 	} catch {
@@ -47,6 +56,8 @@ function scanDirectory(root: string, index: IFileIndex, archived: boolean): void
 		if (!entry.isFile()) continue;
 		const match = rolloutFilename.exec(entry.name);
 		if (!match?.[1]) continue;
+
+		// 文件名只有一个 ID 时，线程 ID 同时用作物理文件 ID
 		const thread = match[1];
 		const id = match[2] ?? thread;
 		index.physical.set(id, [...(index.physical.get(id) ?? []), path]);
@@ -56,13 +67,15 @@ function scanDirectory(root: string, index: IFileIndex, archived: boolean): void
 }
 
 /**
- * 只读文件名，兼顾普通目录和归档目录之间的跨文件引用
+ * 建立本机 Codex 会话文件的路径索引
  * @param sessions 本机 Codex 的 sessions 目录
  */
 export function scanRollouts(sessions: string): IFileIndex {
 	const root = resolve(sessions);
 	const index: IFileIndex = { physical: new Map(), threads: new Map(), archived: new Set() };
 	scanDirectory(root, index, false);
+
+	// 标准会话目录和归档目录可能互相引用，使用同一索引解析跨目录的分支
 	if (basename(root) === "sessions") {
 		scanDirectory(join(dirname(root), "archived_sessions"), index, true);
 	}
@@ -70,17 +83,19 @@ export function scanRollouts(sessions: string): IFileIndex {
 }
 
 /**
- * 缺失或冲突时禁止按最近修改时间猜测分支
+ * 获取唯一匹配的会话文件路径，缺失或存在多个候选时抛出读取异常
  * @param paths 指定 ID 的全部匹配路径
  */
 function unique(paths?: string[]): string {
 	if (!paths?.[0]) throw new ReadFailure("missing-rollout");
+
+	// 多份文件命中同一 ID 时，修改时间无法证明哪一份属于目标分支
 	if (paths.length !== 1) throw new ReadFailure("duplicate-rollout");
 	return paths[0];
 }
 
 /**
- * 从当前线程 ID 查找唯一的本机文件
+ * 根据逻辑线程 ID 查找唯一匹配的本机会话文件路径
  * @param sessions 本机 Codex 的 sessions 目录
  * @param id 逻辑线程 ID
  */
@@ -89,11 +104,13 @@ export function findRollout(sessions: string, id: string): string {
 }
 
 /**
- * 只检查未解压的磁盘文件元数据，文件移走、非常规文件或不可访问时返回空值
+ * 根据磁盘文件的身份和元数据生成版本标识
  * @param path 经过目录匹配的本机文件
+ * @returns 文件版本标识，路径不可访问或指向非常规文件时返回空字符串
  */
 export function sourceStamp(path: string): string {
 	try {
+		// 只检查磁盘元数据，轮询时无需读取或解压会话正文
 		const st = lstatSync(path, { bigint: true });
 		if (st.isFile()) return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
 	} catch {
@@ -103,15 +120,18 @@ export function sourceStamp(path: string): string {
 }
 
 /**
- * 只从已成功解码的行提取原文，忽略未完成的末行
+ * 读取会话来源并按记录的字节偏移提取逐行原文
  * @param path 本机绝对路径
  * @param end 父级分支排他字节偏移
  */
 function readSource(path: string, end?: number): ISourceFile {
+	// 核对读取前后的文件版本，防止关联到同名替换文件
 	const stamp = sourceStamp(path);
 	if (!stamp) throw new ReadFailure("missing-rollout");
 	const { file, raw } = readSnapshot(path, end);
 	if (sourceStamp(path) !== stamp) throw new ReadFailure("changed");
+
+	// 只提取成功解码的行，保留原始空白并跳过末尾不完整的记录
 	const lines: string[] = [];
 	let start = 0;
 	for (const row of file.rows) {
@@ -122,16 +142,18 @@ function readSource(path: string, end?: number): ISourceFile {
 }
 
 /**
- * 只接纳首行确认直属关系的子代理，交互对象可能是兄弟线程
+ * 按主分支中的活动顺序逐个读取直属子代理的会话文件
  * @param main 按分支顺序排列的文件
  * @param threads 逻辑线程到文件路径的候选表
  */
 function* children(main: ISourceFile[], threads: Map<string, string[]>): Generator<ISourceFile> {
 	let count = 0;
 	const seen = new Set<string>();
+
 	// 主分支之间的交互不能让已截断的父文件再次被整份读入
 	for (const { file } of main) seen.add(file.thread);
 	for (const { file } of main) {
+		// 只检查各文件的本地活动，避免重复加载继承历史中提到的代理
 		for (const row of file.rows.slice(localStart(file))) {
 			if (!row.peer || (row.owner && row.owner !== file.thread) || seen.has(row.peer)) continue;
 			const paths = threads.get(row.peer);
@@ -144,6 +166,8 @@ function* children(main: ISourceFile[], threads: Map<string, string[]>): Generat
 				if (error instanceof ReadFailure) continue;
 				throw error;
 			}
+
+			// 交互对象也可能是兄弟线程，必须由子文件首行确认直属关系
 			if (child.file.parent !== file.thread) continue;
 			seen.add(row.peer);
 			child.label = "S" + (++count);
@@ -153,8 +177,9 @@ function* children(main: ISourceFile[], threads: Map<string, string[]>): Generat
 }
 
 /**
- * 为较长的分叉链继续分配 AA、AB 等可读标识
+ * 将主分支中的文件序号转换为字母标签
  * @param position 从 1 开始的分支顺序
+ * @returns 从 A 开始的标签，第 26 个为 Z，第 27 个为 AA
  */
 function label(position: number): string {
 	let value = "";
@@ -167,7 +192,7 @@ function label(position: number): string {
 }
 
 /**
- * 以同一份目录快照装配指定分支与有直接证据的子代理
+ * 按历史顺序生成主分支文件，再逐个提供直属子代理文件
  * @param path 用户选定的末端 rollout 路径
  * @param files 父级物理文件与子代理候选表
  */
@@ -177,6 +202,8 @@ function* assemble(path: string, files: IFileIndex): Generator<ISourceFile> {
 	const sources = new Map<string, ISourceFile>();
 	const index = new Map<string, IRollout[]>();
 	let current = tip;
+
+	// 沿物理引用反向读取父文件，仅保留当前分支继承的字节范围
 	for (;;) {
 		sources.set(current.file.id, current);
 		index.set(current.file.id, [current.file]);
@@ -184,6 +211,7 @@ function* assemble(path: string, files: IFileIndex): Generator<ISourceFile> {
 		if (!base || sources.has(base.source)) break;
 		current = readSource(unique(physical.get(base.source)), base.offset);
 	}
+
 	// 除字节边界外，还必须核对父子文件两侧的 ordinal、物理 ID 及引用环
 	const segments = history(tip.file, index);
 	if (!segments) throw new ReadFailure("invalid-history");
@@ -194,26 +222,29 @@ function* assemble(path: string, files: IFileIndex): Generator<ISourceFile> {
 		source.label = label(main.length + 1);
 		main.push(source);
 	}
-	// 先完整校验主链，再逐个提供子文件，解析大量子代理时不同时持有全部历史前缀
+
+	// 主链全部通过校验后再交给调用方，子文件按需读取以减少同时驻留的历史数据
 	yield* main;
 	yield* children(main, threads);
 }
 
 /**
- * 离线导出允许用户显式指定目录外的末端文件
+ * 加载离线导出所需的主分支和直属子代理文件
  * @param path 用户指定的末端文件路径
  * @param sessions 父级物理文件与子代理所在的 sessions 目录
  */
 export function loadSession(path: string, sessions: string): ISourceFile[] {
+	// 离线导出允许指定目录外的末端文件，父级和子代理仍从本机目录索引中查找
 	return [...assemble(resolve(path), scanRollouts(sessions))];
 }
 
 /**
- * Web 端仅接收来自本机目录白名单且物理 ID 唯一的末端，解析前重新核验
+ * 为 Web 回放获取本机目录中所选分支的会话文件迭代器
  * @param path 服务端根据目录索引找到的文件路径
  * @param sessions 当前 Codex 的 sessions 根目录
  */
 export function iterateLocalSession(path: string, sessions: string): Iterable<ISourceFile> {
+	// 重新扫描本机目录，确认物理 ID 仍唯一且路径与服务端选中的文件一致
 	const files = scanRollouts(sessions);
 	const match = rolloutFilename.exec(basename(path));
 	const id = match?.[2] ?? match?.[1];

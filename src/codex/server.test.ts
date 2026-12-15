@@ -24,16 +24,18 @@ const records = [
 	output,
 ];
 
+/** 本地 HTTP 测试服务的监听端口和会话数据位置 */
 interface IFixture {
-	/** 仅在测试中由系统分配的本机端口 */
+	/** 系统为测试服务分配的本机端口号 */
 	port: number;
-	/** 测试用会话原件，支持在运行中追加记录 */
+
+	/** 可追加记录的测试会话文件路径 */
 	file: string;
 }
 
 /**
- * 启动不依赖本机 Codex 账号和数据库的独立 HTTP 服务
- * @param t 当前测试的资源生命周期
+ * 使用合成会话数据启动独立的本地 HTTP 测试服务
+ * @param t 测试上下文
  */
 async function fixture(t: TestContext): Promise<IFixture> {
 	const home = mkdtempSync(join(tmpdir(), "insights-server-"));
@@ -41,11 +43,14 @@ async function fixture(t: TestContext): Promise<IFixture> {
 	mkdirSync(dir, { recursive: true });
 	const prefix = join(dir, "rollout-2026-01-01T00-00-00-");
 	const file = prefix + thread + ".jsonl";
+
+	// 在同一目录放置有效和损坏的文件，便于检查单个会话读取失败时的影响
 	writeFileSync(file, records.join("\r\n") + "\r\n");
 	writeFileSync(prefix + broken + ".jsonl", "PRIVATE_BAD_JSON\n");
 	writeFileSync(join(home, "session_index.jsonl"), JSON.stringify({ id: thread, thread_name: "会话测试" }) + "\n");
 	const server = createApp(home);
-	/** 等服务结束后再清理合成数据 */
+
+	/** 关闭 HTTP 服务并清理临时会话目录 */
 	async function cleanup(): Promise<void> {
 		if (server.listening) {
 			const closed = once(server, "close");
@@ -54,7 +59,10 @@ async function fixture(t: TestContext): Promise<IFixture> {
 		}
 		rmSync(home, { recursive: true, force: true });
 	}
+
 	t.after(cleanup);
+
+	// 由系统选择空闲端口，避免并发测试争用固定端口
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	const address = server.address();
@@ -63,24 +71,27 @@ async function fixture(t: TestContext): Promise<IFixture> {
 }
 
 /**
- * 以原始请求路径访问本地测试服务，不让 URL 构造器预先规范化路径
+ * 向本地测试服务发送 GET 请求并返回响应状态和正文
  * @param port 当前用例的监听端口
  * @param path 包含查询参数的请求路径
- * @param fields 覆盖请求头，用于验证请求来源控制
+ * @param fields 本次请求使用的请求头
  */
 async function request(port: number, path: string, fields: Record<string, string> = headers): Promise<Response> {
+	// 直接传入原始路径，避免 URL 构造器预先规范化待测试的路径片段
 	const client = get({ host: "127.0.0.1", port, path, headers: fields, agent: false });
 	const [incoming] = await once(client, "response") as [IncomingMessage];
 	const chunks: Buffer[] = [];
 	for await (const chunk of incoming) chunks.push(chunk);
 	const body = Buffer.concat(chunks).toString("utf8");
+
+	// 成功与失败响应都应禁止缓存，且正文中不能出现预设的私密标记
 	assert.equal(incoming.headers["cache-control"], "no-store");
 	assert.doesNotMatch(body, /PRIVATE_/);
 	return new Response(body, { status: incoming.statusCode });
 }
 
 /**
- * 确认目录条目提供了可直接请求的标准文件标识
+ * 判断公开目录条目是否包含预期的线程和默认分支
  * @param item 会话列表中单个公开条目
  */
 function hasThread(item: Record<string, unknown>): boolean {
@@ -88,14 +99,18 @@ function hasThread(item: Record<string, unknown>): boolean {
 }
 
 /**
- * 逐步验证目录、回放和点选记录的接口边界
+ * 验证从会话目录加载快照、按行查询和检测文件更新的完整流程
  * @param t 测试上下文
  */
 async function replay(t: TestContext): Promise<void> {
 	const { port, file } = await fixture(t);
+
+	// 应用首页只加载静态资源，当前会话的快照由接口提供
 	const html = await (await request(port, "/", {})).text();
 	assert.match(html, /<script src="\/app\.js"/);
 	assert.doesNotMatch(html, /仅在原行可见|id="snapshot"/);
+
+	// 未创建状态库时应降级返回分支标识，目录中不能包含磁盘文件名及返回正文
 	const list = await request(port, root, { ...headers, Origin: "http://127.0.0.1:" + port });
 	assert.equal(list.status, 200);
 	const catalog = await list.json();
@@ -103,6 +118,7 @@ async function replay(t: TestContext): Promise<void> {
 	assert.doesNotMatch(JSON.stringify(catalog), /rollout-|仅在原行可见/);
 	assert.ok(catalog.items.some(hasThread));
 
+	// 打开分支后应得到快照标识和行引用，工具返回仍保留在服务端
 	const result = await request(port, detail + "?branch=" + thread);
 	assert.equal(result.status, 200);
 	const data = await result.json();
@@ -111,18 +127,24 @@ async function replay(t: TestContext): Promise<void> {
 	const entry = data.replay.rounds[0].entries[1];
 	assert.equal(entry.key, "A-4");
 	assert.equal(entry.lines[1].raw, "");
+
+	// 同一快照下，普通返回应保留原始空白，含私密字段的调用应已遮盖
 	const query = "?snapshot=" + encodeURIComponent(data.snapshot);
 	const line = await request(port, detail + "/records/A/5" + query);
 	assert.equal(line.status, 200);
 	assert.equal((await line.json()).raw, output);
 	const masked = await request(port, detail + "/records/A/4" + query);
 	assert.equal((await masked.json()).masked, true);
+
+	// 隐藏内容不能命中搜索，按行号或正文都应定位到同一调用的返回行
 	const hidden = await request(port, detail + "/search" + query + "&q=PRIVATE_");
 	assert.deepEqual((await hidden.json()).matches, {});
 	for (const term of ["A:5", "仅在原行可见"]) {
 		const hits = await request(port, detail + "/search" + query + "&q=" + encodeURIComponent(term));
 		assert.deepEqual((await hits.json()).matches, { "A-4": 5 });
 	}
+
+	// 追加一条完成记录后，应能检测到变更并在新快照中看到终态
 	const changes = detail + "/changes" + query;
 	assert.equal((await (await request(port, changes)).json()).changed, false);
 	appendFileSync(file, JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "turn" } }) + "\n");
@@ -133,11 +155,13 @@ async function replay(t: TestContext): Promise<void> {
 }
 
 /**
- * 未授权、越界和损坏记录均不得返回原文
+ * 验证服务拒绝不合规请求并隔离损坏的会话
  * @param t 测试上下文
  */
 async function rejected(t: TestContext): Promise<void> {
 	const { port } = await fixture(t);
+
+	// 检查缺少应用请求头、来源不匹配和主机名不匹配三种情况
 	const blocked: Record<string, string>[] = [
 		{}, { ...headers, Origin: "https://other.invalid" }, { ...headers, Host: "other.invalid" },
 	];
@@ -145,6 +169,8 @@ async function rejected(t: TestContext): Promise<void> {
 		const response = await request(port, root, fields);
 		assert.ok(response.status >= 400 && response.status < 500);
 	}
+
+	// 使用有效快照对照不存在的分支、无效快照、隐藏行及越界路径
 	const data = await (await request(port, detail)).json();
 	const query = "?snapshot=" + encodeURIComponent(data.snapshot);
 	for (const path of [root + "/" + missing, detail + "?branch=" + missing, detail + "/records/A/4?snapshot=unknown",
@@ -155,6 +181,8 @@ async function rejected(t: TestContext): Promise<void> {
 		assert.ok(response.status >= 400 && response.status < 500, path);
 		assert.equal(typeof (await response.json()).error, "string");
 	}
+
+	// 损坏的文件只能返回错误信息，其他会话仍应可读
 	const corrupt = await request(port, root + "/" + broken);
 	assert.ok(corrupt.status >= 400);
 	assert.equal(typeof (await corrupt.json()).error, "string");

@@ -12,22 +12,26 @@ const first = "a1111111111111111";
 const second = "a2222222222222222";
 const message = JSON.stringify({ type: "user", sessionId, version: "2.1.287", message: { content: "示例提问" } });
 
+/** Claude Code 文件读取测试使用的临时目录和会话路径 */
 interface IFixture {
 	/** 当前测试创建的 Claude 配置目录 */
 	home: string;
-	/** 主流绝对路径 */
+
+	/** 主会话文件的绝对路径 */
 	path: string;
+
 	/** 主会话对应的子代理目录 */
 	sub: string;
 }
 
 /**
- * 创建独立的主会话与空子目录
- * @param t 管理临时文件生命周期
+ * 创建主会话文件和空的子代理目录，返回测试所需的路径
+ * @param t 管理临时文件生命周期的测试上下文
  */
 function fixture(t: TestContext): IFixture {
 	const home = mkdtempSync(join(tmpdir(), "insights-claude-source-"));
-	/** 仅清理当前用例的临时目录 */
+
+	/** 删除当前测试用例创建的临时目录 */
 	function cleanup(): void {
 		rmSync(home, { recursive: true, force: true });
 	}
@@ -41,7 +45,7 @@ function fixture(t: TestContext): IFixture {
 }
 
 /**
- * 生成主流中的工具调用
+ * 生成主会话中的一行工具调用记录
  * @param id 派发 ID
  * @param name 工具名称
  */
@@ -51,7 +55,7 @@ function call(id: string, name = "Agent"): string {
 }
 
 /**
- * 生成可能乱序回来的结果
+ * 生成与指定派发消息对应的工具回执行
  * @param id 派发 ID
  * @param agentId 实际执行的代理 ID
  * @param sourceToolAssistantUUID 原始派发消息 ID
@@ -62,13 +66,15 @@ function result(id: string, agentId?: string, sourceToolAssistantUUID = "dispatc
 }
 
 /**
- * 写入子代理与独立元数据
+ * 写入子代理会话和可选元数据，返回会话文件路径
  * @param sub 子代理所在目录
  * @param agentId 子代理 ID
  * @param toolUseId 关联派发键，省略时不创建元数据
  */
 function child(sub: string, agentId: string, toolUseId?: string): string {
 	const base = join(sub, "agent-" + agentId);
+
+	// 将第二个代理标记为已被用户停止，私密描述用于检查读取结果是否泄露任务内容
 	if (toolUseId) writeFileSync(base + ".meta.json", JSON.stringify({ agentType: "Explore", toolUseId,
 		stoppedByUser: agentId === second, description: "PRIVATE_DESCRIPTION" }));
 	writeFileSync(base + ".jsonl", JSON.stringify({ type: "user", agentId, sessionId, isSidechain: true }) + "\n");
@@ -76,7 +82,7 @@ function child(sub: string, agentId: string, toolUseId?: string): string {
 }
 
 /**
- * 核对换行、字节偏移、写到一半的多字节字符和变更标记
+ * 验证字节偏移、文件版本和未写完的末行处理
  * @param t 测试资源
  */
 function lines(t: TestContext): void {
@@ -84,6 +90,8 @@ function lines(t: TestContext): void {
 	const history = JSON.stringify({ type: "file-history-delta" });
 	writeFileSync(path, message + "\r\n" + history + "\n");
 	const before = sourceStamp(path);
+
+	// 追加以不完整 UTF-8 字符结尾的 JSON 片段，模拟写入尚未完成
 	appendFileSync(path, Buffer.from([123, 34, 228, 184]));
 	const [source] = loadClaudeSession(home, sessionId, path);
 	assert.ok(source);
@@ -94,12 +102,14 @@ function lines(t: TestContext): void {
 	assert.deepEqual(source.offsets, [0, Buffer.byteLength(message) + 2]);
 	assert.notEqual(source.stamp, before);
 	assert.equal(source.stamp, sourceStamp(path));
+
+	// 补上换行后第三行已完整落盘，解析失败应明确报告行号
 	appendFileSync(path, "\n");
 	assert.throws(loadClaudeSession.bind(null, home, sessionId, path), { message: "json", line: 3 });
 }
 
 /**
- * 主流采用严格身份校验，不能拼接其他会话或子代理
+ * 验证加载器拒绝身份不符、结构无效或内容为空的主会话
  * @param t 测试资源
  */
 function broken(t: TestContext): void {
@@ -111,6 +121,8 @@ function broken(t: TestContext): void {
 		writeFileSync(path, message + "\n" + JSON.stringify(row));
 		assert.throws(load, { message: "identity-conflict", line: 2 });
 	}
+
+	// 缺少会话 ID 的文件历史记录可以随主会话读取，但无法独立证明文件归属
 	writeFileSync(path, '{"type":"file-history-snapshot"}\n');
 	assert.throws(load, /identity-conflict/);
 	writeFileSync(path, message + "\n[]\n");
@@ -120,11 +132,13 @@ function broken(t: TestContext): void {
 }
 
 /**
- * 依据实际派发顺序编号，用户中断仍有独立关联证据
+ * 验证子代理的派发顺序、用户停止标记和独立打开方式
  * @param t 测试资源
  */
 function links(t: TestContext): void {
 	const { home, path, sub } = fixture(t);
+
+	// 让回执顺序和文件名顺序与派发顺序相反，并让被停止的任务省略回执中的代理 ID
 	appendFileSync(path, call("y") + call("x") + result("x", first) + result("y"));
 	const a = child(sub, first, "x");
 	const b = child(sub, second, "y");
@@ -141,6 +155,8 @@ function links(t: TestContext): void {
 	assert.ok(normal?.metaPath);
 	assert.equal(normal.metaStamp, sourceStamp(normal.metaPath));
 	assert.doesNotMatch(JSON.stringify(normal), /PRIVATE_DESCRIPTION/);
+
+	// 独立打开同一子文件后，它应成为当前回放的首个来源
 	const [direct] = loadClaudeSession(home, sessionId + "~" + first, a);
 	assert.equal(direct?.label, "A");
 	assert.equal(direct?.thread, first);
@@ -149,7 +165,7 @@ function links(t: TestContext): void {
 }
 
 /**
- * 关联证据矛盾或缺失时只保留主流，独立选择损坏的子流时明确报错
+ * 验证加载器如何处理派发冲突和损坏的子代理文件
  * @param t 测试资源
  */
 function conflicts(t: TestContext): void {
@@ -158,6 +174,8 @@ function conflicts(t: TestContext): void {
 	const a = child(sub, first);
 	appendFileSync(path, call("x"));
 	assert.equal(load().length, 1);
+
+	// 补齐元数据后逐一制造重复、错序和归属冲突，主会话仍应可读
 	child(sub, first, "x");
 	for (const rows of [
 		call("x") + call("x"), call("x", "Read") + call("x"), call("x") + result("x", second),
@@ -169,16 +187,20 @@ function conflicts(t: TestContext): void {
 	}
 	writeFileSync(path, message + "\n" + call("x"));
 	assert.equal(load().length, 2);
+
+	// 将文件内的代理 ID 改为另一个代理，随主会话加载时跳过，单独打开时报告错误
 	writeFileSync(a, JSON.stringify({ type: "user", sessionId, agentId: second }) + "\n");
 	assert.equal(load().length, 1);
 	assert.throws(loadClaudeSession.bind(null, home, sessionId + "~" + first, a), /identity-conflict/);
+
+	// 两个子文件声明同一个派发键时无法唯一确定跳转目标
 	child(sub, first, "x");
 	child(sub, second, "x");
 	assert.equal(load().length, 1);
 }
 
 /**
- * 同名外部文件、任意传入的路径和项目目录联接均不能绕过枚举
+ * 验证会话路径必须与目录枚举出的唯一来源一致
  * @param t 测试资源
  */
 function paths(t: TestContext): void {
@@ -187,12 +209,16 @@ function paths(t: TestContext): void {
 	mkdirSync(other);
 	const external = join(other, sessionId + ".jsonl");
 	writeFileSync(external, message + "\n");
+
+	// 即使外部文件同名且能经项目目录联接访问，也不能将它作为会话来源
 	const junction = join(home, "projects", "linked");
 	symlinkSync(other, junction, process.platform === "win32" ? "junction" : "dir");
 	assert.equal(scanClaude(home).length, 1);
 	assert.throws(loadClaudeSession.bind(null, home, sessionId, external), ReadFailure);
 	assert.throws(loadClaudeSession.bind(null, home, sessionId, join(junction, sessionId + ".jsonl")), ReadFailure);
 	assert.throws(loadClaudeSession.bind(null, home, "../" + sessionId, path), ReadFailure);
+
+	// 两个真实项目包含同名文件时，调用方提供路径也无法消除 ID 歧义
 	const duplicate = join(home, "projects", "copy");
 	mkdirSync(duplicate);
 	writeFileSync(join(duplicate, sessionId + ".jsonl"), message + "\n");
@@ -200,13 +226,15 @@ function paths(t: TestContext): void {
 }
 
 /**
- * 缓存只跟踪候选 JSONL 和元数据文件，不跟随替换后的目录联接
+ * 验证子代理目录版本能反映候选文件的增删与元数据变化
  * @param t 测试资源
  */
 function changes(t: TestContext): void {
 	const { home, path, sub } = fixture(t);
 	const empty = childStamp(path);
 	assert.ok(empty);
+
+	// 无关文件不影响版本，新增子代理文件才应触发变化
 	writeFileSync(join(sub, "other.txt"), "ignored");
 	assert.equal(childStamp(path), empty);
 	const a = child(sub, first, "x");
@@ -221,6 +249,8 @@ function changes(t: TestContext): void {
 	assert.notEqual(childStamp(path), updated);
 	rmSync(a);
 	assert.equal(childStamp(path), empty);
+
+	// 将真实目录替换为指向原目录的联接，确认缓存不会继续沿用其版本
 	const other = join(home, "replaced");
 	renameSync(sub, other);
 	assert.equal(childStamp(path), "");

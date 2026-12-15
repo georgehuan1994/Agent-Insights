@@ -2,14 +2,17 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * 在测试目录创建同时包含隐藏块、两个交错工具和一个待派发子代理的 Claude Code 会话
+ * 创建用于验证内容遮盖、工具配对和子代理发现的 Claude Code 测试会话
  * @param home 当前测试的临时配置目录
  * @param sessionId 与 Codex 样本共用的合成 ID
+ * @returns 供测试后续写入子代理文件的目录路径
  */
 export function sampleClaude(home: string, sessionId: string): string {
 	const project = join(home, "projects", "test");
 	mkdirSync(project, { recursive: true });
 	const base = { sessionId, cwd: "C:/test", version: "2.1.287" };
+
+	// 将隐藏块放在两次调用之前，并颠倒返回顺序，检验原始块号和调用 ID 的匹配
 	const rows = [
 		{ ...base, type: "user", origin: { kind: "human" }, message: { content: "核对工具" } },
 		{ ...base, type: "assistant", uuid: "batch", message: { content: [
@@ -24,6 +27,8 @@ export function sampleClaude(home: string, sessionId: string): string {
 			{ type: "tool_result", tool_use_id: "read-left", content: "left output" },
 		] } },
 		{ ...base, type: "assistant", message: { content: [{ type: "thinking", thinking: "HIDDEN_ROW" }] } },
+
+		// 先写入派发记录，子文件由测试在首次加载后补写
 		{ ...base, type: "assistant", message: { content: [{ type: "tool_use", name: "Agent", id: "delegate" }] } },
 	];
 	const lines: string[] = [];

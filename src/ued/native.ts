@@ -5,35 +5,50 @@ import { ReadFailure } from "../codex/rollout.js";
 import { iterateLocalSession, scanRollouts, type ISourceFile } from "../codex/source.js";
 import { buildReplay, type IEntry, type IOrigin, type IRecordLine, type IReplay } from "../replay/model.js";
 
+/** 可与宿主日志关联的原生会话后端 */
 type TBackend = "claude" | "codex";
+
+/** 按事件类别和 ID 分组的原生匹配候选表 */
 type TMatches = Map<string, INativeMatch[]>;
 
+/** 用于核对宿主事件的一条原生回放记录及其关联信息 */
 export interface INativeMatch {
-	/** 原生标识，仅在已验证的会话范围内比较 */
+	/** 原生会话中的消息、工具调用或文件变更 ID */
 	id: string;
-	/** 区分工具、助手消息和文件变更的键空间 */
+
+	/** 关联对象类别，区分工具调用、助手消息和文件变更 */
 	kind: "tool" | "message" | "change";
-	/** 已配对并完成脱敏的原生回放条目 */
+
+	/** 已过滤敏感内容的原生回放条目 */
 	item: IEntry;
-	/** 该条目所在的原生文件 */
+
+	/** 条目所在的原生文件及行号范围 */
 	source: IOrigin;
-	/** 原生声明的工具名称 */
+
+	/** 原生记录中明确给出的工具名称 */
 	name?: string;
-	/** 仅供对照的文件路径，永不打开 */
+
+	/** 用于比对的文件路径列表，不作为读取路径 */
 	paths: string[];
-	/** 仅在单一工具返回明确提供时保留结构化补丁 */
+
+	/** 可唯一归属于本次工具返回的结构化补丁 */
 	patch?: unknown[];
 }
 
 /**
- * 历史指针只作为文件名校验，绝不用于拼接或读取文件
- * @param paths 可信目录按会话 ID 枚举的文件
+ * 选出唯一且与历史文件名提示一致的原生文件路径
+ * @param paths 从可信目录按会话 ID 枚举出的文件路径
  * @param transcripts UED 的历史路径提示
+ * @returns 枚举出的原生文件路径，无候选时返回 undefined，来源冲突时抛出异常
  */
 function unique(paths: string[], transcripts: string[]): string | undefined {
 	const path = paths[0];
 	if (!path) return;
+
+	// 同一会话枚举到多个文件时无法唯一确定来源
 	if (paths.length !== 1) throw new ReadFailure("identity-conflict");
+
+	// 历史路径只用于核对文件名，忽略压缩扩展名，绝不据此打开文件
 	for (const hint of transcripts) {
 		if (basename(hint.replaceAll("\\", "/"), ".zst") !== basename(path, ".zst")) {
 			throw new ReadFailure("identity-conflict");
@@ -43,16 +58,18 @@ function unique(paths: string[], transcripts: string[]): string | undefined {
 }
 
 /**
- * 由原生目录和记录身份确认来源，不能按 UED 记录中的任意路径跳转
+ * 按后端和会话 ID 读取原生回放
  * @param backend 宿主连接的原生后端
  * @param session 当前证据明确指向的会话 ID
  * @param sessions 本地 Codex 会话目录
- * @param claudeHome 已配置的 Claude Code 根目录
+ * @param claudeHome 可选的 Claude Code 根目录
  * @param transcripts 同后端、同会话的历史路径提示
  * @param stamps 参与本次快照的原生文件版本
+ * @returns 通过身份校验的回放，未配置后端或未找到文件时返回 undefined
  */
 export function readNative(backend: TBackend, session: string, sessions: string, claudeHome: string | undefined,
 	transcripts: string[], stamps: Map<string, string>): IReplay | undefined {
+	// Claude Code 从已配置的目录枚举主会话，排除独立子代理文件
 	if (backend === "claude") {
 		if (!claudeHome) return;
 		const paths: string[] = [];
@@ -60,18 +77,27 @@ export function readNative(backend: TBackend, session: string, sessions: string,
 		const path = unique(paths, transcripts);
 		return path ? buildClaudeReplay(claudeHome, session, path, stamps) : undefined;
 	}
+
+	// Codex 按逻辑线程查找候选文件，再用历史中的文件名复核
 	const path = unique(scanRollouts(sessions).threads.get(session) ?? [], transcripts);
 	if (!path) return;
-	/** 原生层已验证历史引用，只读到目标文件为止，避免带入其他线程的子代理 */
+
+	/** 依次提供生成目标 Codex 会话回放所需的来源文件 */
 	function* sources(): Generator<ISourceFile> {
 		for (const source of iterateLocalSession(path!, sessions)) {
 			const { file } = source;
+
+			// 目标文件的线程和已声明的会话标识都要与所选会话一致
 			if (source.path === path && (file.thread !== session || file.session && file.session !== session)) {
 				throw new ReadFailure("identity-conflict");
 			}
+
+			// 登记每个来源的版本，缺少版本时终止快照构建
 			if (!source.stamp) throw new ReadFailure("changed");
 			stamps.set(source.path, source.stamp);
 			yield source;
+
+			// 消费后释放原文，读到目标文件即停止，避免引入其他线程的子代理
 			source.raw.length = 0;
 			if (source.path === path) break;
 		}
@@ -86,18 +112,19 @@ export function readNative(backend: TBackend, session: string, sessions: string,
 }
 
 /**
- * 只解析当前条目所属的原生行，不把补充的宿主投影当作原生事件
+ * 解析指定来源中的一行原生记录，无可用原文时返回空对象
  * @param line 原生回放引用
  * @param source 当前轮次的文件
  */
 function record(line: IRecordLine, source: IOrigin): Record<string, unknown> {
+	// 排除宿主附加的记录以及超出当前文件或行号范围的引用
 	if (!line.raw || line.projected || (line.source && line.source !== source.label)
 		|| line.line < source.first || line.line > source.last) return {};
 	return JSON.parse(line.raw);
 }
 
 /**
- * 读取已脱敏记录的预期对象字段
+ * 将记录字段读取为对象，非对象或数组返回空对象
  * @param value 待检查的字段
  */
 function fields(value: unknown): Record<string, unknown> {
@@ -105,7 +132,7 @@ function fields(value: unknown): Record<string, unknown> {
 }
 
 /**
- * 仅在协议标识完整且未被遮盖时建立索引
+ * 提取格式有效的原生关联标识，无效时返回 undefined
  * @param value 原生消息、调用或执行 ID
  */
 function identifier(value: unknown): string | undefined {
@@ -113,33 +140,46 @@ function identifier(value: unknown): string | undefined {
 }
 
 /**
- * 使用原生层校验的分块和关联回执，子流必须同时符合外层和子代理身份
+ * 从 Claude Code 工具调用及其返回中提取关联信息
  * @param item 已验证的原生工具条目
  * @param source 分块所在文件
  * @param session 目标主会话 ID
  * @param standalone 是否通过子代理入口单独打开
+ * @returns 通过会话和内容块校验的调用信息，无法确认调用身份时返回 undefined
  */
 function claude(item: IEntry, source: IOrigin, session: string, standalone = false): INativeMatch | undefined {
 	const [line, result] = item.lines;
+
+	// 只有记录了原始内容块位置的工具调用可用于匹配
 	if (item.kind !== "function_call" || line?.block === undefined) return;
 	const row = record(line, source);
+
 	// 直接打开子流时原生页不会显示子代理标签，仍需校验该文件中的 agentId
 	const agent = source.agent || standalone ? source.thread : undefined;
 	if (row.type !== "assistant" || row.sessionId !== session || row.agentId !== agent
 		|| !agent && source.thread !== session) return;
+
+	// 按原始块下标找到工具声明，避免把同一行的多个调用混在一起
 	const blocks = fields(row.message).content;
 	if (!Array.isArray(blocks)) return;
 	const use = blocks[line.block];
 	const id = identifier(use?.id);
 	if (!id || use.type !== "tool_use") return;
+
+	// 仅记录明确提供且未被遮盖的文件路径
 	const path = use.input?.file_path;
 	const match: INativeMatch = { kind: "tool", id, source, item, name: typeof use.name === "string" ? use.name : undefined,
 		paths: typeof path === "string" && path !== "〔内容已遮盖〕" ? [path] : [] };
+
+	// 没有可核对的路径或返回块时，仅保留调用信息
 	if (!result || result.block === undefined || !match.paths.length) return match;
+
+	// 核对返回的会话、子代理和调用 ID，再读取补丁
 	const output = record(result, source);
 	if (output.type !== "user" || output.sessionId !== session || output.agentId !== agent) return match;
 	const parts = fields(output.message).content;
 	if (!Array.isArray(parts) || parts[result.block]?.tool_use_id !== id || parts[result.block].type !== "tool_result") return match;
+
 	// 同一物理行出现多个返回时，行级 toolUseResult 无法唯一分配
 	let count = 0;
 	for (const part of parts) if (part?.type === "tool_result") count++;
@@ -149,24 +189,32 @@ function claude(item: IEntry, source: IOrigin, session: string, standalone = fal
 }
 
 /**
- * 区分模型调用 ID 与具体执行条目，文件变更单独记录所有路径
+ * 从 Codex 事件中提取工具、消息或文件变更的关联信息
  * @param item Codex 原生回放条目
  * @param source 原生轮次的来源
+ * @returns 可用于关联的原生记录，没有有效标识或事件类型不匹配时返回 undefined
  */
 function codex(item: IEntry, source: IOrigin): INativeMatch | undefined {
+	// 只索引能与宿主事件对应的模型调用和执行条目
 	const call = item.kind === "function_call" || item.kind === "custom_tool_call";
 	if (!call && !["AgentMessage", "CommandExecution", "McpToolCall", "FileChange"].includes(item.kind)) return;
 	for (const line of item.lines) {
 		const row = record(line, source);
 		const data = fields(row.payload);
+
+		// 排除其他线程的记录，模型调用直接使用 call_id
 		if (data.thread_id && data.thread_id !== source.thread) continue;
 		if (call && row.type === "response_item" && data.type === item.kind) {
 			const id = identifier(data.call_id);
 			if (id) return { kind: "tool", id, source, item, paths: [] };
 		}
+
+		// 执行条目以完成事件中的对象 ID 为准
 		const event = fields(data.item);
 		const id = identifier(event.id);
 		if (!id || row.type !== "event_msg" || data.type !== "item_completed" || event.type !== item.kind) continue;
+
+		// 文件变更保留所有涉及的路径，供宿主逐个批次核对
 		if (item.kind === "FileChange") {
 			return { kind: "change", id, source, item, paths: Object.keys(fields(event.changes)) };
 		}
@@ -175,11 +223,12 @@ function codex(item: IEntry, source: IOrigin): INativeMatch | undefined {
 }
 
 /**
- * 同键不同轮或不同来源须保留为多项候选
+ * 把一条原生匹配候选加入关联索引
  * @param index 当前索引
  * @param match 待添加的单条原生证据
  */
 function append(index: TMatches, match: INativeMatch): void {
+	// 同一类别和标识下保留全部候选，避免后来的记录覆盖先前的记录
 	const key = match.kind + ":" + match.id;
 	const entries = index.get(key) ?? [];
 	entries.push(match);
@@ -187,7 +236,7 @@ function append(index: TMatches, match: INativeMatch): void {
 }
 
 /**
- * 为一个已校验会话建立关联索引，仅使用回放已允许公开的原生行
+ * 为指定会话建立可与宿主事件比对的原生记录索引
  * @param replay 原生快照，尚未清除行原文
  * @param backend 与原生快照对应的后端
  * @param session 目标会话 ID
@@ -195,10 +244,16 @@ function append(index: TMatches, match: INativeMatch): void {
 export function nativeIndex(replay: IReplay, backend: TBackend, session: string): TMatches {
 	const index: TMatches = new Map();
 	const sources = new Map<string, IOrigin>();
+
+	// 通过轮次的来源简称找回原生文件
 	for (const source of replay.files) sources.set(source.label, source);
 	for (const round of replay.rounds) {
 		const source = sources.get(round.source);
+
+		// Codex 仅匹配目标线程，Claude Code 在解析条目时另行核对子代理身份
 		if (!source || backend === "codex" && source.thread !== session) continue;
+
+		// 先按轮次建立局部索引，防止跨轮合并相同 ID 的事件
 		const local: TMatches = new Map();
 		for (const item of round.entries) {
 			const match = backend === "claude" ? claude(item, source, session, replay.standaloneAgent) : codex(item, source);
@@ -214,6 +269,8 @@ export function nativeIndex(replay: IReplay, backend: TBackend, session: string)
 					continue;
 				}
 			}
+
+			// 其余同键记录保留为独立候选，交给后续唯一性检查
 			for (const match of entries) append(index, match);
 		}
 	}

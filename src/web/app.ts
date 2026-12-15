@@ -6,14 +6,18 @@ import type { IChangeResult, IDirectory, ILoaded, ISearchResult, TSessionRow } f
 import { mark, setupLibrary, switchLibrary, updateDirectory } from "./library.js";
 import { providerFor, providers, type TProvider } from "./providers.js";
 
+/** 页面当前展示的会话分支、快照和初始定位信息 */
 interface IViewed {
-	/** 逻辑线程 ID */
+	/** 当前产品内的会话或窗口 ID */
 	id: string;
-	/** 选定的物理分支 */
+
+	/** 所选物理分支的 ID */
 	branch: string;
-	/** 服务端确认的快照 */
+
+	/** 服务端为本次回放签发的快照 ID */
 	snapshot: string;
-	/** 初次打开时的原始行定位，手动刷新沿用实际阅读位置 */
+
+	/** 链接中指定的原始行和可选内容块位置 */
 	at?: string;
 }
 
@@ -47,12 +51,13 @@ let provider: TProvider = "codex";
 let directoryUrl = "/api" + providers[provider].path;
 let scope = new AbortController();
 
-/** 解析浏览器内的产品和会话路径，避免把地址栏内容当作外部 URL */
+/** 将地址栏中的哈希路由解析为当前站点的会话地址 */
 function routePath(): URL {
+	// 固定使用当前来源并去掉多余的前导斜杠，避免片段被解释为外部地址
 	return new URL(location.origin + "/" + location.hash.slice(1).replace(/^\/+/, ""));
 }
 
-/** 按内置目录创建导航，分别保留上一次打开的本机深链 */
+/** 为每个内置产品创建会话目录导航链接 */
 function setupProviders(): void {
 	for (const [key, info] of Object.entries(providers)) {
 		const link = el("a", "", info.name);
@@ -64,38 +69,42 @@ function setupProviders(): void {
 	}
 }
 
-/** 当前正在查看的产品入口 */
+/** 获取当前产品的导航链接 */
 function activeProvider(): HTMLAnchorElement {
 	return get("providers").querySelector<HTMLAnchorElement>('[data-provider="' + provider + '"]')!;
 }
 
 /**
- * 所有请求均限于同一来源，忽略响应中的非预期错误正文
+ * 请求本地 API 并解析 JSON 响应
  * @param url 内部 API 路径
- * @param signal 过期查询取消信号
+ * @param signal 用于取消过期查询的信号
  */
 async function request<T>(url: string, signal?: AbortSignal): Promise<T> {
+	// 限制为同源请求，并携带本地数据接口要求的请求头
 	const response = await fetch(url, { cache: "no-store", mode: "same-origin", signal, headers: { "X-Agent-Insights": "1" } });
 	const body = await response.json();
+
+	// 将服务端错误码交给调用方选择对应的本地提示
 	if (!response.ok) throw new Error(body.error);
 	return body;
 }
 
 /**
- * 以固定的本地文案报告网络与文件错误
- * @param cause 读取失败或加载状态
+ * 将加载失败的原因转换为用户可读的提示
+ * @param cause 请求或解析过程中捕获的异常
  */
 function explanation(cause: unknown): string {
 	return cause instanceof Error && messages[cause.message] || "暂时无法读取，请检查本机服务或刷新重试";
 }
 
 /**
- * 初次读取或切换失败时清空旧的对照内容
+ * 用状态面板显示加载进度、空目录或错误提示
  * @param title 状态标题
  * @param detail 状态文字
- * @param busy 正在读取
+ * @param busy 是否显示加载动画
  */
 function panel(title: string, detail: string, busy = false): void {
+	// 状态面板显示期间隐藏回放区并禁用原始来源入口
 	panes.hidden = true;
 	status.hidden = false;
 	sources.disabled = true;
@@ -106,7 +115,7 @@ function panel(title: string, detail: string, busy = false): void {
 }
 
 /**
- * 变更不会主动替换用户正在比对的行
+ * 显示可点击的回放更新提示
  * @param text 更新或异常提示
  */
 function notify(text = "有新记录，点击更新"): void {
@@ -115,14 +124,16 @@ function notify(text = "有新记录，点击更新"): void {
 }
 
 /**
- * 为指定快照创建原文及搜索接口，旧请求不能写入新快照
+ * 创建绑定到指定快照的原始记录读取和搜索接口
  * @param target 所选线程的已加载版本
  */
 function remote(target: IViewed): IReplayReader {
+	// 固定本次查看的会话地址和快照 ID，使后续请求读取相同版本
 	const url = directoryUrl + "/" + target.id;
 	const token = "snapshot=" + encodeURIComponent(target.snapshot);
+
 	/**
-	 * 在淘汰后提示用户主动恢复
+	 * 请求快照中的记录或搜索结果
 	 * @param suffix 行或查询资源
 	 * @param signal 本次读取的取消信号
 	 */
@@ -130,22 +141,25 @@ function remote(target: IViewed): IReplayReader {
 		try {
 			return await request<T>(url + suffix, signal);
 		} catch (cause) {
+			// 用户可能已切换会话，只提示当前快照上仍有效的请求失败
 			if (!signal.aborted && target === viewed) notify("读取已失效，点击刷新");
 			throw cause;
 		}
 	}
+
 	/**
-	 * 按后端提供的来源标记取一条已通过筛选的记录
+	 * 按文件标签和行号读取快照中的原始记录
 	 * @param file 当前快照内的文件短名
-	 * @param line 原文件行号
+	 * @param line 从 1 开始的记录行号
 	 * @param signal 请求取消信号
 	 */
 	function record(file: string, line: number, signal: AbortSignal): Promise<IRecordLine> {
 		return read("/records/" + file + "/" + line + "?" + token, signal);
 	}
+
 	/**
-	 * 在当前快照搜索消息、工具与原始记录
-	 * @param term 查询词
+	 * 在当前快照中搜索并返回各条目的首个匹配行号
+	 * @param term 查询词或行号定位表达式
 	 * @param signal 请求取消信号
 	 */
 	async function search(term: string, signal: AbortSignal): Promise<Record<string, number>> {
@@ -156,14 +170,17 @@ function remote(target: IViewed): IReplayReader {
 }
 
 /**
- * 以物理 UUID 区分同一逻辑线程的不同落盘历史
- * @param row 会话
- * @param selected 已确认的物理分支
+ * 更新会话的物理分支选择器
+ * @param row 当前会话的目录项
+ * @param selected 选中的物理分支 ID
  */
 function branches(row: TSessionRow, selected?: string): void {
+	// 多个分支才需要选择，未确定分支时保留空选项
 	branch.replaceChildren();
 	branch.hidden = row.branches.length <= 1;
 	if (!selected) branch.add(new Option("选择分支", ""));
+
+	// 用 ID 尾部区分分支，悬浮提示中保留完整 ID
 	for (const [n, id] of row.branches.entries()) {
 		const label = id === row.preferred ? "当前分支" : "分支 " + (n + 1);
 		const option = new Option(label + " · " + id.slice(-6), id);
@@ -174,10 +191,12 @@ function branches(row: TSessionRow, selected?: string): void {
 	branch.title = selected || "选择物理分支";
 }
 
-/** 只在目录实际变化时替换列表，保留滚动和展开状态 */
+/** 获取当前产品的会话目录并更新侧栏和连接状态 */
 async function readDirectory(): Promise<void> {
 	const { signal } = scope;
 	const result = await request<IDirectory>(directoryUrl, signal);
+
+	// 切换产品后丢弃旧目录响应，目录内容相同时跳过列表重绘
 	if (signal.aborted) return;
 	const key = JSON.stringify(result);
 	if (fingerprint !== key) {
@@ -188,28 +207,37 @@ async function readDirectory(): Promise<void> {
 			rows.set(item.id, item);
 			if (!first && !item.child && !item.archived && item.preferred) first = item.id;
 		}
+
+		// 优先打开启动终端所在的会话，其次选择有首选分支的未归档主会话
 		initial = result.current || first || result.items[0]?.id || "";
 		updateDirectory(result);
 	}
+
+	// 即使目录没有变化也要更新最后一次成功连接的时间
 	get("updated").textContent = "更新于 " + clock(Date.now());
 	get("statusText").textContent = "本机只读";
 	get("localStatus").classList.remove("down");
 }
 
 /**
- * 安装新快照前始终验证任务是否仍是当前选择
- * @param id 请求的逻辑线程
- * @param physical 地址栏中显式选中的物理 ID
- * @param reveal 在列表定位该会话
+ * 加载指定会话分支的快照并在页面中展示回放
+ * @param id 请求的会话或窗口 ID
+ * @param physical 地址栏中显式选中的物理分支 ID
+ * @param reveal 是否在侧栏中展开并定位该会话
  * @param at 可选的行定位参数
  */
 async function openSession(id: string, physical: string | null, reveal: boolean, at?: string): Promise<void> {
 	let item = rows.get(id);
 	const host = providers[provider].role === "host";
-	// 首次访问时，只有日志的会话可能仍在后台索引，详情接口会等待索引并核验 ID
+
+	// 仅含日志的宿主会话可能仍在后台索引，详情接口会等待索引完成并核验 ID
 	const indexing = host && !item && /^(?:claude|codex)~[\w-]{1,140}$/.test(id);
 	const tip = physical || item?.preferred || (indexing ? id : undefined);
+
+	// 会话、分支和链接定位都未改变时，刷新后沿用当前阅读位置
 	const preserve = !!viewed && viewed.id === id && viewed.branch === tip && viewed.at === at;
+
+	// 取消上一次加载，让后续界面更新只受当前请求控制
 	loading?.abort();
 	const controller = new AbortController();
 	loading = controller;
@@ -217,6 +245,8 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 	pending.hidden = true;
 	refreshButton.classList.add("busy");
 	branch.hidden = true;
+
+	// 切换目标时清空旧内容，避免把旧快照误认为新会话
 	if (!preserve) {
 		viewed = undefined;
 		resetReplay();
@@ -228,6 +258,7 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 			host ? "正在核对宿主记录与关联来源" : "正在核对分支和原始记录", true);
 	}
 	try {
+		// 只请求目录已有的分支，尚在索引的宿主记录仅允许按自身 ID 打开
 		if (item) {
 			if (!preserve) mark(item, reveal);
 			branches(item, tip);
@@ -235,8 +266,12 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 			if (!tip) throw new Error("choose-branch");
 			if (!item.branches.includes(tip)) throw new Error("not-found");
 		} else if (!indexing || tip !== id) throw new Error("not-found");
+
+		// 读取期间若用户已切换目标，丢弃迟到的响应
 		const response = await request<ILoaded>(directoryUrl + "/" + id + "?branch=" + tip, controller.signal);
 		if (controller.signal.aborted) return;
+
+		// 索引完成后刷新宿主目录，取得链接目标的名称并定位侧栏条目
 		if (!item) {
 			await readDirectory();
 			if (controller.signal.aborted) return;
@@ -245,6 +280,8 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 			activeProvider().hash = location.hash;
 			mark(item, true);
 		}
+
+		// 确认有可回放的轮次后，绑定新快照的原始记录和搜索接口
 		if (!response.replay.rounds.length) throw new Error("empty");
 		viewed = { id, branch: tip, snapshot: response.snapshot, at };
 		panes.hidden = false;
@@ -253,10 +290,13 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 		await mount(response.replay, item.name, remote(viewed), preserve, at);
 	} catch (cause) {
 		if (controller.signal.aborted) return;
+
+		// 原地刷新失败时保留旧回放，首次打开失败时改用状态面板说明原因
 		if (preserve) notify(explanation(cause));
 		else if (host && cause instanceof Error && cause.message === "empty") panel("暂无宿主记录", "没有可核对的宿主记录，请刷新目录后重试");
 		else panel(cause instanceof Error && cause.message === "empty" ? "暂无执行记录" : "无法打开会话", explanation(cause));
 	} finally {
+		// 旧请求结束时不能清除新请求的加载状态
 		if (loading === controller) {
 			loading = undefined;
 			refreshButton.classList.remove("busy");
@@ -265,13 +305,15 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 }
 
 /**
- * 通过 URL 进入会话，未指定时优先使用启动终端所在的会话
+ * 按当前地址打开会话或显示空目录提示
  * @param reveal 是否在侧栏显示选中会话
  */
 async function route(reveal: boolean): Promise<void> {
 	const url = routePath();
 	const prefix = providers[provider].path + "/";
 	let id = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length).split("/")[0] || "" : "";
+
+	// 未指定会话时将默认会话写回当前历史记录，避免额外增加后退步骤
 	if (!id && initial) {
 		id = initial;
 		history.replaceState(null, "", "#" + prefix + id);
@@ -281,44 +323,54 @@ async function route(reveal: boolean): Promise<void> {
 		panel("选择会话", providers[provider].empty);
 		return;
 	}
+
+	// 每个产品入口保留最近访问的有效会话链接
 	if (rows.has(id)) activeProvider().hash = location.hash;
 	await openSession(id, url.searchParams.get("branch"), reveal, url.searchParams.get("at") ?? undefined);
 }
 
-/** 合并同时到达的轮询和手动刷新 */
+/** 同步当前产品的会话目录并处理连接失败 */
 async function sync(): Promise<void> {
 	const { signal } = scope;
+
+	// 同时到达的轮询和手动刷新共享一次目录请求
 	if (!directoryRequest) directoryRequest = readDirectory();
 	try {
 		await directoryRequest;
 	} catch {
+		// 切换产品引起的取消无需报错，连接失败时尽量保留已有目录
 		if (signal.aborted) return;
 		get("statusText").textContent = "连接中断";
 		get("localStatus").classList.add("down");
 		if (!rows.size) panel("无法连接本地服务", "检查 pnpm dev 是否正在运行，稍后将自动重试");
 	} finally {
+		// 产品切换后共享变量可能已指向新目录的请求
 		if (!signal.aborted) directoryRequest = undefined;
 	}
 }
 
-/** 立即更新列表和当前解析，读取期间发生的导航以当前地址为准 */
+/** 刷新会话目录并重新打开当前地址对应的会话 */
 async function refresh(): Promise<void> {
 	const { signal } = scope;
 	await sync();
+
+	// 等待目录期间可能发生导航，按最新地址打开仍属于当前产品的会话
 	if (!signal.aborted && fingerprint) await route(!routed);
 }
 
-/** 用户选择会话，浏览器后退或前进 */
+/** 根据地址栏变化切换产品或打开会话 */
 function navigate(): void {
 	const next = providerFor(routePath().pathname);
 	if (next !== provider || !get("providers").querySelector("[aria-current=page]")) {
-		// 中断上个产品所有请求，即使两个目录中恰有同一 UUID 也不能沿用旧快照
+		// 中断旧目录和会话加载，即使两个产品使用同一 UUID 也要清除旧快照
 		scope.abort();
 		scope = new AbortController();
 		directoryRequest = undefined;
 		loading?.abort();
 		viewed = undefined;
 		resetReplay();
+
+		// 重置目录和选择状态，等待新产品的列表返回
 		provider = next;
 		directoryUrl = "/api" + providers[provider].path;
 		fingerprint = initial = chosen = "";
@@ -327,6 +379,8 @@ function navigate(): void {
 		branch.hidden = pending.hidden = true;
 		for (const id of ["name", "stamp", "nfiles", "updated"]) get(id).textContent = "";
 		switchLibrary(provider);
+
+		// 同步导航高亮、页面标题和加载提示
 		const active = activeProvider();
 		for (const link of get("providers").children) link.setAttribute("aria-current", link === active ? "page" : "false");
 		document.title = "Agent Insights · " + active.textContent;
@@ -334,21 +388,26 @@ function navigate(): void {
 		void refresh();
 		return;
 	}
+
+	// 同一产品内导航时，仅在侧栏找不到对应链接时重新定位
 	if (fingerprint) void route(!get("list").querySelector('a[href="' + CSS.escape(location.hash) + '"]'));
 }
 
-/** 将物理分支一并写入浏览器历史 */
+/** 将用户选择的物理分支写入会话链接 */
 function chooseBranch(): void {
 	if (chosen && branch.value) location.hash = providers[provider].path + "/" + chosen + "?branch=" + branch.value;
 }
 
-/** 仅比较当前快照的来源文件状态 */
+/** 检查当前快照是否有更新并提示用户刷新 */
 async function checkChanges(): Promise<void> {
+	// 页面不可见、已有检查或加载任务、更新提示已显示时跳过轮询
 	const target = viewed;
 	if (document.hidden || loading || checking || !target || !pending.hidden) return;
 	checking = true;
 	try {
 		const result = await request<IChangeResult>(directoryUrl + "/" + target.id + "/changes?snapshot=" + target.snapshot);
+
+		// 仅提示仍在阅读的快照发生变化，等待用户主动更新
 		if (target === viewed && !loading && result.changed) notify();
 	} catch {
 		if (target === viewed && !loading) notify("快照不可用，点击刷新");
@@ -357,21 +416,27 @@ async function checkChanges(): Promise<void> {
 	}
 }
 
-/** 重新发现新增会话，首次连接失败或空库时自动恢复 */
+/** 轮询会话目录并在有可用会话时恢复首次导航 */
 async function discover(): Promise<void> {
 	if (document.hidden) return;
 	const { signal } = scope;
 	await sync();
+
+	// 首次连接失败或目录为空后出现新会话时，自动打开当前地址
 	if (!signal.aborted && rows.size && !chosen && !loading) await route(true);
 }
 
 let discoveryTimer: number;
 let changeTimer: number;
-/** 页面进入后台时停止两种轮询，返回前台后立即检查 */
+
+/** 根据页面可见性管理目录和快照变更轮询 */
 function observe(): void {
+	// 先清除旧定时器，后台页面暂停轮询
 	window.clearInterval(discoveryTimer);
 	window.clearInterval(changeTimer);
 	if (document.hidden) return;
+
+	// 返回前台时立即检查一次，之后以更短的间隔检查当前快照
 	void discover();
 	void checkChanges();
 	discoveryTimer = window.setInterval(discover, 15000);

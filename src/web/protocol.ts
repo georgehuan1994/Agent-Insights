@@ -1,34 +1,41 @@
 import type { ISessionInfo } from "../codex/catalog.js";
 import type { IReplay } from "../replay/model.js";
 
-/** 物理位置只在已选会话的来源里返回，列表只传分支 ID */
+/** 浏览器会话列表中的单条会话信息 */
 export type TSessionRow = Omit<ISessionInfo, "branches"> & {
-	/** 当前逻辑线程可选的物理 rollout ID */
+	/** 当前会话可选的分支 ID 列表，宿主条目使用目录键 */
 	branches: string[];
 };
 
+/** 会话目录接口返回的列表及索引状态 */
 export interface IDirectory {
-	/** 可供选择的本机线程 */
+	/** 当前产品可供浏览的本机会话和子项 */
 	items: TSessionRow[];
-	/** 数据库不可用，列表来自回退索引 */
+
+	/** 是否因部分来源不可用而使用了备用索引或不完整的目录 */
 	degraded: boolean;
-	/** 启动终端所在的线程 */
+
+	/** 启动服务的终端所在的 Codex 线程 ID */
 	current?: string;
 }
 
+/** 会话详情接口返回的回放快照 */
 export interface ILoaded {
-	/** 与本次解析绑定的原文标识 */
+	/** 查询原始记录和检查更新时使用的快照 ID */
 	snapshot: string;
-	/** 不含原始行文本的对话与来源 */
+
+	/** 省去原始行正文的时间线和来源信息 */
 	replay: IReplay;
 }
 
+/** 当前快照的搜索结果 */
 export interface ISearchResult {
-	/** 条目键对应的第一条命中行 */
+	/** 每个命中条目的定位键及其首个匹配行号 */
 	matches: Record<string, number>;
 }
 
+/** 快照来源的变更检查结果 */
 export interface IChangeResult {
-	/** 所选快照依赖的源文件是否发生变化 */
+	/** 快照依赖的文件或宿主记录范围是否发生变化 */
 	changed: boolean;
 }

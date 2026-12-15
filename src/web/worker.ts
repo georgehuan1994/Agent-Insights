@@ -8,89 +8,123 @@ import type { TProvider } from "./providers.js";
 import type { IHostSources } from "../ued/catalog.js";
 import { buildHostReplay, observeNative } from "../ued/replay.js";
 
+/** 解析线程返回的回放数据和来源版本 */
 export interface ILoaded {
-	/** 仅携带时间线和行定位信息，原文保留在 Worker */
+	/** 省去原始行正文的时间线和行定位信息 */
 	replay: IReplay;
-	/** 与文件读取使用同一时点的元数据，用于后续的轻量轮询 */
+
+	/** 读取快照时各来源路径对应的版本标识 */
 	stamps: Map<string, string>;
-	/** Claude 主流在扫描前记录的子代理目录版本，包含当时不存在的空目录 */
+
+	/** 扫描 Claude 主会话前的子代理目录版本标识 */
 	children?: string;
 }
 
+/** 主线程发给解析线程的加载、按行读取或搜索命令 */
 export type TQuery = {
-	/** 加载本机物理分支 */
+	/** 加载分支快照的命令标识 */
 	action: "load";
-	/** 已注册的内置解析来源 */
+
+	/** 目标会话所属的产品 */
 	provider: TProvider;
-	/** 宿主索引选出的可信目录和候选窗口 */
+
+	/** 宿主索引选出的记录目录和候选窗口 */
 	sources?: IHostSources;
-	/** 要求首行与所选线程 ID 一致 */
+
+	/** 产品内的会话或窗口 ID */
 	id: string;
-	/** 服务端已解析出的物理文件路径 */
+
+	/** 服务端从目录选出的文件路径或宿主目录键 */
 	path: string;
-	/** 本机 sessions 根目录 */
+
+	/** 本机 Codex 会话根目录 */
 	sessions: string;
-	/** 存在时按 Claude Code 的目录和事件协议解析 */
+
+	/** 启用 Claude Code 时的配置根目录 */
 	claudeHome?: string;
 } | {
-	/** 读取页面中可见的原始行 */
+	/** 按行读取快照记录的命令标识 */
 	action: "record";
+
 	/** 快照内的文件标签 */
 	file: string;
-	/** 从 1 开始的原文件行号 */
+
+	/** 从 1 开始的记录行号 */
 	line: number;
 } | {
-	/** 搜索当前快照 */
+	/** 搜索快照的命令标识 */
 	action: "search";
-	/** 用户提供的字面搜索词或行号 */
+
+	/** 用户输入的关键词或行号定位表达式 */
 	term: string;
 };
 
+/** 包含命令和专用回复端口的线程间请求 */
 interface IRequest {
-	/** 每个请求独占的回复通道 */
+	/** 本次请求独占的回复端口 */
 	port: MessagePort;
-	/** 仅服务器内部可构造的命令 */
+
+	/** 解析线程要执行的命令 */
 	query: TQuery;
 }
 
+/** 解析线程对单次请求的响应 */
 export interface IReply {
-	/** 不含文件内容的固定错误码 */
+	/** 命令失败时返回的错误码 */
 	error?: string;
-	/** 按命令分别返回时间线、单条原文或行号表 */
+
+	/** 命令成功时返回的快照信息、单行记录或搜索结果 */
 	value?: ILoaded | IRecordLine | Record<string, number>;
 }
 
-// 每个 Worker 只解析一个快照，避免后续查询混入其他线程或文件的新版本
+/** 当前快照中按文件标签和行号索引的可见记录 */
 const lines = new Map<string, IRecordLine>();
+
+/** 当前解析线程供后续查询使用的回放快照 */
 let model: IReplay | undefined;
 
 /**
- * 一次读取中提取页面可用信息，未投影和未遮盖的私密行不入缓存
- * @param query 已核准的线程 ID 和来源路径
+ * 构建指定分支的回放快照并缓存可查询的原始记录
+ * @param query 包含目标会话和来源路径的加载命令
  */
-function load(query: Extract<TQuery, { action: "load" }>): ILoaded {
+function load(query: Extract<TQuery, {
+	/** 仅匹配加载快照的命令标识 */
+	action: "load"
+}>): ILoaded {
 	const stamps = new Map<string, string>();
-	/** 每个来源完成投影即释放其原始行，后续子代理定位只依赖主链的元数据 */
+
+	/** 依次提供已核验的 Codex 会话来源并登记文件版本 */
 	function* sources(): Generator<ISourceFile> {
 		for (const source of iterateLocalSession(query.path, query.sessions)) {
+			// 校验末端文件的线程身份，拒绝使用读取期间无法确认版本的来源
 			if (source.path === query.path && source.file.thread !== query.id) throw new ReadFailure("identity-conflict");
 			if (!source.stamp) throw new ReadFailure("changed");
 			stamps.set(source.path, source.stamp);
 			yield source;
+
+			// 当前文件已转换为回放条目，后续子代理定位只需主链元数据
 			source.raw.length = 0;
 		}
 	}
+
+	// 先记录主会话的子代理目录版本，便于发现解析期间新增的子文件
 	const children = query.provider === "claude" && !query.id.includes("~") ? childStamp(query.path) : undefined;
 	let replay: IReplay;
+
+	// 宿主回放以索引选出的记录为入口，原生回放先读取产品自身的会话
 	if (query.provider === "ued") {
 		if (!query.sources) throw new ReadFailure("missing-rollout");
 		replay = buildHostReplay(query.sources, query.id, query.sessions, query.claudeHome, stamps);
 	} else {
 		replay = query.provider === "claude" && query.claudeHome
 			? buildClaudeReplay(query.claudeHome, query.id, query.path, stamps) : buildReplay(sources());
+
+		// 确认已读取选定的原生分支后，再附加与该分支关联的宿主证据
 		if (!stamps.has(query.path)) throw new ReadFailure("missing-rollout");
 		if (query.sources) observeNative(replay, query.sources, query.provider, query.id, stamps);
 	}
+
+	// 只缓存回放条目引用的记录，向主线程返回时间线时移除行正文
 	for (const round of replay.rounds) {
 		for (const item of round.entries) {
 			for (const line of item.lines) {
@@ -106,14 +140,17 @@ function load(query: Extract<TQuery, { action: "load" }>): ILoaded {
 }
 
 /**
- * 混合行的公共字段适用于所有块，块内的工具 ID 和参数只命中对应条目
+ * 判断指定条目引用的记录内容是否匹配关键词
  * @param row 包含遮盖后原文的物理行
  * @param ref 当前条目对该行的引用
  * @param needle 小写查询词
  */
 function contains(row: IRecordLine | undefined, ref: IRecordLine, needle: string): boolean {
+	// 先检查整行，未指定内容块时可直接使用整行的匹配结果
 	if (!row?.raw.toLowerCase().includes(needle)) return false;
 	if (ref.block === undefined) return true;
+
+	// 多个工具共用一行时，只在公共字段和当前块中复查，避免命中其他工具的参数
 	const record = JSON.parse(row.raw);
 	const blocks = record.message?.content;
 	if (!Array.isArray(blocks) || blocks.length < 2) return true;
@@ -122,11 +159,13 @@ function contains(row: IRecordLine | undefined, ref: IRecordLine, needle: string
 }
 
 /**
- * 返回命中条目及优先展示的关联行，保留模型调用与返回之间的区别
+ * 按关键词或行号定位表达式搜索回放条目
  * @param replay 当前 Worker 持有的快照
  * @param term 输入的关键词、L19 或 C:19 等定位表达式
+ * @returns 每个命中条目的定位键及其首个匹配行号
  */
 function search(replay: IReplay, term: string): Record<string, number> {
+	// 定位表达式可指定来源标签和内容块下标，其余输入按字面文本匹配
 	const needle = term.trim().toLowerCase();
 	const location = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/.exec(needle);
 	const hits: Record<string, number> = {};
@@ -136,9 +175,12 @@ function search(replay: IReplay, term: string): Record<string, number> {
 				const label = ref.source ?? round.source;
 				if (location?.[1] && location[1] !== label.toLowerCase()) continue;
 				const row = lines.get(label + ":" + ref.line);
+
+				// 按行定位时只比较位置，普通搜索同时检查条目标题、正文和关联原始记录
 				if (location ? ref.line === Number(location[2]) && (!location[3] || ref.block === Number(location[3]))
 					: item.title.toLowerCase().includes(needle) || item.text.toLowerCase().includes(needle)
 						|| contains(row, ref, needle)) {
+					// 保存首个匹配行，便于打开条目时定位到对应的调用或返回记录
 					hits[item.key] = ref.line;
 					break;
 				}
@@ -149,12 +191,15 @@ function search(replay: IReplay, term: string): Record<string, number> {
 }
 
 /**
- * 只从完成投影的快照读取，不根据 HTTP 参数拼接磁盘路径
+ * 执行解析线程收到的命令并返回响应
  * @param query 加载、读取或搜索请求
  */
 function answer(query: TQuery): IReply {
+	// 每个 Worker 只装载一个快照，保持后续查询使用同一版本
 	if (query.action === "load" && !model) return { value: load(query) };
 	if (!model) return { error: "expired" };
+
+	// 只在已加载的快照中检索和取行，避免将查询参数解释为磁盘路径
 	if (query.action === "search") return { value: search(model, query.term) };
 	if (query.action === "record") {
 		const value = lines.get(query.file + ":" + query.line);
@@ -164,10 +209,11 @@ function answer(query: TQuery): IReply {
 }
 
 /**
- * 禁止将解析异常、系统错误或文件正文传给服务端日志
+ * 将解析异常转换为可返回主线程的错误码
  * @param error 内部错误
  */
 function code(error: unknown): string {
+	// 隐藏系统异常中的路径和正文，只保留已知的读取失败分类
 	if (!(error instanceof ReadFailure)) return "worker";
 	switch (error.message) {
 		case "changed":
@@ -185,7 +231,7 @@ function code(error: unknown): string {
 }
 
 /**
- * 请求通过独立的 MessagePort 回复，结束时释放监听器
+ * 通过请求专用端口发送执行结果或错误码
  * @param request 主线程传递的命令及回复端口
  */
 function handle({ query, port }: IRequest): void {
@@ -194,6 +240,7 @@ function handle({ query, port }: IRequest): void {
 	} catch (error) {
 		port.postMessage({ error: code(error) });
 	} finally {
+		// 每个端口只服务一次请求，回复后立即释放
 		port.close();
 	}
 }

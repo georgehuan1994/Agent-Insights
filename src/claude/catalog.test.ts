@@ -10,11 +10,12 @@ const other = "00000000-0000-0000-0000-000000000002";
 const agent = "a0123456789abcdef";
 
 /**
- * 创建临时根目录，避免依赖本机用户数据
+ * 创建独立的 Claude Code 测试目录并注册清理函数
  * @param t 管理测试资源的上下文
  */
 function fixture(t: TestContext): string {
 	const home = mkdtempSync(join(tmpdir(), "insights-claude-list-"));
+
 	/** 移除本测试的临时数据 */
 	function cleanup(): void {
 		rmSync(home, { recursive: true, force: true });
@@ -24,10 +25,10 @@ function fixture(t: TestContext): string {
 }
 
 /**
- * 在指定项目下写入主流样本
+ * 在指定项目中写入主会话样本并返回文件路径
  * @param home 临时根目录
  * @param sessionId 文件名与记录中的会话 ID
- * @param rows 不含换行符的事件对象
+ * @param rows 按写入顺序排列的事件对象
  * @param project 项目目录
  */
 function save(home: string, sessionId: string, rows: object[], project = "E--work"): string {
@@ -41,11 +42,13 @@ function save(home: string, sessionId: string, rows: object[], project = "E--wor
 }
 
 /**
- * 头部大图与尾部改名同时出现，按真实工作区分组并保持子流元数据边界
+ * 验证会话目录能提取最新标题、初始工作目录和子代理信息
  * @param t 测试上下文
  */
 function named(t: TestContext): void {
 	const home = fixture(t);
+
+	// 用大图和长回复隔开首问和改名记录，使两者落在不同的采样区间
 	const path = save(home, main, [
 		{ type: "queue-operation" },
 		{ type: "user", cwd: "\\\\?\\E:\\work", origin: { kind: "human" }, message: { content: [
@@ -56,12 +59,16 @@ function named(t: TestContext): void {
 		{ type: "custom-title", customTitle: "尾部\n改名" },
 		{ type: "ai-title", aiTitle: "自动生成" },
 	]);
+
+	// 子代理正文和任务描述含有私密标记，目录只应使用类型名和主会话的工作目录
 	const sub = join(home, "projects", "E--work", main, "subagents");
 	mkdirSync(sub, { recursive: true });
 	const base = join(sub, "agent-" + agent);
 	writeFileSync(base + ".jsonl", "PRIVATE_CHILD");
 	writeFileSync(base + ".meta.json", JSON.stringify({ agentType: "Explore", toolUseId: "dispatch", description: "PRIVATE_DETAIL" }));
 	const second = save(home, other, [{ type: "ai-title", aiTitle: "自动命名" }], "E--other");
+
+	// 固定三个文件的修改时间，使预期排列顺序与文件枚举顺序无关
 	utimesSync(second, 100, 100);
 	utimesSync(path, 200, 200);
 	utimesSync(base + ".jsonl", 150, 150);
@@ -85,11 +92,13 @@ function named(t: TestContext): void {
 }
 
 /**
- * 首问中的图像跨越采样边界，后续手动命名仍优先于末尾自动命名
+ * 验证跨块读取大图后仍优先采用用户自定义标题
  * @param t 测试上下文
  */
 function large(t: TestContext): void {
 	const home = fixture(t);
+
+	// 让手动命名落在首问之后的下一块，并在文件末尾写入自动标题
 	save(home, main, [
 		{ type: "user", cwd: "E:\\work", origin: { kind: "human" }, message: { content: [
 			{ type: "image", source: { data: "x".repeat(240000) } }, { type: "text", text: "原始提问" },
@@ -103,12 +112,14 @@ function large(t: TestContext): void {
 }
 
 /**
- * 首问过滤通知、工具回执和压缩摘要，阻断凭据与其他会话的标题
+ * 验证首问的筛选、敏感标题回退和长文本截断
  * @param t 测试上下文
  */
 function preview(t: TestContext): void {
 	const home = fixture(t);
 	const origin = { kind: "human" };
+
+	// 混入通知、摘要、工具回执和其他会话的标题，只有首个真人提问可用
 	save(home, main, [
 		{ type: "user", origin: { kind: "task-notification" }, message: { content: "通知" } },
 		{ type: "user", origin, isCompactSummary: true, message: { content: "摘要" } },
@@ -119,23 +130,29 @@ function preview(t: TestContext): void {
 		{ type: "custom-title", sessionId: other, customTitle: "外部标题" },
 	]);
 	assert.equal(readClaudeCatalog(home).items[0]?.name, "首个 提问");
+
+	// 所有候选都命中遮盖规则时，目录应显示会话 ID 缩写
 	save(home, main, [
 		{ type: "user", origin, message: { content: "password=PRIVATE" } },
 		{ type: "ai-title", aiTitle: "<system-reminder>PRIVATE" },
 		{ type: "custom-title", customTitle: "access_token=PRIVATE" },
 	]);
 	assert.equal(readClaudeCatalog(home).items[0]?.name, "Claude Code · " + main.slice(0, 8));
+
+	// 用旧版 turnOrigin 字段验证兼容性，省略号也计入长度上限
 	save(home, main, [{ type: "user", turnOrigin: "human", message: { content: "长".repeat(140) } }]);
 	assert.equal(readClaudeCatalog(home).items[0]?.name, "长".repeat(99) + "…");
 }
 
 /**
- * 空目录、任意文件和重复会话 ID 均不得变成可选的错误路径
+ * 验证空目录、非标准文件名和重复会话 ID 的处理
  * @param t 测试上下文
  */
 function duplicates(t: TestContext): void {
 	const home = fixture(t);
 	assert.deepEqual(readClaudeCatalog(home).items, []);
+
+	// 在两个项目中写入相同的会话 ID，预期仅保留一个无法选中分支的条目
 	save(home, "random", []);
 	save(home, main, [{ type: "custom-title", customTitle: "候选一" }]);
 	save(home, main, [{ type: "custom-title", customTitle: "候选二" }], "copy");

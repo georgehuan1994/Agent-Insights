@@ -2,12 +2,15 @@ import { isCall, reconstruct } from "./reconstruct.js";
 import type { IEvidence } from "./rollout.js";
 import type { ISourceFile } from "./source.js";
 
+/** 回放条目与同一文件中相关记录的对应关系 */
 export interface IRelation {
-	/** 在本文件中有唯一开始记录的轮次 ID */
+	/** 条目所属的轮次 ID */
 	turn: string;
-	/** 决定左栏位置的用户可见条目或调用 */
+
+	/** 决定条目在时间线中位置的主记录 */
 	primary: IEvidence;
-	/** 同一来源内的对应消息、返回候选或压缩记录，保留物理行号 */
+
+	/** 与主记录关联的消息、工具返回或上下文压缩记录 */
 	links: IEvidence[];
 }
 
@@ -19,7 +22,7 @@ const visible = new Set([
 ]);
 
 /**
- * 仅在消息配对时读取原行中的正文与来源标记
+ * 按事件行号读取原始记录的 payload 字段
  * @param source 经校验的同一份快照
  * @param event 保留物理行号的记录
  */
@@ -29,15 +32,16 @@ function payload(source: ISourceFile, event: IEvidence): Record<string, unknown>
 }
 
 /**
- * 提取可选对象字段，忽略不符合结构的元数据
+ * 读取可选的 JSON 对象字段
  * @param value 原始字段
+ * @returns 原对象，字段缺失、为数组或不是对象时返回空对象
  */
 function object(value: unknown): Record<string, unknown> {
 	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 /**
- * 用户侧两种记录没有共同消息 ID，只接受紧邻且逐段文本相等的纯用户输入
+ * 判断用户消息和界面条目是否表示同一次纯文本输入
  * @param source 原始行所在文件
  * @param response 候选的 response_item.message
  * @param kinds 每段输入的来源标记
@@ -46,8 +50,12 @@ function object(value: unknown): Record<string, unknown> {
 function matchesUser(source: ISourceFile, response: Record<string, unknown>, kinds: unknown, event: IEvidence): boolean {
 	const input = response.content;
 	const content = object(payload(source, event).item).content;
+
+	// 输入分段、界面文本和来源标记必须逐一对应
 	if (!Array.isArray(input) || !input.length || !Array.isArray(content) || !Array.isArray(kinds)
 		|| content.length !== input.length || kinds.length !== input.length) return false;
+
+	// 两种用户记录没有共同的消息 ID，按原顺序逐段核对来源和文本
 	for (const [i, value] of input.entries()) {
 		const part = object(value);
 		const text = object(content[i]);
@@ -58,20 +66,22 @@ function matchesUser(source: ISourceFile, response: Record<string, unknown>, kin
 }
 
 /**
- * 重复 ID 会使同一轮中的消息失去一一对应关系
+ * 按消息 ID 登记助手消息或对应的界面条目
  * @param index 一种角色下的候选记录
  * @param id 消息或界面条目 ID
  * @param row 本次遇到的候选
  */
 function remember(index: Map<string, IEvidence | null>, id: string, row: IEvidence): void {
+	// 同一轮次内同类 ID 重复时标为冲突，避免关联到任意一条记录
 	index.set(id, index.has(id) ? null : row);
 }
 
 /**
- * 用不同的证据分别匹配用户输入、助手消息和上下文压缩
+ * 为轮内的可见消息和上下文压缩条目查找对应的原始记录
  * @param source 原始文件快照
  * @param turn 当前轮次 ID
  * @param events 已排除子代理继承前缀的轮内事件
+ * @returns 从可见条目行号到对应原始记录的映射
  */
 function counterparts(source: ISourceFile, turn: string, events: IEvidence[]): Map<number, IEvidence> {
 	const links = new Map<number, IEvidence>();
@@ -84,6 +94,8 @@ function counterparts(source: ISourceFile, turn: string, events: IEvidence[]): M
 		if (row.kind === "ContextCompaction") completed.push(row);
 		if (row.kind === "AgentMessage" && row.ref) remember(assistants, row.ref, row);
 		if (row.kind !== "message") continue;
+
+		// 消息元数据若指定了其他轮次，就不能与当前条目配对
 		const response = payload(source, row);
 		const metadata = object(response.internal_chat_message_metadata_passthrough);
 		if (metadata.turn_id !== undefined && metadata.turn_id !== turn) continue;
@@ -91,14 +103,18 @@ function counterparts(source: ISourceFile, turn: string, events: IEvidence[]): M
 			remember(messages, response.id, row);
 		}
 		const next = events[i + 1];
-		// 同样的 role=user 也用于环境信息，必须核对来源和物理邻接
+
+		// 环境信息也可能使用 role=user，需核对输入来源和原始行是否相邻
 		if (response.role === "user" && next?.kind === "UserMessage" && next.line === row.line + 1
 			&& matchesUser(source, response, metadata.content_item_kinds, next)) links.set(next.line, row);
 	}
+
+	// 助手消息与界面条目通过双方各自唯一的消息 ID 对应
 	for (const [id, item] of assistants) {
 		const response = messages.get(id);
 		if (item && response) links.set(item.line, response);
 	}
+
 	// 压缩前后可穿插 turn_context 等记录，没有唯一对应关系时不猜测
 	const start = compacted[0];
 	const finish = completed[0];
@@ -109,7 +125,7 @@ function counterparts(source: ISourceFile, turn: string, events: IEvidence[]): M
 }
 
 /**
- * 恢复交错轮次的文件顺序
+ * 按主记录在文件中的行号比较两条关联
  * @param a 第一条关联
  * @param b 第二条关联
  */
@@ -118,7 +134,7 @@ function byLine(a: IRelation, b: IRelation): number {
 }
 
 /**
- * 以可见事件和模型调用为入口，返回同一物理文件内的关联证据
+ * 生成单个来源文件中按行号排序的回放条目及其关联记录
  * @param source 主分支有效前缀或含继承边界的子代理文件
  */
 export function relate(source: ISourceFile): IRelation[] {
@@ -130,6 +146,7 @@ export function relate(source: ISourceFile): IRelation[] {
 		const returned = new Set<IEvidence>();
 		for (const primary of events) {
 			if (isCall(primary)) {
+				// 将已配对的返回收进调用条目，避免在时间线上重复展示
 				const links = run.outputs.get(primary.line) ?? [];
 				for (const result of links) returned.add(result);
 				items.push({ turn, primary, links });
@@ -141,5 +158,7 @@ export function relate(source: ISourceFile): IRelation[] {
 		}
 		if (stop) items.push({ turn, primary: stop, links: [] });
 	}
+
+	// 轮次可能交错出现，合并后按主记录行号恢复原始顺序
 	return items.sort(byLine);
 }

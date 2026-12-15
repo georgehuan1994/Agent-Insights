@@ -3,29 +3,40 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * 生成同一窗口的外层请求、内层切换、工具、双向权限和一次旧记录回放
+ * 创建包含会话历史、协议日志和文件变更的临时 UED 数据集
  * @param root 临时 UED 目录
- * @param outer 该窗口可见的会话
- * @param inner 直接对应原生输入的 SDK 会话
+ * @param outer 宿主记录的外层会话 ID
+ * @param inner 原生会话对应的 SDK 会话 ID
+ * @returns 生成的窗口协议日志路径
  */
 export function sampleHost(root: string, outer: string, inner: string): string {
 	const folder = join(root, "logs", "20261215T101500", "window-1");
 	mkdirSync(folder, { recursive: true });
 	const log = join(folder, "acpProtocol.log");
+
+	// 在历史状态中加入不应出现在回放里的提问和配置字段
 	const state = { entries: [{ sessionIdOnAgent: outer, title: "变更调查", firstPrompt: "HIDDEN_PROMPT",
 		cwd: "C:/test", agentId: "claude-code", lastUsedAt: Date.now() }] };
 	writeFileSync(join(root, "state.json"), JSON.stringify({ "acp.sessionHistory": state, config: "HIDDEN_SETTINGS" }));
+
+	// 为同一连接分别构造宿主发送和接收的帧头
 	const prefix = "[10:15:12] [info] [renderer:1] [claude-code#demo] ";
 	const send = prefix + "→ ";
 	const receive = prefix + "← ";
 	const common = { sessionId: outer };
 	const toolCallId = "read-left";
 	const notify = receive + "Notification 'session/update' params=";
+
+	// 用同一个工具 ID 关联工具声明、权限请求和文件变更
 	const call = notify + JSON.stringify({ ...common, update: { toolCallId, sessionUpdate: "tool_call",
 		status: "pending", _meta: { claudeCode: { toolName: "Read" } }, title: "Read left.ts", rawInput: { password: "HIDDEN_ARG" } } });
+
+	// 用 SDK 初始化通知建立外层会话与原生会话的映射
 	const init = receive + "Notification '_claude/sdkMessage' params=" + JSON.stringify({
 		...common, message: { session_id: inner, type: "system", subtype: "init" },
 	});
+
+	// 让双向请求使用相同编号，并在历史加载中再次出现同一工具调用
 	writeFileSync(log, [
 		send + "Request 'session/prompt' (1) params=" + JSON.stringify(common), init, call,
 		receive + "Request 'session/request_permission' (1) params=" + JSON.stringify({ ...common, toolCall: { toolCallId } }),
@@ -36,6 +47,8 @@ export function sampleHost(root: string, outer: string, inner: string): string {
 		send + "Request 'session/load' (2) params=" + JSON.stringify(common), init, call.replace("pending", "completed"),
 		receive + "Response 'session/load' (2) in 3ms result={}",
 	].join("\n") + "\n");
+
+	// 按外层会话摘要写入变更索引，同时保留工具创建和文件监听两类记录
 	const scope = join(root, "session-changes", "test", "sessions");
 	mkdirSync(scope, { recursive: true });
 	const name = createHash("sha256").update(outer).digest("hex").slice(0, 32);

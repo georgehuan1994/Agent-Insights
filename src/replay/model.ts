@@ -4,106 +4,146 @@ import { relate, type IRelation } from "../codex/relations.js";
 import type { IEvidence } from "../codex/rollout.js";
 import type { ISourceFile } from "../codex/source.js";
 
+/** 回放条目关联的单条记录及其在来源中的位置 */
 export interface IRecordLine {
-	/** 跨来源证据的快照内短名，缺失时沿用当前组的来源 */
+	/** 记录所属来源的短名，省略时沿用当前分组的来源 */
 	source?: string;
-	/** 结构化文件里的数组定位，此时 line 是快照内序号 */
+
+	/** 结构化文件中的记录位置，存在时 line 表示快照内序号 */
 	location?: string;
-	/** 日志封装或只读投影，不应标为逐字原文 */
+
+	/** 是否为日志封装或结构化数据生成的展示记录 */
 	projected?: boolean;
-	/** 在未压缩文件中的物理行号 */
+
+	/** 从 1 开始的物理行号或快照内序号 */
 	line: number;
+
 	/** 同一物理行的 message.content 分块下标，从 0 开始 */
 	block?: number;
-	/** 记录序号，不能单独作为跨文件定位键 */
+
+	/** 来源文件内的记录序号 */
 	ordinal?: number;
-	/** 行首在解压后原始字节流中的位置 */
+
+	/** 行首在解压后字节流中的偏移量，结构化记录使用 0 */
 	offset: number;
-	/** 记录切换标签 */
+
+	/** 切换关联记录时显示的标签 */
 	label: string;
-	/** 单行原文或已遮盖的等结构 JSON */
+
+	/** 单行原文或遮盖后的 JSON，按需读取时初始为空字符串 */
 	raw: string;
-	/** 有被遮盖的字段，禁止标为逐字原文 */
+
+	/** 是否有内容已被遮盖 */
 	masked: boolean;
 }
 
+/** 回放时间线中的单个事件及其关联记录 */
 export interface IEntry {
 	/** 关联依据、冲突或证据缺口 */
 	note?: string;
-	/** 跳到同一应用里的其他证据视角 */
+
+	/** 指向其他证据视图的应用内链接 */
 	links?: {
-		/** 跳转说明 */
+		/** 链接的显示文字 */
 		label: string;
-		/** 同源哈希路由 */
+
+		/** 应用内的哈希路由地址 */
 		href: string;
 	}[];
-	/** 由来源和主记录行号生成的页面定位键 */
+
+	/** 当前回放内唯一的条目定位键 */
 	key: string;
+
 	/** 回放使用的事件分类 */
 	kind: string;
+
 	/** 列表中的动作或角色 */
 	title: string;
+
 	/** 可见消息全文或执行摘要 */
 	text: string;
-	/** 主记录在源文件中的时间 */
+
+	/** 主记录的时间戳，单位为毫秒 */
 	time?: number;
-	/** 缺少日期的本地观察时间，不推断执行日期 */
+
+	/** 未附日期的本地观察时间 */
 	clock?: string;
-	/** 原始条目提供的执行时长，单位毫秒 */
+
+	/** 事件的执行时长，单位为毫秒 */
 	duration?: number;
+
 	/** 执行状态或工具返回的可用性 */
 	status?: string;
-	/** 子代理线程 ID，只有文件存在时可进入 */
+
+	/** 关联的子代理线程 ID */
 	peer?: string;
-	/** 选中项对应的来源行 */
+
+	/** 该条目可供切换查看的来源记录 */
 	lines: IRecordLine[];
 }
 
+/** 一次对话轮次或一组宿主事件的回放条目 */
 export interface IRound {
 	/** 宿主按请求区间或文件分组时的标题 */
 	title?: string;
-	/** 宿主观察范围，未指定时沿用原生轮次 */
+
+	/** 宿主事件的分组类型，省略时表示原生对话轮次 */
 	kind?: "load" | "resume" | "prompt" | "session" | "files" | "window";
-	/** 原始 turn_id 或有消息证据的轮次定位键 */
+
+	/** 轮次或事件分组的定位标识 */
 	id: string;
+
 	/** 来源文件的页面短名 */
 	source: string;
-	/** 按主记录行号排列的事件 */
+
+	/** 按展示顺序排列的事件条目 */
 	entries: IEntry[];
 }
 
+/** 回放来源文件的身份和可查看的记录范围 */
 export interface IOrigin {
 	/** 当前页面内的文件短名 */
 	label: string;
-	/** 绝对路径 */
+
+	/** 来源文件的绝对路径 */
 	path: string;
-	/** 校验过来源身份的线程或子代理 ID */
+
+	/** 来源所属的线程、子代理或宿主记录标识 */
 	thread: string;
-	/** 子代理路径，主分支为空 */
+
+	/** 附属子代理的显示名称或路径 */
 	agent?: string;
-	/** 排除继承前缀后的首行 */
+
+	/** 本次回放采纳的首行行号 */
 	first: number;
-	/** 当前分支采纳的最后一行 */
+
+	/** 本次回放采纳的末行行号 */
 	last: number;
 }
 
+/** 包含来源目录和事件分组的会话回放快照 */
 export interface IReplay {
-	/** 通过目录直接打开一个独立子代理，没有载入父会话 */
+	/** 是否单独打开了子代理会话 */
 	standaloneAgent?: boolean;
+
 	/** 解析来源，离线 Codex 快照可以省略 */
 	provider?: "codex" | "claude" | "ued";
-	/** 主线程及直接子代理的文件目录 */
+
+	/** 本次回放涉及的来源文件列表 */
 	files: IOrigin[];
-	/** 只包含可查看的消息与执行记录 */
+
+	/** 按展示顺序排列的对话轮次或宿主事件分组 */
 	rounds: IRound[];
-	/** 生成时间，毫秒 */
+
+	/** 快照生成时间戳，单位为毫秒 */
 	created: number;
-	/** 选取的客户端版本 */
+
+	/** 来源客户端的版本号或协议标识 */
 	version: string;
 }
 
 /**
- * 仅在需要遮盖时改写记录，保留其余行的空白、键顺序、转义和原始数字精度
+ * 从 Codex 文件快照读取指定行并生成带定位信息的可展示记录
  * @param source 已校验的单文件快照
  * @param row 物理来源行
  * @param label 对照标签
@@ -111,12 +151,14 @@ export interface IReplay {
 function lineOf(source: ISourceFile, row: IEvidence, label: string): IRecordLine {
 	const raw = source.raw[row.line - 1];
 	if (!raw) throw new Error("来源行缺失");
+
+	// 上一行的结束位置即当前行的起始偏移，文件首行从字节 0 开始
 	return { line: row.line, ordinal: row.ordinal, offset: source.file.rows[row.line - 2]?.end ?? 0,
 		label, ...protectLine(raw) };
 }
 
 /**
- * 只展示可见的文本分段
+ * 按原始顺序合并消息内容中的文本分段
  * @param value 事件条目的 content
  */
 function content(value: unknown): string {
@@ -128,12 +170,14 @@ function content(value: unknown): string {
 }
 
 /**
- * 从工具入参提取简短提示，完整入参留给右侧检查器
+ * 从已遮盖的工具参数或脚本中提取简短预览
  * @param value 已通过遮盖处理的参数或脚本
  */
 function preview(value: unknown): string {
 	if (typeof value !== "string") return "";
 	const text = value.trim();
+
+	// 结构化参数优先展示标题、命令或查询等可读字段
 	if (text.startsWith("{")) {
 		try {
 			const input = JSON.parse(text);
@@ -144,11 +188,13 @@ function preview(value: unknown): string {
 			// 以花括号开头的脚本未必是 JSON
 		}
 	}
+
+	// 其他输入移除开头的执行标记，折叠空白并限制预览长度
 	return text.replace(/^\/\/ @exec:.*\n/, "").replace(/\s+/g, " ").slice(0, 230);
 }
 
 /**
- * 汇集可切换证据，不把物理相邻的命令当作调用结果
+ * 将 Codex 主事件和已关联的来源行组装为一条时间线记录
  * @param source 当前来源
  * @param relation 已校验的同轮关系
  */
@@ -160,16 +206,24 @@ function entriesFor(source: ISourceFile, relation: IRelation): IEntry {
 	const label = message ? "事件" : linked ? "调用" : kind.endsWith("_output") ? "返回" : "事件";
 	const primary = lineOf(source, row, label);
 	const lines = [primary];
+
+	// 只展示通过关联校验的记录，多条候选返回分别保留供核对
 	for (const link of links) {
 		const tab = message ? "消息" : linked ? (links.length > 1 ? "候选返回" : "返回") : "压缩记录";
 		lines.push(lineOf(source, link, tab));
 	}
+
+	// 消息与事件一一对应时默认展示消息原文
 	if (message && lines.length === 2) lines.reverse();
 	const p = JSON.parse(primary.raw).payload;
 	const it = p.item ?? {};
+
+	// 优先使用记录给出的耗时，缺失时仅用顺序有效的起止时间估算
 	const duration = row.duration ?? (row.finish && row.start && row.finish >= row.start ? row.finish - row.start : undefined);
 	const entry: IEntry = { key: source.label + "-" + row.line, kind, title: kind, text: "", lines,
 		time: row.time, duration, peer: row.peer };
+
+	// 根据事件类型选取可见正文、工具摘要或执行状态
 	if (message) {
 		entry.title = kind === "UserMessage" ? "你" : "Codex";
 		entry.text = content(it.content) || "非文本消息";
@@ -210,7 +264,7 @@ function entriesFor(source: ISourceFile, relation: IRelation): IEntry {
 }
 
 /**
- * 建立只供本地使用的快照，禁止把完整文件缓存带入页面
+ * 将 Codex 会话的各分支和子代理文件转换为回放快照
  * @param sources 按分支顺序加载的文件
  */
 export function buildReplay(sources: Iterable<ISourceFile>): IReplay {
@@ -220,11 +274,17 @@ export function buildReplay(sources: Iterable<ISourceFile>): IReplay {
 	let version = "";
 	for (const source of sources) {
 		const { file, label, path } = source;
+
+		// 每个来源独立分组，避免相同的轮次 ID 将不同文件的事件合并
 		const group = new Map<string, IRound>();
 		const child = /^S\d+$/.test(label);
+
+		// 版本取自主分支，文件的可见范围从继承历史之后开始
 		if (!child && source.raw[0]) version = JSON.parse(source.raw[0]).payload.cli_version ?? "";
 		files.push({ label, path, thread: file.thread, first: localStart(file) + 1, last: file.rows.length,
 			agent: child ? agents.get(file.thread) ?? label : undefined });
+
+		// 只将回放所需的条目和关联行写入快照，同时记录后续子代理文件的显示名称
 		for (const relation of relate(source)) {
 			const entry = entriesFor(source, relation);
 			if (entry.peer && entry.text) agents.set(entry.peer, entry.text);

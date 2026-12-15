@@ -7,9 +7,11 @@ import { loadSession } from "./source.js";
 import { renderPage } from "../replay/build.js";
 import { buildReplay, type IReplay } from "../replay/model.js";
 
-/** 构造用于验证物理字节、行号与转义边界的合成记录 */
+/** 构造含私密字段、中文文本和特殊 HTML 字符的会话记录 */
 function sample(): string[] {
 	const id = "11111111-1111-1111-1111-111111111111";
+
+	// 让带额外空白和中文的调用紧邻含脚本结束标签的返回，用于核对原文与转义
 	return [
 		JSON.stringify({ type: "session_meta", payload: { id, base_instructions: "PRIVATE_HEADER" } }),
 		JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "t" } }),
@@ -26,11 +28,13 @@ function sample(): string[] {
 	];
 }
 
-/** 用真正的读取器验证 CRLF 和中文对行偏移的影响 */
+/** 从临时会话文件生成离线回放数据 */
 function fixture(): IReplay {
 	const root = mkdtempSync(join(tmpdir(), "insights-page-"));
 	try {
 		const path = join(root, "rollout-2026-01-01T00-00-00-11111111-1111-1111-1111-111111111111.jsonl");
+
+		// 使用 CRLF 分隔记录，测试换行符和多字节字符对后续行偏移的影响
 		writeFileSync(path, sample().join("\r\n"));
 		return buildReplay(loadSession(path, root));
 	} finally {
@@ -38,7 +42,7 @@ function fixture(): IReplay {
 	}
 }
 
-/** 检查无须改写的 JSONL 行逐字不变 */
+/** 验证回放保留原始行文本、字节偏移和工具执行状态 */
 function fidelity(): void {
 	const entries = fixture().rounds[0]!.entries;
 	assert.equal(entries.length, 5);
@@ -46,21 +50,27 @@ function fidelity(): void {
 	assert.equal(call.title, "exec");
 	assert.equal(call.lines[0]?.raw, sample()[4]);
 	assert.equal(call.lines[1]?.line, 6);
+
+	// 返回行的位置应包含前五行的 UTF-8 字节及每一组 CRLF
 	assert.equal(call.lines[1]?.offset, Buffer.byteLength(sample().slice(0, 5).join("\r\n") + "\r\n"));
 	assert.equal(call.lines[1]?.masked, false);
 	assert.equal(entries[3]?.status, "未见返回");
 	assert.equal(entries[4]?.duration, 1024);
 }
 
-/** 检查 HTML 分隔符和敏感记录不会越过展示边界 */
+/** 验证离线页面遮盖敏感记录并安全嵌入回放数据 */
 function isolated(): void {
 	const replay = fixture();
 	assert.equal(replay.rounds[0]?.entries[2]?.lines[1]?.masked, true);
 	assert.equal(replay.rounds[0]?.entries[3]?.lines[0]?.masked, true);
+
+	// 在标题中也加入脚本结束标签和替换字符串，检查整个页面的嵌入结果
 	const name = "</script><img src=x>$&";
 	const page = renderPage(replay, name);
 	assert.doesNotMatch(page, /PRIVATE_|<script>unsafe|<img src=x>/);
 	assert.match(page, /default-src 'none'/);
+
+	// 重新读取嵌入的 JSON，确认 HTML 转义没有改变快照内容
 	const data = /<script id="snapshot" type="application\/json">([\s\S]*?)<\/script>/.exec(page);
 	assert.ok(data?.[1]);
 	assert.deepEqual(JSON.parse(data[1]), JSON.parse(JSON.stringify({ ...replay, name })));

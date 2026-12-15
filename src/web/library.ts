@@ -4,7 +4,9 @@ import { el, get, icon } from "../replay/view.js";
 import type { IDirectory, TSessionRow } from "./protocol.js";
 import { providers, type TProvider } from "./providers.js";
 
+/** 侧栏的会话分类，agents 在宿主目录中对应窗口 */
 type TMode = "normal" | "archive" | "agents";
+
 const search = get<HTMLInputElement>("findSession");
 const list = get("list");
 const small = matchMedia("(max-width: 1100px)");
@@ -18,48 +20,57 @@ let host = false;
 let groups = new Map<string, TSessionRow[]>();
 
 /**
- * 宿主窗口和原生子代理是各自独立的观察入口，不重复计入会话
+ * 确定一条目录记录所属的侧栏分类
  * @param item 会话元数据
  */
 function category(item: TSessionRow): TMode {
+	// 子代理和宿主窗口单独归类，只有原生会话区分归档状态
 	return item.child ? "agents" : !host && item.archived ? "archive" : "normal";
 }
 
 /**
- * 同一目录的不同磁盘前缀和大小写归组
+ * 根据会话的工作目录生成分组键
  * @param item 会话行
  */
 function pathKey(item: TSessionRow): string {
+	// 去掉末尾的目录分隔符，仅对带盘符的路径忽略大小写
 	const path = item.cwd.replace(/[\\/]+$/, "");
 	return /^[a-z]:/i.test(path) ? path.toLowerCase() : path;
 }
 
 /**
- * 今天显示时间，同年显示月日，完整时间保留在悬浮提示中
- * @param ms 活动时间
+ * 将会话的最后活动时间格式化为列表中的短文本
+ * @param ms 最后活动时间的毫秒时间戳
  */
 function when(ms: number): string {
 	if (!ms) return "";
 	const now = new Date();
 	const then = new Date(ms);
+
+	// 今天只显示时分，同年其他日期省略年份，跨年时显示完整日期
 	if (now.toDateString() === then.toDateString()) return then.toTimeString().slice(0, 5);
 	if (now.getFullYear() !== then.getFullYear()) return then.toLocaleDateString("zh-CN");
 	return then.getMonth() + 1 + "/" + then.getDate();
 }
 
 /**
- * 保留浏览器原生前进后退与在新标签页打开的行为
+ * 创建侧栏中的单条会话链接
  * @param row 一条逻辑会话
  */
 function session(row: TSessionRow): HTMLAnchorElement {
+	// 使用原生链接保留浏览器的前进、后退和新标签页打开行为
 	const link = el("a", "session");
 	link.href = prefix + row.id;
 	link.dataset.id = row.id;
 	link.setAttribute("aria-current", row.id === active ? "page" : "false");
+
+	// 悬浮提示保留完整路径、活动时间和分支数量
 	const details = [row.name, row.cwd, row.id, new Date(row.updated).toLocaleString("zh-CN")];
 	if (row.archived) details.push("已归档");
 	if (row.branches.length > 1) details.push(row.branches.length + " 个物理分支");
 	link.title = details.join("\n");
+
+	// 用主图标区分入口类型，并为归档子项和多分支会话追加标记
 	const symbol = row.child ? host ? PanelsTopLeft : Network : row.archived ? Archive : MessageSquare;
 	link.append(icon(symbol), el("span", "session-name", row.name));
 	if (row.archived && row.child) link.append(icon(Archive));
@@ -68,11 +79,13 @@ function session(row: TSessionRow): HTMLAnchorElement {
 	return link;
 }
 
-/** 使折叠按钮与当前各分组一致 */
+/** 根据分组的展开状态更新批量折叠按钮 */
 function updateFold(): void {
 	let opened = false;
 	for (const key of groups.keys()) if (!folded.has(key)) opened = true;
 	const button = get<HTMLButtonElement>("fold");
+
+	// 搜索结果有独立的展开状态，搜索期间禁用批量折叠
 	button.disabled = !!search.value.trim() || !groups.size;
 	button.title = opened ? "折叠所有目录" : "展开所有目录";
 	button.setAttribute("aria-label", button.title);
@@ -80,15 +93,18 @@ function updateFold(): void {
 }
 
 /**
- * 创建目录按钮，重绘后仍能按目录名恢复焦点
+ * 创建可折叠的工作目录分组及其会话列表
  * @param path 归一化的工作目录
  * @param rows 当前筛选条件下的子项
  */
 function folder(path: string, rows: TSessionRow[]): HTMLElement {
+	// 将搜索期间的折叠操作与正常浏览时的状态分开保存
 	const state = search.value.trim() ? searchFolded : folded;
 	const expanded = !state.has(path);
 	const block = el("div", "workspace");
 	const heading = el("button", "folder");
+
+	// 按钮显示目录末级名称和会话数，悬浮时显示完整路径
 	const cwd = rows[0]?.cwd || "未记录工作目录";
 	heading.title = cwd;
 	heading.setAttribute("aria-expanded", String(expanded));
@@ -96,10 +112,13 @@ function folder(path: string, rows: TSessionRow[]): HTMLElement {
 		el("span", "folder-name", cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd), el("span", "folder-total", String(rows.length)));
 	block.append(heading);
 	if (expanded) for (const row of rows) block.append(session(row));
-	/** 过滤时也允许独立查看完整目录 */
+
+	/** 切换当前工作目录的展开状态 */
 	function toggle(): void {
 		if (expanded) state.add(path);
 		else state.delete(path);
+
+		// 只重建当前分组，将焦点交还新按钮并保持列表滚动位置
 		const replacement = folder(path, rows);
 		block.replaceWith(replacement);
 		replacement.querySelector("button")?.focus({ preventScroll: true });
@@ -109,11 +128,13 @@ function folder(path: string, rows: TSessionRow[]): HTMLElement {
 	return block;
 }
 
-/** 按最新会话出现顺序组织项目和组内行 */
+/** 根据当前分类和搜索条件重绘会话目录 */
 function draw(): void {
 	const q = search.value.trim().toLowerCase();
 	groups = new Map();
 	let total = 0;
+
+	// 先筛选分类和关键词，再按工作目录分组，保留各组在目录中首次出现的顺序
 	for (const item of items) {
 		if (category(item) !== mode) continue;
 		if (q && !(item.name + " " + item.id + " " + item.cwd).toLowerCase().includes(q)) continue;
@@ -122,10 +143,14 @@ function draw(): void {
 		groups.get(key)!.push(item);
 		total++;
 	}
+
+	// 更新匹配数量和分类按钮的选中状态
 	get("total").textContent = String(total);
 	for (const button of get("categories").querySelectorAll("button")) {
 		button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
 	}
+
+	// 宿主的子项代表窗口，列表标题、辅助标签和空状态使用相应名称
 	const fragment = document.createDocumentFragment();
 	for (const [path, rows] of groups) fragment.append(folder(path, rows));
 	const windows = host && mode === "agents";
@@ -136,8 +161,9 @@ function draw(): void {
 	updateFold();
 }
 
-/** 仅改变当前分类的展开状态 */
+/** 批量展开或折叠当前分类的工作目录 */
 function toggleAll(): void {
+	// 只要仍有展开的目录就全部折叠，全部折叠时才执行展开
 	let open = true;
 	for (const key of groups.keys()) if (!folded.has(key)) open = false;
 	for (const key of groups.keys()) {
@@ -148,44 +174,51 @@ function toggleAll(): void {
 }
 
 /**
- * 是否使用覆盖式侧栏取决于窗口宽度
+ * 设置会话侧栏的可见状态
  * @param open 是否显示目录
  */
 function show(open: boolean): void {
 	document.body.classList.toggle("nav-open", open);
 	get("toggleNav").setAttribute("aria-expanded", String(open));
+
+	// 只有窄屏下打开抽屉时才显示覆盖回放区的遮罩
 	get("shade").hidden = !small.matches || !open;
 }
 
-/** 媒体断点切换时调整导航方式 */
+/** 根据屏幕宽度展开或收起侧栏 */
 function adjust(): void { show(!small.matches); }
-/** 在宽屏上回收对照区宽度，在窄屏上切换抽屉 */
+
+/** 切换会话侧栏的显示状态 */
 function toggleNav(): void { show(!document.body.classList.contains("nav-open")); }
+
 /** 隐藏会话列表 */
 function closeNav(): void { show(false); }
 
 /**
- * 重选同一会话不会触发 hashchange，抽屉仍需关闭
- * @param event 点击的会话链接
+ * 在窄屏上选中会话链接后收起侧栏
+ * @param event 会话列表的点击事件
  */
 function selectLink(event: MouseEvent): void {
+	// 重选同一会话不会触发 hashchange，因此在点击时直接关闭抽屉
 	if (small.matches && event.target instanceof Element && event.target.closest("a.session")) closeNav();
 }
 
 /**
- * 选中目标，首次定位时展开对应目录
+ * 在侧栏中标记当前选中的会话
  * @param row 目标会话
  * @param reveal 是否滚入视口
  */
 export function mark(row: TSessionRow, reveal: boolean): void {
 	active = row.id;
 	if (reveal) {
+		// 直接定位时清除筛选并展开目标目录，确保链接可滚入视口
 		mode = category(row);
 		folded.delete(pathKey(row));
 		search.value = "";
 		draw();
 		list.querySelector("[aria-current=page]")?.scrollIntoView({ block: "nearest" });
 	} else {
+		// 普通选择只更新高亮，保留用户当前的筛选和折叠状态
 		for (const link of list.querySelectorAll<HTMLAnchorElement>("a")) {
 			link.setAttribute("aria-current", String(link.dataset.id === active ? "page" : "false"));
 		}
@@ -194,11 +227,13 @@ export function mark(row: TSessionRow, reveal: boolean): void {
 }
 
 /**
- * 刷新目录时保留列表阅读位置和折叠状态
+ * 用最新目录更新侧栏列表和索引状态提示
  * @param data 最新目录
  */
 export function updateDirectory(data: IDirectory): void {
 	get("degraded").hidden = !data.degraded;
+
+	// 替换列表节点后恢复原滚动位置，沿用已有的目录折叠状态
 	const offset = list.scrollTop;
 	items = data.items;
 	draw();
@@ -206,13 +241,15 @@ export function updateDirectory(data: IDirectory): void {
 }
 
 /**
- * 选择筛选范围
- * @param event 分类按钮点击
+ * 切换侧栏显示的会话分类
+ * @param event 分类按钮的点击事件
  */
 function changeMode(event: Event): void {
 	if (!(event.target instanceof Element)) return;
 	const value = event.target.closest("button")?.dataset.mode;
 	if (value !== "normal" && value !== "archive" && value !== "agents") return;
+
+	// 切换分类后从顶部展示完整列表
 	mode = value;
 	search.value = "";
 	list.scrollTop = 0;
@@ -220,45 +257,49 @@ function changeMode(event: Event): void {
 }
 
 /**
- * 开始拖拽时捕获指针
- * @param event 按下位置
+ * 为侧栏分隔条捕获开始拖动的指针
+ * @param event 分隔条上的指针按下事件
  */
 function capture(event: PointerEvent): void {
 	get("sideGrip").setPointerCapture(event.pointerId);
 }
 
 /**
- * 为右侧双栏预留最小宽度
- * @param px 目标像素数
+ * 设置侧栏宽度并限制其取值范围
+ * @param px 目标宽度，单位为像素
  */
 function setWidth(px: number): void {
+	// 侧栏宽度限制在 220 到 430 像素之间，尽量为回放双栏预留 790 像素
 	document.body.style.setProperty("--library", Math.max(220, Math.min(430, innerWidth - 790, px)) + "px");
 }
 
 /**
- * 更新侧栏宽度
- * @param event 拖动位置
+ * 拖动分隔条时按指针位置调整侧栏宽度
+ * @param event 分隔条上的指针移动事件
  */
 function drag(event: PointerEvent): void {
 	if (get("sideGrip").hasPointerCapture(event.pointerId)) setWidth(event.clientX);
 }
 
 /**
- * 键盘控制抽屉与分隔条
- * @param event 当前按键
+ * 处理关闭侧栏和调整宽度的快捷键
+ * @param event 键盘按下事件
  */
 function keyboard(event: KeyboardEvent): void {
+	// Escape 只关闭窄屏上已展开的抽屉
 	if (event.key === "Escape" && small.matches && document.body.classList.contains("nav-open")) {
 		event.preventDefault();
 		closeNav();
 	}
+
+	// 聚焦分隔条时，左右方向键每次调整 12 像素
 	if (event.target === get("sideGrip") && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
 		event.preventDefault();
 		setWidth(get("explorer").offsetWidth + (event.key === "ArrowLeft" ? -12 : 12));
 	}
 }
 
-/** 每次输入后展开所有匹配组 */
+/** 按输入内容筛选会话并展开匹配的目录 */
 function find(): void {
 	searchFolded.clear();
 	draw();
@@ -266,19 +307,23 @@ function find(): void {
 }
 
 /**
- * 切换产品时清除不属于新目录的筛选、折叠和选中状态
+ * 将侧栏切换到指定产品的会话目录
  * @param provider 当前内置来源
  */
 export function switchLibrary(provider: TProvider): void {
 	const info = providers[provider];
 	host = info.role === "host";
 	prefix = "#" + info.path + "/";
+
+	// 清除上一个产品的选中项、筛选条件和折叠状态
 	active = "";
 	items = [];
 	search.value = "";
 	mode = "normal";
 	folded.clear();
 	searchFolded.clear();
+
+	// 仅 Codex 提供归档分类，宿主产品将子项显示为窗口
 	get("explorer").setAttribute("aria-label", info.name + (host ? " 会话和窗口目录" : " 会话目录"));
 	search.placeholder = host ? "搜索名称、目录或 ID" : "搜索会话、目录或 ID";
 	search.setAttribute("aria-label", host ? "搜索会话或窗口名称、工作目录或 ID" : "搜索会话名称、工作目录或线程 ID");
@@ -289,7 +334,7 @@ export function switchLibrary(provider: TProvider): void {
 	draw();
 }
 
-/** 初始化侧边导航 */
+/** 初始化侧栏控件并绑定导航、搜索和尺寸调整事件 */
 export function setupLibrary(): void {
 	get("toggleNav").append(icon(PanelLeft));
 	get("closeNav").append(icon(X));

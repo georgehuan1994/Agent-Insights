@@ -3,39 +3,56 @@ import type { ICatalog, ISessionInfo } from "../codex/catalog.js";
 import { protectLine } from "../replay/privacy.js";
 import { agentMeta, scanClaude, type IClaudeFile } from "./source.js";
 
+/** Claude Code 主会话的目录预览信息 */
 interface IPreview {
-	/** 首条可识别的工作目录，不反推转义后的 projects 目录名 */
+	/** 会话的工作目录 */
 	cwd?: string;
-	/** 最近采样到的用户命名 */
+
+	/** 用户自定义的会话标题 */
 	custom?: string;
-	/** 最近采样到的自动命名 */
+
+	/** 系统自动生成的会话标题 */
 	auto?: string;
-	/** 仅无标题时采用首个真实提问的短文本 */
+
+	/** 用户首次提问的文本摘要 */
 	prompt?: string;
 }
 
 /**
- * 与回放共享遮盖机制，标题额外拒绝短口令和方向控制符
- * @param value 标题或提问候选
+ * 将候选文本转换为可供会话列表展示的简短标题
+ * @param value 候选标题或用户提问
+ * @returns 处理后的标题，内容不可用时返回空字符串
  */
 function caption(value: unknown): string {
+	// 非字符串内容无法作为会话标题
 	if (typeof value !== "string") return "";
+
+	// 将控制字符、方向控制符和连续空白替换为单个空格，并去除首尾空白
 	const text = value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
+
+	// 过滤疑似凭据以及命中回放遮盖规则的文本
 	if (/(?:api[_-]?key|password|access_token|refresh_token|authorization|cookie)["']?\s*[:=]/i.test(text)
 		|| /(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{16,}/i.test(text)
 		|| protectLine(JSON.stringify({ text })).masked) return "";
+
+	// 超出长度限制时截取前 99 个 UTF-16 码元，并在末尾添加省略号
 	return text.length > 100 ? text.slice(0, 99) + "…" : text;
 }
 
 /**
- * 跳过工具回执、压缩摘要和本地命令生成的伪用户文本
+ * 从用户消息中提取可作标题的首段提问
  * @param value 用户事件的 message 字段
+ * @returns 清理后的提问，未找到合适的文本块时返回 undefined
  */
 function question(value: unknown): string | undefined {
 	if (!value || typeof value !== "object" || !("content" in value)) return;
+
+	// 将纯文本和分块消息统一为内容块列表
 	const parts = typeof value.content === "string" ? [{ type: "text", text: value.content }] : value.content;
 	if (!Array.isArray(parts)) return;
 	let first: string | undefined;
+
+	// 跳过空白文本和以标记开头的内容，整条消息中只要含有工具回执就放弃提取
 	for (const part of parts) {
 		if (part?.type === "tool_result") return;
 		if (part?.type === "text" && typeof part.text === "string" && !/^\s*(?:<|$)/.test(part.text)) first ??= part.text;
@@ -44,35 +61,44 @@ function question(value: unknown): string | undefined {
 }
 
 /**
- * 只采纳同一主流的完整行，目录预览失败不影响独立的完整读取和错误定位
+ * 从采样到的会话记录中补充目录预览信息
  * @param preview 当前会话的预览
  * @param bytes 一段以完整行开头和结尾的字节
  * @param session 主文件名中的 ID
- * @param head 只允许从文件头提取初始问题
+ * @param head 是否正在读取文件头部
  */
 function collect(preview: IPreview, bytes: Buffer, session: string, head: boolean): void {
 	for (const line of bytes.toString("utf8").split("\n")) {
 		if (!line) continue;
 		try {
 			const row = JSON.parse(line);
+
+			// 仅采纳属于当前主会话的记录，排除其他会话和子代理
 			if (row?.sessionId !== session || row.agentId != null) continue;
+
+			// 从记录中读取首个可用工作目录，去掉 Windows 扩展路径前缀
 			if (!preview.cwd && typeof row.cwd === "string") {
 				preview.cwd = row.cwd.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "")
 					.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "").trim();
 			}
+
+			// 分别保留采样范围内最后一次自定义命名和自动命名
 			if (row.type === "custom-title") preview.custom = caption(row.customTitle);
 			if (row.type === "ai-title") preview.auto = caption(row.aiTitle);
+
+			// 仅在文件头查找真人首问，排除摘要、旁支和工具回执
 			const human = row.origin?.kind === "human" || (!row.origin?.kind && row.turnOrigin === "human");
 			if (head && human && row.type === "user" && !row.isMeta && !row.isSidechain && !row.isCompactSummary
 				&& !row.toolUseResult && !row.sourceToolAssistantUUID) preview.prompt ??= question(row.message);
 		} catch {
+			// 预览时跳过损坏的行，打开完整会话时再报告读取错误
 			continue;
 		}
 	}
 }
 
 /**
- * 首条消息含大图时扩大头部窗口到首次命名附近，尾部用于补充重命名
+ * 采样主会话文件的首尾记录，生成目录预览信息
  * @param file 主文件的枚举结果
  * @param size 文件字节数
  */
@@ -80,10 +106,13 @@ function sample(file: IClaudeFile, size: number): IPreview {
 	const fd = openSync(file.path, "r");
 	try {
 		const preview: IPreview = {};
+
+		// 首条消息可能含有大图，允许分块读取最多 640 KiB 的文件头
 		const chunk = 128 * 1024;
 		const buffer = Buffer.allocUnsafe(Math.min(5 * chunk, size));
 		let position = 0;
 		let filled = 0;
+
 		// 跨块保留残行，避免把截断的 UTF-8 或 JSON 当作新事件
 		while (filled < buffer.length) {
 			const foundWorkspace = !!preview.cwd;
@@ -93,9 +122,12 @@ function sample(file: IClaudeFile, size: number): IPreview {
 			const end = filled === size ? filled : buffer.lastIndexOf(10, filled - 1) + 1;
 			collect(preview, buffer.subarray(position, end), file.session, true);
 			position = end;
+
 			// 首问与命名之间可能还有较长的工具声明，读到工作目录后至多再取一块
 			if (preview.cwd && (foundWorkspace || preview.custom || preview.auto)) break;
 		}
+
+		// 从未处理的尾部最多取 64 KiB 补充最近的重命名，跳过开头可能截断的行
 		if (position < size) {
 			const start = Math.max(position, size - 64 * 1024);
 			const block = buffer.subarray(0, readSync(fd, buffer, 0, size - start, start));
@@ -110,16 +142,17 @@ function sample(file: IClaudeFile, size: number): IPreview {
 }
 
 /**
- * 根据实际文件时间排序，时间相同则稳定按逻辑 ID 排列
+ * 按最近活动时间降序比较两条会话记录
  * @param left 前一条记录
  * @param right 后一条记录
  */
 function byActivity(left: ISessionInfo, right: ISessionInfo): number {
+	// 同一时刻修改的会话按逻辑 ID 排序，保持列表顺序稳定
 	return right.updated - left.updated || left.id.localeCompare(right.id);
 }
 
 /**
- * 枚举 Claude Code 会话，主流采样标题，独立子流仅用元数据和对应主流的工作目录
+ * 构建按最近活动时间排列的 Claude Code 会话目录
  * @param home Claude Code 配置根目录
  */
 export function readClaudeCatalog(home: string): ICatalog {
@@ -129,7 +162,7 @@ export function readClaudeCatalog(home: string): ICatalog {
 		const { id, path, agentId } = file;
 		const duplicate = catalog.get(id);
 		if (duplicate) {
-			// 不允许同一请求 ID 任意选择不同项目下的副本
+			// 同一标识对应多个副本时清空分支和预览，避免打开错误的项目
 			duplicate.branches = [];
 			duplicate.preferred = undefined;
 			duplicate.cwd = "";
@@ -139,7 +172,11 @@ export function readClaudeCatalog(home: string): ICatalog {
 		try {
 			const stat = lstatSync(path);
 			if (!stat.isFile()) continue;
+
+			// 仅采样主会话正文，子代理名称取自元数据
 			const preview = agentId ? undefined : sample(file, stat.size);
+
+			// 主会话依次使用自定义标题、自动标题、首问和会话 ID 缩写
 			const name = agentId
 				? (agentMeta(file)?.type ?? "Agent") + " · " + agentId.slice(-6)
 				: preview?.custom || preview?.auto || preview?.prompt || "Claude Code · " + id.slice(0, 8);
@@ -154,6 +191,8 @@ export function readClaudeCatalog(home: string): ICatalog {
 			continue;
 		}
 	}
+
+	// 目录收集完成后，再让可定位的子代理沿用同一项目中主会话的工作目录
 	const items = [...catalog.values()];
 	for (const item of items) {
 		if (item.parent && item.preferred && projects.get(item.id) === projects.get(item.parent)) {

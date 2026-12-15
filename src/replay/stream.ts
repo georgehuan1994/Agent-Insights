@@ -6,12 +6,15 @@ import { type IconNode, Aperture, UserRound, Terminal, Wrench, FileDiff, Network
 import type { IEntry, IRound } from "./model.js";
 import { clock, duration, el, icon } from "./view.js";
 
+/** 原生会话的时间线筛选项，数组下标对应分组编号 */
 export const groups = ["全部", "消息", "工具调用", "执行事件"];
+
+/** UED 宿主记录的时间线筛选项，数组下标对应分组编号 */
 export const hostGroups = ["全部", "会话", "历史加载", "权限", "执行", "文件追踪", "缺口"];
 
 /**
- * 原生条目有指向宿主的入口时，保留其原有分类，同时允许单独筛选这些关联
- * @param item 原生条目
+ * 判断时间线条目是否包含指向 UED 会话的链接
+ * @param item 待检查的时间线条目
  */
 export function linkedHost(item: IEntry): boolean {
 	for (const link of item.links ?? []) if (link.href.startsWith("#/ued/sessions/")) return true;
@@ -19,22 +22,27 @@ export function linkedHost(item: IEntry): boolean {
 }
 
 /**
- * 宿主观察按记录语义归类，历史通知、文件监听和权限决定都不能证明发生了执行
+ * 根据宿主事件和所在请求确定时间线筛选分组
  * @param item 时间线条目
  * @param round 宿主记录所属的请求范围
+ * @returns 对应的 hostGroups 数组下标
  */
 export function hostGroup(item: IEntry, round: IRound): number {
+	// 证据缺口优先单列，加载历史时收到的其他事件归入历史加载
 	if (item.kind === "ued_gap") return 6;
 	if (item.kind === "ued_history" || round.kind === "load") return 2;
 	if (item.kind === "ued_permission") return 3;
 	if (item.kind === "ued_change" || item.kind === "ued_watch") return 5;
+
+	// 仅将提问期间的工具事件归入执行，避免把权限决定或文件监听当作执行记录
 	if (round.kind === "prompt" && item.kind === "ued_tool") return 4;
 	return 1;
 }
 
 /**
- * 把模型调用和独立执行条目分开计数
+ * 确定原生时间线条目所属的筛选分组
  * @param item 时间线条目
+ * @returns 对应的 groups 数组下标
  */
 export function group(item: IEntry): number {
 	if (item.kind === "UserMessage" || item.kind === "AgentMessage" || item.kind === "AgentTask") return 1;
@@ -73,11 +81,13 @@ function shape(item: IEntry): IconNode {
 }
 
 /**
- * 只渲染 Markdown 的排版标签，不允许加载外部资源、链接或交互控件
+ * 将助手的 Markdown 正文转换为可展示的文档片段
  * @param text 已选取的助手正文
  */
 function markdown(text: string): DocumentFragment {
 	const html = marked.parse(text, { async: false, breaks: true });
+
+	// 仅保留排版所需的标签，去除链接地址、外部资源和交互控件
 	return DOMPurify.sanitize(html, {
 		RETURN_DOM_FRAGMENT: true,
 		ALLOWED_TAGS: ["p", "br", "strong", "em", "del", "code", "pre", "blockquote", "ul", "ol", "li", "h1", "h2", "h3",
@@ -87,17 +97,21 @@ function markdown(text: string): DocumentFragment {
 }
 
 /**
- * 展示对应的物理行号
+ * 创建显示来源位置和关联数量的时间线标记
  * @param item 时间线条目
  * @param source 所在文件的短名
  */
 function badge(item: IEntry, source: string): HTMLElement {
 	const lines: string[] = [];
 	const host = item.kind.startsWith("ued_");
+
+	// 原生条目仅列出当前来源的行号，宿主观察可汇集多个文件的记录
 	for (const ref of item.lines) {
 		if (!host && ref.source && ref.source !== source) continue;
 		lines.push(String(ref.line) + (ref.block == null ? "" : "[" + ref.block + "]"));
 	}
+
+	// 宿主条目显示首个来源位置和其余记录数，结构化位置优先于行号
 	if (host) {
 		const first = item.lines[0];
 		const chip = el("span", "ref evidence-ref");
@@ -109,12 +123,16 @@ function badge(item: IEntry, source: string): HTMLElement {
 		}
 		return chip;
 	}
+
+	// 同行多次调用需要保留块号，用箭头区分调用与返回
 	if (item.kind === "function_call" && item.lines[0]?.block !== undefined) {
 		const address = source + " · L" + lines.join(" → L");
 		const chip = el("span", "ref blocks", address);
 		chip.title = address;
 		return chip;
 	}
+
+	// 普通记录按行号升序展示，即使检查器默认先打开后写入的消息
 	if (lines.length === 2 && item.lines[0]!.line > item.lines[1]!.line) lines.reverse();
 	return el("span", "ref", source + " · L" + lines.join(", "));
 }
@@ -138,6 +156,8 @@ export function tile(item: IEntry, round: IRound, index: number, child?: string)
 	const at = el("time", "", item.clock ?? (item.time == null && item.kind.startsWith("ued_") ? "" : clock(item.time)));
 	const title = el("strong", "", item.title);
 	const address = badge(item, round.source);
+
+	// 轮次起点仅显示序号、时间和来源位置
 	if (item.kind === "task_started") {
 		row.append(el("b", "", "第 " + index + " 轮"), el("span", "", clock(item.time, true)), address);
 		return row;
@@ -147,16 +167,21 @@ export function tile(item: IEntry, round: IRound, index: number, child?: string)
 	const area = el("div", "area");
 	const info = el("div", "info");
 	info.append(title);
+
+	// 关联宿主的原生条目保留原有分类，额外显示 UED 标记
 	if (linkedHost(item) && !item.kind.startsWith("ued_")) info.append(el("span", "host-chip", "UED"));
 	if (type === 1) {
 		info.append(at, el("span", "grow"), address);
 		area.append(info);
 		const body = el("div", "body");
+
+		// 仅助手消息使用受限的 Markdown 排版，其他消息按纯文本显示
 		if (item.kind === "AgentMessage") body.append(markdown(item.text));
 		else body.textContent = item.text;
 		area.append(body);
 	} else {
 		if (item.status) {
+			// 只高亮已知的成功或返回状态，其他状态沿用待确认样式
 			const positive = ["exit 0", "completed", "已返回", "success"].includes(item.status);
 			const status = el("span", "status " + (positive ? "positive" : "pending"),
 				item.status === "completed" ? "已完成" : item.status);

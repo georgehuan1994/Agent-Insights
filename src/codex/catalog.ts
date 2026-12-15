@@ -5,65 +5,84 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { rolloutFilename } from "./rollout.js";
 import { scanRollouts } from "./source.js";
 
+/** 会话目录中可单独打开的分支 */
 export interface IBranch {
-	/** 文件名最后的物理 ID，必要时与线程 ID 不同 */
+	/** 分支标识，Codex 使用文件名中的物理 ID */
 	id: string;
-	/** 服务端已枚举的绝对路径，不接受客户端指定路径 */
+
+	/** 服务端定位分支所用的本机文件路径或宿主目录键 */
 	path: string;
 }
 
+/** 列表展示和打开会话所需的目录信息 */
 export interface ISessionInfo {
-	/** 逻辑线程 ID */
+	/** 逻辑线程或宿主目录的标识 */
 	id: string;
-	/** 有长度限制的列表标题 */
+
+	/** 会话列表中的显示标题 */
 	name: string;
-	/** 归一化工作目录，缺失时为空 */
+
+	/** 用于列表分组的工作目录或宿主运行标识，缺失时为空字符串 */
 	cwd: string;
-	/** 最近活动时间，毫秒 */
+
+	/** 最近活动时间戳，单位为毫秒 */
 	updated: number;
-	/** 线程是否归档 */
+
+	/** 是否已归档 */
 	archived: boolean;
-	/** 独立子代理和内部审查线程不混入主会话列表 */
+
+	/** 是否单独列入子代理或宿主窗口分组 */
 	child: boolean;
-	/** 可核对的直属父线程 ID */
+
+	/** 直属父线程 ID */
 	parent?: string;
-	/** 可唯一定位的物理分支，缺失或冲突时可为空 */
+
+	/** 可唯一定位的分支列表，来源缺失或冲突时可为空 */
 	branches: IBranch[];
-	/** 唯一来源或数据库指向的物理 ID，不按修改时间推测 */
+
+	/** 默认打开的分支标识，无法确定时省略 */
 	preferred?: string;
 }
 
+/** 本机会话目录及其加载状态 */
 export interface ICatalog {
-	/** 主会话、归档和子代理合并去重后的列表 */
+	/** 按最近活动时间排序的会话条目 */
 	items: ISessionInfo[];
-	/** 状态数据库无法读取，工作目录和父子关系可能不完整 */
+
+	/** 是否因状态库不可用而降级加载 */
 	degraded: boolean;
 }
 
+/** 名称索引中单个线程的最新有效记录 */
 interface IIndexEntry {
-	/** 最近写入的会话名称 */
+	/** 最近一次有效的会话名称 */
 	name: string;
-	/** 名称索引的更新时间，毫秒 */
+
+	/** 名称更新时间戳，单位为毫秒，无法解析时为 0 */
 	updated: number;
 }
 
+/** 以列名为键的 SQLite 线程查询结果行 */
 type TRow = Record<string, SQLOutputValue>;
 
+/** 从 Codex 状态库读取的线程信息和父子关系 */
 interface IState {
-	/** 只含列表所需的元数据 */
+	/** 按线程 ID 索引的目录元数据 */
 	threads: Map<string, TRow>;
-	/** 已登记的子代理父子关系 */
+
+	/** 子线程 ID 到直属父线程 ID 的映射 */
 	parents: Map<string, string>;
 }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
- * 不读取指向其他目录的数据库和索引链接
- * @param path 固定文件路径
+ * 判断路径是否指向普通文件
+ * @param path 待检查的数据库或名称索引路径
  */
 function regular(path: string): boolean {
 	try {
+		// 只检查路径自身，避免跟随符号链接读取其他位置的文件
 		return lstatSync(path).isFile();
 	} catch {
 		return false;
@@ -71,19 +90,28 @@ function regular(path: string): boolean {
 }
 
 /**
- * 只在标题栏显示短文本，阻断控制符和疑似凭据
- * @param value 名称或标题候选
+ * 将候选文本转换为可供 Codex 会话列表展示的简短标题
+ * @param value 候选名称或标题
+ * @returns 处理后的标题，内容不可用时返回空字符串
  */
 function caption(value: unknown): string {
+	// 非字符串内容无法作为会话标题
 	if (typeof value !== "string") return "";
+
+	// 将控制字符、方向控制符和连续空白合并为单个空格，并去除首尾空白
 	const text = value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
+
+	// 过滤疑似访问令牌、口令或私钥的文本
 	if (/(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{16,}|(?:api[_-]?key|password|access_token)\s*[:=]|-----BEGIN [\w ]*PRIVATE KEY-----/i.test(text)) return "";
+
+	// 超出长度限制时截取前 99 个 UTF-16 码元，并在末尾添加省略号
 	return text.length > 100 ? text.slice(0, 99) + "…" : text;
 }
 
 /**
- * 读取名称索引的最后一条有效标题，允许末行尚在写入
+ * 按线程 ID 读取会话名称索引
  * @param home 当前用户的 Codex 根目录
+ * @returns 各线程的名称和更新时间，索引不可读时返回空映射
  */
 function indexNames(home: string): Map<string, IIndexEntry> {
 	const path = join(home, "session_index.jsonl");
@@ -95,6 +123,8 @@ function indexNames(home: string): Map<string, IIndexEntry> {
 	} catch {
 		return names;
 	}
+
+	// 按写入顺序覆盖同一线程的名称，保留最后一条有效记录
 	for (const line of text.split("\n")) {
 		try {
 			const entry = JSON.parse(line);
@@ -103,6 +133,7 @@ function indexNames(home: string): Map<string, IIndexEntry> {
 				names.set(entry.id, { name, updated: Date.parse(entry.updated_at) || 0 });
 			}
 		} catch {
+			// 跳过损坏的行或仍在写入的末行，保留其他可用名称
 			continue;
 		}
 	}
@@ -110,16 +141,20 @@ function indexNames(home: string): Map<string, IIndexEntry> {
 }
 
 /**
- * 只读打开状态库，查询字段限于列表必需的名称、工作区、关系和路径提示
+ * 从 Codex 状态库读取会话目录所需的线程信息和父子关系
  * @param home 当前用户的 Codex 根目录
+ * @returns 线程元数据和父子索引，状态库不可用时返回 undefined
  */
 function readState(home: string): IState | undefined {
 	const path = join(home, "state_5.sqlite");
 	if (!regular(path)) return undefined;
 	let db: DatabaseSync | undefined;
 	try {
+		// 以只读方式查询本机状态库，避免修改运行中的 Codex 数据
 		db = new DatabaseSync(path, { readOnly: true });
 		db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;");
+
+		// 各版本的线程表字段不同，只查询实际存在的目录字段
 		const fields = new Set<SQLOutputValue>();
 		for (const row of db.prepare("PRAGMA table_info(threads)").all()) if (row.name) fields.add(row.name);
 		if (!fields.has("id")) return undefined;
@@ -128,12 +163,15 @@ function readState(home: string): IState | undefined {
 			"recency_at_ms", "updated_at_ms", "updated_at"]) {
 			if (fields.has(key)) selected.push(key);
 		}
-		// title 有时包含整个提问，仅在缺少名称时使用其短前缀
+
+		// title 可能含完整提问，只取短前缀作为缺少名称时的备选标题
 		if (fields.has("title")) selected.push("substr(title, 1, 160) AS title");
 		const threads = new Map<string, TRow>();
 		for (const row of db.prepare("SELECT " + selected.join(", ") + " FROM threads").all()) {
 			if (typeof row.id === "string" && uuid.test(row.id)) threads.set(row.id, row);
 		}
+
+		// 部分状态库没有单独记录子代理的父子关系
 		const parents = new Map<string, string>();
 		if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='thread_spawn_edges'").get()) {
 			for (const edge of db.prepare("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges").all()) {
@@ -151,12 +189,15 @@ function readState(home: string): IState | undefined {
 }
 
 /**
- * 某些审查线程没有父子边，只有来源标记
+ * 判断线程来源是否属于子代理或内部审查
  * @param row 对应的线程元数据
  */
 function childSource(row: TRow): boolean {
+	// 部分子代理和内部审查线程没有父子关系记录，需结合来源类型和代理路径识别
 	if (row.thread_source === "subagent" || row.thread_source === "guardian_review") return true;
 	if (typeof row.agent_path === "string" && row.agent_path && row.agent_path !== "/root") return true;
+
+	// 兼容纯文本和 JSON 两种来源标记
 	if (row.source === "subagent") return true;
 	if (typeof row.source !== "string" || !row.source.startsWith("{")) return false;
 	try {
@@ -167,30 +208,36 @@ function childSource(row: TRow): boolean {
 }
 
 /**
- * 归一化 Windows 扩展前缀，避免同一目录被拆成多个分组
+ * 将工作目录转换为会话列表的分组路径
  * @param value 库中记录的 cwd
  */
 function workspace(value: unknown): string {
 	if (typeof value !== "string") return "";
+
+	// 移除 Windows 扩展路径前缀并清除控制字符，避免同一路径被重复分组
 	return value.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "")
 		.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "").trim();
 }
 
 /**
- * 数据库内的旧路径只能提示文件名，不能直接用于打开文件
+ * 提取用于比对物理分支的规范文件名
  * @param path 数据库路径或已经枚举的实际路径
  */
 function physicalName(path: string): string {
+	// 统一路径分隔符和大小写，忽略压缩后缀以匹配归档前的文件名
 	return basename(path.replaceAll("\\", "/")).replace(/\.zst$/i, "").toLowerCase();
 }
 
 /**
- * 把优先级限定为唯一物理来源或精确匹配的数据库指向
+ * 选择会话默认打开的物理分支
  * @param branches 可用分支候选
  * @param hint 库中记录的路径
+ * @returns 默认分支的物理 ID，缺少明确依据时返回 undefined
  */
 function preferredBranch(branches: IBranch[], hint: unknown): string | undefined {
 	if (branches.length === 1) return branches[0]?.id;
+
+	// 多分支时只用库中旧路径的文件名匹配已枚举的文件，不按修改时间猜测
 	if (typeof hint === "string") {
 		const name = physicalName(hint);
 		for (const branch of branches) if (physicalName(branch.path) === name) return branch.id;
@@ -199,11 +246,14 @@ function preferredBranch(branches: IBranch[], hint: unknown): string | undefined
 }
 
 /**
- * 文件回退仅检查时间戳，避免读取会话正文
+ * 获取线程所有可访问文件中最近的修改时间
  * @param paths 该线程所含的物理文件
+ * @returns 毫秒时间戳，没有可用的修改时间时返回 0
  */
 function modified(paths: string[]): number {
 	let updated = 0;
+
+	// 只读取文件元数据，避免为会话列表打开正文
 	for (const path of paths) {
 		try {
 			updated = Math.max(updated, Math.floor(lstatSync(path).mtimeMs));
@@ -215,7 +265,7 @@ function modified(paths: string[]): number {
 }
 
 /**
- * 按最近活动时间降序排列，同一时刻使用 ID 稳定排序
+ * 按最近活动时间降序比较两条会话，时间相同时按 ID 升序比较
  * @param left 第一条会话
  * @param right 第二条会话
  */
@@ -224,10 +274,11 @@ function byActivity(left: ISessionInfo, right: ISessionInfo): number {
 }
 
 /**
- * 从线程、文件名及名称索引合并列表，不打开任何 rollout 正文
+ * 汇总本机 Codex 会话并生成按最近活动时间排序的目录
  * @param home CODEX_HOME 或用户目录下的 .codex
  */
 export function readCatalog(home: string): ICatalog {
+	// 合并文件目录、状态库和名称索引中的线程，即使文件缺失也保留目录条目
 	const files = scanRollouts(join(home, "sessions"));
 	const state = readState(home);
 	const names = indexNames(home);
@@ -239,15 +290,22 @@ export function readCatalog(home: string): ICatalog {
 		const parent = state?.parents.get(id);
 		const paths = files.threads.get(id) ?? [];
 		const branches: IBranch[] = [];
+
+		// 状态库未标明归档情况时，只有找到文件且全部位于归档目录才视为已归档
 		let archived = paths.length > 0;
 		for (const path of paths) {
 			if (!files.archived.has(path)) archived = false;
 			const physical = rolloutFilename.exec(basename(path))?.[2] ?? id;
+
 			// 相同物理 ID 的冲突文件不可通过仅含 ID 的请求区分
 			if (files.physical.get(physical)?.length === 1) branches.push({ id: physical, path });
 		}
+
+		// 优先采用状态库的活动时间，缺失时依次使用文件修改时间和名称更新时间
 		const updated = Number(row.recency_at_ms) || Number(row.updated_at_ms) || Number(row.updated_at) * 1000
 			|| modified(paths) || index?.updated || 0;
+
+		// 优先展示可用的会话名称，再尝试标题，最后用线程 ID 前缀区分会话
 		items.push({
 			id, name: caption(row.name) || index?.name || caption(row.title) || "Codex · " + id.slice(0, 8),
 			cwd: workspace(row.cwd), updated, archived: row.archived == null ? archived : row.archived === 1,

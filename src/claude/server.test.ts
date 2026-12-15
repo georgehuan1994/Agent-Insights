@@ -10,13 +10,14 @@ import type { IRecordLine } from "../replay/model.js";
 import { sampleClaude } from "./fixture.js";
 
 /**
- * 通过完整的浏览器 API 验证两种协议使用同一 UUID、混合行定位及子流延迟落盘
- * @param t 负责释放测试独占的服务和合成文件
+ * 通过 HTTP 接口验证跨产品快照隔离、分块定位和子代理更新
+ * @param t 管理测试服务和合成文件的上下文
  */
 async function api(t: TestContext): Promise<void> {
 	const id = "11111111-1111-4111-8111-111111111111";
 	const home = mkdtempSync(join(tmpdir(), "insights-dual-"));
 	const server = createApp(home, home);
+
 	/** 停止服务后清理本用例生成的目录 */
 	async function cleanup(): Promise<void> {
 		if (server.listening) {
@@ -28,6 +29,8 @@ async function api(t: TestContext): Promise<void> {
 		rmSync(home, { recursive: true, force: true });
 	}
 	t.after(cleanup);
+
+	// 在两个产品中使用相同的会话 UUID，检查后续请求是否仍按产品区分来源
 	const sub = sampleClaude(home, id);
 	mkdirSync(join(home, "sessions"));
 	writeFileSync(join(home, "sessions", "rollout-2026-01-01T00-00-00-" + id + ".jsonl"), [
@@ -42,18 +45,23 @@ async function api(t: TestContext): Promise<void> {
 	const root = "/api/claude/sessions";
 	const path = root + "/" + id;
 	const codex = "/api/sessions/" + id;
+
 	/**
-	 * 所有响应都检查是否泄漏原文中的私密标记
+	 * 请求本地测试接口并解析已核对状态码的 JSON 响应
 	 * @param route 仅用于测试服务器的相对地址
-	 * @param status 期望状态
+	 * @param status 预期的 HTTP 状态码
 	 */
 	async function read<T>(route: string, status = 200): Promise<T> {
 		const response = await fetch(base + route, { headers: { "X-Agent-Insights": "1" } });
 		const body = await response.text();
 		assert.equal(response.status, status, route);
+
+		// 所有响应都不得包含原始记录中的私密标记
 		assert.doesNotMatch(body, /HIDDEN_/);
 		return JSON.parse(body);
 	}
+
+	// 先后加载同名会话，确认 Claude Code 时间线按调用 ID 关联乱序返回
 	assert.equal((await read<IDirectory>(root)).items[0]?.name, "核对工具");
 	const other = await read<ILoaded>(codex);
 	const data = await read<ILoaded>(path);
@@ -62,6 +70,8 @@ async function api(t: TestContext): Promise<void> {
 	assert.equal(data.replay.rounds[0]?.entries[1]?.lines[1]?.line, 4);
 	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[1]?.line, 3);
 	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[0]?.raw, "");
+
+	// 按快照读取已遮盖的可见行，并拒绝隐藏行、非法路径和跨产品快照
 	const query = "?snapshot=" + data.snapshot;
 	const row = await read<IRecordLine>(path + "/records/A/2" + query);
 	assert.ok(row.masked);
@@ -70,6 +80,8 @@ async function api(t: TestContext): Promise<void> {
 	await read(path + "/records/%2E%2E%2Fprojects/1" + query, 404);
 	await read(path + "/records/A/2?snapshot=" + other.snapshot, 410);
 	await read(codex + "/records/A/2" + query, 410);
+
+	// 整行定位应命中两个调用，指定块号或调用 ID 时只命中相应条目
 	const search = path + "/search" + query + "&q=";
 	assert.deepEqual((await read<ISearchResult>(search + "A:2")).matches, { "A-2-1": 2, "A-2-2": 2 });
 	for (const term of ["read-right", "A:2[2]"]) {
@@ -78,6 +90,7 @@ async function api(t: TestContext): Promise<void> {
 	assert.deepEqual((await read<ISearchResult>(search + "HIDDEN_")).matches, {});
 	const check = path + "/changes" + query;
 	assert.equal((await read<IChangeResult>(check)).changed, false);
+
 	// 主文件没有写入，子代理文件与旁路元数据在首次读取后才产生
 	mkdirSync(sub, { recursive: true });
 	const child = { sessionId: id, agentId: "child", type: "user", isSidechain: true, message: { content: "子任务" } };
@@ -88,12 +101,16 @@ async function api(t: TestContext): Promise<void> {
 	const next = await read<ILoaded>(path);
 	assert.equal(next.replay.files[1]?.label, "S1");
 	assert.equal(next.replay.rounds[0]?.entries.at(-1)?.peer, "child");
+
+	// 刷新目录后独立打开子代理，核对来源数量并验证旧主会话快照失效
 	await read(root);
 	const standalone = await read<ILoaded>(path + "~child");
 	assert.equal(standalone.replay.standaloneAgent, true);
 	assert.equal(standalone.replay.files.length, 1);
 	assert.equal(standalone.replay.rounds[0]?.entries[0]?.kind, "AgentTask");
 	await read(path + "/records/A/2" + query, 410);
+
+	// 只更新旁路元数据，主会话中的派发状态也应随之变化
 	writeFileSync(meta, JSON.stringify({ toolUseId: "delegate", stoppedByUser: true }));
 	const last = await read<ILoaded>(path);
 	assert.equal(last.replay.rounds[0]?.entries.at(-1)?.status, "子代理已被用户停止");

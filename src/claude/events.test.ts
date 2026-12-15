@@ -5,7 +5,7 @@ import { reconstructClaude } from "./events.js";
 import type { IClaudeSource } from "./source.js";
 
 /**
- * 使用合成的单文件输入，模拟含多字节字符和 CRLF 的原始偏移
+ * 将测试记录组装为包含原始行和字节偏移的文件快照
  * @param rows 按物理顺序排列的测试记录
  */
 function source(...rows: unknown[]): IClaudeSource {
@@ -16,6 +16,8 @@ function source(...rows: unknown[]): IClaudeSource {
 		const line = JSON.stringify(row);
 		raw.push(line);
 		offsets.push(offset);
+
+		// 按 UTF-8 字节数累计偏移，并为每行的 CRLF 预留两个字节
 		offset += Buffer.byteLength(line) + 2;
 	}
 	return { label: "A", path: "sample.jsonl", raw, offsets, thread: "sample", version: "test", stamp: "1" };
@@ -31,7 +33,7 @@ function call(id: string, name = "Read"): object {
 }
 
 /**
- * 生成同一物理行的多个内容块
+ * 将多个内容块封装为一条助手消息
  * @param uuid 当前助手记录 ID
  * @param content 按顺序写入的内容块
  */
@@ -49,7 +51,7 @@ function result(id: string, toolUseResult?: unknown): object {
 }
 
 /**
- * 比较顺序并检查页面定位键不会被同一行的其他块覆盖
+ * 按顺序提取条目类型并检查页面定位键是否唯一
  * @param entries 回放中的可见条目
  */
 function kinds(entries: IEntry[]): string[] {
@@ -63,7 +65,7 @@ function kinds(entries: IEntry[]): string[] {
 	return values;
 }
 
-/** 重现同一行四个并发调用各自乱序返回的样本 */
+/** 验证同一行的并发调用能按 ID 匹配乱序返回 */
 function mixedBlocks(): void {
 	const sample = source(
 		assistant("request", { type: "thinking", thinking: "内部过程", signature: "私密签名" },
@@ -74,6 +76,8 @@ function mixedBlocks(): void {
 	assert.equal(rounds.length, 1);
 	const entries = rounds[0]!.entries;
 	assert.deepEqual(kinds(entries), Array(4).fill("function_call"));
+
+	// 按调用顺序列出预期返回行，首个隐藏块仍占用下标 0
 	const returns = [2, 5, 3, 4];
 	for (const [index, item] of entries.entries()) {
 		const [request, output] = item.lines;
@@ -90,7 +94,7 @@ function mixedBlocks(): void {
 	assert.doesNotMatch(JSON.stringify(rounds), /内部过程|私密签名/);
 }
 
-/** 正文、标题和右侧记录都必须来自遮盖后的可见块 */
+/** 验证回放保留公开文本并遮盖隐藏内容与工具参数 */
 function privacy(): void {
 	const sample = source(
 		{ type: "user", origin: { kind: "human" }, message: { content: [
@@ -111,10 +115,12 @@ function privacy(): void {
 	assert.equal(items[1]?.title, "Claude Code");
 	assert.equal(items[1]?.text, "分析结果");
 	assert.equal(items[2]?.lines[0]?.block, 1);
+
+	// 检查整个回放对象，覆盖条目摘要和可供查看的关联原文
 	assert.doesNotMatch(JSON.stringify(rounds), /图片原文|内部|隐藏/);
 }
 
-/** 关联键缺失、冲突或重复时，保留每一条独立证据 */
+/** 验证关联信息不完整或冲突时调用与返回仍独立展示 */
 function conflicts(): void {
 	const sample = source(
 		assistant("first", call("dup", "Agent")), assistant("second", call("dup", "Agent")), result("dup"),
@@ -125,6 +131,8 @@ function conflicts(): void {
 	);
 	const rounds = reconstructClaude(sample, new Map([["dup", "child"]]));
 	const items = rounds[0]!.entries;
+
+	// 每行样本都应对应独立条目，重复的派发 ID 也不能生成子代理链接
 	assert.equal(items.length, sample.raw.length);
 	for (const [index, item] of items.entries()) {
 		assert.equal(item.lines.length, 1);
@@ -138,7 +146,7 @@ function conflicts(): void {
 	assert.equal(items[9]?.status, "关联冲突");
 }
 
-/** 只链接已核验的 Agent，区分异步回执、工具完成、错误和缺少返回 */
+/** 验证子代理跳转与工具执行状态的判定 */
 function agents(): void {
 	const sample = source(
 		assistant("one", call("a", "Agent")), result("a", { status: "async_launched", agentId: "child" }),
@@ -147,6 +155,8 @@ function agents(): void {
 		assistant("four", call("d", "Agent")), assistant("five", call("e", "Bash")),
 		{ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "e", is_error: true }] } },
 	);
+
+	// 故意提供冲突的子代理 ID 和非 Agent 工具映射，检查两者都不会产生跳转
 	const peers = new Map([["a", "child"], ["b", "conflict"], ["c", "stopped"], ["d", "working"], ["e", "invalid"]]);
 	const items = reconstructClaude(sample, peers)[0]!.entries;
 	assert.equal(items.length, 5);
@@ -161,13 +171,16 @@ function agents(): void {
 	assert.equal(items[3]?.peer, "working");
 	assert.equal(items[4]?.status, "工具报错");
 	assert.equal(items[4]?.peer, undefined);
+
+	// 子代理文件只将首行未标注来源的输入识别为委派任务
 	const child = source({ type: "user", agentId: "child", message: { content: "受委派的任务" } }, result("a"),
 		{ type: "user", agentId: "child", message: { content: "未标注的附加内容" } });
 	assert.deepEqual(kinds(reconstructClaude(child, new Map())[0]!.entries), ["AgentTask", "function_call_output"]);
 }
 
-/** 摘要可能在数行后写入，排队补充与任务通知都不应另起轮次 */
+/** 验证对话轮次划分以及排队回执和压缩摘要的关联 */
 function boundaries(): void {
+	// 插入另一派送批次的回执，并将摘要延后到任务通知之后
 	const sample = source(
 		{ type: "user", origin: { kind: "human" }, timestamp: "2026-02-03T00:00:00.000Z",
 			message: { content: [{ type: "text", text: "开始" }, { type: "text", text: "补充说明" }] } },
@@ -190,11 +203,13 @@ function boundaries(): void {
 	assert.equal(first[2]?.lines[1]?.line, 4);
 	assert.equal(first[3]?.lines[1]?.line, 7);
 	assert.equal(first[3]?.duration, 41);
+
+	// 最后的纯图片输入应单独开启一轮
 	assert.equal(rounds[1]?.entries[0]?.text, "非文本消息");
 	assert.doesNotMatch(JSON.stringify(rounds), /内部/);
 }
 
-/** 文件历史可先于关联调用出现，多个返回块不能共享同一项工具耗时 */
+/** 验证文件历史的前后关联和同一行多个工具返回的归属 */
 function history(): void {
 	const sample = source(
 		{ type: "file-history-snapshot", messageId: "snapshot" },
@@ -207,9 +222,13 @@ function history(): void {
 	);
 	const entries = reconstructClaude(sample, new Map())[0]!.entries;
 	assert.deepEqual(kinds(entries), ["FileChange", "function_call", "function_call"]);
+
+	// 文件历史先于调用写入，关联行仍应按历史、调用、快照的顺序排列
 	assert.equal(entries[0]?.lines[0]?.line, 2);
 	assert.equal(entries[0]?.lines[1]?.line, 3);
 	assert.equal(entries[0]?.lines[2]?.line, 1);
+
+	// 两个返回共用一行，块下标能够区分结果，但整行耗时无法归属到单个调用
 	assert.equal(entries[1]?.lines[1]?.block, 1);
 	assert.equal(entries[2]?.lines[1]?.block, 0);
 	assert.equal(entries[1]?.duration, undefined);

@@ -3,81 +3,141 @@ import type { IEntry, IOrigin, IRecordLine, IReplay, IRound } from "./model.js";
 import { group, groups, hostGroup, hostGroups, linkedHost, tile } from "./stream.js";
 import { clearRecord, clock, el, get, icon, inspect, restoreRecord, setupCode, setupIcons, type TReadRecord } from "./view.js";
 
+/** 可供选择的时间线条目及其展示和定位信息 */
 interface ISelection {
-	/** 选中的可见条目 */
+	/** 当前筛选结果中的时间线条目 */
 	item: IEntry;
-	/** 事件来源 */
+
+	/** 条目所属分组的默认来源文件 */
 	file: IOrigin;
+
 	/** 对应的时间线节点 */
 	node: HTMLElement;
-	/** 检索或来源导航指定的目标页签 */
+
+	/** 检索或来源导航指定的记录页签 */
 	record?: IRecordLine;
 }
 
+/** 在线回放的快照读取和检索接口 */
 export interface IReplayReader {
-	/** 从选定快照获取一条原始记录 */
+	/** 按文件短名和行号读取一条来源记录 */
 	record: TReadRecord;
-	/** 由解析线程检索正文和工具返回 */
+
+	/**
+	 * 在当前快照中检索匹配的条目
+	 * @param term 关键词或行号定位表达式
+	 * @param signal 取消本次检索的信号
+	 * @returns 各命中条目的定位键与首个匹配行号的对应表
+	 */
 	search(term: string, signal: AbortSignal): Promise<Record<string, number>>;
 }
 
+/** 当前展示的回放快照 */
 let replay: IReplay;
+
+/** 在线快照读取接口，离线查看时省略 */
 let reader: IReplayReader | undefined;
+
+/** 当前检索请求的取消控制器 */
 let lookup: AbortController | undefined;
+
+/** 在线检索命中的条目定位键及对应行号 */
 let hits: Record<string, number> | undefined;
+
+/** 刷新后待恢复的来源面板垂直滚动位置，单位为像素 */
 let codeScroll: number | undefined;
+
+/** 按快照内文件短名索引的来源文件 */
 const files = new Map<string, IOrigin>();
+
+/** 按线程 ID 索引的附属子代理文件 */
 const children = new Map<string, IOrigin>();
 const stream = get("stream");
 const query = get<HTMLInputElement>("query");
 const picker = get<HTMLDialogElement>("picker");
+
+/** 按当前展示顺序排列的可选条目 */
 const visible = new Map<string, ISelection>();
 const mobile = matchMedia("(max-width: 760px)");
+
+/** 当前子代理的文件短名，空字符串表示主视图 */
 let agent = "";
+
+/** 当前筛选分组的下标，0 表示全部 */
 let filter = 0;
+
+/** 当前选中的条目定位键 */
 let selected = "";
+
+/** 当前分支在筛选前的全部轮次或观察分组 */
 let active: IRound[] = [];
+
+/** 用于前后导航的可见条目定位键列表 */
 let keys: string[] = [];
+
+/** 等待输入结束后执行检索的定时器 ID */
 let searchTimer: number;
+
+/** 上次记录阅读位置时的时间线宽度，单位为像素 */
 let width = stream.clientWidth;
+
+/** 布局变化后用于恢复阅读位置的时间线节点 */
 let anchor: HTMLElement | undefined;
+
+/** 定位节点相对时间线视口顶部的垂直偏移，单位为像素 */
 let anchorY = 0;
 
-/** 记住视口顶部附近的实际条目，按行而非整页滚动百分比保持阅读位置 */
+/** 记录时间线顶部附近的条目及其相对视口的位置 */
 function rememberView(): void {
+	// 宽度已改变时布局可能仍在重排，暂时保留上一次记录的位置
 	if (!width || width !== stream.clientWidth) return;
 	const box = stream.getBoundingClientRect();
 	const point = document.elementFromPoint(box.left + box.width / 2, box.top + 80);
 	const row = point?.closest<HTMLElement>(".entry");
+
+	// 视口采样点落在空隙或分隔线上时，改用当前选中条目定位
 	anchor = row ?? visible.get(selected)?.node;
 	if (anchor) anchorY = anchor.offsetTop - stream.scrollTop;
 }
 
-/** 侧栏拖动、窗口缩放或从全屏返回后恢复原行 */
+/** 在时间线宽度变化后恢复之前的阅读位置 */
 function keepView(): void {
 	if (!stream.clientWidth) return;
 	width = stream.clientWidth;
+
+	// 依据同一条目的新位置修正滚动距离，抵消文本重新折行的影响
 	if (anchor && stream.contains(anchor)) stream.scrollTop = anchor.offsetTop - anchorY;
 	rememberView();
 }
+
+/** 进入子代理前保留的主会话选择、筛选和滚动状态 */
 interface IReturnPoint {
-	/** 主分支选中的记录 */
+	/** 主会话中选定的条目定位键 */
 	key: string;
-	/** 聊天区滚动位置 */
+
+	/** 时间线垂直滚动位置，单位为像素 */
 	scroll: number;
-	/** 已选的类别 */
+
+	/** 当前筛选分组的下标 */
 	filter: number;
+
 	/** 检索条件 */
 	query: string;
 }
+
+/** 从来源文件跳转到时间线时要打开的分组、条目和记录 */
 interface IEvidenceTarget {
-	/** 文件在时间线上首次被引用的位置 */
+	/** 首次引用该文件的轮次或观察分组 */
 	round: IRound;
+
 	/** 需要选中的条目 */
 	item: IEntry;
+
 	/** 同一条目中指向该文件的页签 */
 	record: IRecordLine;
 }
+
+/** 从子代理返回主会话时要恢复的视图状态 */
 let previous: IReturnPoint | undefined;
 
 /** 关闭窄屏原始记录面板 */
@@ -86,8 +146,8 @@ function dismiss(): void {
 }
 
 /**
- * 更新当前选择并保持左右两栏分别滚动
- * @param key 文件与行号组成的键
+ * 选中时间线条目并在来源面板中打开对应记录
+ * @param key 时间线条目的定位键
  * @param scroll 选中条目时是否移动时间线
  * @param open 窄屏下是否立即显示右侧
  */
@@ -98,6 +158,8 @@ function select(key: string, scroll = false, open = true): void {
 	selected = key;
 	const { node, item, file, record } = selection;
 	node.setAttribute("aria-pressed", "true");
+
+	// 仅在目标超出可见范围且要求跟随选择时移动时间线
 	if (scroll) {
 		const frame = stream.getBoundingClientRect();
 		const bounds = node.getBoundingClientRect();
@@ -109,6 +171,8 @@ function select(key: string, scroll = false, open = true): void {
 	get<HTMLButtonElement>("prev").disabled = key === keys[0];
 	get<HTMLButtonElement>("next").disabled = key === keys.at(-1);
 	if (open && mobile.matches) document.body.classList.add("reading");
+
+	// 将待恢复的滚动位置交给本次查看操作，避免后续选择沿用旧位置
 	inspect(item, file, files, record, reader?.record, codeScroll);
 	codeScroll = undefined;
 }
@@ -122,23 +186,27 @@ function move(step: number): void {
 	if (key) select(key, true);
 }
 
-/** 上一条可见记录 */
+/** 选中上一条可见记录 */
 function prev(): void { move(-1); }
-/** 下一条可见记录 */
+
+/** 选中下一条可见记录 */
 function next(): void { move(1); }
 
 /**
- * 查找用户输入或其它可阅读的轮次起点
+ * 选取打开轮次时优先展示的消息或事件
  * @param round 目标轮次
  */
 function firstMessage(round: IRound): IEntry | undefined {
 	for (const item of round.entries) if (item.kind === "UserMessage") return item;
+
+	// 没有用户消息时，Codex 尽量跳过开头的轮次标记，其他来源从首项开始
 	return replay.provider === "claude" || replay.provider === "ued" ? round.entries[0] : round.entries[1] ?? round.entries[0];
 }
 
 /**
- * 选取最后一轮完整对话，方便先查看已经落盘的执行结果
+ * 选择打开会话时默认定位的轮次或观察分组
  * @param rounds 当前分支的所有轮次
+ * @returns 最近的 UED 输入请求或已完成轮次，均未找到时取最后一组
  */
 function landing(rounds: IRound[]): IRound | undefined {
 	for (const round of rounds.toReversed()) {
@@ -149,14 +217,19 @@ function landing(rounds: IRound[]): IRound | undefined {
 }
 
 /**
- * 行号优先匹配，普通词同时检索显示文本与关联的原行
+ * 查找条目中与当前检索条件匹配的首条来源记录
  * @param item 时间线条目
  * @param source 当前文件标记
- * @param term 小写查询
+ * @param term 已转为小写的查询词或行号表达式
  */
 function matchLine(item: IEntry, source: string, term: string): IRecordLine | undefined {
+	// 在线检索已由服务端筛选条目，未命中时无需再扫描关联行
 	if (!term || (reader && !hits?.[item.key])) return;
+
+	// 优先解析来源、行号和可选的内容块下标，避免把定位表达式当作普通文本
 	const locator = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/i.exec(term);
+
+	// 检索普通关键词时，在线版核对服务端返回的行号，离线版直接匹配标题或内嵌原文
 	for (const line of item.lines) {
 		if (locator) {
 			if (locator[1] && (line.source ?? source).toLowerCase() !== locator[1]) continue;
@@ -170,10 +243,11 @@ function matchLine(item: IEntry, source: string, term: string): IRecordLine | un
 }
 
 /**
- * 显示宿主自己的请求范围，不将工作区记录、加载或文件批次编号为对话轮次
+ * 创建 UED 宿主事件分组的标题和时间标记
  * @param round 宿主分组
  */
 function hostHeader(round: IRound): HTMLElement {
+	// 使用宿主请求或文件分组的实际名称，避免将历史加载等记录编号为对话轮次
 	const names = { load: "历史加载", resume: "恢复会话", prompt: "输入请求", session: "会话信息", files: "文件追踪", window: "窗口活动" };
 	const title = round.title || (round.kind ? names[round.kind] : "宿主记录");
 	const header = el("div", "task_started host-round");
@@ -186,7 +260,7 @@ function hostHeader(round: IRound): HTMLElement {
 }
 
 /**
- * 仅在当前原生分支有宿主记录时展示额外分类
+ * 判断指定轮次是否属于当前分支且含有 UED 关联
  * @param round 被检查的原生轮次
  */
 function hasLink(round: IRound): boolean {
@@ -196,8 +270,8 @@ function hasLink(round: IRound): boolean {
 }
 
 /**
- * 保留真实行号和原始物理次序，重建本次检索命中的时间线
- * @param desired 优先选择的条目
+ * 按当前分支、搜索词和筛选条件重建时间线并恢复选择
+ * @param desired 优先选中的条目定位键
  * @param align 是否把对应轮次的开头移到视口顶部
  * @param preferred 来源文件菜单选定的证据
  */
@@ -205,6 +279,8 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 	const term = query.value.trim().toLowerCase();
 	const frag = document.createDocumentFragment();
 	const host = replay.provider === "ued";
+
+	// 仅当在线原生分支有关联记录时，才增加 UED 关联筛选项
 	const related = !host && !!reader && replay.rounds.some(hasLink);
 	const labels = host ? hostGroups : related ? [...groups, "UED 关联"] : groups;
 	if (filter >= labels.length) filter = 0;
@@ -212,6 +288,8 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 	const numbers = new Map<string, number>();
 	visible.clear();
 	active = [];
+
+	// 先按分支收集轮次，再筛选条目，确保搜索后轮次编号不变
 	for (const round of replay.rounds) {
 		const file = files.get(round.source);
 		if (!file || (!host && (agent ? file.label !== agent : file.agent))) continue;
@@ -221,12 +299,15 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 			const type = host ? hostGroup(item, round) : group(item);
 			const record = matchLine(item, file.label, term);
 			if (term && !record) continue;
+
+			// 先统计搜索结果在各分类中的数量，再按当前页签过滤可见条目
 			counts[0]!++;
 			counts[type]!++;
 			const linked = related && linkedHost(item);
 			if (linked) counts[groups.length]!++;
 			if (filter && filter !== type && !(linked && filter === groups.length)) continue;
-			// Claude Code 的轮次由消息分组得到，分隔线本身没有可供点击的原始行
+
+			// 仅在第一条可见记录前插入分隔线，Claude Code 按输入分组的标题没有独立来源行
 			if (divider && host) {
 				frag.append(hostHeader(round));
 				divider = false;
@@ -244,6 +325,8 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 			frag.append(node);
 		}
 	}
+
+	// 根据可见条目的顺序重建导航列表，并同步更新分类计数
 	keys = [...visible.keys()];
 	get("filters").replaceChildren();
 	get("filters").classList.toggle("related", related);
@@ -260,6 +343,8 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 	get("rounds").replaceChildren(active.length + (host ? " 组" : " 轮"), icon(ChevronDown));
 	get("noRecord").hidden = !!keys.length;
 	get("detail").hidden = !keys.length;
+
+	// 空结果时清除上次的来源内容并停用前后导航
 	if (!keys.length) {
 		clearRecord();
 		frag.append(el("div", "empty", "未找到匹配项，试试其他行号或关键词"));
@@ -270,6 +355,7 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 	stream.scrollTop = 0;
 	const target = visible.has(desired) ? desired : keys[0];
 	if (!target) return;
+
 	// 清空检索时保留当前条目的结果页签，方便回到完整时间线查看相邻行
 	const match = visible.get(target);
 	if (match && target === desired) {
@@ -277,6 +363,8 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 		else if (desired === selected) match.record = restoreRecord(match.file, files, match.item) ?? match.record;
 	}
 	select(target, false, false);
+
+	// 跳转到轮次时尽量显示整组标题，指定来源记录时优先定位实际条目
 	if (align && !preferred) {
 		const start = active[(numbers.get(target) ?? 1) - 1]?.entries[0];
 		const block = start ? visible.get(start.key) : undefined;
@@ -293,9 +381,9 @@ function render(desired = "", align = false, preferred?: IRecordLine): void {
 }
 
 /**
- * 线上搜索由解析 Worker 查找隐藏在工具返回中的匹配行
- * @param desired 来自更新前的选择
- * @param top 来自更新前的滚动位置
+ * 检索当前快照并显示匹配的时间线条目
+ * @param desired 检索后优先保留的条目定位键
+ * @param top 待恢复的时间线垂直滚动位置，单位为像素
  */
 async function showResults(desired = "", top?: number): Promise<void> {
 	lookup?.abort();
@@ -304,6 +392,7 @@ async function showResults(desired = "", top?: number): Promise<void> {
 	const term = query.value.trim();
 	hits = undefined;
 	try {
+		// 在线时由解析线程检索包含工具返回在内的完整记录，忽略已取消的结果
 		if (reader && term) {
 			const result = await reader.search(term, request.signal);
 			if (request.signal.aborted) return;
@@ -313,6 +402,8 @@ async function showResults(desired = "", top?: number): Promise<void> {
 		if (top !== undefined) stream.scrollTop = top;
 	} catch {
 		if (request.signal.aborted) return;
+
+		// 检索失败后清除旧的导航目标，避免继续展示上次查询的记录
 		keys = [];
 		visible.clear();
 		clearRecord();
@@ -324,7 +415,7 @@ async function showResults(desired = "", top?: number): Promise<void> {
 }
 
 /**
- * 在主分支或子线程间切换，定位到指定轮次
+ * 切换主会话或子代理并定位到指定轮次或关联记录
  * @param label 文件标记
  * @param round 目标轮次
  * @param target 跳转到附加证据的实际所在条目
@@ -332,16 +423,20 @@ async function showResults(desired = "", top?: number): Promise<void> {
 function jump(label: string, round?: IRound, target?: IEvidenceTarget): void {
 	window.clearTimeout(searchTimer);
 	lookup?.abort();
+
+	// 仅在主视图保存返回位置，子代理之间的跳转不覆盖它
 	if (!agent) previous = { key: selected, scroll: stream.scrollTop, filter, query: query.value };
 	const origin = files.get(label);
 	agent = origin?.agent ? label : "";
+
+	// 清除可能隐藏目标的筛选条件，优先选中明确指定的来源记录
 	filter = 0;
 	query.value = "";
 	dismiss();
 	render(target?.item.key ?? (round ? firstMessage(round)?.key : ""), true, target?.record);
 }
 
-/** 回到进入子线程时的检索条件和阅读位置 */
+/** 返回主会话并恢复之前的检索条件、选中条目和阅读位置 */
 function back(): void {
 	window.clearTimeout(searchTimer);
 	agent = "";
@@ -351,7 +446,7 @@ function back(): void {
 }
 
 /**
- * 根据时间线中的按钮或条目导航
+ * 根据激活的时间线元素进入子代理或选中条目
  * @param event 鼠标或键盘激活事件
  */
 function choose(event: Event): void {
@@ -359,6 +454,8 @@ function choose(event: Event): void {
 	if (!(target instanceof Element)) return;
 	const key = target.closest<HTMLElement>("[data-key]")?.dataset.key;
 	const child = target.closest<HTMLElement>("[data-child]")?.dataset.child;
+
+	// 子代理按钮位于条目内部，优先处理进入子代理的操作
 	if (child) {
 		jump(child);
 	} else if (key) select(key);
@@ -366,7 +463,7 @@ function choose(event: Event): void {
 
 /**
  * 切换可见记录类型
- * @param event 点击的筛选页签
+ * @param event 筛选页签的点击事件
  */
 function changeFilter(event: Event): void {
 	const target = event.target;
@@ -378,12 +475,15 @@ function changeFilter(event: Event): void {
 	}
 }
 
-/** 应用当前搜索词 */
+/** 应用当前搜索词，清空搜索时保留原选择 */
 function applyQuery(): void { void showResults(query.value ? "" : selected); }
-/** 避免连续输入时反复渲染长消息 */
+
+/** 延迟执行检索并取消上一次未完成的查询 */
 function search(): void {
 	lookup?.abort();
 	window.clearTimeout(searchTimer);
+
+	// 合并连续输入，避免反复渲染长消息
 	searchTimer = window.setTimeout(applyQuery, 140);
 }
 
@@ -391,7 +491,7 @@ function search(): void {
 function closePicker(): void { picker.close(); }
 
 /**
- * 生成带有来源摘要的跳转按钮
+ * 在跳转菜单中添加带来源摘要的导航按钮
  * @param label 本地导航标记
  * @param title 路径或会话摘要
  * @param subtitle 范围和时间
@@ -404,8 +504,11 @@ function option(label: string, title: string, subtitle: string, file: IOrigin, r
 	const details = el("div");
 	details.append(el("strong", "", title), el("small", "", subtitle));
 	button.append(el("span", "filetag", label), details, icon(ChevronRight));
+
+	// 缺少轮次和关联记录时保留文件信息，禁用跳转按钮
 	button.disabled = !round && !target;
-	/** 按来源定位轮次 */
+
+	/** 关闭菜单并跳转到所选轮次或关联记录 */
 	function follow(): void {
 		closePicker();
 		jump(target?.round.source ?? file.label, round, target);
@@ -414,10 +517,12 @@ function option(label: string, title: string, subtitle: string, file: IOrigin, r
 	get("choices").append(button);
 }
 
-/** 列出当前分支的所有轮次，可跨筛选跳转 */
+/** 打开当前分支的轮次或观察分组选择器 */
 function showRounds(): void {
 	get("pickerTitle").textContent = replay.provider === "ued" ? "跳转观察分组" : "跳转轮次";
 	get("choices").replaceChildren();
+
+	// 列出分支中的所有轮次，允许跳转到当前筛选条件隐藏的内容
 	for (const [n, round] of active.entries()) {
 		const file = files.get(round.source);
 		if (!file) continue;
@@ -430,13 +535,15 @@ function showRounds(): void {
 	picker.showModal();
 }
 
-/** 浏览实际物理路径，标明主分支和子代理使用的范围 */
+/** 按来源类别列出快照文件及其可定位的记录范围 */
 function showSources(): void {
 	const host = replay.provider === "ued";
 	const name = host ? "UED" : replay.provider === "claude" ? "Claude Code" : "Codex";
 	get("pickerTitle").textContent = "来源文件 · " + name + " " + replay.version;
 	const choices = get("choices");
 	choices.replaceChildren();
+
+	// 分别记录文件的首个轮次和首次被引用的位置，兼容只作为关联证据出现的文件
 	const targets = new Map<string, IEvidenceTarget>();
 	const first = new Map<string, IRound>();
 	for (const round of replay.rounds) {
@@ -448,6 +555,8 @@ function showSources(): void {
 			}
 		}
 	}
+
+	// 区分主会话、子代理和仅提供关联记录的来源，宿主视图统一列出所有来源
 	const sections = new Map<string, IOrigin[]>();
 	for (const file of replay.files) {
 		const section = host ? "宿主与关联来源" : !first.has(file.label) && targets.has(file.label) ? "关联来源" :
@@ -462,6 +571,8 @@ function showSources(): void {
 		for (const file of origins) {
 			const round = first.get(file.label);
 			const target = targets.get(file.label);
+
+			// 宿主和附加来源优先显示具体记录位置，原生分支显示本次采纳的行号范围
 			if (host || (!round && target)) {
 				const ref = target?.record;
 				const scope = ref ? ref.label + " · " + (ref.location || "L" + ref.line) : "没有可定位的条目";
@@ -475,23 +586,24 @@ function showSources(): void {
 	picker.showModal();
 }
 
-/** 桌面宽屏查看长参数或输出 */
+/** 切换来源面板的宽屏显示状态 */
 function expand(): void {
 	const wide = document.body.classList.toggle("wide");
 	get("expand").replaceChildren(icon(wide ? Minimize2 : Maximize2));
 }
 
 /**
- * 将分栏限制在两侧均可阅读的范围
+ * 设置时间线在左右分栏中占用的宽度比例
  * @param ratio 左栏宽度百分比
  */
 function resize(ratio: number): void {
+	// 尽量为两侧各保留 375 像素，窄屏下每侧的最小占比最高为 48%
 	const min = Math.min(48, 37500 / get("panes").clientWidth);
 	document.body.style.setProperty("--split", Math.min(100 - min, Math.max(min, ratio)) + "%");
 }
 
 /**
- * 捕获手柄上的拖动
+ * 捕获分栏手柄的指针以开始拖动
  * @param event 指针按下事件
  */
 function beginResize(event: PointerEvent): void {
@@ -499,20 +611,25 @@ function beginResize(event: PointerEvent): void {
 }
 
 /**
- * 只有捕获拖动时才改变宽度
- * @param event 移动位置
+ * 根据拖动位置调整左右分栏的宽度
+ * @param event 指针移动事件
  */
 function drag(event: PointerEvent): void {
 	const main = get("panes").getBoundingClientRect();
+
+	// 仅响应当前手柄已捕获的指针，避免普通移动误调宽度
 	if (get("resize").hasPointerCapture(event.pointerId)) resize((event.clientX - main.left) * 100 / main.width);
 }
 
 /**
- * 在保留输入框和原生按钮行为的同时支持连续查阅
+ * 处理回放页面的检索、导航和分栏快捷键
  * @param event 键盘操作
  */
 function shortcuts(event: KeyboardEvent): void {
+	// 组合键、弹窗和已处理的事件交由浏览器或对应控件接管
 	if (event.ctrlKey || event.metaKey || event.altKey || picker.open || get("panes").hidden || event.defaultPrevented) return;
+
+	// 搜索框内只处理 Escape，保留正常的文本输入
 	if (event.target === query) {
 		if (event.key === "Escape") {
 			query.value = "";
@@ -522,6 +639,8 @@ function shortcuts(event: KeyboardEvent): void {
 		return;
 	}
 	if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
+
+	// 根据当前焦点和面板状态选择退出、搜索、调整分栏或移动条目
 	if (event.key === "Escape") {
 		if (document.body.classList.contains("wide")) expand();
 		else dismiss();
@@ -541,8 +660,9 @@ function shortcuts(event: KeyboardEvent): void {
 	}
 }
 
-/** 释放原文、检索和旧条目的引用，防止上一会话的网络响应覆盖新会话 */
+/** 重置回放面板的检索、选择和导航状态 */
 export function resetReplay(): void {
+	// 先取消延迟检索、正在进行的查询和原文读取，防止旧响应覆盖新会话
 	window.clearTimeout(searchTimer);
 	lookup?.abort();
 	clearRecord();
@@ -565,14 +685,15 @@ export function resetReplay(): void {
 }
 
 /**
- * 由离线入口或在线目录安装同一个回放模型
+ * 加载在线或离线回放快照并定位初始视图
  * @param data 当前分支的时间线
  * @param name 会话名称
  * @param remote 在线版的原文和检索入口
- * @param preserve 更新同一分支时保留选择和阅读位置
+ * @param preserve 是否保留同一分支的选择和阅读位置
  * @param locator 从本机链接第一次打开的文件行号和可选块号
  */
 export async function mount(data: IReplay, name: string, remote?: IReplayReader, preserve = false, locator?: string): Promise<void> {
+	// 重建来源索引前先记住当前子代理的线程 ID
 	const peer = files.get(agent)?.thread;
 	if (!preserve) resetReplay();
 	window.clearTimeout(searchTimer);
@@ -585,6 +706,8 @@ export async function mount(data: IReplay, name: string, remote?: IReplayReader,
 	get("panes").classList.toggle("host", host);
 	get("conversation").setAttribute("aria-label", host ? "宿主观察" : "会话回放");
 	get("inspector").setAttribute("aria-label", "记录来源");
+
+	// 建立文件短名与子代理线程的两套索引，分别用于读取记录和进入子代理
 	for (const origin of replay.files) {
 		files.set(origin.label, origin);
 		if (origin.agent) children.set(origin.thread, origin);
@@ -595,6 +718,7 @@ export async function mount(data: IReplay, name: string, remote?: IReplayReader,
 	query.setAttribute("aria-label", "搜索内容、ID 或 " + (host ? "W1:10" : data.provider === "claude" ? "A:10" : "C:10") + " 这样的行号");
 	get("stamp").textContent = (remote ? "读取于 " : "本机快照 · ") + clock(replay.created, true).slice(0, -3);
 	get("nfiles").textContent = String(replay.files.length);
+
 	// 新增的子文件可能改变 S 编号，按线程身份恢复，避免跳到同编号的其他子代理
 	if (preserve && peer && children.get(peer)?.label !== agent) {
 		const label = children.get(peer)?.label;
@@ -606,12 +730,15 @@ export async function mount(data: IReplay, name: string, remote?: IReplayReader,
 			return;
 		}
 	}
+
+	// 刷新同一分支时，时间线和来源面板各自恢复滚动位置
 	if (preserve) {
 		codeScroll = get("code").scrollTop;
 		await showResults(selected, stream.scrollTop);
 		return;
 	}
 	agent = "";
+
 	// 只接受行号定位表达式，不把任意地址栏内容写进检索请求
 	const label = /^([a-z]+\d*):[1-9]\d*(?:\[\d+\])?$/i.exec(locator ?? "")?.[1]?.toUpperCase();
 	if (remote && locator && label && locator.length <= 64) {
@@ -620,6 +747,8 @@ export async function mount(data: IReplay, name: string, remote?: IReplayReader,
 		await showResults();
 		return;
 	}
+
+	// 普通打开时只在主视图的轮次中选择默认阅读位置
 	const main: IRound[] = [];
 	for (const round of replay.rounds) if (!files.get(round.source)?.agent) main.push(round);
 	const initial = landing(main);
@@ -645,8 +774,12 @@ new ResizeObserver(keepView).observe(stream);
 query.oninput = search;
 document.onkeydown = shortcuts;
 
+// 离线页面直接读取模板内嵌的快照，在线页面由会话目录调用 mount
 const offline = document.getElementById("snapshot");
 if (offline?.textContent) {
-	const data: IReplay & { name: string } = JSON.parse(offline.textContent);
+	const data: IReplay & {
+		/** 写入离线页面的会话显示名称 */
+		name: string
+	} = JSON.parse(offline.textContent);
 	void mount(data, data.name);
 }

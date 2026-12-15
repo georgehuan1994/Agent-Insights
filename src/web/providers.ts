@@ -1,18 +1,22 @@
-/** 内置来源的稳定路由键，同时用于快照隔离 */
+/** 用于路由和区分快照的内置产品标识 */
 export type TProvider = "codex" | "claude" | "ued";
 
+/** 单个产品的目录路由和界面配置 */
 interface IProviderInfo {
 	/** 产品名称 */
 	name: string;
-	/** 浏览器和接口共享的会话前缀 */
+
+	/** 浏览器地址和 API 共用的会话路径前缀 */
 	path: string;
-	/** 执行来源和记录同次执行的宿主有不同的解释范围 */
+
+	/** 记录视角，native 表示原生执行，host 表示宿主观察 */
 	role: "native" | "host";
-	/** 本机目录为空时的诊断 */
+
+	/** 本机会话目录为空时的提示文案 */
 	empty: string;
 }
 
-/** 注册随应用发布的可信来源，配置中不接受脚本和入口路径 */
+/** 按产品标识索引的内置目录配置 */
 export const providers: Record<TProvider, IProviderInfo> = {
 	codex: { name: "Codex", path: "/sessions", role: "native", empty: "未找到本机 Codex 会话，请检查 CODEX_HOME 后刷新" },
 	claude: { name: "Claude Code", path: "/claude/sessions", role: "native", empty: "未找到 Claude Code 会话，请检查 CLAUDE_CONFIG_DIR 下的 projects 目录" },
@@ -20,13 +24,17 @@ export const providers: Record<TProvider, IProviderInfo> = {
 };
 
 /**
- * 未指定来源的页面沿用原有 Codex 深链，服务端还需逐段核验路径
+ * 根据会话路径确定所属产品
  * @param pathname 去除 API 或哈希前缀的路径
+ * @returns 匹配的产品标识，未匹配时返回 codex
  */
 export function providerFor(pathname: string): TProvider {
+	// 按完整路径段匹配，避免把前缀相似的地址归入同一产品
 	for (const key of Object.keys(providers) as TProvider[]) {
 		const path = providers[key].path;
 		if (pathname === path || pathname.startsWith(path + "/")) return key;
 	}
+
+	// 兼容旧版 Codex 链接，服务端仍需核验实际路径
 	return "codex";
 }

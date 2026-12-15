@@ -1,64 +1,97 @@
 import { protectLine } from "../replay/privacy.js";
 
+/** ACP 协议对象中尚未逐项校验的字段表 */
 type TFields = Record<string, unknown>;
 
+/** 一个 ACP 日志物理行解析出的协议帧或缺失记录 */
 export interface IFrame {
-	/** 从 1 开始的物理行号 */
+	/** 日志中的物理行号，从 1 开始 */
 	line: number;
+
 	/** 原始 UTF-8 文件中的行首字节偏移 */
 	offset: number;
-	/** 日志本地时钟距零时的毫秒数，无日期时不拼装绝对时间 */
+
+	/** 日志本地时钟距当天零时的毫秒数 */
 	time?: number;
-	/** 协议端点，缺头坏行只用空 channel 标明无法归属 */
+
+	/** 发送或接收该帧的原生后端，缺失连接标识时无法判定归属 */
 	backend: "codex" | "claude";
-	/** 文件内的后端和连接组合，不能跨窗口使用 */
+
+	/** 当前日志内由后端和连接编号组成的标识 */
 	channel: string;
+
 	/** 以宿主为视角的收发方向 */
 	direction: "send" | "receive";
-	/** 原始帧分类，缺失或损坏的正文单独隔离 */
+
+	/** 协议帧类别，Gap 表示缺失或损坏的记录 */
 	type: "Request" | "Response" | "Notification" | "Gap";
-	/** 完整 RPC 方法名，异名响应须通过方向和结构复核 */
+
+	/** 配对后使用的 RPC 方法名 */
 	method: string;
-	/** 仅在响应标签被修正时保留原始值 */
+
+	/** 校正响应标签前的原始方法名 */
 	originalMethod?: string;
-	/** 发起方向内的请求号，按字符串保留精度 */
+
+	/** 发起方向内的请求编号，以字符串保留精度 */
 	id?: string;
-	/** 外层完整会话 ID，不取日志头的缩写 */
+
+	/** 从协议正文或配对帧取得的完整外层会话 ID */
 	session?: string;
-	/** 同一连接、同一外层会话最近一次 SDK 初始化声明的内部 ID */
+
+	/** 同一连接和外层会话中最近一次 SDK 初始化声明的内层会话 ID */
 	inner?: string;
-	/** 所采用的 SDK 初始化物理行，保留映射依据 */
+
+	/** 内层会话映射所依据的 SDK 初始化行号 */
 	innerLine?: number;
-	/** 唯一闭合区间的请求行，多候选时不设置 */
+
+	/** 唯一匹配的请求区间起始行号 */
 	phaseStart?: number;
-	/** 成功闭合的 RPC 区间，多候选不强行分配 */
+
+	/** 所属请求阶段，ambiguous 表示存在多个重叠区间 */
 	phase?: "load" | "resume" | "prompt" | "ambiguous";
-	/** 区间至少有一个端点依赖异名响应的结构判断 */
+
+	/** 请求区间是否依赖对异名响应的结构校验 */
 	phaseCandidate?: boolean;
-	/** 同文件的另一端物理行号 */
+
+	/** 与当前帧配对的请求或响应的物理行号 */
 	pair?: number;
-	/** 工具声明、更新或权限请求及其回复引用的工具 ID */
+
+	/** 工具声明、更新或权限往返关联的工具调用 ID */
 	tool?: string;
-	/** 正文的协议字段名 */
+
+	/** 协议正文对应的字段名 */
 	kind?: "params" | "result" | "error";
-	/** 已遮盖的正文对象，不含日志文本和外层字段名 */
+
+	/** 过滤敏感内容后的协议正文对象 */
 	data: TFields;
-	/** 展示时不可当作未经处理的原件 */
+
+	/** 帧内容是否已遮盖或无法还原 */
 	masked: boolean;
-	/** 协议头报告的 RPC 耗时，单位为毫秒 */
+
+	/** 日志标注的 RPC 耗时，单位为毫秒 */
 	duration?: number;
-	/** 日志主动省略的大帧和无法解析的记录分开保留 */
+
+	/** 缺失原因，区分宿主主动省略的大帧和无法解析的记录 */
 	gap?: "elided" | "invalid";
 }
 
+/** 提取本地时钟、后端、连接编号和方向的日志头模式 */
 const header = /^\[(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?\] \[[^\]]+\] \[[^\]]+\] \[(claude-code|codex)#([\w.:-]{1,128})\] (→|←) /u;
+
+/** 提取帧类别、方法名、请求编号、耗时和正文的消息模式 */
 const message = /^(Request|Response|Notification) '([\w./?-]{1,160})'(?: \(([\w.-]{1,128})\))?(?: \[session=[^\]]+\])?(?: in (\d+|\?)ms)?(?: ERROR)? (params|result|error)=([^\r\n]*)$/u;
+
+/** 需要遮盖的敏感字段名和特殊对象键 */
 const secret = /^(?:env|headers|cookie|.*(?:token|password|secret|api[_-]?key)|auth(?:orization|Status)?|account|credentials|.*instructions?|(?:system|developer)[_-]?prompt|base64|blob|image[_-]?data|reasoning|thought|__proto__|constructor|prototype)$/i;
+
+/** 协议字符串中需要遮盖的凭据、内部提示和二进制内容特征 */
 const privateValue = /data:[\w.+/-]+;base64,|[A-Za-z0-9+/]{256}|<(?:system(?:-reminder)?|developer|instructions?)\b|\bBearer\s+[\w.-]+|"(?:password|api[_-]?key|access[_-]?token)"\s*:\s*"/i;
+
+/** 替代已遮盖内容的显示文本 */
 const hidden = "〔内容已遮盖〕";
 
 /**
- * 未知对象形态不参与字段提取
+ * 将协议值读取为字段表，非对象或数组返回空表
  * @param value 任意协议值
  */
 function fields(value: unknown): TFields {
@@ -66,38 +99,47 @@ function fields(value: unknown): TFields {
 }
 
 /**
- * 不用截断标识、遮盖占位符或控制字符构造关联
- * @param value 原生标识
+ * 提取格式有效的协议标识，无效时返回 undefined
+ * @param value 会话、工具或选项等协议标识的候选值
  */
 function identifier(value: unknown): string | undefined {
+	// 拒绝过长、含控制字符或已被遮盖的标识，避免建立错误关联
 	return typeof value === "string" && /^[\w.:~-]{1,256}$/.test(value) ? value : undefined;
 }
 
 /**
- * 先沿用原生遮盖边界，再屏蔽 ACP 专属的思考帧、附件和配置
- * @param frame 当前物理观察
+ * 解析并过滤协议正文，同时更新帧的遮盖状态
+ * @param frame 接收遮盖状态的协议帧
  * @param raw 仅包含 params、result 或 error 的原始 JSON
  */
 function payload(frame: IFrame, raw: string): TFields {
+	// 先应用与原生回放一致的通用遮盖规则
 	const safe = protectLine(raw);
 	frame.masked = safe.masked;
+
 	/**
-	 * 保留公开协议类型，使隐藏块不会伪装成普通文本消息
+	 * 在解析 JSON 时逐项过滤 ACP 的敏感字段和内容块
 	 * @param name 字段名
 	 * @param value 当前字段值
 	 */
 	function scrub(name: string, value: unknown): unknown {
 		if (value == null) return value;
+
+		// 字段名或字符串内容命中敏感规则时，替换整个字段值
 		if (secret.test(name) || typeof value === "string" && privateValue.test(value)) {
 			frame.masked = true;
 			return hidden;
 		}
 		if (typeof value === "object") {
 			const item = fields(value);
+
+			// 思考块只保留事件类型，使其与普通消息区分开
 			if (item.sessionUpdate === "agent_thought_chunk") {
 				frame.masked = true;
 				return { sessionUpdate: item.sessionUpdate };
 			}
+
+			// 整块遮盖系统消息、开发者指令和音频内容
 			if (item.role === "system" || item.role === "developer" || item.type === "audio") {
 				frame.masked = true;
 				return hidden;
@@ -105,35 +147,46 @@ function payload(frame: IFrame, raw: string): TFields {
 		}
 		return value;
 	}
+
+	// 应用 ACP 特有的过滤规则，正文顶层必须是非数组对象
 	const data = JSON.parse(safe.raw, scrub);
 	if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid-frame");
 	return data;
 }
 
 /**
- * 按完整头部切分一次，工具输出内再次出现的 params 或 result 都属于正文
+ * 将单个日志行解析为协议帧，无法解析时保留缺失记录
  * @param raw 单行内容，不含换行
  * @param line 物理行号
  * @param offset 行首字节位置
  */
 function decode(raw: string, line: number, offset: number): IFrame {
+	// 先按缺失记录保留行号和偏移，只有解析完整后才改成有效帧
 	const head = header.exec(raw);
 	const frame: IFrame = { line, offset, channel: "", backend: head?.[5] === "claude-code" ? "claude" : "codex",
 		direction: head?.[7] === "→" ? "send" : "receive", type: "Gap", method: "", data: {}, masked: true, gap: "invalid" };
 	if (!head) return frame;
+
+	// 按后端和连接编号区分同一日志中的请求，时间只换算到当日毫秒数
 	frame.channel = head[5] + "#" + head[6];
 	const hour = Number(head[1]), minute = Number(head[2]), second = Number(head[3]);
 	if (hour < 24 && minute < 60 && second < 60) {
 		frame.time = ((hour * 60 + minute) * 60 + second) * 1000 + Number((head[4] ?? "").padEnd(3, "0"));
 	}
+
+	// 单独标记宿主主动省略的大帧，避免与损坏记录混淆
 	const rest = raw.slice(head[0].length);
 	if (/^<large frame \d+ bytes elided>$/.test(rest)) {
 		frame.gap = "elided";
 		return frame;
 	}
+
+	// 只按帧头切分一次，工具输出中的 params 和 result 仍属于正文
 	const match = message.exec(rest);
 	if (!match) return frame;
 	const [, type, method, id, duration, kind, data] = match;
+
+	// 校验帧类别与正文字段是否相符，请求和响应还必须提供编号
 	if ((type === "Response") === (kind === "params") || type !== "Notification" && !id) return frame;
 	try {
 		frame.data = payload(frame, data!);
@@ -148,6 +201,8 @@ function decode(raw: string, line: number, offset: number): IFrame {
 	frame.kind = kind as IFrame["kind"];
 	frame.id = id;
 	if (duration && Number.isSafeInteger(Number(duration))) frame.duration = Number(duration);
+
+	// 从正文提取完整会话 ID 和工具调用 ID，忽略日志头的会话缩写
 	frame.session = identifier(frame.data.sessionId);
 	frame.tool = identifier(fields(frame.data.update).toolCallId) ?? identifier(fields(frame.data.toolCall).toolCallId)
 		?? identifier(frame.data.toolCallId);
@@ -155,21 +210,30 @@ function decode(raw: string, line: number, offset: number): IFrame {
 }
 
 /**
- * 响应标签和原始方法不一致时，必须核对响应结构与已发出的权限选项
+ * 判断响应是否符合对应请求的方法和结果格式
  * @param request 已在同一连接内找到的反向请求
  * @param reply 当前响应
  */
 function compatible(request: IFrame, reply: IFrame): boolean {
+	// 双方都声明会话时，先排除跨会话响应
 	if (reply.session && request.session && reply.session !== request.session) return false;
 	const exact = request.method === reply.method;
+
+	// 错误响应只按原方法配对，正常结果还需检查特定方法的返回结构
 	if (reply.kind !== "result") return exact;
+
+	// 标签未知的交互和询问响应分别以停止原因和用户操作核验
 	if (request.method === "session/prompt") return (exact || reply.method === "?") && !!identifier(reply.data.stopReason);
 	if (request.method === "elicitation/create") {
 		const action = reply.data.action;
 		return (exact || reply.method === "?") && (action === "accept" || action === "decline" || action === "cancel");
 	}
+
+	// 权限响应允许未知标签或误标为提示请求，其他方法要求同名
 	if (request.method !== "session/request_permission") return exact;
 	if (!exact && reply.method !== "?" && reply.method !== "session/prompt") return false;
+
+	// 取消操作无需选项，选择操作必须唯一命中原请求中的选项 ID
 	const answer = fields(reply.data.outcome);
 	if (answer.outcome === "cancelled") return true;
 	const options = request.data.options;
@@ -180,8 +244,8 @@ function compatible(request: IFrame, reply: IFrame): boolean {
 }
 
 /**
- * 独立维护每一发起方向的请求号空间，同号冲突不猜测归属
- * @param frames 当前文件按物理行排列的观察
+ * 在同一连接内配对双向 RPC 请求和响应
+ * @param frames 按物理行顺序排列的当前日志帧
  */
 function pairFrames(frames: IFrame[]): void {
 	const connections = new Map<string, Map<string, IFrame | null>>();
@@ -189,23 +253,34 @@ function pairFrames(frames: IFrame[]): void {
 		if (!frame.id || (frame.type !== "Request" && frame.type !== "Response")) continue;
 		const request = frame.type === "Request";
 		let entries = connections.get(frame.channel);
+
+		// 连接重新初始化后清除旧请求，避免新旧请求号相互干扰
 		if (!entries || (request && frame.method === "initialize")) {
 			entries = new Map();
 			connections.set(frame.channel, entries);
 		}
+
+		// 按发起方向区分同号请求，响应使用反向规则还原发起方
 		const fromHost = request === (frame.direction === "send");
 		const key = (fromHost ? ">" : "<") + frame.id;
 		if (request) {
+			// 未结束的请求号再次出现时标记为冲突，不再猜测响应归属
 			entries.set(key, entries.has(key) ? null : frame);
 			continue;
 		}
+
+		// 只有唯一且结构兼容的请求才能消费当前响应
 		const start = entries.get(key);
 		if (!start || !compatible(start, frame)) continue;
 		entries.delete(key);
+
+		// 保留原始响应标签，并用已核验的请求方法标注配对结果
 		if (start.method !== frame.method) {
 			frame.originalMethod = frame.method;
 			frame.method = start.method;
 		}
+
+		// 双向保存物理行号，新建会话还需将响应分配的会话 ID 补回请求
 		start.pair = frame.line;
 		frame.pair = start.line;
 		if (start.method === "session/new" && frame.kind === "result") start.session ??= frame.session;
@@ -214,19 +289,22 @@ function pairFrames(frames: IFrame[]): void {
 	}
 }
 
+/** 同一连接和外层会话在扫描到当前行时的请求区间与 SDK 映射 */
 interface ISegment {
-	/** 同一外层会话当前覆盖的闭合请求 */
+	/** 覆盖当前行且已找到成功响应的请求集合 */
 	active: Set<IFrame>;
-	/** 该外层会话最近一次 SDK 初始化证据 */
+
+	/** 当前仍然有效的 SDK 初始化帧 */
 	init?: IFrame;
 }
 
 /**
- * 只有方向正确、成功闭合的三类请求提供回放或交互范围
+ * 判断一次请求和响应所界定的会话阶段
  * @param start 请求端点
  * @param end 响应端点
  */
 function interval(start: IFrame, end: IFrame): IFrame["phase"] {
+	// 只使用宿主发起且成功结束的加载、恢复和提问请求
 	if (start.direction !== "send" || end.kind !== "result") return;
 	switch (start.method) {
 		case "session/load": return "load";
@@ -236,14 +314,17 @@ function interval(start: IFrame, end: IFrame): IFrame["phase"] {
 }
 
 /**
- * 扫描第二遍，将晚到的 RPC 端点回填至原来的行，并保留初始化分段
- * @param frames 已完成双向配对的观察
+ * 为每帧标注所属的请求区间和内层 SDK 会话
+ * @param frames 已完成双向配对的协议帧
  */
 function segments(frames: IFrame[]): void {
 	const channels = new Map<string, Map<string, ISegment>>();
 	for (const frame of frames) {
+		// 连接重新初始化时清空该连接上的所有会话范围
 		if (frame.type === "Request" && frame.method === "initialize") channels.delete(frame.channel);
 		if (!frame.session) continue;
+
+		// 分别为每条连接和每个外层会话维护请求区间
 		let sessions = channels.get(frame.channel);
 		if (!sessions) {
 			sessions = new Map();
@@ -254,9 +335,13 @@ function segments(frames: IFrame[]): void {
 			scope = { active: new Set() };
 			sessions.set(frame.session, scope);
 		}
+
+		// 会话新建、加载、恢复或关闭时，先清除旧的 SDK 映射
 		if (frame.type === "Request" && ["session/new", "session/load", "session/resume", "session/close"].includes(frame.method)) {
 			scope.init = undefined;
 		}
+
+		// 只接受 Claude Code 返回的 SDK 系统初始化通知作为内层会话依据
 		if (frame.backend === "claude" && frame.type === "Notification" && frame.direction === "receive"
 			&& frame.method === "_claude/sdkMessage") {
 			const info = fields(frame.data.message);
@@ -265,12 +350,18 @@ function segments(frames: IFrame[]): void {
 				scope.init = frame.inner ? frame : undefined;
 			}
 		}
+
+		// 沿用最近一次有效初始化，并保留用于复核的物理行号
 		frame.inner = scope.init?.inner;
 		frame.innerLine = scope.init?.line;
+
+		// 通过预先配对的行号找到完整区间，使晚到的响应也能界定此前的事件
 		const peer = frame.pair ? frames[frame.pair - 1] : undefined;
 		const start = frame.type === "Request" ? frame : peer;
 		const end = frame.type === "Response" ? frame : peer;
 		const phase = start && end && interval(start, end);
+
+		// 请求端点开启区间，响应端点结束区间，两端都记录配对依据
 		if (start && end && phase) {
 			frame.phase = phase;
 			frame.phaseStart = start.line;
@@ -278,8 +369,10 @@ function segments(frames: IFrame[]): void {
 			if (start === frame) scope.active.add(start);
 			else scope.active.delete(start);
 		} else if (scope.active.size > 1) {
+			// 多个请求同时覆盖这一帧时保留歧义
 			frame.phase = "ambiguous";
 		} else {
+			// 区间内的普通帧继承唯一活动请求的阶段和起始位置
 			const only = scope.active.values().next().value;
 			if (!only) continue;
 			frame.phase = only.phase;
@@ -290,21 +383,29 @@ function segments(frames: IFrame[]): void {
 }
 
 /**
- * 在单个 ACP 日志内重建证据，末尾换行不创建额外记录
+ * 按物理行解析一份 ACP 日志，返回带配对和会话信息的协议帧
  * @param text 固定快照的 UTF-8 全文，保留原始换行
  */
 export function parseProtocol(text: string): IFrame[] {
 	const frames: IFrame[] = [];
 	let offset = 0;
+
+	// 逐行推进游标，末尾换行不产生额外记录
 	for (let begin = 0; begin < text.length;) {
 		const lf = text.indexOf("\n", begin);
 		const end = lf < 0 ? text.length : lf;
 		const row = text.slice(begin, end);
+
+		// 解析时去掉行末回车和文件开头的字节顺序标记
 		const clean = row.endsWith("\r") ? row.slice(0, -1) : row;
 		frames.push(decode(begin ? clean : clean.replace(/^\uFEFF/, ""), frames.length + 1, offset));
+
+		// 按原始 UTF-8 字节数累计偏移，计入换行分隔符
 		offset += Buffer.byteLength(row) + 1;
 		begin = end + 1;
 	}
+
+	// 先配对双向请求，再用完整区间标注会话阶段
 	pairFrames(frames);
 	segments(frames);
 	return frames;
