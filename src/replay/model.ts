@@ -5,6 +5,12 @@ import type { Evidence } from "../codex/rollout.js";
 import type { SourceFile } from "../codex/source.js";
 
 export interface RecordLine {
+	/** 跨来源证据的快照内短名，缺失时沿用当前组的来源 */
+	source?: string;
+	/** 结构化文件里的数组定位，此时 line 是快照内序号 */
+	location?: string;
+	/** 日志封装或只读投影，不应标为逐字原文 */
+	projected?: boolean;
 	/** 在未压缩文件中的物理行号 */
 	line: number;
 	/** 同一物理行的 message.content 分块下标，从 0 开始 */
@@ -22,6 +28,15 @@ export interface RecordLine {
 }
 
 export interface Entry {
+	/** 关联依据、冲突或证据缺口 */
+	note?: string;
+	/** 跳到同一应用里的其他证据视角 */
+	links?: {
+		/** 跳转说明 */
+		label: string;
+		/** 同源哈希路由 */
+		href: string;
+	}[];
 	/** 由来源和主记录行号生成的页面定位键 */
 	key: string;
 	/** 回放使用的事件分类 */
@@ -32,6 +47,8 @@ export interface Entry {
 	text: string;
 	/** 主记录在源文件中的时间 */
 	time?: number;
+	/** 缺少日期的本地观察时间，不推断执行日期 */
+	clock?: string;
 	/** 原始条目提供的执行时长，单位毫秒 */
 	duration?: number;
 	/** 执行状态或工具返回的可用性 */
@@ -43,6 +60,10 @@ export interface Entry {
 }
 
 export interface Round {
+	/** 宿主按请求区间或文件分组时的标题 */
+	title?: string;
+	/** 宿主观察范围，未指定时沿用原生轮次 */
+	kind?: "load" | "resume" | "prompt" | "session" | "files" | "window";
 	/** 原始 turn_id 或有消息证据的轮次定位键 */
 	id: string;
 	/** 来源文件的页面短名 */
@@ -70,7 +91,7 @@ export interface Replay {
 	/** 通过目录直接打开一个独立子代理，没有载入父会话 */
 	standaloneAgent?: boolean;
 	/** 解析来源，离线 Codex 快照可以省略 */
-	provider?: "codex" | "claude";
+	provider?: "codex" | "claude" | "ued";
 	/** 主线程及直接子代理的文件目录 */
 	files: Origin[];
 	/** 只包含可查看的消息与执行记录 */

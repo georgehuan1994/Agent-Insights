@@ -1,11 +1,36 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { type IconNode, Aperture, UserRound, Terminal, Wrench, FileDiff, Network, Layers3, Play,
-	CircleCheck, CircleDashed, Globe, ArrowUpRight, ChevronRight, X, Unplug } from "lucide";
+	CircleCheck, CircleDashed, Globe, ArrowUpRight, ChevronRight, X, Unplug, PanelsTopLeft, MessageSquare,
+	ShieldQuestion, History, Eye, TriangleAlert } from "lucide";
 import type { Entry, Round } from "./model.js";
 import { clock, duration, el, icon } from "./view.js";
 
 export const groups = ["全部", "消息", "工具调用", "执行事件"];
+export const hostGroups = ["全部", "会话", "历史加载", "权限", "执行", "文件追踪", "缺口"];
+
+/**
+ * 原生条目有指向宿主的入口时，保留其原有分类，同时允许单独筛选这些关联
+ * @param item 原生条目
+ */
+export function linkedHost(item: Entry): boolean {
+	for (const link of item.links ?? []) if (link.href.startsWith("#/ued/sessions/")) return true;
+	return false;
+}
+
+/**
+ * 宿主观察按记录语义归类，历史通知、文件监听和权限决定都不能证明发生了执行
+ * @param item 时间线条目
+ * @param round 宿主记录所属的请求范围
+ */
+export function hostGroup(item: Entry, round: Round): number {
+	if (item.kind === "ued_gap") return 6;
+	if (item.kind === "ued_history" || round.kind === "load") return 2;
+	if (item.kind === "ued_permission") return 3;
+	if (item.kind === "ued_change" || item.kind === "ued_watch") return 5;
+	if (round.kind === "prompt" && item.kind === "ued_tool") return 4;
+	return 1;
+}
 
 /**
  * 把模型调用和独立执行条目分开计数
@@ -23,6 +48,14 @@ export function group(item: Entry): number {
  */
 function shape(item: Entry): IconNode {
 	switch (item.kind) {
+		case "ued_session": return PanelsTopLeft;
+		case "ued_tool": return Wrench;
+		case "ued_change": return FileDiff;
+		case "ued_permission": return ShieldQuestion;
+		case "ued_gap": return TriangleAlert;
+		case "ued_history": return History;
+		case "ued_watch": return Eye;
+		case "ued_message": return MessageSquare;
 		case "AgentTask":
 		case "TaskNotification": return Network;
 		case "AgentMessage": return Aperture;
@@ -60,7 +93,22 @@ function markdown(text: string): DocumentFragment {
  */
 function badge(item: Entry, source: string): HTMLElement {
 	const lines: string[] = [];
-	for (const ref of item.lines) lines.push(String(ref.line) + (ref.block == null ? "" : "[" + ref.block + "]"));
+	const host = item.kind.startsWith("ued_");
+	for (const ref of item.lines) {
+		if (!host && ref.source && ref.source !== source) continue;
+		lines.push(String(ref.line) + (ref.block == null ? "" : "[" + ref.block + "]"));
+	}
+	if (host) {
+		const first = item.lines[0];
+		const chip = el("span", "ref evidence-ref");
+		if (first) {
+			const location = first.location || "L" + lines[0];
+			chip.textContent = (first.source ?? source) + " · " + location;
+			if (lines.length > 1) chip.append(el("span", "", "+" + (lines.length - 1)));
+			chip.title = chip.textContent + " · 共 " + lines.length + " 条来源记录";
+		}
+		return chip;
+	}
 	if (item.kind === "function_call" && item.lines[0]?.block !== undefined) {
 		const address = source + " · L" + lines.join(" → L");
 		const chip = el("span", "ref blocks", address);
@@ -81,11 +129,13 @@ function badge(item: Entry, source: string): HTMLElement {
 export function tile(item: Entry, round: Round, index: number, child?: string): HTMLElement {
 	const type = group(item);
 	const row = el("article", "entry type" + type + " " + item.kind);
+	if (item.kind.startsWith("ued_")) row.classList.add("observation");
+	if (round.kind === "load") row.classList.add("backfill");
 	row.dataset.key = item.key;
 	row.tabIndex = 0;
 	row.setAttribute("role", "button");
 	row.setAttribute("aria-pressed", "false");
-	const at = el("time", "", clock(item.time));
+	const at = el("time", "", item.clock ?? (item.time == null && item.kind.startsWith("ued_") ? "" : clock(item.time)));
 	const title = el("strong", "", item.title);
 	const address = badge(item, round.source);
 	if (item.kind === "task_started") {
@@ -97,6 +147,7 @@ export function tile(item: Entry, round: Round, index: number, child?: string): 
 	const area = el("div", "area");
 	const info = el("div", "info");
 	info.append(title);
+	if (linkedHost(item) && !item.kind.startsWith("ued_")) info.append(el("span", "host-chip", "UED"));
 	if (type === 1) {
 		info.append(at, el("span", "grow"), address);
 		area.append(info);
@@ -121,7 +172,7 @@ export function tile(item: Entry, round: Round, index: number, child?: string): 
 		info.append(el("span", "grow"), address, at);
 		area.append(info);
 		if (item.text) {
-			const summary = el("div", "snippet", item.text);
+			const summary = el("div", item.kind === "ued_message" ? "body" : "snippet", item.text);
 			summary.title = item.text;
 			area.append(summary);
 		}

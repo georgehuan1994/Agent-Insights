@@ -1,0 +1,47 @@
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/**
+ * 生成同一窗口的外层请求、内层切换、工具、双向权限和一次旧记录回放
+ * @param root 临时 UED 目录
+ * @param outer 该窗口可见的会话
+ * @param inner 直接对应原生输入的 SDK 会话
+ */
+export function sampleHost(root: string, outer: string, inner: string): string {
+	const folder = join(root, "logs", "20261215T101500", "window-1");
+	mkdirSync(folder, { recursive: true });
+	const log = join(folder, "acpProtocol.log");
+	const state = { entries: [{ sessionIdOnAgent: outer, title: "变更调查", firstPrompt: "HIDDEN_PROMPT",
+		cwd: "C:/test", agentId: "claude-code", lastUsedAt: Date.now() }] };
+	writeFileSync(join(root, "state.json"), JSON.stringify({ "acp.sessionHistory": state, config: "HIDDEN_SETTINGS" }));
+	const prefix = "[10:15:12] [info] [renderer:1] [claude-code#demo] ";
+	const send = prefix + "→ ";
+	const receive = prefix + "← ";
+	const common = { sessionId: outer };
+	const toolCallId = "read-left";
+	const notify = receive + "Notification 'session/update' params=";
+	const call = notify + JSON.stringify({ ...common, update: { toolCallId, sessionUpdate: "tool_call",
+		status: "pending", _meta: { claudeCode: { toolName: "Read" } }, title: "Read left.ts", rawInput: { password: "HIDDEN_ARG" } } });
+	const init = receive + "Notification '_claude/sdkMessage' params=" + JSON.stringify({
+		...common, message: { session_id: inner, type: "system", subtype: "init" },
+	});
+	writeFileSync(log, [
+		send + "Request 'session/prompt' (1) params=" + JSON.stringify(common), init, call,
+		receive + "Request 'session/request_permission' (1) params=" + JSON.stringify({ ...common, toolCall: { toolCallId } }),
+		send + "Response 'session/prompt' (1) in 3ms result=" + JSON.stringify({ outcome: { outcome: "cancelled" } }),
+		notify + JSON.stringify({ ...common, update: { sessionUpdate: "usage_update", used: 25 } }),
+		notify + JSON.stringify({ ...common, update: { toolCallId, sessionUpdate: "tool_call_update", status: "failed" } }),
+		receive + "Response '?' (1) in ?ms result=" + JSON.stringify({ stopReason: "end_turn" }),
+		send + "Request 'session/load' (2) params=" + JSON.stringify(common), init, call.replace("pending", "completed"),
+		receive + "Response 'session/load' (2) in 3ms result={}",
+	].join("\n") + "\n");
+	const scope = join(root, "session-changes", "test", "sessions");
+	mkdirSync(scope, { recursive: true });
+	const name = createHash("sha256").update(outer).digest("hex").slice(0, 32);
+	const files = [{ origin: "agent", path: "left.ts", baseline: "HIDDEN_BASELINE", batchCount: 1, batches: [
+		{ toolCallId, created: true, hunks: [] },
+	] }, { origin: "watched", path: "other.ts", batchCount: 0, batches: [] }];
+	writeFileSync(join(scope, name + ".json"), JSON.stringify({ data: { schemaVersion: 3, sessionId: outer, files } }));
+	return log;
+}

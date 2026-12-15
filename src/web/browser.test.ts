@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { chromium, type Page, type Route } from "playwright-core";
 import { sampleClaude } from "../claude/fixture.js";
+import { sampleHost } from "../ued/fixture.js";
 import { createApp } from "./server.js";
 
 const alpha = "11111111-1111-4111-8111-111111111111";
@@ -176,6 +177,38 @@ async function products(page: Page): Promise<void> {
 }
 
 /**
+ * 从原生回到宿主协议，再进入同一工具的原生块与文件批次
+ * @param page 使用临时合成目录的浏览器页面
+ */
+async function hostEvidence(page: Page): Promise<void> {
+	await page.locator("#query").fill("A:2[1]");
+	const link = page.locator('#relation a[href*="/ued/sessions/"]').filter({ hasText: "W1" }).first();
+	await link.click();
+	await page.locator('#context').filter({ hasText: "宿主观察" }).waitFor();
+	const call = page.locator('[data-key="W1-3"]');
+	await call.click();
+	await page.locator("#filename").filter({ hasText: "acpProtocol.log" }).waitFor();
+	assert.equal(await page.locator("#sourceLine").textContent(), "L3");
+	assert.match(await page.locator("#relation").innerText(), /SDK/);
+	await page.locator("#records button").filter({ hasText: "变更批次" }).first().click();
+	await page.locator("#sourceLine").filter({ hasText: "batches[0]" }).waitFor();
+	await page.locator("#code").getByText(/read-left/).first().waitFor();
+	assert.doesNotMatch(await page.locator("#code").innerText(), /HIDDEN_/);
+	await page.locator('#relation a[href*="/claude/sessions/"]').first().click();
+	await page.locator(".focus-block").filter({ hasText: "read-left" }).waitFor();
+	assert.equal(await page.locator("#query").inputValue(), "A:2[1]");
+	await page.goBack();
+	await call.waitFor();
+	await page.locator("#query").fill("");
+	await page.locator('#filters [data-tab="2"]').click();
+	await page.locator('[data-key="W1-11"]').waitFor();
+	assert.equal(await call.count(), 0);
+	await page.locator('[data-mode="agents"]').click();
+	await page.locator('[data-id^="window~"]').first().click();
+	await page.locator("#relation a").filter({ hasText: "查看宿主会话" }).first().waitFor();
+}
+
+/**
  * 启动独立服务和无头浏览器，不接触真实 CODEX_HOME
  * @param t 测试生命周期
  */
@@ -185,7 +218,8 @@ async function browserTest(t: TestContext): Promise<void> {
 	const file = fixture(home, alpha);
 	fixture(home, beta);
 	sampleClaude(home, alpha);
-	const server = createApp(home, home);
+	sampleHost(home, beta, alpha);
+	const server = createApp(home, home, home);
 	/** 清理用例专属的服务与临时文件 */
 	async function cleanup(): Promise<void> {
 		if (server.listening) {
@@ -216,6 +250,7 @@ async function browserTest(t: TestContext): Promise<void> {
 		await updates(page, file);
 		await navigation(page);
 		await products(page);
+		await hostEvidence(page);
 		assert.deepEqual(errors, []);
 	} finally {
 		await browser.close();

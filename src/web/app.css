@@ -16,6 +16,10 @@ body.web.nav-open { grid-template-columns:var(--library-width) 1px minmax(0,1fr)
 #providers a:hover { color:#222b43; background:#ffffff8c }
 #providers [aria-current=page] { color:#453cc6; background:white; box-shadow:0 1px 4px #23234b1c }
 #providers [data-provider=claude][aria-current=page] { color:#a44626 }
+#providers [data-role=host][aria-current=page] { color:#067261 }
+#providers [data-role=host] { display:flex; align-items:center; gap:6px }
+#providers [data-role=host]::before { content:"宿主"; font-size:11px; font-weight:500; line-height:16px; padding:0 4px; border-radius:4px; background:#e3e7ef }
+#providers [data-role=host][aria-current=page]::before { background:#dff4ed }
 .claude-round { display:flex }
 .web .ref.blocks { min-width:0; overflow:hidden; text-overflow:ellipsis }
 @container (max-width:560px) {
@@ -28,10 +32,55 @@ body.web.nav-open { grid-template-columns:var(--library-width) 1px minmax(0,1fr)
 }
 .AgentTask .body { white-space:pre-wrap }
 .AgentTask .glyph { background:#f4eafb; color:#9255be }
-.web .codebar:has(#records button:nth-child(3)) { flex-wrap:wrap; padding-bottom:5px }
-.web #records:has(button:nth-child(3)) { width:100%; gap:12px; overflow-x:auto; border-bottom:1px solid var(--rule) }
-.web #records:has(button:nth-child(3)) button { height:39px }
+.web .codebar:has(#recordPicker:not([hidden])), .web .host .codebar, .web #relation:not([hidden]) ~ .codebar {
+	flex-wrap:wrap; padding-bottom:5px;
+}
+.web #records:has(+ #recordPicker:not([hidden])), .web .host #records, .web #relation:not([hidden]) ~ .codebar #records {
+	width:100%; gap:12px; overflow-x:auto; scrollbar-width:thin; border-bottom:1px solid var(--rule);
+}
+.web #records:has(+ #recordPicker:not([hidden])) button, .web .host #records button, .web #relation:not([hidden]) ~ .codebar #records button { height:39px }
 .web #meta { flex-wrap:wrap; row-gap:0 }
+.web #meta .line-no { overflow-wrap:anywhere }
+.web #detail.missing :is(.pathstrip,.codebar,#notice,#meta) { display:none }
+.web #relation { padding:10px 22px; color:#3b5262; background:#edf8f6; border-bottom:1px solid #dcecea; font-size:12.5px;
+	line-height:1.7; overflow:auto; max-height:21%; flex-shrink:0; overflow-wrap:anywhere }
+#relation p { margin:0 }
+#relation b { color:#086a5c; margin-right:9px; font-weight:650 }
+#relation a { display:inline-flex; align-items:center; color:var(--indigo); text-decoration:none; gap:2px; margin:2px 12px 0 0; font-weight:550 }
+#relation a:hover { text-decoration:underline }
+#relation a svg { width:14px; height:14px }
+.web #relation.gap { background:#fff6e6; color:#845320; border-color:#f8e5c7 }
+#relation.gap b { color:#90551f }
+.host #filters { justify-content:space-between; gap:6px; font-size:12.5px }
+.web #filters.related { justify-content:space-between; gap:6px }
+.host-chip { color:#066d60; background:#dff4ed; font:600 11px/17px var(--mono); border-radius:4px; padding:0 5px }
+.host #filters button { gap:4px }
+.host #filters .count { padding-inline:4px }
+.host-round { display:flex; padding-inline:0; gap:7px }
+.host-round b { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:70%; color:#1a6c61 }
+.host-round[data-kind=load] b { color:#666c91 }
+.host-round[data-kind=load] span { white-space:nowrap; color:#6b6b8e }
+.observation { content-visibility:auto; contain-intrinsic-block-size:auto 66px }
+.observation .info { flex-wrap:wrap; row-gap:3px }
+.observation .info strong { max-width:100% }
+.observation .snippet { font-family:inherit }
+.observation[aria-pressed=true] .snippet { white-space:pre-wrap; overflow-wrap:anywhere; max-height:9.6em; overflow:auto }
+.observation .body { white-space:pre-wrap }
+.observation .status { white-space:normal; overflow-wrap:anywhere }
+.observation .status:before { flex:none }
+.observation .info time:empty { display:none }
+.ued_session .glyph, .ued_tool .glyph, .ued_message .glyph { background:#e5f6f1; color:#007e68 }
+.ued_permission .glyph { background:#f0eafa; color:#8649b1 }
+.ued_change .glyph { background:#e8edfe; color:#434cad }
+.ued_gap .glyph { background:#fff1db; color:#a5650e }
+.ued_gap .info strong { color:#955312 }
+.ued_watch .glyph, .ued_history .glyph { background:#f0f2f7; color:#657088 }
+.observation.backfill :is(.glyph,.status) { color:#6b6b8e }
+.observation.backfill .glyph { background:#eff0f8 }
+.observation.backfill .info:before { content:"历史"; font-size:11px; color:#636381; background:#eeeff6; border-radius:4px; padding:1px 5px }
+.web .evidence-ref { min-width:0; overflow:hidden; text-overflow:ellipsis; max-width:40% }
+.evidence-ref span { margin-left:6px; font-size:11px; font-family:inherit; font-weight:600 }
+.web #records .line-chip { overflow:hidden; text-overflow:ellipsis; max-width:220px }
 .web .entry:has(.child) .info { flex-wrap:wrap; row-gap:3px }
 .json-line.focus-block { background:#edecff; box-shadow:inset 3px 0 #7167df }
 .json-line.focus-block .gutter { background:transparent; color:#574ec3 }
@@ -92,6 +141,15 @@ body:not(.nav-open) :is(#explorer,#sideGrip), #closeNav { display:none }
 	.codebar { gap:4px }
 	.modes button { padding-inline:7px }
 }
+@container (max-width:560px) {
+	.host #filters :not([aria-pressed=true]) .count, .web #filters.related :not([aria-pressed=true]) .count { display:none }
+	.web #relation { padding:9px 14px }
+}
+@container (max-width:390px) {
+	.host #filters, .web #filters.related { font-size:12px; gap:5px; padding-inline:10px }
+	.host-round span { display:none }
+	.host-round b { max-width:60% }
+}
 @media(max-width:1220px) {
 	.web #stamp { display:none }
 }
@@ -108,6 +166,7 @@ body:not(.nav-open) :is(#explorer,#sideGrip), #closeNav { display:none }
 	.web .appbar #name { display:block; font-size:12px }
 	#pending { padding:5px 7px; font-size:12px; flex-shrink:0; max-width:144px }
 	#branch { max-width:98px }
+	#providers [data-role=host]::before { display:none }
 	.web .appbar:has(#pending:not([hidden])) #name { display:none }
 	.web .appbar:has(#pending:not([hidden])) #branch:not([hidden]) { max-width:66px }
 }
@@ -118,6 +177,11 @@ body:not(.nav-open) :is(#explorer,#sideGrip), #closeNav { display:none }
 }
 @media(max-width:480px) {
 	.web #sources { font-size:0; gap:0; border:none; box-shadow:none }
+	.web .appbar:has(#branch:not([hidden])) #branch { position:fixed; bottom:14px; left:10px; z-index:2; background:white; max-width:106px }
+}
+@media(max-width:355px) {
+	#providers a { padding-inline:4px }
+	.web .appbar { padding-inline:4px; gap:2px }
 }
 @media(prefers-reduced-motion:reduce) {
 	.folder svg:first-child { transition:none }

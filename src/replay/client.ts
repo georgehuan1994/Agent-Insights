@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, FileJson2, GitBranch, Minimize2, Maximize2 } from "lucide";
-import type { Entry, Origin, Replay, Round } from "./model.js";
-import { group, groups, tile } from "./stream.js";
-import { clearRecord, clock, el, get, icon, inspect, setupCode, setupIcons, type ReadRecord } from "./view.js";
+import type { Entry, Origin, RecordLine, Replay, Round } from "./model.js";
+import { group, groups, hostGroup, hostGroups, linkedHost, tile } from "./stream.js";
+import { clearRecord, clock, el, get, icon, inspect, restoreRecord, setupCode, setupIcons, type ReadRecord } from "./view.js";
 
 interface Selection {
 	/** 选中的可见条目 */
@@ -10,8 +10,8 @@ interface Selection {
 	file: Origin;
 	/** 对应的时间线节点 */
 	node: HTMLElement;
-	/** 根据检索命中的候选行 */
-	line?: number;
+	/** 检索或来源导航指定的目标页签 */
+	record?: RecordLine;
 }
 
 export interface ReplayReader {
@@ -70,6 +70,14 @@ interface ReturnPoint {
 	/** 检索条件 */
 	query: string;
 }
+interface EvidenceTarget {
+	/** 文件在时间线上首次被引用的位置 */
+	round: Round;
+	/** 需要选中的条目 */
+	item: Entry;
+	/** 同一条目中指向该文件的页签 */
+	record: RecordLine;
+}
 let previous: ReturnPoint | undefined;
 
 /** 关闭窄屏原始记录面板 */
@@ -88,7 +96,7 @@ function select(key: string, scroll = false, open = true): void {
 	if (!selection) return;
 	visible.get(selected)?.node.setAttribute("aria-pressed", "false");
 	selected = key;
-	const { node, item, file, line } = selection;
+	const { node, item, file, record } = selection;
 	node.setAttribute("aria-pressed", "true");
 	if (scroll) {
 		const frame = stream.getBoundingClientRect();
@@ -100,9 +108,9 @@ function select(key: string, scroll = false, open = true): void {
 	get("position").textContent = (keys.indexOf(key) + 1) + " / " + keys.length;
 	get<HTMLButtonElement>("prev").disabled = key === keys[0];
 	get<HTMLButtonElement>("next").disabled = key === keys.at(-1);
-	inspect(item, file, line, reader?.record, codeScroll);
-	codeScroll = undefined;
 	if (open && mobile.matches) document.body.classList.add("reading");
+	inspect(item, file, files, record, reader?.record, codeScroll);
+	codeScroll = undefined;
 }
 
 /**
@@ -125,7 +133,7 @@ function next(): void { move(1); }
  */
 function firstMessage(round: Round): Entry | undefined {
 	for (const item of round.entries) if (item.kind === "UserMessage") return item;
-	return replay.provider === "claude" ? round.entries[0] : round.entries[1] ?? round.entries[0];
+	return replay.provider === "claude" || replay.provider === "ued" ? round.entries[0] : round.entries[1] ?? round.entries[0];
 }
 
 /**
@@ -134,6 +142,7 @@ function firstMessage(round: Round): Entry | undefined {
  */
 function landing(rounds: Round[]): Round | undefined {
 	for (const round of rounds.toReversed()) {
+		if (replay.provider === "ued" && round.kind === "prompt") return round;
 		if (round.entries.at(-1)?.kind === "task_complete") return round;
 	}
 	return rounds.at(-1);
@@ -145,45 +154,83 @@ function landing(rounds: Round[]): Round | undefined {
  * @param source 当前文件标记
  * @param term 小写查询
  */
-function matchLine(item: Entry, source: string, term: string): number | undefined {
-	if (reader && term) return hits?.[item.key];
-	const locator = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)$/i.exec(term);
+function matchLine(item: Entry, source: string, term: string): RecordLine | undefined {
+	if (!term || (reader && !hits?.[item.key])) return;
+	const locator = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/i.exec(term);
 	for (const line of item.lines) {
 		if (locator) {
-			if ((!locator[1] || source.toLowerCase() === locator[1]) && Number(locator[2]) === line.line) return line.line;
-		} else if (!term || item.title.toLowerCase().includes(term) || line.raw.toLowerCase().includes(term)) {
-			return line.line;
+			if (locator[1] && (line.source ?? source).toLowerCase() !== locator[1]) continue;
+			if (locator[3] && line.block !== Number(locator[3])) continue;
+			if (Number(locator[2]) === line.line) return line;
+		} else if (reader ? hits?.[item.key] === line.line : item.title.toLowerCase().includes(term) || line.raw.toLowerCase().includes(term)) {
+			return line;
 		}
 	}
 	return undefined;
 }
 
 /**
+ * 显示宿主自己的请求范围，不将工作区记录、加载或文件批次编号为对话轮次
+ * @param round 宿主分组
+ */
+function hostHeader(round: Round): HTMLElement {
+	const names = { load: "历史加载", resume: "恢复会话", prompt: "输入请求", session: "会话信息", files: "文件追踪", window: "窗口活动" };
+	const title = round.title || (round.kind ? names[round.kind] : "宿主记录");
+	const header = el("div", "task_started host-round");
+	header.dataset.kind = round.kind ?? "session";
+	header.append(el("b", "", title));
+	if (round.kind === "load") header.append(el("span", "", "仅回放"));
+	const first = round.entries[0];
+	if (first?.clock || first?.time != null) header.append(el("time", "", first.clock ?? clock(first.time, true)));
+	return header;
+}
+
+/**
+ * 仅在当前原生分支有宿主记录时展示额外分类
+ * @param round 被检查的原生轮次
+ */
+function hasLink(round: Round): boolean {
+	const file = files.get(round.source);
+	if (!file || (agent ? file.label !== agent : file.agent)) return false;
+	return round.entries.some(linkedHost);
+}
+
+/**
  * 保留真实行号和原始物理次序，重建本次检索命中的时间线
  * @param desired 优先选择的条目
  * @param align 是否把对应轮次的开头移到视口顶部
+ * @param preferred 来源文件菜单选定的证据
  */
-function render(desired = "", align = false): void {
+function render(desired = "", align = false, preferred?: RecordLine): void {
 	const term = query.value.trim().toLowerCase();
 	const frag = document.createDocumentFragment();
-	const counts = [0, 0, 0, 0];
+	const host = replay.provider === "ued";
+	const related = !host && !!reader && replay.rounds.some(hasLink);
+	const labels = host ? hostGroups : related ? [...groups, "UED 关联"] : groups;
+	if (filter >= labels.length) filter = 0;
+	const counts = new Array<number>(labels.length).fill(0);
 	const numbers = new Map<string, number>();
 	visible.clear();
 	active = [];
 	for (const round of replay.rounds) {
 		const file = files.get(round.source);
-		if (!file || (agent ? file.label !== agent : file.agent)) continue;
+		if (!file || (!host && (agent ? file.label !== agent : file.agent))) continue;
 		active.push(round);
-		let divider = replay.provider === "claude";
+		let divider = host || replay.provider === "claude";
 		for (const item of round.entries) {
-			const type = group(item);
-			const line = matchLine(item, file.label, term);
-			if (line === undefined) continue;
+			const type = host ? hostGroup(item, round) : group(item);
+			const record = matchLine(item, file.label, term);
+			if (term && !record) continue;
 			counts[0]!++;
 			counts[type]!++;
-			if (filter && filter !== type) continue;
+			const linked = related && linkedHost(item);
+			if (linked) counts[groups.length]!++;
+			if (filter && filter !== type && !(linked && filter === groups.length)) continue;
 			// Claude Code 的轮次由消息分组得到，分隔线本身没有可供点击的原始行
-			if (divider) {
+			if (divider && host) {
+				frag.append(hostHeader(round));
+				divider = false;
+			} else if (divider) {
 				const header = el("div", "task_started claude-round");
 				header.append(el("b", "", "第 " + active.length + " 轮"), el("span", "", "按输入分组"),
 					el("time", "", clock(round.entries[0]?.time, true)));
@@ -193,22 +240,24 @@ function render(desired = "", align = false): void {
 			const child = item.peer ? children.get(item.peer)?.label : undefined;
 			const node = tile(item, round, active.length, child);
 			numbers.set(item.key, active.length);
-			visible.set(item.key, { item, file, node, line });
+			visible.set(item.key, { item, file, node, record });
 			frag.append(node);
 		}
 	}
 	keys = [...visible.keys()];
 	get("filters").replaceChildren();
-	for (const [value, name] of groups.entries()) {
+	get("filters").classList.toggle("related", related);
+	for (const [value, name] of labels.entries()) {
 		const button = el("button", "", name);
+		if (host && value === 4) button.title = "仅列出交互区间中的工具观察，实际执行状态需核对原生记录";
 		button.append(el("span", "count", String(counts[value])));
 		button.setAttribute("aria-pressed", String(value === filter));
 		button.dataset.tab = String(value);
 		get("filters").append(button);
 	}
-	get("context").textContent = agent ? files.get(agent)?.agent?.split("/").at(-1) || agent : replay.standaloneAgent ? "子代理回放" : "会话回放";
+	get("context").textContent = host ? "宿主观察" : agent ? files.get(agent)?.agent?.split("/").at(-1) || agent : replay.standaloneAgent ? "子代理回放" : "会话回放";
 	get("back").hidden = !agent;
-	get("rounds").replaceChildren(active.length + " 轮", icon(ChevronDown));
+	get("rounds").replaceChildren(active.length + (host ? " 组" : " 轮"), icon(ChevronDown));
 	get("noRecord").hidden = !!keys.length;
 	get("detail").hidden = !keys.length;
 	if (!keys.length) {
@@ -223,17 +272,17 @@ function render(desired = "", align = false): void {
 	if (!target) return;
 	// 清空检索时保留当前条目的结果页签，方便回到完整时间线查看相邻行
 	const match = visible.get(target);
-	if (match && desired === selected && target === desired) {
-		const lastLine = Number(get("sourceLine").textContent?.slice(1));
-		if (lastLine) match.line = lastLine;
+	if (match && target === desired) {
+		if (preferred) match.record = preferred;
+		else if (desired === selected) match.record = restoreRecord(match.file, files, match.item) ?? match.record;
 	}
 	select(target, false, false);
-	if (align) {
+	if (align && !preferred) {
 		const start = active[(numbers.get(target) ?? 1) - 1]?.entries[0];
 		const block = start ? visible.get(start.key) : undefined;
 		if (block) {
 			const header = block.node.previousElementSibling;
-			stream.scrollTop = (header instanceof HTMLElement && header.classList.contains("claude-round")
+			stream.scrollTop = (header instanceof HTMLElement && header.matches(".claude-round,.host-round")
 				? header : block.node).offsetTop - 6;
 		}
 	} else if (target !== keys[0]) {
@@ -278,8 +327,9 @@ async function showResults(desired = "", top?: number): Promise<void> {
  * 在主分支或子线程间切换，定位到指定轮次
  * @param label 文件标记
  * @param round 目标轮次
+ * @param target 跳转到附加证据的实际所在条目
  */
-function jump(label: string, round?: Round): void {
+function jump(label: string, round?: Round, target?: EvidenceTarget): void {
 	window.clearTimeout(searchTimer);
 	lookup?.abort();
 	if (!agent) previous = { key: selected, scroll: stream.scrollTop, filter, query: query.value };
@@ -288,7 +338,7 @@ function jump(label: string, round?: Round): void {
 	filter = 0;
 	query.value = "";
 	dismiss();
-	render(round ? firstMessage(round)?.key : "", true);
+	render(target?.item.key ?? (round ? firstMessage(round)?.key : ""), true, target?.record);
 }
 
 /** 回到进入子线程时的检索条件和阅读位置 */
@@ -347,17 +397,18 @@ function closePicker(): void { picker.close(); }
  * @param subtitle 范围和时间
  * @param file 目标文件
  * @param round 目标轮次
+ * @param target 附加证据在时间线中的位置
  */
-function option(label: string, title: string, subtitle: string, file: Origin, round?: Round): void {
+function option(label: string, title: string, subtitle: string, file: Origin, round?: Round, target?: EvidenceTarget): void {
 	const button = el("button", "option");
 	const details = el("div");
 	details.append(el("strong", "", title), el("small", "", subtitle));
 	button.append(el("span", "filetag", label), details, icon(ChevronRight));
-	button.disabled = !round;
+	button.disabled = !round && !target;
 	/** 按来源定位轮次 */
 	function follow(): void {
 		closePicker();
-		jump(file.label, round);
+		jump(target?.round.source ?? file.label, round, target);
 	}
 	button.onclick = follow;
 	get("choices").append(button);
@@ -365,36 +416,60 @@ function option(label: string, title: string, subtitle: string, file: Origin, ro
 
 /** 列出当前分支的所有轮次，可跨筛选跳转 */
 function showRounds(): void {
-	get("pickerTitle").textContent = "跳转轮次";
+	get("pickerTitle").textContent = replay.provider === "ued" ? "跳转观察分组" : "跳转轮次";
 	get("choices").replaceChildren();
 	for (const [n, round] of active.entries()) {
 		const file = files.get(round.source);
 		if (!file) continue;
 		const first = firstMessage(round);
-		const title = first?.text.replace(/\[https?:\/\/.*?\]\(https?:\/\/.*?\)/g, "").trim() || first?.title || "执行记录";
+		const title = round.title || first?.text.replace(/\[https?:\/\/.*?\]\(https?:\/\/.*?\)/g, "").trim() || first?.title || "执行记录";
+		const time = round.entries[0]?.clock ?? clock(round.entries[0]?.time, true);
 		option(String(n + 1).padStart(2, "0"), title.slice(0, 130),
-			clock(round.entries[0]?.time, true) + " · 文件 " + file.label + " · " + round.entries.length + " 项", file, round);
+			time + " · 文件 " + file.label + " · " + round.entries.length + " 项", file, round);
 	}
 	picker.showModal();
 }
 
 /** 浏览实际物理路径，标明主分支和子代理使用的范围 */
 function showSources(): void {
-	get("pickerTitle").textContent = "来源文件 · " + (replay.provider === "claude" ? "Claude Code " : "Codex ") + replay.version;
+	const host = replay.provider === "ued";
+	const name = host ? "UED" : replay.provider === "claude" ? "Claude Code" : "Codex";
+	get("pickerTitle").textContent = "来源文件 · " + name + " " + replay.version;
 	const choices = get("choices");
 	choices.replaceChildren();
-	for (const child of [false, true]) {
-		if (child && !children.size) continue;
-		const subagent = child || replay.standaloneAgent;
-		const header = el("h3", "", subagent ? "子代理" : "主会话");
-		header.prepend(icon(subagent ? GitBranch : FileJson2));
+	const targets = new Map<string, EvidenceTarget>();
+	const first = new Map<string, Round>();
+	for (const round of replay.rounds) {
+		if (!first.has(round.source)) first.set(round.source, round);
+		for (const item of round.entries) {
+			for (const record of item.lines) {
+				const source = record.source ?? round.source;
+				if (!targets.has(source)) targets.set(source, { round, item, record });
+			}
+		}
+	}
+	const sections = new Map<string, Origin[]>();
+	for (const file of replay.files) {
+		const section = host ? "宿主与关联来源" : !first.has(file.label) && targets.has(file.label) ? "关联来源" :
+			file.agent || replay.standaloneAgent ? "子代理" : "主会话";
+		if (!sections.has(section)) sections.set(section, []);
+		sections.get(section)!.push(file);
+	}
+	for (const [title, origins] of sections) {
+		const header = el("h3", "", title);
+		header.prepend(icon(title === "子代理" ? GitBranch : FileJson2));
 		choices.append(header);
-		for (const file of replay.files) {
-			if (Boolean(file.agent) !== child) continue;
-			const scope = (file.agent || (replay.standaloneAgent ? "独立查看" : "主分支")) + " · L" + file.first + "–" + file.last;
-			let first: Round | undefined;
-			for (const round of replay.rounds) if (round.source === file.label) { first = round; break; }
-			option(file.label, file.path, scope, file, first);
+		for (const file of origins) {
+			const round = first.get(file.label);
+			const target = targets.get(file.label);
+			if (host || (!round && target)) {
+				const ref = target?.record;
+				const scope = ref ? ref.label + " · " + (ref.location || "L" + ref.line) : "没有可定位的条目";
+				option(file.label, file.path, scope, file, round, target);
+			} else {
+				const scope = (file.agent || (replay.standaloneAgent ? "独立查看" : "主分支")) + " · L" + file.first + "–" + file.last;
+				option(file.label, file.path, scope, file, round);
+			}
 		}
 	}
 	picker.showModal();
@@ -506,13 +581,18 @@ export async function mount(data: Replay, name: string, remote?: ReplayReader, p
 	children.clear();
 	reader = remote;
 	replay = data;
+	const host = data.provider === "ued";
+	get("panes").classList.toggle("host", host);
+	get("conversation").setAttribute("aria-label", host ? "宿主观察" : "会话回放");
+	get("inspector").setAttribute("aria-label", "记录来源");
 	for (const origin of replay.files) {
 		files.set(origin.label, origin);
 		if (origin.agent) children.set(origin.thread, origin);
 	}
 	document.title = name + " · Agent Insights";
 	get("name").textContent = name;
-	query.setAttribute("aria-label", "搜索内容、ID 或 " + (data.provider === "claude" ? "A:10" : "C:10") + " 这样的行号");
+	query.placeholder = host ? "内容、ID 或 W1:10" : "搜索内容、行号";
+	query.setAttribute("aria-label", "搜索内容、ID 或 " + (host ? "W1:10" : data.provider === "claude" ? "A:10" : "C:10") + " 这样的行号");
 	get("stamp").textContent = (remote ? "读取于 " : "本机快照 · ") + clock(replay.created, true).slice(0, -3);
 	get("nfiles").textContent = String(replay.files.length);
 	// 新增的子文件可能改变 S 编号，按线程身份恢复，避免跳到同编号的其他子代理

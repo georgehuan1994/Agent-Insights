@@ -1,7 +1,8 @@
 import { Archive, ChevronRight, Folder, FolderOpen, GitBranch, MessageSquare, Network, PanelLeft,
-	ChevronsDownUp, ChevronsUpDown, X } from "lucide";
+	ChevronsDownUp, ChevronsUpDown, PanelsTopLeft, X } from "lucide";
 import { el, get, icon } from "../replay/view.js";
 import type { Directory, SessionRow } from "./protocol.js";
+import { providers, type Provider } from "./providers.js";
 
 type Mode = "normal" | "archive" | "agents";
 const search = get<HTMLInputElement>("findSession");
@@ -13,14 +14,15 @@ let mode: Mode = "normal";
 let items: SessionRow[] = [];
 let active = "";
 let prefix = "#/sessions/";
+let host = false;
 let groups = new Map<string, SessionRow[]>();
 
 /**
- * 归档子代理只在子代理目录展示，避免与主线程重复
+ * 宿主窗口和原生子代理是各自独立的观察入口，不重复计入会话
  * @param item 会话元数据
  */
 function category(item: SessionRow): Mode {
-	return item.child ? "agents" : item.archived ? "archive" : "normal";
+	return item.child ? "agents" : !host && item.archived ? "archive" : "normal";
 }
 
 /**
@@ -58,7 +60,7 @@ function session(row: SessionRow): HTMLAnchorElement {
 	if (row.archived) details.push("已归档");
 	if (row.branches.length > 1) details.push(row.branches.length + " 个物理分支");
 	link.title = details.join("\n");
-	const symbol = row.child ? Network : row.archived ? Archive : MessageSquare;
+	const symbol = row.child ? host ? PanelsTopLeft : Network : row.archived ? Archive : MessageSquare;
 	link.append(icon(symbol), el("span", "session-name", row.name));
 	if (row.archived && row.child) link.append(icon(Archive));
 	if (row.branches.length > 1) link.append(icon(GitBranch));
@@ -126,7 +128,10 @@ function draw(): void {
 	}
 	const fragment = document.createDocumentFragment();
 	for (const [path, rows] of groups) fragment.append(folder(path, rows));
-	if (!total) fragment.append(el("div", "empty", q ? "未找到匹配的会话" : "暂无此类会话"));
+	const windows = host && mode === "agents";
+	get("libraryTitle").textContent = windows ? "窗口列表" : "会话列表";
+	get("list").setAttribute("aria-label", windows ? "按工作目录分组的窗口" : "按工作目录分组的会话");
+	if (!total) fragment.append(el("div", "empty", (q ? "未找到匹配的" : "暂无此类") + (windows ? "窗口" : "会话")));
 	list.replaceChildren(fragment);
 	updateFold();
 }
@@ -262,18 +267,24 @@ function find(): void {
 
 /**
  * 切换产品时清除不属于新目录的筛选、折叠和选中状态
- * @param claude 是否显示 Claude Code 会话
+ * @param provider 当前内置来源
  */
-export function switchLibrary(claude: boolean): void {
-	prefix = claude ? "#/claude/sessions/" : "#/sessions/";
+export function switchLibrary(provider: Provider): void {
+	const info = providers[provider];
+	host = info.role === "host";
+	prefix = "#" + info.path + "/";
 	active = "";
 	items = [];
 	search.value = "";
 	mode = "normal";
 	folded.clear();
 	searchFolded.clear();
-	get("explorer").setAttribute("aria-label", (claude ? "Claude Code" : "Codex") + " 会话目录");
-	get("categories").querySelector<HTMLButtonElement>('[data-mode="archive"]')!.hidden = claude;
+	get("explorer").setAttribute("aria-label", info.name + (host ? " 会话和窗口目录" : " 会话目录"));
+	search.placeholder = host ? "搜索名称、目录或 ID" : "搜索会话、目录或 ID";
+	search.setAttribute("aria-label", host ? "搜索会话或窗口名称、工作目录或 ID" : "搜索会话名称、工作目录或线程 ID");
+	get("categories").querySelector<HTMLButtonElement>('[data-mode="archive"]')!.hidden = provider !== "codex";
+	get("categories").querySelector<HTMLButtonElement>('[data-mode="agents"]')!.textContent = host ? "窗口" : "子代理";
+	get("degraded").textContent = host ? "部分宿主来源暂不可用，仅列出可读取的记录" : "索引暂不可用，按本地文件列出";
 	get("degraded").hidden = true;
 	draw();
 }

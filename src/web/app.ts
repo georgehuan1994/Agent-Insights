@@ -4,6 +4,7 @@ import { el, get, icon, clock } from "../replay/view.js";
 import type { RecordLine } from "../replay/model.js";
 import type { ChangeResult, Directory, Loaded, SearchResult, SessionRow } from "./protocol.js";
 import { mark, setupLibrary, switchLibrary, updateDirectory } from "./library.js";
+import { providerFor, providers, type Provider } from "./providers.js";
 
 interface Viewed {
 	/** 逻辑线程 ID */
@@ -42,8 +43,8 @@ let fingerprint = "";
 let routed = false;
 let chosen = "";
 
-let claude = false;
-let directoryUrl = "/api/sessions";
+let provider: Provider = "codex";
+let directoryUrl = "/api" + providers[provider].path;
 let scope = new AbortController();
 
 /** 解析浏览器内的产品和会话路径，避免把地址栏内容当作外部 URL */
@@ -51,9 +52,21 @@ function routePath(): URL {
 	return new URL(location.origin + "/" + location.hash.slice(1).replace(/^\/+/, ""));
 }
 
-/** 两种协议各自保留上一次会话入口，浏览器历史仍绑定到完整地址 */
+/** 按内置目录创建导航，分别保留上一次打开的本机深链 */
+function setupProviders(): void {
+	for (const [key, info] of Object.entries(providers)) {
+		const link = el("a", "", info.name);
+		link.href = "#" + info.path;
+		link.dataset.provider = key;
+		link.dataset.role = info.role;
+		link.title = info.role === "host" ? info.name + " · 宿主观察" : info.name + " · 原生回放";
+		get("providers").append(link);
+	}
+}
+
+/** 当前正在查看的产品入口 */
 function activeProvider(): HTMLAnchorElement {
-	return get("providers").querySelector<HTMLAnchorElement>(claude ? '[data-provider="claude"]' : '[data-provider="codex"]')!;
+	return get("providers").querySelector<HTMLAnchorElement>('[data-provider="' + provider + '"]')!;
 }
 
 /**
@@ -161,80 +174,6 @@ function branches(row: SessionRow, selected?: string): void {
 	branch.title = selected || "选择物理分支";
 }
 
-/**
- * 安装新快照前始终验证任务是否仍是当前选择
- * @param id 请求的逻辑线程
- * @param physical 地址栏中显式选中的物理 ID
- * @param reveal 在列表定位该会话
- * @param at 可选的行定位参数
- */
-async function openSession(id: string, physical: string | null, reveal: boolean, at?: string): Promise<void> {
-	const item = rows.get(id);
-	const tip = physical || item?.preferred;
-	const preserve = !!viewed && viewed.id === id && viewed.branch === tip && viewed.at === at;
-	loading?.abort();
-	const controller = new AbortController();
-	loading = controller;
-	chosen = id;
-	pending.hidden = true;
-	refreshButton.classList.add("busy");
-	branch.hidden = true;
-	if (!preserve) {
-		viewed = undefined;
-		resetReplay();
-		get("name").textContent = item?.name ?? "";
-		get("stamp").textContent = "";
-		get("nfiles").textContent = "";
-		document.title = "Agent Insights · " + activeProvider().textContent;
-		panel("正在读取会话", "正在核对分支和原始记录", true);
-	}
-	try {
-		if (!item) throw new Error("not-found");
-		if (!preserve) mark(item, reveal);
-		branches(item, tip);
-		if (!item.branches.length) throw new Error("not-found");
-		if (!tip) throw new Error("choose-branch");
-		if (!item.branches.includes(tip)) throw new Error("not-found");
-		const response = await request<Loaded>(directoryUrl + "/" + id + "?branch=" + tip, controller.signal);
-		if (controller.signal.aborted) return;
-		if (!response.replay.rounds.length) throw new Error("empty");
-		viewed = { id, branch: tip, snapshot: response.snapshot, at };
-		panes.hidden = false;
-		status.hidden = true;
-		sources.disabled = false;
-		await mount(response.replay, item.name, remote(viewed), preserve, at);
-	} catch (cause) {
-		if (controller.signal.aborted) return;
-		if (preserve) notify(explanation(cause));
-		else panel(cause instanceof Error && cause.message === "empty" ? "暂无执行记录" : "无法打开会话", explanation(cause));
-	} finally {
-		if (loading === controller) {
-			loading = undefined;
-			refreshButton.classList.remove("busy");
-		}
-	}
-}
-
-/**
- * 通过 URL 进入会话，未指定时优先使用启动终端所在的会话
- * @param reveal 是否在侧栏显示选中会话
- */
-async function route(reveal: boolean): Promise<void> {
-	const url = routePath();
-	let id = url.pathname.split("/")[claude ? 3 : 2] || "";
-	if (!id && initial) {
-		id = initial;
-		history.replaceState(null, "", "#" + directoryUrl.slice(4) + "/" + id);
-	}
-	routed = true;
-	if (!id) {
-		panel("选择会话", claude ? "未找到 Claude Code 会话，请检查 CLAUDE_CONFIG_DIR 下的 projects 目录" : "未找到本机 Codex 会话，请检查 CODEX_HOME 后刷新");
-		return;
-	}
-	if (rows.has(id)) activeProvider().hash = location.hash;
-	await openSession(id, url.searchParams.get("branch"), reveal, url.searchParams.get("at") ?? undefined);
-}
-
 /** 只在目录实际变化时替换列表，保留滚动和展开状态 */
 async function readDirectory(): Promise<void> {
 	const { signal } = scope;
@@ -255,6 +194,95 @@ async function readDirectory(): Promise<void> {
 	get("updated").textContent = "更新于 " + clock(Date.now());
 	get("statusText").textContent = "本机只读";
 	get("localStatus").classList.remove("down");
+}
+
+/**
+ * 安装新快照前始终验证任务是否仍是当前选择
+ * @param id 请求的逻辑线程
+ * @param physical 地址栏中显式选中的物理 ID
+ * @param reveal 在列表定位该会话
+ * @param at 可选的行定位参数
+ */
+async function openSession(id: string, physical: string | null, reveal: boolean, at?: string): Promise<void> {
+	let item = rows.get(id);
+	const host = providers[provider].role === "host";
+	// 首次访问时，只有日志的会话可能仍在后台索引，详情接口会等待索引并核验 ID
+	const indexing = host && !item && /^(?:claude|codex)~[\w-]{1,140}$/.test(id);
+	const tip = physical || item?.preferred || (indexing ? id : undefined);
+	const preserve = !!viewed && viewed.id === id && viewed.branch === tip && viewed.at === at;
+	loading?.abort();
+	const controller = new AbortController();
+	loading = controller;
+	chosen = id;
+	pending.hidden = true;
+	refreshButton.classList.add("busy");
+	branch.hidden = true;
+	if (!preserve) {
+		viewed = undefined;
+		resetReplay();
+		get("name").textContent = item?.name ?? "";
+		get("stamp").textContent = "";
+		get("nfiles").textContent = "";
+		document.title = "Agent Insights · " + activeProvider().textContent;
+		panel(host && item?.child ? "正在读取窗口" : "正在读取会话",
+			host ? "正在核对宿主记录与关联来源" : "正在核对分支和原始记录", true);
+	}
+	try {
+		if (item) {
+			if (!preserve) mark(item, reveal);
+			branches(item, tip);
+			if (!item.branches.length) throw new Error("not-found");
+			if (!tip) throw new Error("choose-branch");
+			if (!item.branches.includes(tip)) throw new Error("not-found");
+		} else if (!indexing || tip !== id) throw new Error("not-found");
+		const response = await request<Loaded>(directoryUrl + "/" + id + "?branch=" + tip, controller.signal);
+		if (controller.signal.aborted) return;
+		if (!item) {
+			await readDirectory();
+			if (controller.signal.aborted) return;
+			item = rows.get(id);
+			if (!item) throw new Error("not-found");
+			activeProvider().hash = location.hash;
+			mark(item, true);
+		}
+		if (!response.replay.rounds.length) throw new Error("empty");
+		viewed = { id, branch: tip, snapshot: response.snapshot, at };
+		panes.hidden = false;
+		status.hidden = true;
+		sources.disabled = false;
+		await mount(response.replay, item.name, remote(viewed), preserve, at);
+	} catch (cause) {
+		if (controller.signal.aborted) return;
+		if (preserve) notify(explanation(cause));
+		else if (host && cause instanceof Error && cause.message === "empty") panel("暂无宿主记录", "没有可核对的宿主记录，请刷新目录后重试");
+		else panel(cause instanceof Error && cause.message === "empty" ? "暂无执行记录" : "无法打开会话", explanation(cause));
+	} finally {
+		if (loading === controller) {
+			loading = undefined;
+			refreshButton.classList.remove("busy");
+		}
+	}
+}
+
+/**
+ * 通过 URL 进入会话，未指定时优先使用启动终端所在的会话
+ * @param reveal 是否在侧栏显示选中会话
+ */
+async function route(reveal: boolean): Promise<void> {
+	const url = routePath();
+	const prefix = providers[provider].path + "/";
+	let id = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length).split("/")[0] || "" : "";
+	if (!id && initial) {
+		id = initial;
+		history.replaceState(null, "", "#" + prefix + id);
+	}
+	routed = true;
+	if (!id) {
+		panel("选择会话", providers[provider].empty);
+		return;
+	}
+	if (rows.has(id)) activeProvider().hash = location.hash;
+	await openSession(id, url.searchParams.get("branch"), reveal, url.searchParams.get("at") ?? undefined);
 }
 
 /** 合并同时到达的轮询和手动刷新 */
@@ -282,8 +310,8 @@ async function refresh(): Promise<void> {
 
 /** 用户选择会话，浏览器后退或前进 */
 function navigate(): void {
-	const next = /^\/claude\/sessions(?:\/|$)/.test(routePath().pathname);
-	if (next !== claude || !get("providers").querySelector("[aria-current=page]")) {
+	const next = providerFor(routePath().pathname);
+	if (next !== provider || !get("providers").querySelector("[aria-current=page]")) {
 		// 中断上个产品所有请求，即使两个目录中恰有同一 UUID 也不能沿用旧快照
 		scope.abort();
 		scope = new AbortController();
@@ -291,14 +319,14 @@ function navigate(): void {
 		loading?.abort();
 		viewed = undefined;
 		resetReplay();
-		claude = next;
-		directoryUrl = claude ? "/api/claude/sessions" : "/api/sessions";
+		provider = next;
+		directoryUrl = "/api" + providers[provider].path;
 		fingerprint = initial = chosen = "";
 		routed = false;
 		rows.clear();
 		branch.hidden = pending.hidden = true;
 		for (const id of ["name", "stamp", "nfiles", "updated"]) get(id).textContent = "";
-		switchLibrary(claude);
+		switchLibrary(provider);
 		const active = activeProvider();
 		for (const link of get("providers").children) link.setAttribute("aria-current", link === active ? "page" : "false");
 		document.title = "Agent Insights · " + active.textContent;
@@ -311,7 +339,7 @@ function navigate(): void {
 
 /** 将物理分支一并写入浏览器历史 */
 function chooseBranch(): void {
-	if (chosen && branch.value) location.hash = directoryUrl.slice(4) + "/" + chosen + "?branch=" + branch.value;
+	if (chosen && branch.value) location.hash = providers[provider].path + "/" + chosen + "?branch=" + branch.value;
 }
 
 /** 仅比较当前快照的来源文件状态 */
@@ -350,6 +378,7 @@ function observe(): void {
 	changeTimer = window.setInterval(checkChanges, 3000);
 }
 
+setupProviders();
 setupLibrary();
 refreshButton.prepend(icon(RefreshCw));
 refreshButton.onclick = refresh;

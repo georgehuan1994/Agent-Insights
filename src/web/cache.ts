@@ -6,6 +6,7 @@ import { childStamp } from "../claude/source.js";
 import { sourceStamp } from "../codex/source.js";
 import type { RecordLine, Replay } from "../replay/model.js";
 import type { Loaded, Query, Reply } from "./worker.js";
+import type { HostDirectory, HostSources } from "../ued/catalog.js";
 
 interface Snapshot {
 	/** 服务端临时标识，不接受外部路径 */
@@ -19,6 +20,8 @@ interface Slot {
 	id: string;
 	/** 物理末端路径，同线程的不同分支不能混用 */
 	path: string;
+	/** 选定宿主窗口和元数据的版本，不包含协议正文 */
+	scope?: string;
 	/** 此实例持有的不可变快照 */
 	token: string;
 	/** 持有可见行正文的唯一 Worker */
@@ -119,6 +122,8 @@ export class ReplayCache {
 	private readonly sessions: string;
 	/** 由启动参数指定的 Claude Code 根目录 */
 	private readonly claudeHome?: string;
+	/** 服务共享的只读宿主目录 */
+	private readonly host?: HostDirectory;
 	/** 包含正在解析任务的 LRU */
 	private readonly slots = new Map<string, Slot>();
 	/** 关闭后不再创建新的任务 */
@@ -128,10 +133,12 @@ export class ReplayCache {
 	 * 初始化应用持有的快照缓存
 	 * @param home 本机 Codex 数据目录
 	 * @param claudeHome 启用 Claude Code 时的配置根目录
+	 * @param host 启用 UED 时的目录服务
 	 */
-	constructor(home: string, claudeHome?: string) {
+	constructor(home: string, claudeHome?: string, host?: HostDirectory) {
 		this.sessions = join(home, "sessions");
 		this.claudeHome = claudeHome;
+		this.host = host;
 	}
 
 	/**
@@ -148,17 +155,18 @@ export class ReplayCache {
 	 * 在独立的 TypeScript 加载器中解析，禁止继承主进程的调试和测试参数
 	 * @param id 选定的线程 ID
 	 * @param path 服务器核准的物理路径
+	 * @param sources 当前来源涉及的窗口和宿主历史
 	 */
-	private create(id: string, path: string): Slot {
+	private create(id: string, path: string, sources?: HostSources): Slot {
 		const oldest: Slot | undefined = this.slots.values().next().value;
 		if (this.slots.size >= 3 && oldest) void this.release(oldest);
 		const worker = new Worker(new URL("./worker-entry.mjs", import.meta.url), {
 			execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 1536 },
 		});
-		const claude = id.startsWith("claude:");
-		const slot: Slot = { id, path, worker, token: randomUUID(), waiters: 0,
-			ready: ask<Loaded>(worker, { action: "load", id: claude ? id.slice(7) : id, path,
-				sessions: this.sessions, claudeHome: claude ? this.claudeHome : undefined }) };
+		const provider = id.startsWith("ued:") ? "ued" : id.startsWith("claude:") ? "claude" : "codex";
+		const slot: Slot = { id, path, scope: JSON.stringify(sources), worker, token: randomUUID(), waiters: 0,
+			ready: ask<Loaded>(worker, { action: "load", provider, id: id.slice(id.indexOf(":") + 1), path,
+				sessions: this.sessions, claudeHome: this.claudeHome, sources }) };
 		const all = this.slots;
 		/**
 		 * 隐藏系统异常附带的路径和执行栈，仅暴露资源类错误
@@ -198,16 +206,19 @@ export class ReplayCache {
 	 * @param signal 请求中断信号
 	 */
 	async load(id: string, path: string, signal?: AbortSignal): Promise<Snapshot> {
+		if (this.host) await this.host.ready();
+		const sources = this.host?.sources(id);
+		const scope = JSON.stringify(sources);
 		if (signal?.aborted) throw new ReadFailure("aborted");
 		if (this.closed) throw new ReadFailure("expired");
 		let slot: Slot | undefined;
 		for (const item of this.slots.values()) {
-			if (item.id === id && item.path === path && !item.failure && !changed(item)) {
+			if (item.id === id && item.path === path && item.scope === scope && !item.failure && !changed(item)) {
 				slot = item;
 				break;
 			}
 		}
-		slot ??= this.create(id, path);
+		slot ??= this.create(id, path, sources);
 		slot.waiters++;
 		try {
 			const { replay, stamps, children } = await waitFor(slot, signal);
@@ -255,12 +266,16 @@ export class ReplayCache {
 	 * @param snapshot 快照 ID
 	 */
 	async changes(id: string, snapshot: string): Promise<boolean> {
-		return changed(this.current(id, snapshot));
+		const slot = this.current(id, snapshot);
+		if (changed(slot)) return true;
+		if (this.host) await this.host.ready();
+		return slot.scope !== JSON.stringify(this.host?.sources(id));
 	}
 
 	/** 应用退出时回收所有解析线程 */
 	async close(): Promise<void> {
 		this.closed = true;
+		this.host?.close();
 		const pending: Promise<void>[] = [];
 		for (const slot of this.slots.values()) pending.push(this.release(slot));
 		await Promise.all(pending);

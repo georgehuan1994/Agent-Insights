@@ -120,9 +120,14 @@ time,.duration,.ref,#position,.line-chip { font-variant-numeric:tabular-nums; wh
 #directory { color:#68768e }
 #filename { color:#313e57 }
 #filelabel,.filetag { background:#eaeaff; color:var(--indigo); font:600 12px/19px var(--mono); border-radius:5px; padding:0 6px; flex-shrink:0 }
-#sourceLine { color:var(--indigo); font-weight:600; white-space:nowrap }
+#sourceLine { color:var(--indigo); font-weight:600; overflow-wrap:anywhere; min-width:0; flex-shrink:0; max-width:66% }
 .codebar { gap:6px; flex-shrink:0; background:white; border-bottom:1px solid var(--rule); padding:0 16px 0 22px }
+#records { position:relative }
 #records button { height:46px }
+#recordPicker {
+	max-width:min(42%,140px); padding:4px 5px; border:1px solid var(--rule); border-radius:6px;
+	background:#fbfcfe; color:#58647a; font:inherit; font-size:12px; cursor:pointer;
+}
 .line-chip { font:12px/18px var(--mono); background:#f1f3f7; padding:0 5px; border-radius:4px }
 [aria-pressed=true] .line-chip { color:var(--indigo); background:#eeedff }
 .modes { padding:3px; gap:1px; border-radius:7px; background:#f0f2f7; margin-right:4px }

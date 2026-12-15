@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { ReadFailure } from "../codex/rollout.js";
 import { readCatalog, type Catalog, type SessionInfo } from "../codex/catalog.js";
 import { readClaudeCatalog } from "../claude/catalog.js";
+import { HostDirectory } from "../ued/catalog.js";
+import { providerFor, providers } from "./providers.js";
 import { ReplayCache } from "./cache.js";
 import { assets } from "./assets.js";
 import type { Directory, SessionRow } from "./protocol.js";
@@ -66,10 +68,12 @@ function selectPath(item: SessionInfo, branch: string | null): string {
  * 创建只读本地应用，只有启动入口负责绑定地址
  * @param home Codex 数据根目录
  * @param claudeHome Claude Code 配置根目录，合成用例未指定时不读取真实用户目录
+ * @param uedHome 启用宿主插件时显式传入的 UED 数据目录
  */
-export function createApp(home: string, claudeHome?: string): Server {
+export function createApp(home: string, claudeHome?: string, uedHome?: string): Server {
 	const staticFiles = assets();
-	const cache = new ReplayCache(home, claudeHome);
+	const hostIndex = uedHome ? new HostDirectory(uedHome) : undefined;
+	const cache = new ReplayCache(home, claudeHome, hostIndex);
 	const catalogs = new Map<string, Catalog>();
 
 	/**
@@ -79,18 +83,24 @@ export function createApp(home: string, claudeHome?: string): Server {
 	 */
 	async function api(url: URL, signal: AbortSignal): Promise<unknown> {
 		const args = url.searchParams;
-		const claude = url.pathname.startsWith("/api/claude/");
-		const path = claude ? url.pathname.slice("/api/claude".length) : url.pathname.slice("/api".length);
-		if (path !== "/sessions" && !path.startsWith("/sessions/")) throw new ReadFailure("not-found");
-		if (claude && !claudeHome) throw new ReadFailure("not-found");
-		const provider = claude ? "claude" : "codex";
+		const route = url.pathname.slice("/api".length);
+		const provider = providerFor(route);
+		const prefix = providers[provider].path;
+		if (route !== prefix && !route.startsWith(prefix + "/")) throw new ReadFailure("not-found");
+		const path = "/sessions" + route.slice(prefix.length);
+		if (provider === "claude" && !claudeHome || provider === "ued" && !hostIndex) throw new ReadFailure("not-found");
 		let catalog = catalogs.get(provider);
-		if (!catalog || path === "/sessions") {
-			catalog = claude && claudeHome ? readClaudeCatalog(claudeHome) : readCatalog(home);
+		if (provider === "ued" && hostIndex && (!catalog || route === prefix || !route.slice(prefix.length + 1).includes("/"))) {
+			// 列表可渐进出现日志条目，首次打开深链时需先确认所属窗口
+			if (route !== prefix) await hostIndex.ready();
+			catalog = hostIndex.catalog();
+			catalogs.set(provider, catalog);
+		} else if (!catalog || path === "/sessions") {
+			catalog = provider === "claude" && claudeHome ? readClaudeCatalog(claudeHome) : readCatalog(home);
 			catalogs.set(provider, catalog);
 		}
 		if (path === "/sessions") {
-			const current = claude ? undefined : process.env.CODEX_THREAD_ID;
+			const current = provider === "codex" ? process.env.CODEX_THREAD_ID : undefined;
 			const items = catalog.items.map(publicRow);
 			const directory: Directory = { items, degraded: catalog.degraded };
 			for (const item of items) if (item.id === current) directory.current = current;
@@ -100,7 +110,7 @@ export function createApp(home: string, claudeHome?: string): Server {
 		const thread = parts[3];
 		if (!thread || !/^[a-zA-Z0-9_~-]+$/.test(thread)) throw new ReadFailure("not-found");
 		// 不同产品即使碰巧使用同一 UUID，也不能访问彼此的快照
-		const id = claude ? "claude:" + thread : thread;
+		const id = provider === "codex" ? thread : provider + ":" + thread;
 		if (parts.length === 4) {
 			/**
 			 * 目录 ID 是唯一允许的会话入口
@@ -179,7 +189,8 @@ export function createApp(home: string, claudeHome?: string): Server {
 /** 在本地回环地址启动开发服务 */
 function start(): void {
 	const home = process.env.CODEX_HOME || join(homedir(), ".codex");
-	const app = createApp(home, process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"));
+	const ued = process.env.UED_HOME || join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Universe Editor");
+	const app = createApp(home, process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), ued);
 	const port = 4317;
 	/** 输出可复制的本机地址 */
 	function ready(): void { console.log("Agent Insights   http://" + host + ":" + port + "/"); }

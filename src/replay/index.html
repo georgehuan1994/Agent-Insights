@@ -47,8 +47,8 @@
 	<section id="inspector" aria-label="JSONL 来源">
 		<div class="pane-head">
 			<button id="close-mobile" class="icon" title="返回对话" aria-label="返回对话"><i data-i="ArrowLeft"></i></button>
-			<h2>原始记录</h2>
-			<span class="tag">JSONL</span>
+			<h2 id="inspectorTitle">原始记录</h2>
+			<span class="tag" id="format">JSONL</span>
 			<div class="grow"></div>
 			<span id="position"></span>
 			<button class="icon" id="prev" title="上一项 ↑" aria-label="上一项"><i data-i="ArrowUp"></i></button>
@@ -57,6 +57,7 @@
 			<button class="icon" id="expand" aria-label="展开或恢复原始记录" title="展开或恢复"><i data-i="Maximize2"></i></button>
 		</div>
 		<div id="detail">
+			<div id="relation" hidden></div>
 			<div class="pathstrip">
 				<div id="location">
 					<div class="pathline"><span id="filelabel"></span><span id="directory"></span></div>
@@ -66,7 +67,8 @@
 				<a class="icon" id="open" title="在 VS Code 定位原始行" aria-label="在 VS Code 定位原始行"><i data-i="ExternalLink"></i></a>
 			</div>
 			<div class="codebar">
-				<nav class="tabs" id="records" aria-label="对应的来源行"></nav>
+				<nav class="tabs" id="records" aria-label="对应的来源记录"></nav>
+				<select id="recordPicker" aria-label="选择来源记录" hidden></select>
 				<div class="grow"></div>
 				<div class="modes"><button id="pretty">格式化</button><button id="raw">原文</button></div>
 				<button id="wrap" class="icon" title="自动换行" aria-label="自动换行" aria-pressed="true"><i data-i="WrapText"></i></button>

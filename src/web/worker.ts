@@ -4,6 +4,9 @@ import { iterateLocalSession, type SourceFile } from "../codex/source.js";
 import { buildReplay, type RecordLine, type Replay } from "../replay/model.js";
 import { childStamp } from "../claude/source.js";
 import { buildClaudeReplay } from "../claude/replay.js";
+import type { Provider } from "./providers.js";
+import type { HostSources } from "../ued/catalog.js";
+import { buildHostReplay, observeNative } from "../ued/replay.js";
 
 export interface Loaded {
 	/** 仅携带时间线和行定位信息，原文保留在 Worker */
@@ -17,6 +20,10 @@ export interface Loaded {
 export type Query = {
 	/** 加载本机物理分支 */
 	action: "load";
+	/** 已注册的内置解析来源 */
+	provider: Provider;
+	/** 宿主索引选出的可信目录和候选窗口 */
+	sources?: HostSources;
 	/** 要求首行与所选线程 ID 一致 */
 	id: string;
 	/** 服务端已解析出的物理文件路径 */
@@ -73,14 +80,22 @@ function load(query: Extract<Query, { action: "load" }>): Loaded {
 			source.raw.length = 0;
 		}
 	}
-	const children = query.claudeHome && !query.id.includes("~") ? childStamp(query.path) : undefined;
-	const replay = query.claudeHome ? buildClaudeReplay(query.claudeHome, query.id, query.path, stamps) : buildReplay(sources());
-	if (!stamps.has(query.path)) throw new ReadFailure("missing-rollout");
+	const children = query.provider === "claude" && !query.id.includes("~") ? childStamp(query.path) : undefined;
+	let replay: Replay;
+	if (query.provider === "ued") {
+		if (!query.sources) throw new ReadFailure("missing-rollout");
+		replay = buildHostReplay(query.sources, query.id, query.sessions, query.claudeHome, stamps);
+	} else {
+		replay = query.provider === "claude" && query.claudeHome
+			? buildClaudeReplay(query.claudeHome, query.id, query.path, stamps) : buildReplay(sources());
+		if (!stamps.has(query.path)) throw new ReadFailure("missing-rollout");
+		if (query.sources) observeNative(replay, query.sources, query.provider, query.id, stamps);
+	}
 	for (const round of replay.rounds) {
 		for (const item of round.entries) {
 			for (const line of item.lines) {
 				// 同行多个工具共用完整原文，分块下标仅属于各自的时间线条目
-				const key = round.source + ":" + line.line;
+				const key = (line.source ?? round.source) + ":" + line.line;
 				if (!lines.has(key)) lines.set(key, { ...line, block: undefined });
 				line.raw = "";
 			}
@@ -116,10 +131,11 @@ function search(replay: Replay, term: string): Record<string, number> {
 	const location = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/.exec(needle);
 	const hits: Record<string, number> = {};
 	for (const round of replay.rounds) {
-		if (location?.[1] && location[1] !== round.source.toLowerCase()) continue;
 		for (const item of round.entries) {
 			for (const ref of item.lines) {
-				const row = lines.get(round.source + ":" + ref.line);
+				const label = ref.source ?? round.source;
+				if (location?.[1] && location[1] !== label.toLowerCase()) continue;
+				const row = lines.get(label + ":" + ref.line);
 				if (location ? ref.line === Number(location[2]) && (!location[3] || ref.block === Number(location[3]))
 					: item.title.toLowerCase().includes(needle) || item.text.toLowerCase().includes(needle)
 						|| contains(row, ref, needle)) {

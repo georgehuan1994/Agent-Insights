@@ -1,5 +1,5 @@
 import { createElement, type IconNode, Check, Copy, ExternalLink, Files, ArrowUp, ArrowDown, X, ArrowLeft,
-	ChevronRight, WrapText, Maximize2, Search } from "lucide";
+	ChevronRight, WrapText, Maximize2, Search, ArrowUpRight } from "lucide";
 import type { Entry, Origin, RecordLine } from "./model.js";
 
 const icons: Record<string, IconNode> = {
@@ -139,6 +139,7 @@ function highlight(text: string, block?: number): void {
 
 let pretty = true;
 let current: RecordLine | undefined;
+let chosen: RecordLine | undefined;
 let path = "";
 let rendered = "";
 let retrieval: AbortController | undefined;
@@ -150,11 +151,32 @@ export type ReadRecord = (file: string, line: number, signal: AbortSignal) => Pr
 export function clearRecord(): void {
 	retrieval?.abort();
 	current = undefined;
+	chosen = undefined;
 	rendered = "";
 	path = "";
+	get("relation").hidden = true;
+	get("relation").replaceChildren();
 	get("code").replaceChildren();
 	get("sourceLine").textContent = "";
 	get("records").replaceChildren();
+	get("recordPicker").replaceChildren();
+	get("recordPicker").hidden = true;
+	get("inspectorTitle").textContent = "原始记录";
+	get("format").textContent = "JSONL";
+}
+
+/**
+ * 用文件和结构位置恢复上次选择，避免跨文件重号或刷新后文件编号改变时串行
+ * @param file 默认来源
+ * @param files 快照文件索引
+ * @param item 重新渲染后的同一条目
+ */
+export function restoreRecord(file: Origin, files: Map<string, Origin>, item: Entry): RecordLine | undefined {
+	if (!chosen) return;
+	for (const record of item.lines) {
+		if (files.get(record.source ?? file.label)?.path === path && record.line === chosen.line &&
+			record.location === chosen.location && record.block === chosen.block) return record;
+	}
 }
 
 /** 原文视图保留行内原始空白，格式化视图仅用于阅读 */
@@ -162,98 +184,175 @@ function renderJson(): void {
 	if (!current) return;
 	get("pretty").setAttribute("aria-pressed", String(pretty));
 	get("raw").setAttribute("aria-pressed", String(!pretty));
-	get("raw").textContent = current.masked ? "单行" : "原文";
-	get("notice").hidden = !current.masked;
+	const projected = !!(current.projected || current.location);
+	get("raw").textContent = current.masked || projected ? "单行" : "原文";
+	const notice = get("notice");
+	notice.hidden = !current.masked && !projected;
+	notice.textContent = projected ? "当前为结构化投影，仅展示选取的字段" + (current.masked ? "，部分内容已遮盖" : "")
+		: "部分字段已遮盖，可在本机原文件核对";
 	rendered = pretty ? JSON.stringify(JSON.parse(current.raw), null, 2) : current.raw;
 	highlight(rendered, pretty ? current.block : undefined);
 }
 
 /**
- * 通过物理行号请求指定原件，格式化行号只在代码边栏中使用
+ * 通过文件和序号请求证据，结构化来源只展示实际字段位置
  * @param button 被激活的记录页签
+ * @param file 当前页签的实际来源
  * @param record 原始记录
  * @param reader 本机服务的按行读取入口，离线快照不传入
  * @param scroll 用户更新当前快照前的阅读位置
  */
-async function openRecord(button: HTMLElement, record: RecordLine, reader?: ReadRecord, scroll?: number): Promise<void> {
+async function openRecord(button: HTMLElement, file: Origin, record: RecordLine, reader?: ReadRecord, scroll?: number): Promise<void> {
 	retrieval?.abort();
 	const request = new AbortController();
 	retrieval = request;
 	current = undefined;
+	chosen = record;
 	rendered = "";
 	for (const tab of get("records").children) tab.setAttribute("aria-pressed", String(button === tab));
-	get("sourceLine").textContent = "L" + record.line;
-	const vscode = get<HTMLAnchorElement>("open");
-	vscode.hidden = path.endsWith(".zst");
-	vscode.href = "vscode://file/" + encodeURI(path.replaceAll("\\", "/").replace(/^\/+/, ""))
-		.replaceAll("#", "%23").replaceAll("?", "%3F") + ":" + record.line;
-	const meta = get("meta");
-	meta.replaceChildren(el("span", "line-no", "原文件 L" + record.line));
-	if (record.block !== undefined) meta.append(el("span", "", "content[" + record.block + "]"));
-	if (record.ordinal !== undefined) meta.append(el("span", "", "ordinal " + record.ordinal));
-	meta.append(el("span", "", "偏移 " + record.offset.toLocaleString("zh-CN") + " B"), el("div", "grow"), el("span", "", "UTF-8"));
-	const copyButton = get<HTMLButtonElement>("copy");
-	copyButton.disabled = true;
-	get("notice").hidden = true;
-	const code = get("code");
-	try {
-		let data = record;
-		if (reader) {
-			code.replaceChildren(el("div", "empty", "正在读取原始记录…"));
-			data = await reader(get("filelabel").textContent ?? "", record.line, request.signal);
-			if (request.signal.aborted) return;
-		}
-		current = { ...data, block: record.block };
-		renderJson();
-		if (scroll !== undefined) code.scrollTop = scroll;
-		copyButton.disabled = false;
-	} catch {
-		if (request.signal.aborted) return;
-		current = undefined;
-		code.replaceChildren(el("div", "empty", "无法读取本行，请刷新当前会话"));
+	const tabs = get("records");
+	if (button.offsetLeft < tabs.scrollLeft) tabs.scrollLeft = button.offsetLeft;
+	else if (button.offsetLeft + button.offsetWidth > tabs.scrollLeft + tabs.clientWidth) {
+		tabs.scrollLeft = button.offsetLeft + button.offsetWidth - tabs.clientWidth;
 	}
-}
-
-/**
- * 显示与所选条目对应的全部物理行
- * @param item 左侧条目
- * @param file 文件来源
- * @param line 优先定位的行号
- * @param reader 动态获取当前快照原行
- * @param scroll 首次打开时恢复的滚动位置
- */
-export function inspect(item: Entry, file: Origin, line?: number, reader?: ReadRecord, scroll?: number): void {
 	path = file.path;
 	const split = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
 	get("directory").textContent = path.slice(0, split);
 	get("filename").textContent = path.slice(split);
 	get("filelabel").textContent = file.label;
 	get("location").title = path;
+	get("sourceLine").textContent = record.location || "L" + record.line;
+	const projected = !!(record.projected || record.location);
+	get("format").textContent = projected ? "投影" : "JSONL";
+	get("inspectorTitle").textContent = projected ? "来源记录" : "原始记录";
+	const vscode = get<HTMLAnchorElement>("open");
+	vscode.hidden = !!record.location || path.endsWith(".zst");
+	if (vscode.hidden) vscode.removeAttribute("href");
+	else vscode.href = "vscode://file/" + encodeURI(path.replaceAll("\\", "/").replace(/^\/+/, ""))
+		.replaceAll("#", "%23").replaceAll("?", "%3F") + ":" + record.line;
+	const meta = get("meta");
+	meta.replaceChildren(el("span", "line-no", record.location || "原文件 L" + record.line));
+	if (record.block !== undefined) meta.append(el("span", "", "content[" + record.block + "]"));
+	if (record.ordinal !== undefined) meta.append(el("span", "", "ordinal " + record.ordinal));
+	if (!record.location) meta.append(el("span", "", "偏移 " + record.offset.toLocaleString("zh-CN") + " B"));
+	meta.append(el("div", "grow"), el("span", "", "UTF-8"));
+	const copyButton = get<HTMLButtonElement>("copy");
+	copyButton.disabled = true;
+	get("raw").textContent = projected || record.masked ? "单行" : "原文";
+	get("notice").hidden = true;
+	const code = get("code");
+	try {
+		let data = record;
+		if (reader) {
+			code.replaceChildren(el("div", "empty", "正在读取来源记录…"));
+			data = await reader(file.label, record.line, request.signal);
+			if (request.signal.aborted) return;
+		}
+		current = { ...data, block: record.block, projected: projected || data.projected };
+		renderJson();
+		if (scroll !== undefined) code.scrollTop = scroll;
+		copyButton.disabled = false;
+	} catch {
+		if (request.signal.aborted) return;
+		current = undefined;
+		code.replaceChildren(el("div", "empty", "无法读取此记录，请刷新当前会话"));
+	}
+}
+
+/**
+ * 应用内只接受固定目录、会话 ID 和可选的物理定位参数
+ * @param href 关联视角入口
+ */
+function localLink(href: string): boolean {
+	const [path, query, extra] = href.split("?");
+	if (!path || !/^#\/(?:(?:ued|claude)\/)?sessions\/[\w~-]+$/.test(path) || extra !== undefined) return false;
+	for (const [field, value] of new URLSearchParams(query)) {
+		if (field === "at" && /^[a-z]+\d*:[1-9]\d*(?:\[\d+\])?$/i.test(value)) continue;
+		if (field === "branch" && /^[\w~-]+$/.test(value)) continue;
+		return false;
+	}
+	return true;
+}
+
+/**
+ * 只允许应用内的会话与行定位链接，日志中的路径、协议和站外地址不可导航
+ * @param item 当前条目
+ */
+function explain(item: Entry): void {
+	const box = get("relation");
+	const gap = item.kind === "ued_gap";
+	box.classList.toggle("gap", gap);
+	box.replaceChildren();
+	if (item.note) {
+		const description = el("p");
+		description.append(el("b", "", gap ? "证据缺口" : "为何关联"), item.note);
+		box.append(description);
+	}
+	for (const link of item.links ?? []) {
+		if (!localLink(link.href)) continue;
+		const target = el("a", "", link.label);
+		target.href = link.href;
+		target.append(icon(ArrowUpRight));
+		box.append(target);
+	}
+	box.hidden = !box.childElementCount;
+}
+
+/**
+ * 一条观察可以对应多个文件里的证据，按快照内的文件短名切换
+ * @param item 左侧条目
+ * @param file 当前组的默认来源
+ * @param files 允许读取的全部快照来源
+ * @param preferred 优先定位的来源记录
+ * @param reader 动态获取当前快照原行
+ * @param scroll 首次打开时恢复的滚动位置
+ */
+export function inspect(item: Entry, file: Origin, files: Map<string, Origin>, preferred?: RecordLine, reader?: ReadRecord, scroll?: number): void {
+	clearRecord();
+	explain(item);
 	const tabs = get("records");
-	tabs.replaceChildren();
+	const menu = get<HTMLSelectElement>("recordPicker");
+	const many = item.lines.length > 2 || !!item.lines[1] && (item.lines[1].source !== item.lines[0]?.source || !!item.lines[1].location);
+	if (many) {
+		menu.hidden = false;
+		menu.add(new Option("全部 " + item.lines.length + " 条证据", ""));
+	}
+	let selected: HTMLButtonElement | undefined;
 	for (const record of item.lines) {
+		const origin = files.get(record.source ?? file.label);
+		if (!origin) continue;
 		const button = el("button");
 		const suffix = record.block === undefined ? "" : "[" + record.block + "]";
-		button.append(record.label, el("span", "line-chip", "L" + record.line + suffix));
-		if (suffix) button.title = "原文件 L" + record.line + " · message.content" + suffix;
+		const address = record.location || "L" + record.line + suffix;
+		button.dataset.source = origin.label;
+		button.append(record.label, el("span", "line-chip", (record.source ? origin.label + " · " : "") + address));
+		button.title = origin.path + " · " + address + (suffix ? " · message.content" + suffix : "");
+		if (many) menu.add(new Option(origin.label + " · " + address + "  " + record.label, String(tabs.childElementCount)));
 		/** 保留左侧选择，只切换右侧对应行 */
 		function switchRecord(): void {
-			void openRecord(button, record, reader, scroll);
+			void openRecord(button, origin!, record, reader, scroll);
 			scroll = undefined;
 		}
 		button.onclick = switchRecord;
 		tabs.append(button);
+		if (record === preferred || !selected) selected = button;
 	}
-	/**
-	 * 识别从行号检索进入的结果
-	 * @param row 当前候选
-	 */
-	function matchesLine(row: RecordLine): boolean {
-		return row.line === line;
+	get("detail").classList.toggle("missing", !selected);
+	if (selected) selected.click();
+	else {
+		get("inspectorTitle").textContent = "来源记录";
+		get("format").textContent = "缺口";
+		get("code").replaceChildren(el("div", "empty", "没有可核对的来源记录"));
 	}
-	const target = item.lines.findIndex(matchesLine);
-	const selected = tabs.children[Math.max(0, target)];
-	if (selected instanceof HTMLButtonElement) selected.click();
+}
+
+/** 长消息可能有数十个分块，允许直接从列表选中远端页签 */
+function pickRecord(): void {
+	const menu = get<HTMLSelectElement>("recordPicker");
+	if (!menu.value) return;
+	const button = get("records").children[Number(menu.value)];
+	if (button instanceof HTMLButtonElement) button.click();
+	menu.selectedIndex = 0;
 }
 
 /** 显示缩进后的可读视图 */
@@ -285,6 +384,7 @@ function copyJson(): void {
 
 /** 绑定右侧工具栏 */
 export function setupCode(): void {
+	get("recordPicker").onchange = pickRecord;
 	get("pretty").onclick = prettify;
 	get("raw").onclick = showRaw;
 	get("wrap").onclick = wrap;
