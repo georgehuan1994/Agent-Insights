@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Dirent, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { fields, type TFields } from "../shared/fields.js";
 import { sourceStamp } from "../shared/node/source.js";
 import { protectLine } from "../shared/privacy.js";
 
@@ -115,9 +116,6 @@ export type TChangeFile = IShardedFile | IInlineFile | {
 	warning: string;
 };
 
-/** 变更清单或索引中尚未校验各字段的 JSON 对象 */
-type TRow = Record<string, unknown>;
-
 /** 一次枚举或会话读取可用的剩余容量 */
 interface IBudget {
 	/** 还可解码的字节数 */
@@ -138,14 +136,6 @@ const shard = /^[a-f0-9]{32}$/;
 
 /** 可用于查找变更记录的会话 ID 格式 */
 const sessionId = /^[a-zA-Z0-9_-]{1,140}$/;
-
-/**
- * 将 JSON 值作为字段表读取，非对象或数组返回空表
- * @param value JSON 解析值
- */
-function row(value: unknown): TRow {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as TRow : {};
-}
 
 /**
  * 校验可用于展示或关联的文本，无效时返回空字符串
@@ -232,7 +222,7 @@ function observe(path: string, stamps?: Map<string, string>): Stats | undefined 
  * @param budget 单次读取剩余容量
  * @param stamps 可选的快照变更检测表
  */
-function document(path: string, budget: IBudget, stamps?: Map<string, string>): TRow {
+function document(path: string, budget: IBudget, stamps?: Map<string, string>): TFields {
 	// 记录读取前的文件版本，包括尚未出现的分片
 	const stat = metadata(path);
 	const stamp = stat ? sourceStamp(path) : "";
@@ -260,7 +250,7 @@ function document(path: string, budget: IBudget, stamps?: Map<string, string>): 
 
 		// 读取完成后再次核对文件版本，并拒绝无效的 UTF-8 数据
 		if (!metadata(path) || sourceStamp(path) !== stamp) throw new Error("changed");
-		return row(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+		return fields(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
 	} finally {
 		closeSync(fd);
 	}
@@ -289,13 +279,13 @@ function scopes(home: string): string[] {
 function manifest(scope: string, budget: IBudget): Map<string, string> {
 	const sessions = new Map<string, string>();
 	try {
-		const data = row(document(join(scope, "manifest.json"), budget).manifest);
+		const data = fields(document(join(scope, "manifest.json"), budget).manifest);
 
 		// 只处理版本受支持且会话数未超限的清单
 		if (data.schemaVersion === 1 && Array.isArray(data.sessions) && data.sessions.length <= 10000) {
 			for (const entry of data.sessions) {
 				// 以有效 ID 的摘要为键，与磁盘上的索引文件名对应
-				const session = label(row(entry).sessionId, 1024);
+				const session = label(fields(entry).sessionId, 1024);
 				if (sessionId.test(session)) sessions.set(digest(session), session);
 			}
 		}
@@ -350,7 +340,7 @@ export function listChanges(home: string): IChangeIndex[] {
 				if (!path) continue;
 
 				// 仅在清单缺少 ID 时读取索引，并核对其摘要与文件名是否一致
-				const session = sessions.get(hash) ?? label(row(document(path, budget).data).sessionId, 1024);
+				const session = sessions.get(hash) ?? label(fields(document(path, budget).data).sessionId, 1024);
 				const stat = metadata(path);
 				if (stat && sessionId.test(session) && digest(session) === hash) result.push({ session, path, updated: Math.floor(stat.mtimeMs) });
 			} catch {
@@ -378,7 +368,7 @@ function warn(file: IIndexedFile, reason: string): void {
  * @returns 补丁段是否已加入批次，整段遮盖仍算成功
  */
 function hunk(value: unknown, batch: IChangeBatch): boolean {
-	const { oldStart, oldLines, newStart, newLines, lines } = row(value);
+	const { oldStart, oldLines, newStart, newLines, lines } = fields(value);
 
 	// 补丁两侧的起始行和行数都必须是非负安全整数
 	for (const n of [oldStart, oldLines, newStart, newLines]) {
@@ -419,7 +409,7 @@ function batches(file: IIndexedFile, source: unknown): void {
 	if (source.length > 10000) return warn(file, "批次过多");
 	if (source.length !== file.batchCount) warn(file, "批次数量不符");
 	for (const [batchIndex, entry] of source.entries()) {
-		const data = row(entry);
+		const data = fields(entry);
 		if (!Array.isArray(data.hunks) || data.hunks.length > 10000) {
 			warn(file, "批次格式无效");
 			continue;
@@ -450,7 +440,7 @@ function batches(file: IIndexedFile, source: unknown): void {
  * @param budget 本次读取剩余的字节数和文件数
  * @param stamps 本次会话的文件元数据标记
  */
-function fragments(file: IShardedFile, item: TRow, budget: IBudget, stamps: Map<string, string>): void {
+function fragments(file: IShardedFile, item: TFields, budget: IBudget, stamps: Map<string, string>): void {
 	// 先验证路径键，再用原值的摘要构造分片名
 	if (typeof item.key !== "string" || !item.key || item.key.length > 8192 || item.key.includes("\0")) {
 		return warn(file, "路径键无效");
@@ -480,7 +470,7 @@ function fragments(file: IShardedFile, item: TRow, budget: IBudget, stamps: Map<
 	file.gen = item.gen;
 	const path = join(root, "files", prefix + item.gen + ".json");
 	try {
-		const source = row(document(path, budget, stamps).data);
+		const source = fields(document(path, budget, stamps).data);
 
 		// 分片中声明的路径键和版本必须与索引一致
 		if (source.key !== undefined && source.key !== item.key || source.gen !== undefined && source.gen !== item.gen) {
@@ -501,7 +491,7 @@ function fragments(file: IShardedFile, item: TRow, budget: IBudget, stamps: Map<
  * @param stamps 参与原文展示的来源标记
  */
 function readIndex(path: string, session: string, budget: IBudget, stamps: Map<string, string>): TChangeFile[] {
-	const data = row(document(path, budget, stamps).data);
+	const data = fields(document(path, budget, stamps).data);
 
 	// 根据磁盘布局确定预期版本，同时核对会话 ID 和文件数组
 	const schemaVersion = basename(path) === "index.json" ? 2 : 3;
@@ -516,7 +506,7 @@ function readIndex(path: string, session: string, budget: IBudget, stamps: Map<s
 
 	// 保留原始文件下标，使损坏项也能定位到索引中的记录
 	for (const [fileIndex, value] of data.files.entries()) {
-		const item = row(value);
+		const item = fields(value);
 		const origin = item.origin === "agent" || item.origin === "watched" ? item.origin : "unknown";
 		const file: IShardedFile | IInlineFile = { available: true, indexPath: path, fileIndex, schemaVersion, path: label(item.path, 8192),
 			origin, batchCount: 0, batches: [] };

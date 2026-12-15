@@ -144,8 +144,11 @@ export type THostSession = ISession & {
 	child: false;
 });
 
+/** 同一时刻按目录 ID 排序的原生会话 */
+type TNativeSession = TCodexSession | TClaudeSession;
+
 /** 通过产品标识区分候选来源和列表分组的会话目录项 */
-export type TSessionInfo = TCodexSession | TClaudeSession | THostSession;
+export type TSessionInfo = TNativeSession | THostSession;
 
 /** Codex 会话目录，状态库不可用时允许退回文件扫描 */
 export type TCodexCatalog = {
@@ -203,6 +206,15 @@ export type TSelectedTarget = {
 	/** 已匹配的宿主目录项 */
 	branch: IHostBranch;
 };
+
+/**
+ * 按最近活动时间降序比较原生会话，时间相同时按目录 ID 升序比较
+ * @param left 第一条 Codex 或 Claude Code 会话
+ * @param right 同一目录中的第二条会话
+ */
+export function byActivity(left: TNativeSession, right: TNativeSession): number {
+	return right.updated - left.updated || left.id.localeCompare(right.id);
+}
 
 /**
  * 生成服务端按产品隔离的会话键，快照查询仍需另外核验令牌

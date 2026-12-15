@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronRight, FileJson2, GitBranch, Minimize2, Maximize2 } from "lucide";
+import { matchesLocator, parseLinkLocator, parseSearchLocator, type TLocator } from "../shared/locator.js";
 import type { TDisplayEntry, TDisplayOrigin, TDisplayLine, TDisplayReplay, TDisplayRound } from "../shared/replay.js";
 import { group, groups, hostGroup, hostGroups, linkedHost, tile } from "./stream.js";
 import { clearRecord, clock, el, get, icon, inspect, restoreRecord, setupCode, setupIcons, type TReadRecord } from "./view.js";
@@ -221,20 +222,16 @@ function landing(rounds: TDisplayRound[]): TDisplayRound | undefined {
  * @param item 时间线条目
  * @param source 当前分组的默认文件短名，如 `A`
  * @param term 已转为小写的查询词或行号表达式，如 `a:12[1]`
+ * @param locator 本次检索解析出的位置，普通关键词检索时省略
  */
-function matchLine(item: TDisplayEntry, source: string, term: string): TDisplayLine | undefined {
+function matchLine(item: TDisplayEntry, source: string, term: string, locator?: TLocator): TDisplayLine | undefined {
 	// 在线检索已由服务端筛选条目，未命中时无需再扫描关联行
 	if (!term || (reader && !hits?.[item.key])) return;
-
-	// 优先解析来源、行号和可选的内容块下标，避免把定位表达式当作普通文本
-	const locator = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/i.exec(term);
 
 	// 检索普通关键词时，在线版核对服务端返回的行号，离线版直接匹配标题或内嵌原文
 	for (const line of item.lines) {
 		if (locator) {
-			if (locator[1] && (line.source ?? source).toLowerCase() !== locator[1]) continue;
-			if (locator[3] && line.block !== Number(locator[3])) continue;
-			if (Number(locator[2]) === line.line) return line;
+			if (matchesLocator(locator, source, line)) return line;
 		} else if (reader ? hits?.[item.key] === line.line : item.title.toLowerCase().includes(term) || line.raw.toLowerCase().includes(term)) {
 			return line;
 		}
@@ -277,6 +274,7 @@ function hasLink(round: TDisplayRound): boolean {
  */
 function render(desired = "", align = false, preferred?: TDisplayLine): void {
 	const term = query.value.trim().toLowerCase();
+	const locator = parseSearchLocator(term);
 	const frag = document.createDocumentFragment();
 	const host = replay.provider === "ued";
 
@@ -297,7 +295,7 @@ function render(desired = "", align = false, preferred?: TDisplayLine): void {
 		let divider = host || replay.provider === "claude";
 		for (const item of round.entries) {
 			const type = host ? hostGroup(item, round) : group(item);
-			const record = matchLine(item, file.label, term);
+			const record = matchLine(item, file.label, term, locator);
 			if (term && !record) continue;
 
 			// 先统计搜索结果在各分类中的数量，再按当前页签过滤可见条目
@@ -740,7 +738,7 @@ export async function mount(data: TDisplayReplay, name: string, remote?: IReplay
 	agent = "";
 
 	// 只接受行号定位表达式，不把任意地址栏内容写进检索请求
-	const label = /^([a-z]+\d*):[1-9]\d*(?:\[\d+\])?$/i.exec(locator ?? "")?.[1]?.toUpperCase();
+	const label = parseLinkLocator(locator ?? "")?.source;
 	if (remote && locator && label && locator.length <= 64) {
 		if (files.get(label)?.agent) agent = label;
 		query.value = locator;

@@ -1,9 +1,7 @@
+import { fields, type TFields } from "../shared/fields.js";
 import type { IClaudeLine, TNativeEntry, TNativeRound, TRecordLine } from "../shared/replay.js";
 import { protectLine } from "../shared/privacy.js";
 import type { TClaudeSource } from "./source.js";
-
-/** Claude Code 记录中尚未校验的字段集合 */
-type TFields = Record<string, unknown>;
 
 /** 按关联键保存唯一证据的索引，null 表示同一键出现多次 */
 type TUnique<T> = Map<string, T | null>;
@@ -42,14 +40,6 @@ interface IEvidence {
 
 	/** 各条目待关联的证据键列表，单个队列回执键如 `["队列","123e4567-e89b-12d3-a456-426614174002","batch01"]` */
 	links: Map<TNativeEntry, string[]>;
-}
-
-/**
- * 读取 JSON 对象的字段，遇到数组或非对象时返回空对象
- * @param value 待核验的字段
- */
-function fields(value: unknown): TFields {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as TFields : {};
 }
 
 /**

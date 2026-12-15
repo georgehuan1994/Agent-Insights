@@ -1,11 +1,13 @@
 import { basename } from "node:path";
 import { buildClaudeReplay } from "../claude/replay.js";
 import { scanClaude } from "../claude/source.js";
+import { fields, type TFields } from "../shared/fields.js";
 import type { TBackend } from "../shared/provider.js";
 import { ReadFailure } from "../shared/node/errors.js";
 import { iterateLocalSession, scanRollouts, type ISourceFile } from "../codex/source.js";
 import { buildReplay } from "../codex/replay.js";
 import type { TNativeEntry, TNativeOrigin, TNativeReplay, TRecordLine } from "../shared/replay.js";
+import { identifier } from "./identifier.js";
 
 /** 按事件类别和 ID 分组的原生匹配候选表，键如 `tool:call_demo01`、`message:msg_demo01` */
 type TMatches = Map<string, TNativeMatch[]>;
@@ -142,27 +144,11 @@ export function readNative(backend: TBackend, session: string, sessions: string,
  * @param line 原生回放引用
  * @param source 当前轮次的文件
  */
-function record(line: TRecordLine, source: TNativeOrigin): Record<string, unknown> {
+function record(line: TRecordLine, source: TNativeOrigin): TFields {
 	// 排除宿主附加的记录以及超出当前文件或行号范围的引用
 	if (!line.raw || line.projected || (line.source && line.source !== source.label)
 		|| line.line < source.first || line.line > source.last) return {};
 	return JSON.parse(line.raw);
-}
-
-/**
- * 将记录字段读取为对象，非对象或数组返回空对象
- * @param value 待检查的字段
- */
-function fields(value: unknown): Record<string, unknown> {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-/**
- * 提取格式有效的原生关联标识，无效时返回 undefined
- * @param value 原生消息、调用或执行 ID
- */
-function identifier(value: unknown): string | undefined {
-	return typeof value === "string" && /^[\w.:~-]{1,256}$/.test(value) ? value : undefined;
 }
 
 /**

@@ -2,7 +2,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
-import type { TCodexCatalog, TCodexSession, IFileBranch } from "../shared/catalog.js";
+import { byActivity, type TCodexCatalog, type TCodexSession, type IFileBranch } from "../shared/catalog.js";
 import { rolloutFilename } from "./rollout.js";
 import { scanRollouts } from "./source.js";
 
@@ -225,15 +225,6 @@ function modified(paths: string[]): number {
 		}
 	}
 	return updated;
-}
-
-/**
- * 按最近活动时间降序比较两条会话，时间相同时按 ID 升序比较
- * @param left 第一条会话
- * @param right 第二条会话
- */
-function byActivity(left: TCodexSession, right: TCodexSession): number {
-	return right.updated - left.updated || left.id.localeCompare(right.id);
 }
 
 /**

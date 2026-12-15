@@ -1,8 +1,7 @@
+import { fields, type TFields } from "../shared/fields.js";
 import type { TBackend } from "../shared/provider.js";
 import { protectLine } from "../shared/privacy.js";
-
-/** ACP 协议对象中尚未逐项校验的字段表 */
-type TFields = Record<string, unknown>;
+import { identifier } from "./identifier.js";
 
 /** 日志中所有物理行都保留的来源和收发信息 */
 interface IFrameHeader {
@@ -141,23 +140,6 @@ const privateValue = /data:[\w.+/-]+;base64,|[A-Za-z0-9+/]{256}|<(?:system(?:-re
 
 /** 替代已遮盖内容的显示文本 */
 const hidden = "〔内容已遮盖〕";
-
-/**
- * 将协议值读取为字段表，非对象或数组返回空表
- * @param value 任意协议值
- */
-function fields(value: unknown): TFields {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as TFields : {};
-}
-
-/**
- * 提取格式有效的协议标识，无效时返回 undefined
- * @param value 会话、工具或选项等协议标识的候选值
- */
-function identifier(value: unknown): string | undefined {
-	// 拒绝过长、含控制字符或已被遮盖的标识，避免建立错误关联
-	return typeof value === "string" && /^[\w.:~-]{1,256}$/.test(value) ? value : undefined;
-}
 
 /**
  * 解析并过滤协议正文，返回可展示的字段表和遮盖状态

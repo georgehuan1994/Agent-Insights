@@ -1,5 +1,6 @@
 import { createElement, type IconNode, Check, Copy, ExternalLink, Files, ArrowUp, ArrowDown, X, ArrowLeft,
 	ChevronRight, WrapText, Maximize2, Search, ArrowUpRight } from "lucide";
+import { parseLinkLocator } from "../shared/locator.js";
 import { isRouteId, matchProvider, providerRoutes } from "../shared/provider.js";
 import type { TDisplayEntry, TDisplayOrigin, TDisplayLine } from "../shared/replay.js";
 
@@ -330,7 +331,7 @@ function localLink(href: string): boolean {
 
 	// 仅允许指定记录位置和物理分支，不接受其他参数
 	for (const [field, value] of new URLSearchParams(query)) {
-		if (field === "at" && /^[a-z]+\d*:[1-9]\d*(?:\[\d+\])?$/i.test(value)) continue;
+		if (field === "at" && parseLinkLocator(value)) continue;
 		if (field === "branch" && isRouteId(value)) continue;
 		return false;
 	}

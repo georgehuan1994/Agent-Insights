@@ -98,10 +98,15 @@ async function api(t: TestContext): Promise<void> {
 	// 整行定位应命中两个调用，指定块号或调用 ID 时只命中相应条目
 	const search = path + "/search" + query + "&q=";
 	assert.deepEqual((await read<ISearchResult>(search + "A:2")).matches, { "A-2-1": 2, "A-2-2": 2 });
-	for (const term of ["read-right", "A:2[2]"]) {
-		assert.deepEqual((await read<ISearchResult>(search + term)).matches, { "A-2-2": 2 });
+	for (const term of ["read-right", "A:2[2]", "L2[2]", "a ： L002[2]"]) {
+		assert.deepEqual((await read<ISearchResult>(search + encodeURIComponent(term))).matches, { "A-2-2": 2 });
 	}
 	assert.deepEqual((await read<ISearchResult>(search + "HIDDEN_")).matches, {});
+
+	// 显式的块号零、其他来源或不存在的行不能退回整行或普通文本匹配
+	for (const term of ["A:2[0]", "W1:2", "L0"]) {
+		assert.deepEqual((await read<ISearchResult>(search + term)).matches, {});
+	}
 	const check = path + "/changes" + query;
 	assert.equal((await read<IChangeResult>(check)).changed, false);
 

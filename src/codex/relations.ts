@@ -1,3 +1,4 @@
+import { fields, type TFields } from "../shared/fields.js";
 import { isCall, reconstruct } from "./reconstruct.js";
 import type { TEvidence } from "./rollout.js";
 import type { ISourceFile } from "./source.js";
@@ -26,18 +27,9 @@ const visible = new Set<TEvidence["kind"]>([
  * @param source 经校验的同一份快照
  * @param event 保留物理行号的记录
  */
-function payload(source: ISourceFile, event: TEvidence): Record<string, unknown> {
+function payload(source: ISourceFile, event: TEvidence): TFields {
 	const raw = source.raw[event.line - 1];
 	return raw ? JSON.parse(raw).payload : {};
-}
-
-/**
- * 读取可选的 JSON 对象字段
- * @param value 原始字段
- * @returns 原对象，字段缺失、为数组或不是对象时返回空对象
- */
-function object(value: unknown): Record<string, unknown> {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 /**
@@ -47,9 +39,9 @@ function object(value: unknown): Record<string, unknown> {
  * @param kinds 与输入分段一一对应的来源标记列表，如 `["user.text"]`
  * @param event 紧随其后的候选条目
  */
-function matchesUser(source: ISourceFile, response: Record<string, unknown>, kinds: unknown, event: TEvidence): boolean {
+function matchesUser(source: ISourceFile, response: TFields, kinds: unknown, event: TEvidence): boolean {
 	const input = response.content;
-	const content = object(payload(source, event).item).content;
+	const content = fields(payload(source, event).item).content;
 
 	// 输入分段、界面文本和来源标记必须逐一对应
 	if (!Array.isArray(input) || !input.length || !Array.isArray(content) || !Array.isArray(kinds)
@@ -57,8 +49,8 @@ function matchesUser(source: ISourceFile, response: Record<string, unknown>, kin
 
 	// 两种用户记录没有共同的消息 ID，按原顺序逐段核对来源和文本
 	for (const [i, value] of input.entries()) {
-		const part = object(value);
-		const text = object(content[i]);
+		const part = fields(value);
+		const text = fields(content[i]);
 		if (kinds[i] !== "user.text" || part.type !== "input_text" || text.type !== "text"
 			|| typeof part.text !== "string" || part.text !== text.text) return false;
 	}
@@ -97,7 +89,7 @@ function counterparts(source: ISourceFile, turn: string, events: TEvidence[]): M
 
 		// 消息元数据若指定了其他轮次，就不能与当前条目配对
 		const response = payload(source, row);
-		const metadata = object(response.internal_chat_message_metadata_passthrough);
+		const metadata = fields(response.internal_chat_message_metadata_passthrough);
 		if (metadata.turn_id !== undefined && metadata.turn_id !== turn) continue;
 		if (response.role === "assistant" && typeof response.id === "string") {
 			remember(messages, response.id, row);

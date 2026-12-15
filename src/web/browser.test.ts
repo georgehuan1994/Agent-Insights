@@ -171,8 +171,17 @@ async function products(page: Page): Promise<void> {
 	await page.locator("#code").getByText(/right output/).waitFor();
 	assert.equal(await page.locator("#sourceLine").textContent(), "L3");
 
-	// 指定块下标后只保留匹配的条目
-	await page.locator("#query").fill("A:2[1]");
+	// 不存在的内容块不能退回整行，空结果应清除来源面板并停用导航
+	await page.locator("#query").fill("A:2[9]");
+	await page.locator("#noRecord").waitFor();
+	assert.equal(await page.locator(".entry").count(), 0);
+	assert.equal(await page.locator("#detail").isVisible(), false);
+	assert.equal(await page.locator("#position").textContent(), "0 / 0");
+	assert.ok(await page.locator("#prev").isDisabled());
+	assert.ok(await page.locator("#next").isDisabled());
+
+	// 全角冒号和可选的 L 前缀应在浏览器与解析线程中选中同一个块
+	await page.locator("#query").fill("a ： L2[1]");
 	await page.locator(".focus-block").filter({ hasText: "read-left" }).waitFor();
 	assert.equal(await page.locator(".entry").count(), 1);
 

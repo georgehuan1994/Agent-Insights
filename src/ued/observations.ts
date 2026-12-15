@@ -1,3 +1,4 @@
+import { fields } from "../shared/fields.js";
 import type { TEntry, THostReplay, TOrigin, TRecordLine, TReplay, TRound } from "../shared/replay.js";
 import { isRouteId, providerRoutes, type TProvider } from "../shared/provider.js";
 import type { TFrame } from "./protocol.js";
@@ -121,14 +122,6 @@ export function jump(item: TEntry, label: string, target: string, at = "", provi
 	// 按完整链接去重，保留同一会话中指向不同记录的入口
 	const links = item.links ??= [];
 	if (!links.some((link) => link.href === href)) links.push({ label, href });
-}
-
-/**
- * 将协议值读取为字段表，非对象或数组返回空表
- * @param value 记录中的未知值
- */
-function fields(value: unknown): Record<string, unknown> {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 /**

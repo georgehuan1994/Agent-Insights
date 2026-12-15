@@ -1,5 +1,5 @@
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
-import type { TClaudeCatalog, TClaudeSession } from "../shared/catalog.js";
+import { byActivity, type TClaudeCatalog, type TClaudeSession } from "../shared/catalog.js";
 import { protectLine } from "../shared/privacy.js";
 import { agentMeta, scanClaude, type IMainFile } from "./source.js";
 
@@ -139,16 +139,6 @@ function sample(file: IMainFile, size: number): IPreview {
 	} finally {
 		closeSync(fd);
 	}
-}
-
-/**
- * 按最近活动时间降序比较两条会话记录
- * @param left 前一条记录
- * @param right 后一条记录
- */
-function byActivity(left: TClaudeSession, right: TClaudeSession): number {
-	// 同一时刻修改的会话按逻辑 ID 排序，保持列表顺序稳定
-	return right.updated - left.updated || left.id.localeCompare(right.id);
 }
 
 /**

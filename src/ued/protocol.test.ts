@@ -70,6 +70,20 @@ function frameKinds(): void {
 }
 test("parseProtocol 校验帧编号和正文字段，通知允许省略编号", frameKinds);
 
+/** 验证正文顶层仍需是对象，嵌套字段无效时可继续查找其他工具标识 */
+function payloadShape(): void {
+	const prefix = receive + "Notification 'session/update' params=";
+	const body = { update: [{ toolCallId: "other" }], toolCall: null, toolCallId: "call_demo01:part.2~a-b" };
+	const rows = parseProtocol([null, [], body].map((value) => prefix + JSON.stringify(value)).join("\n"));
+
+	// 前两帧保留为缺口，第三帧忽略数组和空值，按原有顺序回退到正文中的工具 ID
+	assert.equal(rows[0]?.type, "Gap");
+	assert.equal(rows[1]?.type, "Gap");
+	assert.equal(rows[2]?.type, "Notification");
+	assert.equal(rows[2].tool, body.toolCallId);
+}
+test("parseProtocol 区分无效正文和缺少可用嵌套字段的对象", payloadShape);
+
 /** 验证双向同号请求的响应配对和标签校正 */
 function reverseRpc(): void {
 	// 让权限请求和提问请求共用编号，并将权限响应误标为提问响应

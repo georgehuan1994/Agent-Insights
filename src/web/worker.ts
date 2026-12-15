@@ -1,4 +1,5 @@
 import { parentPort, type MessagePort } from "node:worker_threads";
+import { matchesLocator, parseSearchLocator } from "../shared/locator.js";
 import { ReadFailure } from "../shared/node/errors.js";
 import { iterateLocalSession, type ISourceFile } from "../codex/source.js";
 import { buildReplay } from "../codex/replay.js";
@@ -264,19 +265,16 @@ function contains(row: TRecordLine | undefined, ref: TRecordLine, needle: string
 function search(replay: TReplay, term: string): Record<string, number> {
 	// 定位表达式可指定来源标签和内容块下标，其余输入按字面文本匹配
 	const needle = term.trim().toLowerCase();
-	const location = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/.exec(needle);
+	const location = parseSearchLocator(needle);
 	const hits: Record<string, number> = {};
 	for (const round of replay.rounds) {
 		for (const item of round.entries) {
 			for (const ref of item.lines) {
-				const label = ref.source ?? round.source;
-				if (location?.[1] && location[1] !== label.toLowerCase()) continue;
-				const row = lines.get(label + ":" + ref.line);
-
-				// 按行定位时只比较位置，普通搜索同时检查条目标题、正文和关联原始记录
-				if (location ? ref.line === Number(location[2]) && (!location[3] || ref.block === Number(location[3]))
+				// 定位检索只比较记录位置，普通关键词才需要读取正文
+				const match = location ? matchesLocator(location, round.source, ref)
 					: item.title.toLowerCase().includes(needle) || item.text.toLowerCase().includes(needle)
-						|| contains(row, ref, needle)) {
+						|| contains(lines.get((ref.source ?? round.source) + ":" + ref.line), ref, needle);
+				if (match) {
 					// 保存首个匹配行，便于打开条目时定位到对应的调用或返回记录
 					hits[item.key] = ref.line;
 					break;
