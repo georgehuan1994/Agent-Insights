@@ -4,7 +4,7 @@
 
 **本地 Web 应用支持 Codex 和 Claude Code。** 在浏览器里切换产品、选择会话、回看执行过程，并对照每条消息和工具调用的原始 JSONL 行及内容块。Nano CLI 暂停产品开发，保留为研究用的可控环境。
 
-[立项背景与路线](docs/project.md) · [Stage 0 跨产品调查](docs/stage-0/README.md) · [Stage 1 Codex 事件重建](docs/stage-1/README.md) · [Stage 2 Claude Code 事件重建](docs/stage-2/README.md)
+[立项背景与路线](docs/project.md) · [Stage 0 跨产品调查](docs/stage-0/README.md) · [Stage 1 Codex 事件重建](docs/stage-1/README.md) · [Stage 2 Claude Code 事件重建](docs/stage-2/README.md) · [Stage 3 UED 与统一事件模型](docs/stage-3/README.md)
 
 ## 启动本地 Web 应用
 
@@ -86,6 +86,8 @@ pnpm claude:study --lines 304 38 42
 | Codex 从磁盘到时间线经过哪些步骤？ | [Stage 1 总览与全量反例](docs/stage-1/README.md) · [持久化协议与并行命令](docs/stage-1/protocol.md) |
 | 如何识别子线程继承、旧分支和压缩用量？ | [线程与分支](docs/stage-1/threads.md) · [上下文与用量](docs/stage-1/context.md) · [记录版本差异](docs/stage-1/variants.md) |
 | 如何区分用户输入和工具回执？同一行的四个工具如何配对？ | [Stage 2 · Claude Code 协议与 Codex 对照](docs/stage-2/README.md) · [真实案例](docs/stage-2/cases.md) |
+| UED 显示完成，为什么后台任务可能已经失败？变更批次对应几次编辑？ | [Stage 3 · UED 与统一事件模型](docs/stage-3/README.md) · [回放与状态分歧](docs/stage-3/universe.md) · [变更批次](docs/stage-3/changes.md) |
+| UED 如何连接两种 Agent？能否通过插件接入？ | [插件提案与 Edit 实例](docs/stage-3/plugins.md) · [会话生命周期](docs/stage-3/ued-lifecycle.md) · [Codex 适配器](docs/stage-3/codex-adapter.md) · [Claude 适配器](docs/stage-3/claude-adapter.md) · [变更追踪](docs/stage-3/ued-tracking.md) |
 | 跨产品比较时，什么可以统计，什么只能推测？ | [Stage 0 · 四个来源的证据边界](docs/stage-0/README.md) |
 | 子线程是否带入父线程历史？模型调用如何关联到实际命令？ | [Codex](docs/stage-0/codex.md) |
 | 并行工具乱序返回、异步子代理和上下文压缩如何还原？ | [Claude Code](docs/stage-0/claude-code.md) |
