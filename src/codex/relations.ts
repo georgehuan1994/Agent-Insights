@@ -1,14 +1,14 @@
 import { isCall, reconstruct } from "./reconstruct.js";
-import type { Evidence } from "./rollout.js";
-import type { SourceFile } from "./source.js";
+import type { IEvidence } from "./rollout.js";
+import type { ISourceFile } from "./source.js";
 
-export interface Relation {
+export interface IRelation {
 	/** 在本文件中有唯一开始记录的轮次 ID */
 	turn: string;
 	/** 决定左栏位置的用户可见条目或调用 */
-	primary: Evidence;
+	primary: IEvidence;
 	/** 同一来源内的对应消息、返回候选或压缩记录，保留物理行号 */
-	links: Evidence[];
+	links: IEvidence[];
 }
 
 const visible = new Set([
@@ -23,7 +23,7 @@ const visible = new Set([
  * @param source 经校验的同一份快照
  * @param event 保留物理行号的记录
  */
-function payload(source: SourceFile, event: Evidence): Record<string, unknown> {
+function payload(source: ISourceFile, event: IEvidence): Record<string, unknown> {
 	const raw = source.raw[event.line - 1];
 	return raw ? JSON.parse(raw).payload : {};
 }
@@ -43,7 +43,7 @@ function object(value: unknown): Record<string, unknown> {
  * @param kinds 每段输入的来源标记
  * @param event 紧随其后的候选条目
  */
-function matchesUser(source: SourceFile, response: Record<string, unknown>, kinds: unknown, event: Evidence): boolean {
+function matchesUser(source: ISourceFile, response: Record<string, unknown>, kinds: unknown, event: IEvidence): boolean {
 	const input = response.content;
 	const content = object(payload(source, event).item).content;
 	if (!Array.isArray(input) || !input.length || !Array.isArray(content) || !Array.isArray(kinds)
@@ -63,7 +63,7 @@ function matchesUser(source: SourceFile, response: Record<string, unknown>, kind
  * @param id 消息或界面条目 ID
  * @param row 本次遇到的候选
  */
-function remember(index: Map<string, Evidence | null>, id: string, row: Evidence): void {
+function remember(index: Map<string, IEvidence | null>, id: string, row: IEvidence): void {
 	index.set(id, index.has(id) ? null : row);
 }
 
@@ -73,12 +73,12 @@ function remember(index: Map<string, Evidence | null>, id: string, row: Evidence
  * @param turn 当前轮次 ID
  * @param events 已排除子代理继承前缀的轮内事件
  */
-function counterparts(source: SourceFile, turn: string, events: Evidence[]): Map<number, Evidence> {
-	const links = new Map<number, Evidence>();
-	const assistants = new Map<string, Evidence | null>();
-	const messages = new Map<string, Evidence | null>();
-	const compacted: Evidence[] = [];
-	const completed: Evidence[] = [];
+function counterparts(source: ISourceFile, turn: string, events: IEvidence[]): Map<number, IEvidence> {
+	const links = new Map<number, IEvidence>();
+	const assistants = new Map<string, IEvidence | null>();
+	const messages = new Map<string, IEvidence | null>();
+	const compacted: IEvidence[] = [];
+	const completed: IEvidence[] = [];
 	for (const [i, row] of events.entries()) {
 		if (row.kind === "compacted") compacted.push(row);
 		if (row.kind === "ContextCompaction") completed.push(row);
@@ -113,7 +113,7 @@ function counterparts(source: SourceFile, turn: string, events: Evidence[]): Map
  * @param a 第一条关联
  * @param b 第二条关联
  */
-function byLine(a: Relation, b: Relation): number {
+function byLine(a: IRelation, b: IRelation): number {
 	return a.primary.line - b.primary.line;
 }
 
@@ -121,13 +121,13 @@ function byLine(a: Relation, b: Relation): number {
  * 以可见事件和模型调用为入口，返回同一物理文件内的关联证据
  * @param source 主分支有效前缀或含继承边界的子代理文件
  */
-export function relate(source: SourceFile): Relation[] {
+export function relate(source: ISourceFile): IRelation[] {
 	const run = reconstruct(source.file);
-	const items: Relation[] = [];
+	const items: IRelation[] = [];
 	for (const [turn, { start, stop, events }] of run.turns) {
 		items.push({ turn, primary: start, links: [] });
 		const linked = counterparts(source, turn, events);
-		const returned = new Set<Evidence>();
+		const returned = new Set<IEvidence>();
 		for (const primary of events) {
 			if (isCall(primary)) {
 				const links = run.outputs.get(primary.line) ?? [];

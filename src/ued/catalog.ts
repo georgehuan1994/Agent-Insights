@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, type Dirent } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { Catalog, SessionInfo } from "../codex/catalog.js";
+import type { ICatalog, ISessionInfo } from "../codex/catalog.js";
 import { sourceStamp } from "../codex/source.js";
 import { ReadFailure } from "../codex/rollout.js";
 import { protectLine } from "../replay/privacy.js";
@@ -9,7 +9,7 @@ import { listChanges } from "./changes.js";
 import { parseProtocol } from "./protocol.js";
 
 /** 历史索引只保留回放关联需要的字段 */
-export interface HistoryRow {
+export interface IHistoryRow {
 	/** 后端与外层会话组成的目录键 */
 	id: string;
 	/** 索引实际来源 */
@@ -28,7 +28,7 @@ export interface HistoryRow {
 	transcript?: string;
 }
 
-export interface WindowLog {
+export interface IWindowLog {
 	/** 宿主启动范围和窗口的组合 */
 	id: string;
 	/** 快照内来源短名 */
@@ -45,20 +45,20 @@ export interface WindowLog {
 	missing?: boolean;
 }
 
-export interface HostSources {
+export interface IHostSources {
 	/** 本机 UED 根目录 */
 	home: string;
 	/** 工作区及全局历史条目 */
-	history: HistoryRow[];
+	history: IHistoryRow[];
 	/** 只含该次加载相关窗口 */
-	logs: WindowLog[];
+	logs: IWindowLog[];
 	/** 已找到变更清单的完整会话标识 */
 	changes: string[];
 }
 
-interface ObservationIndex {
+interface IObservationIndex {
 	/** 枚举未变化时允许复用窗口 */
-	logs: WindowLog[];
+	logs: IWindowLog[];
 	/** 会话对应的跟踪索引，找不到后端身份时单独显示 */
 	changes: { session: string; path: string; updated: number }[];
 }
@@ -112,7 +112,7 @@ function read(home: string, path: string, stamp: string, limit: number): string 
  * @param home UED 根目录
  * @param log 受信任的窗口描述
  */
-export function windowFrames(home: string, log: WindowLog): ReturnType<typeof parseProtocol> {
+export function windowFrames(home: string, log: IWindowLog): ReturnType<typeof parseProtocol> {
 	const raw = read(home, log.path, log.stamp, 64 * 1024 * 1024);
 	return parseProtocol(raw.slice(0, raw.lastIndexOf("\n") + 1));
 }
@@ -122,7 +122,7 @@ export function windowFrames(home: string, log: WindowLog): ReturnType<typeof pa
  * @param home UED 根目录
  * @param log 版本发生变化的窗口
  */
-export function indexWindow(home: string, log: WindowLog): WindowLog {
+export function indexWindow(home: string, log: IWindowLog): IWindowLog {
 	try {
 		const ids = new Set<string>();
 		for (const frame of windowFrames(home, log)) {
@@ -149,8 +149,8 @@ function caption(value: unknown): string {
  * @param home UED 根目录
  * @param paths 元数据文件及版本
  */
-function histories(home: string, paths: Map<string, string>): HistoryRow[] {
-	const rows: HistoryRow[] = [];
+function histories(home: string, paths: Map<string, string>): IHistoryRow[] {
+	const rows: IHistoryRow[] = [];
 	for (const [path, stamp] of paths) {
 		try {
 			const entries = JSON.parse(read(home, path, stamp, 8 * 1024 * 1024))?.["acp.sessionHistory"]?.entries;
@@ -172,9 +172,9 @@ function histories(home: string, paths: Map<string, string>): HistoryRow[] {
  * 按目录枚举工作区、日志和变更清单，列表线程只比较文件元数据
  * @param home UED 根目录
  */
-function scan(home: string): { states: Map<string, string>; logs: WindowLog[]; manifests: string[] } {
+function scan(home: string): { states: Map<string, string>; logs: IWindowLog[]; manifests: string[] } {
 	const states = new Map<string, string>();
-	const logs: WindowLog[] = [];
+	const logs: IWindowLog[] = [];
 	const manifests: string[] = [];
 	const root = children(home);
 	if (!root.length) return { states, logs, manifests };
@@ -218,15 +218,15 @@ function scan(home: string): { states: Map<string, string>; logs: WindowLog[]; m
  * @param updated 活动时刻
  * @param child 独立窗口入口
  */
-function row(id: string, name: string, cwd: string, updated: number, child = false): SessionInfo {
+function row(id: string, name: string, cwd: string, updated: number, child = false): ISessionInfo {
 	return { id, name, cwd, updated, child, archived: false, preferred: id, branches: [{ id, path: id }] };
 }
 
 /** 每个服务仅保留一份会话与文件版本索引，正文交给独立快照 Worker */
 export class HostDirectory {
 	private readonly home: string;
-	private history: HistoryRow[] = [];
-	private index: ObservationIndex = { logs: [], changes: [] };
+	private history: IHistoryRow[] = [];
+	private index: IObservationIndex = { logs: [], changes: [] };
 	private version = "";
 	private pending?: Promise<void>;
 	private worker?: Worker;
@@ -236,7 +236,7 @@ export class HostDirectory {
 	 * 仅由服务端启用并指定宿主根
 	 * @param home 允许扫描的本机数据目录
 	 */
-	constructor(home: string) {
+	public constructor(home: string) {
 		this.home = resolve(home);
 		this.refresh();
 	}
@@ -250,7 +250,7 @@ export class HostDirectory {
 		this.version = version;
 		this.history = histories(this.home, states);
 		const previous = new Map(this.index.logs.map((log) => [log.path, log]));
-		const queue: WindowLog[] = [];
+		const queue: IWindowLog[] = [];
 		for (const log of logs) {
 			const prior = previous.get(log.path);
 			if (prior?.stamp === log.stamp && prior.sessions) {
@@ -266,7 +266,7 @@ export class HostDirectory {
 		this.worker = worker;
 		const byPath = new Map(queue.map((log) => [log.path, log]));
 		this.pending = new Promise<void>((done) => {
-			worker.on("message", (log: WindowLog) => Object.assign(byPath.get(log.path)!, log));
+			worker.on("message", (log: IWindowLog) => Object.assign(byPath.get(log.path)!, log));
 			worker.on("error", () => { this.version = ""; });
 			worker.once("exit", () => {
 				this.pending = undefined;
@@ -277,9 +277,9 @@ export class HostDirectory {
 	}
 
 	/** 支持先展示目录和窗口，再补齐仅在协议日志出现的会话 */
-	catalog(): Catalog {
+	public catalog(): ICatalog {
 		this.refresh();
-		const rows = new Map<string, SessionInfo>();
+		const rows = new Map<string, ISessionInfo>();
 		/**
 		 * 同一会话出现在多个窗口时保留一次入口，实际状态证据全部进入回放
 		 * @param id 后端与会话键
@@ -310,7 +310,7 @@ export class HostDirectory {
 	}
 
 	/** 首个请求命中只有日志的深链时，等待后台索引确认其归属 */
-	async ready(): Promise<void> {
+	public async ready(): Promise<void> {
 		this.refresh();
 		await this.pending;
 	}
@@ -319,7 +319,7 @@ export class HostDirectory {
 	 * 仅把候选窗口和元数据传给会话 Worker
 	 * @param key 缓存内的产品和会话键
 	 */
-	sources(key: string): HostSources {
+	public sources(key: string): IHostSources {
 		const target = key.startsWith("ued:") ? key.slice(4) : key.startsWith("claude:") ? "claude~" + key.slice(7).split("~")[0] : "codex~" + key;
 		const logs = this.index.logs.filter((log) => log.id === target || log.sessions?.includes(target));
 		const ids = new Set([target]);
@@ -330,7 +330,7 @@ export class HostDirectory {
 	}
 
 	/** 读取停止时回收还在扫描的 Worker */
-	close(): void {
+	public close(): void {
 		this.closed = true;
 		void this.worker?.terminate();
 	}

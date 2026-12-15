@@ -15,7 +15,7 @@ function privateText(text: string): boolean {
 }
 
 /** 展示给浏览器的记录和遮盖状态 */
-interface ProtectedLine {
+interface IProtectedLine {
 	/** 未改动的原行或者按字段遮盖后的单行 JSON */
 	raw: string;
 	/** 任何遮盖都不得再标为逐字原文 */
@@ -26,7 +26,7 @@ interface ProtectedLine {
  * 让两种协议共享同一条隐私边界，混合消息只替换受限分块，不改变块序号
  * @param raw 物理行的 UTF-8 内容，不含行末换行
  */
-export function protectLine(raw: string): ProtectedLine {
+export function protectLine(raw: string): IProtectedLine {
 	const record = JSON.parse(raw);
 	let masked = false;
 	// 压缩会包含整段继承历史，展示时保留定位和统计字段

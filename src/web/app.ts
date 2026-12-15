@@ -1,12 +1,12 @@
 import { CircleAlert, LoaderCircle, RefreshCw, Inbox } from "lucide";
-import { mount, resetReplay, type ReplayReader } from "../replay/client.js";
+import { mount, resetReplay, type IReplayReader } from "../replay/client.js";
 import { el, get, icon, clock } from "../replay/view.js";
-import type { RecordLine } from "../replay/model.js";
-import type { ChangeResult, Directory, Loaded, SearchResult, SessionRow } from "./protocol.js";
+import type { IRecordLine } from "../replay/model.js";
+import type { IChangeResult, IDirectory, ILoaded, ISearchResult, TSessionRow } from "./protocol.js";
 import { mark, setupLibrary, switchLibrary, updateDirectory } from "./library.js";
-import { providerFor, providers, type Provider } from "./providers.js";
+import { providerFor, providers, type TProvider } from "./providers.js";
 
-interface Viewed {
+interface IViewed {
 	/** 逻辑线程 ID */
 	id: string;
 	/** 选定的物理分支 */
@@ -17,7 +17,7 @@ interface Viewed {
 	at?: string;
 }
 
-const rows = new Map<string, SessionRow>();
+const rows = new Map<string, TSessionRow>();
 const branch = get<HTMLSelectElement>("branch");
 const refreshButton = get<HTMLButtonElement>("refresh");
 const pending = get<HTMLButtonElement>("pending");
@@ -34,7 +34,7 @@ const messages: Record<string, string> = {
 	"choose-branch": "找到多个物理分支，请选择其中一个",
 	"empty": "这份会话没有可回放的轮次",
 };
-let viewed: Viewed | undefined;
+let viewed: IViewed | undefined;
 let loading: AbortController | undefined;
 let checking = false;
 let directoryRequest: Promise<void> | undefined;
@@ -43,7 +43,7 @@ let fingerprint = "";
 let routed = false;
 let chosen = "";
 
-let provider: Provider = "codex";
+let provider: TProvider = "codex";
 let directoryUrl = "/api" + providers[provider].path;
 let scope = new AbortController();
 
@@ -118,7 +118,7 @@ function notify(text = "有新记录，点击更新"): void {
  * 为指定快照创建原文及搜索接口，旧请求不能写入新快照
  * @param target 所选线程的已加载版本
  */
-function remote(target: Viewed): ReplayReader {
+function remote(target: IViewed): IReplayReader {
 	const url = directoryUrl + "/" + target.id;
 	const token = "snapshot=" + encodeURIComponent(target.snapshot);
 	/**
@@ -140,7 +140,7 @@ function remote(target: Viewed): ReplayReader {
 	 * @param line 原文件行号
 	 * @param signal 请求取消信号
 	 */
-	function record(file: string, line: number, signal: AbortSignal): Promise<RecordLine> {
+	function record(file: string, line: number, signal: AbortSignal): Promise<IRecordLine> {
 		return read("/records/" + file + "/" + line + "?" + token, signal);
 	}
 	/**
@@ -149,7 +149,7 @@ function remote(target: Viewed): ReplayReader {
 	 * @param signal 请求取消信号
 	 */
 	async function search(term: string, signal: AbortSignal): Promise<Record<string, number>> {
-		const data = await read<SearchResult>("/search?" + token + "&q=" + encodeURIComponent(term), signal);
+		const data = await read<ISearchResult>("/search?" + token + "&q=" + encodeURIComponent(term), signal);
 		return data.matches;
 	}
 	return { record, search };
@@ -160,7 +160,7 @@ function remote(target: Viewed): ReplayReader {
  * @param row 会话
  * @param selected 已确认的物理分支
  */
-function branches(row: SessionRow, selected?: string): void {
+function branches(row: TSessionRow, selected?: string): void {
 	branch.replaceChildren();
 	branch.hidden = row.branches.length <= 1;
 	if (!selected) branch.add(new Option("选择分支", ""));
@@ -177,7 +177,7 @@ function branches(row: SessionRow, selected?: string): void {
 /** 只在目录实际变化时替换列表，保留滚动和展开状态 */
 async function readDirectory(): Promise<void> {
 	const { signal } = scope;
-	const result = await request<Directory>(directoryUrl, signal);
+	const result = await request<IDirectory>(directoryUrl, signal);
 	if (signal.aborted) return;
 	const key = JSON.stringify(result);
 	if (fingerprint !== key) {
@@ -235,7 +235,7 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 			if (!tip) throw new Error("choose-branch");
 			if (!item.branches.includes(tip)) throw new Error("not-found");
 		} else if (!indexing || tip !== id) throw new Error("not-found");
-		const response = await request<Loaded>(directoryUrl + "/" + id + "?branch=" + tip, controller.signal);
+		const response = await request<ILoaded>(directoryUrl + "/" + id + "?branch=" + tip, controller.signal);
 		if (controller.signal.aborted) return;
 		if (!item) {
 			await readDirectory();
@@ -348,7 +348,7 @@ async function checkChanges(): Promise<void> {
 	if (document.hidden || loading || checking || !target || !pending.hidden) return;
 	checking = true;
 	try {
-		const result = await request<ChangeResult>(directoryUrl + "/" + target.id + "/changes?snapshot=" + target.snapshot);
+		const result = await request<IChangeResult>(directoryUrl + "/" + target.id + "/changes?snapshot=" + target.snapshot);
 		if (target === viewed && !loading && result.changed) notify();
 	} catch {
 		if (target === viewed && !loading) notify("快照不可用，点击刷新");

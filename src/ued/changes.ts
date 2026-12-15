@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { sourceStamp } from "../codex/source.js";
 import { protectLine } from "../replay/privacy.js";
 
-export interface ChangeIndex {
+export interface IChangeIndex {
 	/** UED 所属会话，跨工作区出现的同一 ID 仍保留各自的索引位置 */
 	session: string;
 	/** v2 索引、内嵌 v3 负载的单文件或指向缺失索引的清单 */
@@ -13,7 +13,7 @@ export interface ChangeIndex {
 	updated: number;
 }
 
-export interface ChangeBatch {
+export interface IChangeBatch {
 	/** 原 batches 数组下标，从 0 开始 */
 	batchIndex: number;
 	/** 宿主批次 ID，可能指向原生工具、FileChange 或派生产物 */
@@ -26,7 +26,7 @@ export interface ChangeBatch {
 	masked?: boolean;
 }
 
-export interface ChangeFile {
+export interface IChangeFile {
 	/** 被跟踪的工作文件名，仅用于展示或比对，绝不用它读取工作区 */
 	path: string;
 	/** 所属物理索引的绝对路径，索引缺失时为声明它的清单 */
@@ -56,14 +56,14 @@ export interface ChangeFile {
 	/** 批次分片代次 */
 	gen?: string;
 	/** 可验证的批次投影，保留物理顺序 */
-	batches: ChangeBatch[];
+	batches: IChangeBatch[];
 	/** 部分字段或分片不可用，不把缺少证据解释为没有变更 */
 	warning?: string;
 }
 
-type Row = Record<string, unknown>;
+type TRow = Record<string, unknown>;
 
-interface Budget {
+interface IBudget {
 	/** 单次枚举或读会话允许解码的剩余字节 */
 	bytes: number;
 	/** 单次选择允许展开的文件项数 */
@@ -79,8 +79,8 @@ const sessionId = /^[a-zA-Z0-9_-]{1,140}$/;
  * 只提取预期对象中的已知字段
  * @param value JSON 解析值
  */
-function row(value: unknown): Row {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
+function row(value: unknown): TRow {
+	return value && typeof value === "object" && !Array.isArray(value) ? value as TRow : {};
 }
 
 /**
@@ -156,7 +156,7 @@ function observe(path: string, stamps?: Map<string, string>): Stats | undefined 
  * @param budget 单次读取剩余容量
  * @param stamps 可选的快照变更检测表
  */
-function document(path: string, budget: Budget, stamps?: Map<string, string>): Row {
+function document(path: string, budget: IBudget, stamps?: Map<string, string>): TRow {
 	const stat = metadata(path);
 	const stamp = stat ? sourceStamp(path) : "";
 	stamps?.set(path, stamp);
@@ -200,7 +200,7 @@ function scopes(home: string): string[] {
  * @param scope 当前 UED 存储范围
  * @param budget 本次枚举剩余字节
  */
-function manifest(scope: string, budget: Budget): Map<string, string> {
+function manifest(scope: string, budget: IBudget): Map<string, string> {
 	const sessions = new Map<string, string>();
 	try {
 		const data = row(document(join(scope, "manifest.json"), budget).manifest);
@@ -234,9 +234,9 @@ function candidate(root: string, hash: string, stamps?: Map<string, string>): st
  * 枚举会话目录，只在清单未覆盖时读取相应索引，不展开分片
  * @param home UED 配置根目录
  */
-export function listChanges(home: string): ChangeIndex[] {
-	const result: ChangeIndex[] = [];
-	const budget: Budget = { bytes: maxDocument * 4, files: 0 };
+export function listChanges(home: string): IChangeIndex[] {
+	const result: IChangeIndex[] = [];
+	const budget: IBudget = { bytes: maxDocument * 4, files: 0 };
 	for (const scope of scopes(home)) {
 		const root = join(scope, "sessions");
 		const sessions = manifest(scope, budget);
@@ -267,7 +267,7 @@ export function listChanges(home: string): ChangeIndex[] {
  * @param file 所属文件项
  * @param reason 可公开的固定提示
  */
-function warn(file: ChangeFile, reason: string): void {
+function warn(file: IChangeFile, reason: string): void {
 	if (!file.warning?.includes(reason)) file.warning = file.warning ? file.warning + "、" + reason : reason;
 }
 
@@ -276,7 +276,7 @@ function warn(file: ChangeFile, reason: string): void {
  * @param value 原始补丁段
  * @param batch 需要记录遮盖状态的批次
  */
-function hunk(value: unknown, batch: ChangeBatch): boolean {
+function hunk(value: unknown, batch: IChangeBatch): boolean {
 	const { oldStart, oldLines, newStart, newLines, lines } = row(value);
 	for (const n of [oldStart, oldLines, newStart, newLines]) {
 		if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return false;
@@ -305,7 +305,7 @@ function hunk(value: unknown, batch: ChangeBatch): boolean {
  * @param file 已验证的索引项
  * @param source 分片或单文件中的批次数组
  */
-function batches(file: ChangeFile, source: unknown): void {
+function batches(file: IChangeFile, source: unknown): void {
 	if (!Array.isArray(source)) return warn(file, "缺少批次数组");
 	if (source.length > 10000) return warn(file, "批次过多");
 	if (source.length !== file.batchCount) warn(file, "批次数量不符");
@@ -315,7 +315,7 @@ function batches(file: ChangeFile, source: unknown): void {
 			warn(file, "批次格式无效");
 			continue;
 		}
-		const batch: ChangeBatch = { batchIndex, toolCallId: label(data.toolCallId, 1024), hunks: [] };
+		const batch: IChangeBatch = { batchIndex, toolCallId: label(data.toolCallId, 1024), hunks: [] };
 		if (!batch.toolCallId) warn(file, "缺少可用的工具 ID");
 		if (typeof data.created === "boolean") batch.created = data.created;
 		for (const block of data.hunks) {
@@ -337,7 +337,7 @@ function batches(file: ChangeFile, source: unknown): void {
  * @param budget 本次读取剩余容量
  * @param stamps 本次会话的文件元数据标记
  */
-function fragments(file: ChangeFile, item: Row, budget: Budget, stamps: Map<string, string>): void {
+function fragments(file: IChangeFile, item: TRow, budget: IBudget, stamps: Map<string, string>): void {
 	if (typeof item.key !== "string" || !item.key || item.key.length > 8192 || item.key.includes("\0")) {
 		return warn(file, "路径键无效");
 	}
@@ -380,7 +380,7 @@ function fragments(file: ChangeFile, item: Row, budget: Budget, stamps: Map<stri
  * @param budget 整个会话共享的解码上限
  * @param stamps 参与原文展示的来源标记
  */
-function readIndex(path: string, session: string, budget: Budget, stamps: Map<string, string>): ChangeFile[] {
+function readIndex(path: string, session: string, budget: IBudget, stamps: Map<string, string>): IChangeFile[] {
 	const data = row(document(path, budget, stamps).data);
 	const schemaVersion = basename(path) === "index.json" ? 2 : 3;
 	if (data.sessionId !== session || data.schemaVersion !== schemaVersion || !Array.isArray(data.files)) {
@@ -388,11 +388,11 @@ function readIndex(path: string, session: string, budget: Budget, stamps: Map<st
 	}
 	if (data.files.length > budget.files) throw new Error("oversize");
 	budget.files -= data.files.length;
-	const files: ChangeFile[] = [];
+	const files: IChangeFile[] = [];
 	for (const [fileIndex, value] of data.files.entries()) {
 		const item = row(value);
 		const origin = item.origin === "agent" || item.origin === "watched" ? item.origin : "unknown";
-		const file: ChangeFile = { indexPath: path, fileIndex, schemaVersion, path: label(item.path, 8192),
+		const file: IChangeFile = { indexPath: path, fileIndex, schemaVersion, path: label(item.path, 8192),
 			origin, batchCount: 0, batches: [] };
 		if (typeof item.created === "boolean") file.created = item.created;
 		if (typeof item.ignored === "boolean") file.ignored = item.ignored;
@@ -419,11 +419,11 @@ function readIndex(path: string, session: string, budget: Budget, stamps: Map<st
  * @param session 后端会话 ID
  * @param stamps 用于服务端轮询的快照来源表
  */
-export function readChanges(home: string, session: string, stamps: Map<string, string>): ChangeFile[] {
-	const files: ChangeFile[] = [];
+export function readChanges(home: string, session: string, stamps: Map<string, string>): IChangeFile[] {
+	const files: IChangeFile[] = [];
 	if (!sessionId.test(session) || !label(session, 140)) return files;
 	const hash = digest(session);
-	const budget: Budget = { bytes: maxDocument * 4, files: 10000 };
+	const budget: IBudget = { bytes: maxDocument * 4, files: 10000 };
 	for (const scope of scopes(home)) {
 		const root = join(scope, "sessions");
 		let path: string | undefined;

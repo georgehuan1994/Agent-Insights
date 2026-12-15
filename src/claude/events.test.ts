@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Entry } from "../replay/model.js";
+import type { IEntry } from "../replay/model.js";
 import { reconstructClaude } from "./events.js";
-import type { ClaudeSource } from "./source.js";
+import type { IClaudeSource } from "./source.js";
 
 /**
  * 使用合成的单文件输入，模拟含多字节字符和 CRLF 的原始偏移
  * @param rows 按物理顺序排列的测试记录
  */
-function source(...rows: unknown[]): ClaudeSource {
+function source(...rows: unknown[]): IClaudeSource {
 	const raw: string[] = [];
 	const offsets: number[] = [];
 	let offset = 0;
@@ -52,7 +52,7 @@ function result(id: string, toolUseResult?: unknown): object {
  * 比较顺序并检查页面定位键不会被同一行的其他块覆盖
  * @param entries 回放中的可见条目
  */
-function kinds(entries: Entry[]): string[] {
+function kinds(entries: IEntry[]): string[] {
 	const keys = new Set<string>();
 	const values: string[] = [];
 	for (const item of entries) {

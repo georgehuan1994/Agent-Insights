@@ -4,7 +4,7 @@ import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { findRollout, loadSession } from "../codex/source.js";
-import { buildReplay, type Replay } from "./model.js";
+import { buildReplay, type IReplay } from "./model.js";
 
 const base = dirname(fileURLToPath(import.meta.url));
 
@@ -34,7 +34,7 @@ function sessionName(home: string, thread: string): string {
  * @param data 本机可见条目
  * @param name 会话名
  */
-export function renderPage(data: Replay, name: string): string {
+export function renderPage(data: IReplay, name: string): string {
 	const built = buildSync({ entryPoints: [join(base, "client.ts")], platform: "browser",
 		write: false, bundle: true, minify: true, target: "es2022", legalComments: "inline" });
 	const script = built.outputFiles[0]?.text;

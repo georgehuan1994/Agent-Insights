@@ -1,9 +1,9 @@
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
-import type { Catalog, SessionInfo } from "../codex/catalog.js";
+import type { ICatalog, ISessionInfo } from "../codex/catalog.js";
 import { protectLine } from "../replay/privacy.js";
-import { agentMeta, scanClaude, type ClaudeFile } from "./source.js";
+import { agentMeta, scanClaude, type IClaudeFile } from "./source.js";
 
-interface Preview {
+interface IPreview {
 	/** 首条可识别的工作目录，不反推转义后的 projects 目录名 */
 	cwd?: string;
 	/** 最近采样到的用户命名 */
@@ -50,7 +50,7 @@ function question(value: unknown): string | undefined {
  * @param session 主文件名中的 ID
  * @param head 只允许从文件头提取初始问题
  */
-function collect(preview: Preview, bytes: Buffer, session: string, head: boolean): void {
+function collect(preview: IPreview, bytes: Buffer, session: string, head: boolean): void {
 	for (const line of bytes.toString("utf8").split("\n")) {
 		if (!line) continue;
 		try {
@@ -76,10 +76,10 @@ function collect(preview: Preview, bytes: Buffer, session: string, head: boolean
  * @param file 主文件的枚举结果
  * @param size 文件字节数
  */
-function sample(file: ClaudeFile, size: number): Preview {
+function sample(file: IClaudeFile, size: number): IPreview {
 	const fd = openSync(file.path, "r");
 	try {
-		const preview: Preview = {};
+		const preview: IPreview = {};
 		const chunk = 128 * 1024;
 		const buffer = Buffer.allocUnsafe(Math.min(5 * chunk, size));
 		let position = 0;
@@ -114,7 +114,7 @@ function sample(file: ClaudeFile, size: number): Preview {
  * @param left 前一条记录
  * @param right 后一条记录
  */
-function byActivity(left: SessionInfo, right: SessionInfo): number {
+function byActivity(left: ISessionInfo, right: ISessionInfo): number {
 	return right.updated - left.updated || left.id.localeCompare(right.id);
 }
 
@@ -122,8 +122,8 @@ function byActivity(left: SessionInfo, right: SessionInfo): number {
  * 枚举 Claude Code 会话，主流采样标题，独立子流仅用元数据和对应主流的工作目录
  * @param home Claude Code 配置根目录
  */
-export function readClaudeCatalog(home: string): Catalog {
-	const catalog = new Map<string, SessionInfo>();
+export function readClaudeCatalog(home: string): ICatalog {
+	const catalog = new Map<string, ISessionInfo>();
 	const projects = new Map<string, string>();
 	for (const file of scanClaude(home)) {
 		const { id, path, agentId } = file;

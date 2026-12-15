@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { relate, type Relation } from "./relations.js";
+import { relate, type IRelation } from "./relations.js";
 import { readSnapshot } from "./rollout.js";
 
 const thread = "00000000-0000-0000-0000-000000000001";
@@ -47,7 +47,7 @@ function tool(type: string, key: string): object {
  * @param records 会话首行之后的记录
  * @param boundary 可选的子线程执行起点
  */
-function replay(t: TestContext, records: object[], boundary?: number): Relation[] {
+function replay(t: TestContext, records: object[], boundary?: number): IRelation[] {
 	const dir = mkdtempSync(join(tmpdir(), "insights-relations-"));
 	/** 只清理本次创建的临时目录 */
 	function cleanup(): void {
@@ -66,7 +66,7 @@ function replay(t: TestContext, records: object[], boundary?: number): Relation[
  * 提取每张卡片的主行号和关联行号
  * @param relations 同文件回放条目
  */
-function lines(relations: Relation[]): number[][] {
+function lines(relations: IRelation[]): number[][] {
 	const positions: number[][] = [];
 	for (const { primary, links } of relations) {
 		const group = [primary.line];

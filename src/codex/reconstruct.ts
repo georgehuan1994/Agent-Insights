@@ -1,8 +1,8 @@
-import type { Evidence, Rollout } from "./rollout.js";
+import type { IEvidence, IRollout } from "./rollout.js";
 
-export interface Segment {
+export interface ISegment {
 	/** 前缀所在的物理文件 */
-	file: Rollout;
+	file: IRollout;
 	/** 从该文件开头取多少条完整记录 */
 	length: number;
 }
@@ -12,9 +12,9 @@ export interface Segment {
  * @param tip 选中的末端文件
  * @param index 物理 rollout ID 对应的候选文件，保留冲突
  */
-export function history(tip: Rollout, index: Map<string, Rollout[]>): Segment[] | undefined {
+export function history(tip: IRollout, index: Map<string, IRollout[]>): ISegment[] | undefined {
 	const seen = new Set<string>();
-	const segments: Segment[] = [];
+	const segments: ISegment[] = [];
 	let file = tip;
 	let length = file.rows.length;
 	while (!seen.has(file.id)) {
@@ -41,25 +41,25 @@ export function history(tip: Rollout, index: Map<string, Rollout[]>): Segment[] 
  * 找到子线程自身历史的起点，排除继承上下文中的合成终态
  * @param file 当前物理文件
  */
-export function localStart(file: Rollout): number {
+export function localStart(file: IRollout): number {
 	if (file.boundary === undefined || file.boundaryConflict) return 0;
 	return Math.max(0, Math.min(file.rows.length, file.boundary - (file.rows[0]?.ordinal ?? 0)));
 }
 
-interface Turn {
+interface ITurn {
 	/** 本地轮次开始证据 */
-	start: Evidence;
+	start: IEvidence;
 	/** 唯一且在开始之后出现的终态 */
-	stop?: Evidence;
+	stop?: IEvidence;
 	/** 关联的模型调用、执行条目和响应等，均保留原始行号 */
-	events: Evidence[];
+	events: IEvidence[];
 }
 
-interface Run {
+interface IRun {
 	/** 有唯一开始记录的轮次 */
-	turns: Map<string, Turn>;
+	turns: Map<string, ITurn>;
 	/** 调用行号指向同一轮次内的全部返回，保留物理顺序 */
-	outputs: Map<number, Evidence[]>;
+	outputs: Map<number, IEvidence[]>;
 }
 
 /**
@@ -68,7 +68,7 @@ interface Run {
  * @param key 需要唯一匹配的非空键
  * @param row 新的物理证据
  */
-function add(index: Map<string, Evidence | null>, key: string, row: Evidence): void {
+function add(index: Map<string, IEvidence | null>, key: string, row: IEvidence): void {
 	index.set(key, index.has(key) ? null : row);
 }
 
@@ -76,7 +76,7 @@ function add(index: Map<string, Evidence | null>, key: string, row: Evidence): v
  * 单独标出工具类型，防止同 ID 不同协议的调用与返回误配
  * @param row 当前物理行
  */
-export function isCall(row: Evidence): boolean {
+export function isCall(row: IEvidence): boolean {
 	return row.kind === "function_call" || row.kind === "custom_tool_call";
 }
 
@@ -84,7 +84,7 @@ export function isCall(row: Evidence): boolean {
  * 检查是否为模型工具返回
  * @param row 当前物理行
  */
-function isResult(row: Evidence): boolean {
+function isResult(row: IEvidence): boolean {
 	return row.kind === "function_call_output" || row.kind === "custom_tool_call_output";
 }
 
@@ -92,12 +92,12 @@ function isResult(row: Evidence): boolean {
  * 重建物理片段内的本地轮次，按协议和调用 ID 关联返回
  * @param file 经过文件身份校验的原始投影
  */
-export function reconstruct(file: Rollout): Run {
+export function reconstruct(file: IRollout): IRun {
 	const rows = file.rows.slice(localStart(file));
-	const starts = new Map<string, Evidence | null>();
-	const ends = new Map<string, Evidence | null>();
-	const requests = new Map<string, Evidence | null>();
-	const results = new Map<string, Evidence[]>();
+	const starts = new Map<string, IEvidence | null>();
+	const ends = new Map<string, IEvidence | null>();
+	const requests = new Map<string, IEvidence | null>();
+	const results = new Map<string, IEvidence[]>();
 	// 在整个本地片段内检查唯一性，避免丢弃未归组的记录后误配同键调用
 	for (const row of rows) {
 		if (row.kind === "task_started" && row.turn) {
@@ -114,17 +114,17 @@ export function reconstruct(file: Rollout): Run {
 		}
 	}
 
-	const turns = new Map<string, Turn>();
+	const turns = new Map<string, ITurn>();
 	for (const [key, start] of starts) {
 		if (!start) continue;
-		const turn: Turn = { start, events: [] };
+		const turn: ITurn = { start, events: [] };
 		const end = ends.get(key);
 		if (end && end.line > start.line) turn.stop = end;
 		turns.set(key, turn);
 	}
 
 	const open = new Set<string | undefined>();
-	const placement = new Map<Evidence, Turn>();
+	const placement = new Map<IEvidence, ITurn>();
 	for (const row of rows) {
 		if (row.kind === "task_started") {
 			open.add(row.turn);
@@ -144,7 +144,7 @@ export function reconstruct(file: Rollout): Run {
 		if (isCall(row) || isResult(row)) placement.set(row, turn);
 	}
 
-	const outputs = new Map<number, Evidence[]>();
+	const outputs = new Map<number, IEvidence[]>();
 	for (const [key, call] of requests) {
 		if (!call) continue;
 		const turn = placement.get(call);
@@ -156,7 +156,7 @@ export function reconstruct(file: Rollout): Run {
 		 * 判断候选是否为同轮的后续返回
 		 * @param result 同一协议和调用键下的返回
 		 */
-		function matches(result: Evidence): boolean {
+		function matches(result: IEvidence): boolean {
 			return result.line > line && placement.get(result) === turn;
 		}
 		if (candidates.every(matches)) outputs.set(line, candidates);

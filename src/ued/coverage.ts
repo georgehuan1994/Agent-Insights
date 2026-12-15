@@ -1,5 +1,5 @@
 import { win32 } from "node:path";
-import type { Entry } from "../replay/model.js";
+import type { IEntry } from "../replay/model.js";
 
 const maxText = 2 * 1024 * 1024;
 const maxLines = 50000;
@@ -10,7 +10,7 @@ const header = /^@@ -\d{1,9}(?:,(\d{1,9}))? \+\d{1,9}(?:,(\d{1,9}))? @@(?: .*)?\
  * @param item 原生回放条目
  * @param path 宿主批次的文件名，仅供字符串比较
  */
-function nativeDiff(item: Entry, path: string): string | undefined {
+function nativeDiff(item: IEntry, path: string): string | undefined {
 	if (item.kind !== "FileChange" || !path || path.includes("\0") || path.length > 8192 || item.lines.length > 1024) return;
 	const target = win32.normalize(path).toLowerCase();
 	let diff: string | undefined;
@@ -64,7 +64,7 @@ function matches(candidate: unknown, old: string[], next: string[]): boolean {
  * @param path 宿主文件路径，不访问文件系统
  * @param hunks 已投影的宿主补丁数组
  */
-export function coverage(item: Entry, path: string, hunks: unknown[]): string {
+export function coverage(item: IEntry, path: string, hunks: unknown[]): string {
 	if (hunks.length !== 1) return "";
 	const diff = nativeDiff(item, path);
 	if (!diff) return "";

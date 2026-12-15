@@ -15,7 +15,7 @@ const file = { key, path: "C:\\文件.ts", origin: "agent", gen: "g7", baselineG
 const patch = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-old", "+new"] };
 const batch = { toolCallId: "tool-a", hunks: [patch] };
 
-interface Sample {
+interface ISample {
 	/** 独立测试的数据目录 */
 	home: string;
 	/** 工作区会话清单 */
@@ -52,7 +52,7 @@ function write(path: string, data: unknown): void {
  * 生成带工作区清单的 v2 索引与可选的单文件位置
  * @param t 测试生命周期
  */
-function sample(t: TestContext): Sample {
+function sample(t: TestContext): ISample {
 	const home = mkdtempSync(join(tmpdir(), "ued-changes-"));
 	/** 只删除用例新建的临时目录及其中的链接 */
 	function cleanup(): void { rmSync(home, { recursive: true, force: true }); }

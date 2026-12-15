@@ -2,21 +2,21 @@ import { isDeepStrictEqual } from "node:util";
 import { win32 } from "node:path";
 import { sourceStamp } from "../codex/source.js";
 import { ReadFailure } from "../codex/rollout.js";
-import type { Entry, RecordLine, Replay, Round } from "../replay/model.js";
+import type { IEntry, IRecordLine, IReplay, IRound } from "../replay/model.js";
 import { protectLine } from "../replay/privacy.js";
 import { readChanges } from "./changes.js";
 import { coverage } from "./coverage.js";
-import { windowFrames, type HostSources } from "./catalog.js";
-import { addSource, appendWindow, jump, type Observation } from "./observations.js";
-import { nativeIndex, readNative, type NativeMatch } from "./native.js";
+import { windowFrames, type IHostSources } from "./catalog.js";
+import { addSource, appendWindow, jump, type IObservation } from "./observations.js";
+import { nativeIndex, readNative, type INativeMatch } from "./native.js";
 
-type Backend = "claude" | "codex";
+type TBackend = "claude" | "codex";
 
-interface Projection {
+interface IProjection {
 	/** 宿主自己的观察分组 */
-	view: Replay;
+	view: IReplay;
 	/** 带作用域的关联线索 */
-	observations: Observation[];
+	observations: IObservation[];
 	/** 同一 JSON 文件中每份投影独立编号 */
 	positions: Map<string, number>;
 }
@@ -30,7 +30,7 @@ interface Projection {
  * @param label 页签名
  * @param value 已筛选的证据字段
  */
-function field(result: Projection, path: string, session: string, location: string, label: string, value: unknown): RecordLine {
+function field(result: IProjection, path: string, session: string, location: string, label: string, value: unknown): IRecordLine {
 	const line = (result.positions.get(path) ?? 0) + 1;
 	result.positions.set(path, line);
 	const source = addSource(result.view, { label: "F" + result.positions.size, path, thread: session, first: 1, last: line });
@@ -44,14 +44,14 @@ function field(result: Projection, path: string, session: string, location: stri
  * @param result 当前投影
  * @param stamps 文件版本
  */
-function appendHistory(context: HostSources, target: string, result: Projection, stamps: Map<string, string>): void {
+function appendHistory(context: IHostSources, target: string, result: IProjection, stamps: Map<string, string>): void {
 	for (const row of context.history) {
 		if (row.id !== target) continue;
 		if (sourceStamp(row.path) !== row.stamp) throw new ReadFailure("changed");
 		stamps.set(row.path, row.stamp);
 		const tab = field(result, row.path, target, "acp.sessionHistory.entries[" + row.index + "]", "索引",
 			{ sessionIdOnAgent: target.split("~")[1], title: row.name, cwd: row.cwd, lastUsedAt: row.updated, transcriptPath: row.transcript });
-		const item: Entry = { key: tab.source + "-history-" + row.index, title: row.name || "宿主会话", text: row.cwd || target,
+		const item: IEntry = { key: tab.source + "-history-" + row.index, title: row.name || "宿主会话", text: row.cwd || target,
 			kind: "ued_session", time: row.updated || undefined, lines: [tab], note: "历史索引只证明宿主保存过入口。执行记录以原生来源为准。" };
 		result.view.rounds.push({ source: tab.source!, id: item.key, title: "工作区历史", kind: "session", entries: [item] });
 	}
@@ -74,13 +74,13 @@ function samePath(a: string, b: string): boolean {
  * @param result 当前宿主投影
  * @param stamps 实际打开的文件版本
  */
-function appendFiles(context: HostSources, target: string, outer: string, result: Projection, stamps: Map<string, string>): void {
+function appendFiles(context: IHostSources, target: string, outer: string, result: IProjection, stamps: Map<string, string>): void {
 	const [backend, selected] = target.split("~");
-	const calls = new Map<string, Observation[]>();
+	const calls = new Map<string, IObservation[]>();
 	for (const o of result.observations) {
 		if (o.outer === outer && o.kind === "tool") calls.set(o.id, [...(calls.get(o.id) ?? []), o]);
 	}
-	let round: Round | undefined;
+	let round: IRound | undefined;
 	for (const file of readChanges(context.home, outer, stamps)) {
 		const { path, fileIndex, origin, baseline, baselineSource, batchCount, warning, gen, baselineGen, created, ignored } = file;
 		const watched = origin === "watched";
@@ -94,7 +94,7 @@ function appendFiles(context: HostSources, target: string, outer: string, result
 		}
 		const reason = watched ? "文件监听可能同时分发给多个会话，无法证明实际写入者。"
 			: "文件批次反映宿主保留的变更范围，不能证明当前磁盘内容或完整撤销效果。";
-		const entry: Entry = { key: index.source + "-file-" + fileIndex,
+		const entry: IEntry = { key: index.source + "-file-" + fileIndex,
 			kind: warning ? "ued_gap" : watched ? "ued_watch" : "ued_change",
 			title: watched ? "监听候选" : fileIndex < 0 ? "索引缺失" : "文件批次 · " + file.batches.length + " / " + batchCount,
 			text: path, lines: [index], status: "基线 " + (baselineSource || "未报告") + (baseline === "null" ? " · 空值" : ""),
@@ -140,9 +140,9 @@ function appendFiles(context: HostSources, target: string, outer: string, result
  * @param target 宿主目录键
  * @param stamps 消费过的物理版本
  */
-function project(context: HostSources, target: string, stamps: Map<string, string>): Projection {
-	const view: Replay = { provider: "ued", version: "ACP", created: Date.now(), rounds: [], files: [] };
-	const result: Projection = { view, observations: [], positions: new Map() };
+function project(context: IHostSources, target: string, stamps: Map<string, string>): IProjection {
+	const view: IReplay = { provider: "ued", version: "ACP", created: Date.now(), rounds: [], files: [] };
+	const result: IProjection = { view, observations: [], positions: new Map() };
 	appendHistory(context, target, result, stamps);
 	for (const log of context.logs) {
 		try {
@@ -172,7 +172,7 @@ function project(context: HostSources, target: string, stamps: Map<string, strin
  * @param o 一次宿主观察
  * @param backend 所属原生产品
  */
-function match(index: Map<string, NativeMatch[]>, o: Observation, backend: Backend): NativeMatch | undefined {
+function match(index: Map<string, INativeMatch[]>, o: IObservation, backend: TBackend): INativeMatch | undefined {
 	const kind = o.kind === "message" ? "message" : o.kind === "change" && backend === "codex" ? "change" : "tool";
 	const candidates = index.get(kind + ":" + o.id) ?? [];
 	if (candidates.length !== 1) return;
@@ -188,7 +188,7 @@ function match(index: Map<string, NativeMatch[]>, o: Observation, backend: Backe
  * @param item 选中的条目
  * @param line 要追加的原始来源
  */
-function attach(item: Entry, line: RecordLine): void {
+function attach(item: IEntry, line: IRecordLine): void {
 	if (!item.lines.some((v) => v.source === line.source && v.line === line.line && v.block === line.block)) item.lines.push({ ...line });
 }
 
@@ -200,7 +200,7 @@ function attach(item: Entry, line: RecordLine): void {
  * @param session 经过原生文件身份验证的完整会话号
  * @param fromHost 在宿主页内显示原生行，否则在原生回放旁挂接宿主记录
  */
-function connect(projection: Projection, native: Replay, backend: Backend, session: string, fromHost: boolean): void {
+function connect(projection: IProjection, native: IReplay, backend: TBackend, session: string, fromHost: boolean): void {
 	const index = nativeIndex(native, backend, session);
 	const host = projection.view;
 	const files = new Map(host.files.map((f) => [f.label, f]));
@@ -253,8 +253,8 @@ function connect(projection: Projection, native: Replay, backend: Backend, sessi
  * @param claudeHome 可选 Claude 根目录
  * @param stamps 文件元数据
  */
-export function buildHostReplay(context: HostSources, target: string, sessions: string, claudeHome: string | undefined,
-	stamps: Map<string, string>): Replay {
+export function buildHostReplay(context: IHostSources, target: string, sessions: string, claudeHome: string | undefined,
+	stamps: Map<string, string>): IReplay {
 	const result = project(context, target, stamps);
 	const [backend, outer] = target.split("~");
 	if (!outer || (backend !== "claude" && backend !== "codex")) return result.view;
@@ -293,7 +293,7 @@ export function buildHostReplay(context: HostSources, target: string, sessions: 
  * @param id 主线程或子流目录 ID
  * @param stamps 快照消费的原件版本
  */
-export function observeNative(replay: Replay, context: HostSources, backend: Backend, id: string, stamps: Map<string, string>): void {
+export function observeNative(replay: IReplay, context: IHostSources, backend: TBackend, id: string, stamps: Map<string, string>): void {
 	const session = id.split("~")[0]!;
 	if (!context.logs.length && !context.changes.includes(session)) return;
 	const result = project(context, backend + "~" + session, stamps);

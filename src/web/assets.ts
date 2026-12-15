@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { buildSync } from "esbuild";
 
-interface Asset {
+interface IAsset {
 	/** 同源资源的 MIME 类型 */
 	type: string;
 	/** 启动时打包到内存的内容 */
@@ -17,7 +17,7 @@ function source(relative: string): string {
 }
 
 /** 复用本地回放的双栏与交互，Web 入口不嵌入会话或内联脚本 */
-export function assets(): Map<string, Asset> {
+export function assets(): Map<string, IAsset> {
 	const result = buildSync({
 		entryPoints: [import.meta.dirname + "/app.ts"], platform: "browser",
 		bundle: true, minify: true, write: false, target: "es2023", legalComments: "inline",

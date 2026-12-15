@@ -1,27 +1,27 @@
 import { Archive, ChevronRight, Folder, FolderOpen, GitBranch, MessageSquare, Network, PanelLeft,
 	ChevronsDownUp, ChevronsUpDown, PanelsTopLeft, X } from "lucide";
 import { el, get, icon } from "../replay/view.js";
-import type { Directory, SessionRow } from "./protocol.js";
-import { providers, type Provider } from "./providers.js";
+import type { IDirectory, TSessionRow } from "./protocol.js";
+import { providers, type TProvider } from "./providers.js";
 
-type Mode = "normal" | "archive" | "agents";
+type TMode = "normal" | "archive" | "agents";
 const search = get<HTMLInputElement>("findSession");
 const list = get("list");
 const small = matchMedia("(max-width: 1100px)");
 const folded = new Set<string>();
 const searchFolded = new Set<string>();
-let mode: Mode = "normal";
-let items: SessionRow[] = [];
+let mode: TMode = "normal";
+let items: TSessionRow[] = [];
 let active = "";
 let prefix = "#/sessions/";
 let host = false;
-let groups = new Map<string, SessionRow[]>();
+let groups = new Map<string, TSessionRow[]>();
 
 /**
  * 宿主窗口和原生子代理是各自独立的观察入口，不重复计入会话
  * @param item 会话元数据
  */
-function category(item: SessionRow): Mode {
+function category(item: TSessionRow): TMode {
 	return item.child ? "agents" : !host && item.archived ? "archive" : "normal";
 }
 
@@ -29,7 +29,7 @@ function category(item: SessionRow): Mode {
  * 同一目录的不同磁盘前缀和大小写归组
  * @param item 会话行
  */
-function pathKey(item: SessionRow): string {
+function pathKey(item: TSessionRow): string {
 	const path = item.cwd.replace(/[\\/]+$/, "");
 	return /^[a-z]:/i.test(path) ? path.toLowerCase() : path;
 }
@@ -51,7 +51,7 @@ function when(ms: number): string {
  * 保留浏览器原生前进后退与在新标签页打开的行为
  * @param row 一条逻辑会话
  */
-function session(row: SessionRow): HTMLAnchorElement {
+function session(row: TSessionRow): HTMLAnchorElement {
 	const link = el("a", "session");
 	link.href = prefix + row.id;
 	link.dataset.id = row.id;
@@ -84,7 +84,7 @@ function updateFold(): void {
  * @param path 归一化的工作目录
  * @param rows 当前筛选条件下的子项
  */
-function folder(path: string, rows: SessionRow[]): HTMLElement {
+function folder(path: string, rows: TSessionRow[]): HTMLElement {
 	const state = search.value.trim() ? searchFolded : folded;
 	const expanded = !state.has(path);
 	const block = el("div", "workspace");
@@ -177,7 +177,7 @@ function selectLink(event: MouseEvent): void {
  * @param row 目标会话
  * @param reveal 是否滚入视口
  */
-export function mark(row: SessionRow, reveal: boolean): void {
+export function mark(row: TSessionRow, reveal: boolean): void {
 	active = row.id;
 	if (reveal) {
 		mode = category(row);
@@ -197,7 +197,7 @@ export function mark(row: SessionRow, reveal: boolean): void {
  * 刷新目录时保留列表阅读位置和折叠状态
  * @param data 最新目录
  */
-export function updateDirectory(data: Directory): void {
+export function updateDirectory(data: IDirectory): void {
 	get("degraded").hidden = !data.degraded;
 	const offset = list.scrollTop;
 	items = data.items;
@@ -269,7 +269,7 @@ function find(): void {
  * 切换产品时清除不属于新目录的筛选、折叠和选中状态
  * @param provider 当前内置来源
  */
-export function switchLibrary(provider: Provider): void {
+export function switchLibrary(provider: TProvider): void {
 	const info = providers[provider];
 	host = info.role === "host";
 	prefix = "#" + info.path + "/";

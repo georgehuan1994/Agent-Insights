@@ -1,4 +1,4 @@
-import type { Origin, Replay, Round } from "../replay/model.js";
+import type { IOrigin, IReplay, IRound } from "../replay/model.js";
 import { loadClaudeSession } from "./source.js";
 import { reconstructClaude } from "./events.js";
 
@@ -9,10 +9,10 @@ import { reconstructClaude } from "./events.js";
  * @param path 目录提供的物理路径
  * @param stamps 交给缓存的原始文件及派发元数据版本
  */
-export function buildClaudeReplay(home: string, id: string, path: string, stamps: Map<string, string>): Replay {
+export function buildClaudeReplay(home: string, id: string, path: string, stamps: Map<string, string>): IReplay {
 	const sources = loadClaudeSession(home, id, path);
-	const files: Origin[] = [];
-	const rounds: Round[] = [];
+	const files: IOrigin[] = [];
+	const rounds: IRound[] = [];
 	const peers = new Map<string, string>();
 	const conflicts = new Set<string>();
 	const stopped = new Set<string>();

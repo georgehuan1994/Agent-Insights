@@ -3,7 +3,7 @@ import { marked } from "marked";
 import { type IconNode, Aperture, UserRound, Terminal, Wrench, FileDiff, Network, Layers3, Play,
 	CircleCheck, CircleDashed, Globe, ArrowUpRight, ChevronRight, X, Unplug, PanelsTopLeft, MessageSquare,
 	ShieldQuestion, History, Eye, TriangleAlert } from "lucide";
-import type { Entry, Round } from "./model.js";
+import type { IEntry, IRound } from "./model.js";
 import { clock, duration, el, icon } from "./view.js";
 
 export const groups = ["全部", "消息", "工具调用", "执行事件"];
@@ -13,7 +13,7 @@ export const hostGroups = ["全部", "会话", "历史加载", "权限", "执行
  * 原生条目有指向宿主的入口时，保留其原有分类，同时允许单独筛选这些关联
  * @param item 原生条目
  */
-export function linkedHost(item: Entry): boolean {
+export function linkedHost(item: IEntry): boolean {
 	for (const link of item.links ?? []) if (link.href.startsWith("#/ued/sessions/")) return true;
 	return false;
 }
@@ -23,7 +23,7 @@ export function linkedHost(item: Entry): boolean {
  * @param item 时间线条目
  * @param round 宿主记录所属的请求范围
  */
-export function hostGroup(item: Entry, round: Round): number {
+export function hostGroup(item: IEntry, round: IRound): number {
 	if (item.kind === "ued_gap") return 6;
 	if (item.kind === "ued_history" || round.kind === "load") return 2;
 	if (item.kind === "ued_permission") return 3;
@@ -36,7 +36,7 @@ export function hostGroup(item: Entry, round: Round): number {
  * 把模型调用和独立执行条目分开计数
  * @param item 时间线条目
  */
-export function group(item: Entry): number {
+export function group(item: IEntry): number {
 	if (item.kind === "UserMessage" || item.kind === "AgentMessage" || item.kind === "AgentTask") return 1;
 	if (item.kind.includes("_call")) return 2;
 	return 3;
@@ -46,7 +46,7 @@ export function group(item: Entry): number {
  * 按照事件类型选择图标
  * @param item 时间线条目
  */
-function shape(item: Entry): IconNode {
+function shape(item: IEntry): IconNode {
 	switch (item.kind) {
 		case "ued_session": return PanelsTopLeft;
 		case "ued_tool": return Wrench;
@@ -91,7 +91,7 @@ function markdown(text: string): DocumentFragment {
  * @param item 时间线条目
  * @param source 所在文件的短名
  */
-function badge(item: Entry, source: string): HTMLElement {
+function badge(item: IEntry, source: string): HTMLElement {
 	const lines: string[] = [];
 	const host = item.kind.startsWith("ued_");
 	for (const ref of item.lines) {
@@ -126,7 +126,7 @@ function badge(item: Entry, source: string): HTMLElement {
  * @param index 当前线程内的轮次序号
  * @param child 可供进入的子文件标记
  */
-export function tile(item: Entry, round: Round, index: number, child?: string): HTMLElement {
+export function tile(item: IEntry, round: IRound, index: number, child?: string): HTMLElement {
 	const type = group(item);
 	const row = el("article", "entry type" + type + " " + item.kind);
 	if (item.kind.startsWith("ued_")) row.classList.add("observation");
