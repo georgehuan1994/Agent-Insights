@@ -113,5 +113,5 @@ flowchart LR
 
 - 本轮只读复查已有本机数据，未启动 Agent、执行历史工具、修改 UED 状态或导出原文。文档中的字母、数字代号只用于本次定位。用户数据目录处于活动状态，各产品之间没有全局快照。
 - 18:00 到 18:09，更新通知从 58,584 增至 58,681，变更索引文件项从 2,503 增至 2,537，批次仍为 972。不同时间的两个总数不能相减后直接解释为新增执行。
-- 在仓库根目录运行现有 `node docs/stage-0/verify-links.mjs` 可复算当时留存的跨来源基础交集，`pnpm claude:study` 可复核原生配对。两条命令都不覆盖本轮全部实验。分段核对、反向请求、补丁内容比较和前缀实验的方法见各专题。
+- 跨来源交集与原生调用配对的核对方法见 [Stage 0 宿主记录](../stage-0/universe-editor.md)和 [Stage 2 逐行案例](../stage-2/cases.md)。分段核对、反向请求、补丁内容比较和前缀实验的方法见各专题。
 - [ACP 会话加载语义](https://agentclientprotocol.com/protocol/v1/session-setup)和[工具调用语义](https://agentclientprotocol.com/protocol/v1/tool-calls)用于核对公开协议。UED 私有字段的解释分别标明本机记录和 0.27.0 发布包中的实现依据。

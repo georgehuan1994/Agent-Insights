@@ -14,9 +14,9 @@
 | 父线程完成，为什么子线程历史却出现中止？回退时旧尾段怎样保留？ | [T1–T4 父子与分支](threads.md) · [事件重建](../../src/codex/reconstruct.ts) |
 | 上下文压缩后，两份 Token 累计读数为什么不同？ | [K1 压缩与用量](context.md) |
 | 早期版本缺少根轮次和命令起始时间时怎么办？ | [9 份按月分层样本](variants.md) |
-| 哪些规则通过了全量本机复核？ | [聚合与脱敏时间线](../../src/codex/report.ts) · [合成回归测试](../../src/codex/rollout.test.ts) |
+| 哪些规则通过了全量本机复核？ | [全量复核](#2-全量复核) · [合成回归测试](../../src/codex/rollout.test.ts) |
 
-建议先运行一次 `pnpm codex:study --c1`，只看第 24–30 行的时间和调用关系，自己判断三条命令的开始顺序、完成顺序、共同执行区间，再查第一篇的答案。
+[C1 逐行复原](protocol.md#4-亲手复原-c1-的第一组并行命令)列出了第 24–30 行的时间和调用关系。对照起止时间，可以看出三条命令的启动顺序、完成顺序和共同执行区间。
 
 ## 本机双栏回放
 
@@ -42,40 +42,9 @@
 
 ## 1. 复查入口
 
-在 Agent-Insights 仓库根目录运行。验证环境为 Node.js 22.23.2，使用 Node 内置 Zstandard，TypeScript 由 tsx 加载。安装开发依赖之后，分析和测试均离线执行，不要求模型账号或 API Key。
+在[本地 Web 应用](../../README.md#启动本地-web-应用)中选择 Codex 会话，按来源短名和行号搜索可见条目，切换「调用 / 返回」核对同一轮次中的调用键。完整的序号、时间和用量统计需要对照原始 rollout。运行 `pnpm test` 可用合成文件验证解析规则。
 
-```powershell
-pnpm install --frozen-lockfile
-pnpm test
-pnpm check
-pnpm codex:study --sample
-pnpm codex:study --c1
-pnpm codex:study --compressed
-pnpm codex:study --all
-```
-
-| [入口](../../src/codex/study.ts) | 所选资料 | 返回结果 |
-| --- | --- | --- |
-| `--sample` | 主目录明文，沿用 Stage 0 截止时间 | 数量、配对、缺口和隔离原因 |
-| `--compressed` | 主目录和归档目录的压缩文件 | 同样口径，单独查看早期记录 |
-| `--all` | 以上两组的并集 | 在同一个物理索引中核对前缀、旧 fork 等跨文件关系 |
-| `--c1` | 主样本中唯一满足匿名结构特征的文件 | 124 行样本的脱敏时间线。样本不存在或有多份时拒绝猜测 |
-| `--timeline "<文件路径>"` | 用户指定的单个标准命名 rollout，不受日期限制 | 只读本文件。显示相对时间、来源行、轮次、返回和用量引用，不自动追读其他文件 |
-
-批量模式从当前用户主目录的 `.codex/sessions/*/*/*/rollout-*.jsonl`、同位置的 `.jsonl.zst` 和 `.codex/archived_sessions/rollout-*.jsonl.zst` 枚举。以文件最后修改时间 **早于 2026-12-14 00:00:00 +08:00** 为条件，避免本次调查本身进入样本。不是按首条消息时间过滤。目录会轮转，文件可能被压缩或恢复写入。之后运行时请先核对分母。
-
-`--timeline` 示例使用 PowerShell 选择本次范围内最小的一份明文记录，不在文档里写出真实文件名。
-
-```powershell
-$cutoff = [DateTimeOffset]::Parse("2026-12-14T00:00:00+08:00")
-$file = Get-ChildItem -LiteralPath "$HOME\.codex\sessions" -Filter 'rollout-*.jsonl' -File -Recurse |
-    Where-Object LastWriteTimeUtc -LT $cutoff.UtcDateTime |
-    Sort-Object Length, FullName |
-    Select-Object -First 1
-if ($file) { pnpm codex:study --timeline $file.FullName }
-```
-
-命令行只输出固定标签、数量或单份文件的匿名时间线。相对起止时间以本轮开始行的写入时间为零点。缺失的时间留空，`peer` 和 `roots` 是单次时间线内的代号。阅读真实路径时注意本机终端历史可能保留命令参数。内部研究 API 仍使用原始 ID 做匹配，不能直接序列化这些内存对象作为分享报告。
+本次调查枚举了当前用户主目录下的 `.codex/sessions/*/*/*/rollout-*.jsonl`、同位置的 `.jsonl.zst` 和 `.codex/archived_sessions/rollout-*.jsonl.zst`。只纳入文件最后修改时间**早于 2026-12-14 00:00:00 +08:00** 的记录，以排除本次调查自身产生的文件。明文和压缩文件先分别计数，再合并索引核对跨文件的前缀与分支。文件可能被压缩或恢复写入，复查时请先核对样本总数。
 
 ## 2. 全量复核
 
@@ -114,7 +83,7 @@ if ($file) { pnpm codex:study --timeline $file.FullName }
 
 前面共有 8 个重合轮次键、148 个重合调用键和 157 个重合响应键。其中 86 个完成条目已写为 F 自己的线程 ID，157 条用量明细的线程却仍指向 P。只看执行条目的线程字段无法摘除复制的历史。
 
-研究器把这些交集单列为 `copiedForkStarts / copiedForkCalls / copiedForkUsage`，不靠一个相同键删掉整行。157 条外线程用量没有塞进 F 的轮次；它们与另 3 条找不到本地开始的子代理完成通知合计构成 `unplaced = 160`。583 个压缩记录中仅 1 个缺本线程用量匹配，也在 F 中。
+本次分别统计这些交集，保留键相同的原始行。157 条外线程用量没有塞进 F 的轮次；它们与另 3 条找不到本地开始的子代理完成通知合计构成 `unplaced = 160`。583 个压缩记录中仅 1 个缺本线程用量匹配，也在 F 中。
 
 ### B3 · 工具调用不总是一对一
 
@@ -131,12 +100,10 @@ if ($file) { pnpm codex:study --timeline $file.FullName }
 ## 4. 研究结果与程序范围
 
 - [读取器](../../src/codex/rollout.ts)处理明文、Zstandard 标准帧、文件身份、序号、可容忍的截断尾行和字段投影。完整坏行、容器异常等按文件隔离，遇到重复物理 ID 不择一覆盖。
-- [重建器](../../src/codex/reconstruct.ts)校验前缀链，保留分支，重建轮次、同类型调用与结果、迟到条目及压缩用量引用。统计保留所有通过校验的物理分支，不替用户选择当前分支。
-- [报告器](../../src/codex/report.ts)输出统计和单文件轨迹。它只画出有证据的联系，不按最近时间把全部命令绑定给某次模型调用。未知事件不参加推断。真实完整执行输入、每次外部请求以及成功验收范围仍不可得。
-- [回归测试](../../src/codex/rollout.test.ts)使用临时合成文件。涵盖两个 UUID 的文件、重叠分支、多级引用、旧 fork、继承终态、根轮次、乱序与多返回、连续帧、截断、损坏、隐私和重复导入。
-- [上下文专题](context.md)的六列用量对账、[线程专题](threads.md)的亲缘分析以及逐行人工解释属于独立的研究核对。CLI 仅自动化报告字段覆盖的部分。没有把所有临时分析固化为产品功能。
-
-本次输出只在标准输出中生成。未将个人会话、ID、项目路径、命令正文、源码或工具返回写入本仓库。分析器按文件同步解压、扫描并暂存投影，适用于离线样本。持续增量导入、跨机器同步、旧版全格式兼容、GUI 和执行控制未在本阶段实现。
+- [重建器](../../src/codex/reconstruct.ts)校验前缀链，重建所选分支的本地轮次，保留显式归属的迟到条目。按工具协议和调用 ID 匹配返回，所有候选都须位于同一轮且晚于调用。
+- [事件关联](../../src/codex/relations.ts)关联用户与助手消息、工具返回和压缩事件，保留各条记录的物理行号。仅凭时间相近无法把命令归给某次模型调用，也无法还原完整执行输入、每次外部请求和成功验收范围。
+- [回归测试](../../src/codex/rollout.test.ts)使用临时合成文件。涵盖两个 UUID 的文件、重叠分支、多级引用、旧 fork、继承终态、子代理边界冲突、乱序与多返回、连续帧、截断、损坏、隐私和重复来源。
+- [上下文专题](context.md)的六列用量对账、[线程专题](threads.md)的根轮次分析和表中的全量统计仅用于本次调查。本仓库只保存脱敏研究结论和合成测试样本。
 
 ## 5. 本阶段的结论
 

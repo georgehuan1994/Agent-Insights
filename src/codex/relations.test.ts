@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { relate, type Relation } from "./relations.js";
-import { readRollout } from "./rollout.js";
+import { readSnapshot } from "./rollout.js";
 
 const thread = "00000000-0000-0000-0000-000000000001";
 
@@ -59,7 +59,7 @@ function replay(t: TestContext, records: object[], boundary?: number): Relation[
 	const raw: string[] = [];
 	for (const record of [header, ...records]) raw.push(JSON.stringify({ ordinal: raw.length, ...record }));
 	writeFileSync(path, raw.join("\n") + "\n");
-	return relate({ label: "A", path, file: readRollout(path), raw });
+	return relate({ label: "A", path, file: readSnapshot(path).file, raw });
 }
 
 /**
@@ -114,6 +114,19 @@ function tools(t: TestContext): void {
 }
 
 /**
+ * 有歧义的调用和返回都应保留为可单独查看的原始条目
+ * @param t 临时文件生命周期
+ */
+function ambiguousTools(t: TestContext): void {
+	const call = tool("function_call", "same");
+	const result = tool("function_call_output", "same");
+	const next = event("task_started", "next");
+	assert.deepEqual(lines(replay(t, [start, call, result, finish, next, result])), [[2], [3], [4], [5], [6], [7]]);
+	assert.deepEqual(lines(replay(t, [start, result, call, result])), [[2], [3], [4], [5]]);
+	assert.deepEqual(lines(replay(t, [start, call, call, result])), [[2], [3], [4], [5]]);
+}
+
+/**
  * 继承前缀和重复压缩记录不得造成重复回放或不确定的关联
  * @param t 临时文件生命周期
  */
@@ -126,4 +139,5 @@ function boundaries(t: TestContext): void {
 
 void test("relate 配对 user.text 和 assistant 消息，排除环境、跨轮和重复 ID", messages);
 void test("relate 支持乱序工具与多输出候选，保留独立 CommandExecution 和孤立返回", tools);
+void test("relate 遇到跨轮、逆序返回或重复调用时不截取部分候选配对", ambiguousTools);
 void test("relate 排除子代理继承前缀，只关联同轮唯一的 ContextCompaction", boundaries);

@@ -23,7 +23,7 @@
 
 批次内含 0、1、多个 hunk 的数量分别为 **57、876、39**。88 个批次带 `created` 真值，其中包括 57 个无 hunk 的创建和 31 份有 hunk 的 Explore 文档。只沿 hunk 遍历会漏掉所有前一类创建。
 
-[原有复核脚本](../stage-0/verify-links.mjs)里 `nativeAndAcp / nativeOnly / acpOnly / neither` 的分母是 969 个键，原生索引只查 Claude。此次分别为 713、215、26、15。26 可拆为跨会话片段 6 和 Explore 20。15 可拆为缺协议声明的 Explore 11 和 Codex 的 4 个变更 ID。**未在某种索引中命中，只能否定该匹配方法。**
+按 [Stage 0 的跨来源统计方法](../stage-0/universe-editor.md#5-文件变更不能只看目录里有多少文件)， `nativeAndAcp / nativeOnly / acpOnly / neither` 的分母是 969 个键，原生索引只查 Claude。此次分别为 713、215、26、15。26 可拆为跨会话片段 6 和 Explore 20。15 可拆为缺协议声明的 Explore 11 和 Codex 的 4 个变更 ID。**未在某种索引中命中，只能否定该匹配方法。**
 
 ## 2. Claude 的六次跨会话编辑
 
@@ -96,7 +96,7 @@
 
 ## 6. 复查与失败边界
 
-先在项目根目录运行 `node docs/stage-0/verify-links.mjs` 核对基础交集，再按本页表格复查扩展关系。该脚本只复算基础数量，不计算本文的片段、Explore、Codex 变更与补丁比较。
+先按会话和调用键核对 Claude 原生记录与 ACP 声明的交集，再按本页表格分别复核跨会话片段、Explore、Codex 变更与补丁内容。
 
 - v2 只在枚举的索引目录内，以 `key` 原值的 UTF-8 SHA-256 摘要前 32 个十六进制字符和 `gen` 取 `files/<前缀>.<gen>.json`。v3 用内嵌 `batches`。两类先核 `batchCount`，再按数组下标逐项取证。[布局核对](../stage-0/universe-editor.md#5-文件变更不能只看目录里有多少文件)
 - 规范化路径只在已知项目、会话或限定片段、同键候选内做第二次核对。若多条同时命中、路径冲突或身份冲突，保留原始批次并降为待核验。不能用最近时间或最后一条记录消除歧义。

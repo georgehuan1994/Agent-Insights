@@ -7,8 +7,6 @@
   },
   "scripts": {
     "dev": "tsx src/web/server.ts",
-    "codex:study": "tsx src/codex/study.ts",
-    "claude:study": "tsx src/claude/study.ts",
     "codex:replay": "tsx src/replay/build.ts",
     "test": "node --import tsx --test src/codex/*.test.ts src/claude/*.test.ts src/ued/*.test.ts",
     "test:web": "node --import tsx --test src/web/browser.test.ts",

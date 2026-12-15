@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 
 import { localStart, reconstruct } from "./reconstruct.js";
-import { findRollout, loadLocalSession, loadSession } from "./source.js";
+import { findRollout, iterateLocalSession, loadSession } from "./source.js";
 
 const root = "00000000-0000-0000-0000-000000000001";
 const branch = "00000000-0000-0000-0000-000000000002";
@@ -103,7 +103,6 @@ function branchView(t: TestContext): void {
 		assert.equal(file.file.rows.length, 1);
 		assert.equal(file.file.rows[0]?.ordinal, n);
 	}
-	assert.equal(files[2]?.file.tail, 2);
 }
 
 /**
@@ -175,14 +174,14 @@ function acrossFolders(t: TestContext): void {
 	const active = fixture(sessions, tip, next + "\n" + activity(2, child, "started", tip));
 	fixture(sessions, child, "bad JSONL\n");
 	assert.equal(findRollout(sessions, root), basePath);
-	const files = loadLocalSession(active, sessions);
+	const files = [...iterateLocalSession(active, sessions)];
 	assert.equal(files.length, 2);
 	assert.equal(files[0]?.path, basePath);
 	assert.ok(files[1]?.stamp);
 	assert.equal(files[1]?.file.rows[1]?.peer, child);
 }
 
-void test("loadLocalSession 能连接 archived_sessions 的历史前缀并跳过损坏子文件", acrossFolders);
+void test("iterateLocalSession 能连接 archived_sessions 的历史前缀并跳过损坏子文件", acrossFolders);
 void test("loadSession 沿 history_base 保留原始空白并截去未继承的记录", branchView);
 void test("loadSession 去重直属子代理，忽略缺失文件与其他 peer 并保留行号", subagents);
 void test("loadSession 拒绝缺失、重复、循环的来源与错误的 offset、ordinal", broken);

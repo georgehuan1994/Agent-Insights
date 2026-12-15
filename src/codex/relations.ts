@@ -1,4 +1,4 @@
-import { isCall, reconstruct, type Run } from "./reconstruct.js";
+import { isCall, reconstruct } from "./reconstruct.js";
 import type { Evidence } from "./rollout.js";
 import type { SourceFile } from "./source.js";
 
@@ -19,7 +19,7 @@ const visible = new Set([
 ]);
 
 /**
- * 仅在消息配对时查看原行中 Stage 1 投影未保留的字段
+ * 仅在消息配对时读取原行中的正文与来源标记
  * @param source 经校验的同一份快照
  * @param event 保留物理行号的记录
  */
@@ -83,9 +83,8 @@ function counterparts(source: SourceFile, turn: string, events: Evidence[]): Map
 		if (row.kind === "compacted") compacted.push(row);
 		if (row.kind === "ContextCompaction") completed.push(row);
 		if (row.kind === "AgentMessage" && row.ref) remember(assistants, row.ref, row);
-		if (row.kind !== "other_response") continue;
+		if (row.kind !== "message") continue;
 		const response = payload(source, row);
-		if (response.type !== "message") continue;
 		const metadata = object(response.internal_chat_message_metadata_passthrough);
 		if (metadata.turn_id !== undefined && metadata.turn_id !== turn) continue;
 		if (response.role === "assistant" && typeof response.id === "string") {
@@ -110,21 +109,6 @@ function counterparts(source: SourceFile, turn: string, events: Evidence[]): Map
 }
 
 /**
- * 保留完整的同轮结果集合，避免把跨轮或逆序候选当作唯一返回
- * @param run Stage 1 的同协议、同调用 ID 配对结果
- * @param call 当前模型调用
- * @param members 当前轮次的记录
- */
-function outputs(run: Run, call: Evidence, members: Set<Evidence>): Evidence[] {
-	const single = run.pairs.get(call.line);
-	const candidates = single ? [single] : run.multipleResults.get(call.line) ?? [];
-	for (const result of candidates) {
-		if (result.line <= call.line || !members.has(result)) return [];
-	}
-	return candidates;
-}
-
-/**
  * 恢复交错轮次的文件顺序
  * @param a 第一条关联
  * @param b 第二条关联
@@ -142,12 +126,11 @@ export function relate(source: SourceFile): Relation[] {
 	const items: Relation[] = [];
 	for (const [turn, { start, stop, events }] of run.turns) {
 		items.push({ turn, primary: start, links: [] });
-		const members = new Set(events);
 		const linked = counterparts(source, turn, events);
 		const returned = new Set<Evidence>();
 		for (const primary of events) {
 			if (isCall(primary)) {
-				const links = outputs(run, primary, members);
+				const links = run.outputs.get(primary.line) ?? [];
 				for (const result of links) returned.add(result);
 				items.push({ turn, primary, links });
 			} else if (visible.has(primary.kind) && !returned.has(primary)) {

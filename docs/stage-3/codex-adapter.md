@@ -113,4 +113,4 @@ L27541–27548、L29921–29954、L42662–42665 还要求客户端通过 `_meta
 1. **核对消息。** 在同日志、同连接、同会话、同一次交互内按 `messageId` 分组，连接文本块，分别匹配原生响应和消息条目。若 ID 相同但正文不一致，保留各处文本范围及缺口，不按 ID 直接覆盖。
 2. **核对加载。** 若以后出现成功的 Codex `session/load`，比较同一工具实时和历史展示时的声明、更新次数、首条状态和中断提示。当前只有加载错误，无法把重放路径列为已验证。
 3. **核对编辑。** 选取同时有原生变更、ACP 编辑帧与宿主批次的同一次运行。先核验 ID 和路径，再按实际协商能力区分补丁或文本对，并检查基线及应用结果。若外层工具 ID 与原生 `item.id` 不同，应保留转换关系待查。
-4. **核对版本。** 先比对安装文件摘要。不同构建请通过 `CodexAcpClient`、`CodexEventHandler`、`FileChangeReporter`、`ToolCallReports`、`CodexAcpServer` 等符号重新定位。已有 [Stage 0 脚本](../stage-0/verify-links.mjs) 复算基础交集，文中逐行对照和静态分支需分别复核。
+4. **核对版本。** 先比对安装文件摘要。不同构建请通过 `CodexAcpClient`、`CodexEventHandler`、`FileChangeReporter`、`ToolCallReports`、`CodexAcpServer` 等符号重新定位。文中逐行对照和静态分支需分别复核。

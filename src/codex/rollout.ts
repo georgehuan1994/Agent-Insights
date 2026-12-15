@@ -9,7 +9,7 @@ const uuid: string = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 export const rolloutFilename: RegExp = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-(" + uuid
 	+ ")(?:_(" + uuid + "))?\\.jsonl(\\.zst)?$", "i");
 
-/** 仅保留跨事件关联和时序检验所需的元数据，ID 不直接对外发布 */
+/** 保留回放和原文定位所需的元数据 */
 export interface Evidence {
 	/** 从 1 开始的原始行号 */
 	line: number;
@@ -25,9 +25,7 @@ export interface Evidence {
 	owner?: string;
 	/** 事件显式声明的轮次 */
 	turn?: string;
-	/** 跨线程的根轮次 */
-	root?: string;
-	/** 按类型解释为调用、执行条目、响应或压缩响应的 ID */
+	/** 用于关联工具返回或助手消息的 ID */
 	ref?: string;
 	/** 子代理活动指向的线程 */
 	peer?: string;
@@ -39,8 +37,6 @@ export interface Evidence {
 	exit?: number;
 	/** 终态报告的总毫秒数 */
 	duration?: number;
-	/** 单次响应的总 token 数，缺失时不填零 */
-	tokens?: number;
 }
 
 interface Prefix {
@@ -69,8 +65,6 @@ export interface Rollout {
 	boundaryConflict?: boolean;
 	/** 物理前缀引用 */
 	base?: Prefix;
-	/** 未闭合的损坏末行行号 */
-	tail?: number;
 	/** 包括继承历史的逐行投影 */
 	rows: Evidence[];
 }
@@ -130,10 +124,7 @@ function prefix(value: unknown): Prefix | undefined {
 	return { source, until, offset };
 }
 
-const direct = new Set(["session_meta", "turn_context", "token_usage_record", "compacted",
-	"inter_agent_communication_metadata", "world_state", "retained_context"]);
-const events = new Set(["task_started", "turn_aborted", "task_complete", "thread_settings_applied",
-	"token_count", "thread_rolled_back", "thread_goal_updated"]);
+const events = new Set(["task_started", "turn_aborted", "task_complete"]);
 const responses = new Set(["function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"]);
 const items = new Set(["CommandExecution", "FileChange", "McpToolCall", "CollabAgentToolCall",
 	"ContextCompaction", "AgentMessage", "UserMessage", "ImageView", "Plan", "Extension"]);
@@ -147,23 +138,26 @@ const items = new Set(["CommandExecution", "FileChange", "McpToolCall", "CollabA
 function project(row: Evidence, type: string, data: Record<string, unknown>): void {
 	const tag = id(data.type) ?? "";
 	if (type === "response_item") {
-		row.kind = responses.has(tag) ? tag : "other_response";
-		if (responses.has(tag)) row.ref = id(data.call_id);
+		if (responses.has(tag)) {
+			row.kind = tag;
+			row.ref = id(data.call_id);
+		} else if (tag === "message") {
+			row.kind = tag;
+		}
 		return;
 	}
 	row.turn = id(data.turn_id);
-	row.root = id(data.root_turn_id);
 	if (type === "event_msg") {
 		if (tag !== "item_completed") {
-			row.kind = events.has(tag) ? tag : "other_event";
+			if (events.has(tag)) row.kind = tag;
 			if (tag === "task_complete") row.duration = count(data.duration_ms);
 			return;
 		}
 		const item = object(data.item);
 		const name = id(item.type) ?? "";
-		row.kind = items.has(name) ? name : "other_item";
+		if (items.has(name)) row.kind = name;
 		row.owner = id(data.thread_id);
-		row.ref = id(item.id);
+		if (name === "AgentMessage") row.ref = id(item.id);
 		row.start = count(data.started_at_ms) || undefined;
 		row.finish = count(data.completed_at_ms) || undefined;
 		if (name === "CommandExecution" && typeof item.exit_code === "number" && Number.isSafeInteger(item.exit_code)) {
@@ -176,13 +170,12 @@ function project(row: Evidence, type: string, data: Record<string, unknown>): vo
 		}
 		return;
 	}
-	row.kind = direct.has(type) ? type : "unknown";
+	if (type === "session_meta" || type === "compacted") row.kind = type;
 	if (type === "token_usage_record") {
+		// 用量记录中的线程 ID 仍能证明子代理继承边界与本地执行冲突
 		row.owner = id(data.thread_id);
-		row.ref = id(data.response_id);
-		if (data.usage != null) row.tokens = count(object(data.usage).total_tokens);
+		if (data.usage != null) object(data.usage);
 	}
-	if (type === "compacted") row.ref = id(data.compaction_response_id);
 }
 
 /**
@@ -204,10 +197,7 @@ function decode(raw: Buffer, thread: string, physical: string): Rollout {
 			value = JSON.parse(utf8.decode(raw.subarray(pos, end)));
 		} catch {
 			// 仅容忍文件末尾没有换行的残片，完整坏行会使跨行配对失真
-			if (lf < 0 && rows.length) {
-				file.tail = line;
-				break;
-			}
+			if (lf < 0 && rows.length) break;
 			throw new ReadFailure("json", line);
 		}
 		try {
@@ -331,12 +321,4 @@ export function readSnapshot(path: string, end?: number): Snapshot {
 		if (error instanceof ReadFailure) throw error;
 		throw new ReadFailure("read-or-decompress");
 	}
-}
-
-/**
- * 只读分析一次本地文件快照，不恢复客户端会话
- * @param path Codex 标准名称的明文或压缩文件
- */
-export function readRollout(path: string): Rollout {
-	return readSnapshot(path).file;
 }

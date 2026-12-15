@@ -57,29 +57,6 @@ pnpm codex:replay "C:\path\to\rollout-….jsonl"
 
 运行 `pnpm test` 和 `pnpm check`。运行 `pnpm test:web` 可在本机无头 Chrome 或 Edge 中复核追加提示、保留页签与位置、快速切换、跨产品隔离、分块定位、UED 双向跳转、文件批次、历史筛选和浏览器历史。若浏览器安装在非默认位置，设置 `CHROME_PATH` 指向可执行文件。测试仅使用临时目录中的合成会话。
 
-## 运行 Stage 1 研究程序
-
-使用 Node.js 22.23.2 和 pnpm。在仓库根目录安装开发依赖后，测试与解析均可离线运行。默认不读取当前会话，批量研究范围和输出字段见 [Stage 1 复查入口](docs/stage-1/README.md)。
-
-```powershell
-pnpm install --frozen-lockfile
-pnpm test
-pnpm check
-pnpm codex:study --sample
-pnpm codex:study --c1
-```
-
-`--sample` 复核 Stage 0 的明文样本，`--c1` 回看一轮真实执行的匿名时间线。仅本机存在对应样本时可定位 C1，其他环境可用 `pnpm codex:study --timeline "<文件路径>"` 读取自己的 Codex rollout。使用 `--all` 将截止日期前的明文和压缩文件放在一起核对。不会恢复会话或执行历史命令。
-
-## 运行 Stage 2 研究程序
-
-```powershell
-pnpm claude:study
-pnpm claude:study --lines 304 38 42
-```
-
-第一条命令分别统计主会话和子代理，第二条在本次样本中唯一选中总行数为 304 的文件，输出 L38–42 的匿名关联关系。文件已经增长、没有对应样本或匹配多个文件时，按总行数选样会失败。详见 [Stage 2 协议与 Codex 对照](docs/stage-2/README.md) 和 [四个逐行案例](docs/stage-2/cases.md)。
-
 ## 从一个真实问题开始
 
 **时间线上出现三次编辑，文件就被改了三次吗？** 一份 Claude Code 原生记录只有一对调用与结果，Universe Editor 却在一次正常交互和两次会话加载中展示了相同调用。用完整会话 ID 和调用 ID 找到对应的变更批次后，可以把一次编辑和两次历史回放分开。[查看这次编辑的三处记录](docs/stage-0/universe-editor.md)
@@ -100,14 +77,8 @@ pnpm claude:study --lines 304 38 42
 | 为什么三条顶层事件里能有 26 次工具调用？ | [Nano CLI](docs/stage-0/nano-cli.md) |
 | 宿主能否回连后端会话、历史回放和文件补丁？ | [Universe Editor](docs/stage-0/universe-editor.md) |
 
-## 复核 Stage 0 与后续记录
+## 复核与归档
 
-本次在 Windows 和 Node.js 22.23.2 下复核。具备相同产品和目录布局时，在仓库根目录运行以下命令，脚本会读取当前用户的本地记录，只输出聚合数量。无需安装依赖或配置模型。
-
-```powershell
-node docs/stage-0/verify-links.mjs
-```
-
-脚本只复核宿主和两种后端的交集。各产品单独的采样与复查方法见相应报告。会话会追加，日志会轮转，后续运行不一定得到相同数量。
+各篇报告列出调查时的样本范围和复查方法。会话会追加，日志会轮转，复核时请先确认样本范围和产品版本。
 
 后续研究按 `docs/stage-<编号>/` 归档，在这里添加入口。每次写明调查日期、版本、样本分母、关联依据、反例和待验证问题。仓库只保留脱敏结果、合成样本和复查方法，不加入本机原始会话、提示词、账户标识、代码补丁或凭据。

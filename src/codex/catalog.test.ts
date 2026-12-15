@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
 import { readCatalog, type SessionInfo } from "./catalog.js";
-import { loadLocalSession, sourceStamp } from "./source.js";
+import { iterateLocalSession, sourceStamp } from "./source.js";
 
 const main = "00000000-0000-0000-0000-000000000001";
 const branch = "00000000-0000-0000-0000-000000000002";
@@ -126,17 +126,24 @@ function fallback(t: TestContext): void {
 function restricted(t: TestContext): void {
 	const home = fixture(t);
 	const sessions = join(home, "sessions");
+	/**
+	 * 消费迭代器以触发文件读取和格式校验
+	 * @param candidate 待验证的会话路径
+	 */
+	function read(candidate: string): void {
+		Array.from(iterateLocalSession(candidate, sessions));
+	}
 	const outside = join(home, "outside");
 	mkdirSync(outside);
 	const file = stub(home, main, "outside");
 	const linked = join(sessions, "2026");
 	symlinkSync(outside, linked, process.platform === "win32" ? "junction" : "dir");
 	assert.equal(readCatalog(home).items.length, 0);
-	assert.throws(loadLocalSession.bind(null, file, sessions), /missing-rollout/);
-	assert.throws(loadLocalSession.bind(null, join(linked, basename(file)), sessions), /missing-rollout/);
+	assert.throws(read.bind(null, file), /missing-rollout/);
+	assert.throws(read.bind(null, join(linked, basename(file))), /missing-rollout/);
 	const path = stub(home, main);
-	assert.throws(loadLocalSession.bind(null, file, sessions), /missing-rollout/);
-	assert.throws(loadLocalSession.bind(null, path, sessions), /json|empty/);
+	assert.throws(read.bind(null, file), /missing-rollout/);
+	assert.throws(read.bind(null, path), /json|empty/);
 	const before = sourceStamp(path);
 	assert.ok(before);
 	appendFileSync(path, "\n");
@@ -146,4 +153,4 @@ function restricted(t: TestContext): void {
 
 void test("readCatalog 通过 SQLite 关系和文件名关联压缩分支、子代理及缺失文件", metadata);
 void test("readCatalog 在 DB 降级时容忍残行且不推断重复物理 ID", fallback);
-void test("loadLocalSession 拒绝越界与符号链接并识别 JSONL 追加", restricted);
+void test("iterateLocalSession 拒绝越界与符号链接并识别 JSONL 追加", restricted);

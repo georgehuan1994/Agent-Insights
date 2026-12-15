@@ -46,44 +46,20 @@ export function localStart(file: Rollout): number {
 	return Math.max(0, Math.min(file.rows.length, file.boundary - (file.rows[0]?.ordinal ?? 0)));
 }
 
-export interface Turn {
+interface Turn {
 	/** 本地轮次开始证据 */
 	start: Evidence;
 	/** 唯一且在开始之后出现的终态 */
 	stop?: Evidence;
 	/** 关联的模型调用、执行条目和响应等，均保留原始行号 */
 	events: Evidence[];
-	/** 显式轮次引用在终态之后出现的条目数 */
-	late: number;
-	/** 开始、显式归属事件和终态提供的所有根轮次候选 */
-	roots: Set<string>;
 }
 
-export interface Run {
-	/** 本地开始声明数，含无法唯一匹配的声明 */
-	starts: number;
-	/** 有唯一开始键的轮次 */
+interface Run {
+	/** 有唯一开始记录的轮次 */
 	turns: Map<string, Turn>;
-	/** 没有可靠起点或存在冲突的结束记录 */
-	unlinkedEnds: number;
-	/** 终态冲突的轮次数 */
-	conflictingEnds: number;
-	/** 无法归入唯一轮次的执行或工具记录 */
-	unplaced: number;
-	/** 本地模型工具声明，含缺 ID 或缺返回的记录 */
-	calls: Evidence[];
-	/** 调用行号指向同文件返回证据 */
-	pairs: Map<number, Evidence>;
-	/** 有多个同键结果的声明行及对应候选，保留所有物理行 */
-	multipleResults: Map<number, Evidence[]>;
-	/** 能识别调用 ID 但缺少对应结果的唯一声明数 */
-	missingResults: number;
-	/** 没有唯一对应声明的返回数，包含没有 ID 的返回 */
-	unpairedResults: number;
-	/** 缺少调用键的返回数 */
-	anonymousResults: number;
-	/** 显式压缩响应 ID 回连到唯一用量记录的数量 */
-	compactionLinks: Map<number, number>;
+	/** 调用行号指向同一轮次内的全部返回，保留物理顺序 */
+	outputs: Map<number, Evidence[]>;
 }
 
 /**
@@ -113,7 +89,7 @@ function isResult(row: Evidence): boolean {
 }
 
 /**
- * 重建一个物理片段内的非继承轮次。显式引用优先，缺 ID 时只允许唯一开放的轮次
+ * 重建物理片段内的本地轮次，按协议和调用 ID 关联返回
  * @param file 经过文件身份校验的原始投影
  */
 export function reconstruct(file: Rollout): Run {
@@ -122,61 +98,33 @@ export function reconstruct(file: Rollout): Run {
 	const ends = new Map<string, Evidence | null>();
 	const requests = new Map<string, Evidence | null>();
 	const results = new Map<string, Evidence[]>();
-	const usage = new Map<string, Evidence | null>();
-	const compact = new Map<string, Evidence | null>();
-	const calls: Evidence[] = [];
-	let startCount = 0;
-	let endCount = 0;
-	let resultCount = 0;
-	let anonymousResults = 0;
-	// 先收齐重复键和终态，再处理跨越终态到达的条目
+	// 在整个本地片段内检查唯一性，避免丢弃未归组的记录后误配同键调用
 	for (const row of rows) {
-		if (row.kind === "task_started") {
-			startCount++;
-			if (row.turn) add(starts, row.turn, row);
-		} else if (row.kind === "task_complete" || row.kind === "turn_aborted") {
-			endCount++;
-			if (row.turn) add(ends, row.turn, row);
-		} else if (isCall(row)) {
-			calls.push(row);
-			if (row.ref) add(requests, row.kind + "/" + row.ref, row);
-		} else if (isResult(row)) {
-			resultCount++;
-			if (!row.ref) {
-				anonymousResults++;
-				continue;
-			}
+		if (row.kind === "task_started" && row.turn) {
+			add(starts, row.turn, row);
+		} else if ((row.kind === "task_complete" || row.kind === "turn_aborted") && row.turn) {
+			add(ends, row.turn, row);
+		} else if (isCall(row) && row.ref) {
+			add(requests, row.kind + "/" + row.ref, row);
+		} else if (isResult(row) && row.ref) {
 			const key = row.kind.replace(/_output$/, "") + "/" + row.ref;
 			const values = results.get(key) ?? [];
 			values.push(row);
 			results.set(key, values);
-		} else if (row.kind === "token_usage_record" && row.ref && row.owner === file.thread) {
-			add(usage, row.ref, row);
-		} else if (row.kind === "compacted" && row.ref) {
-			add(compact, row.ref, row);
 		}
 	}
 
 	const turns = new Map<string, Turn>();
-	let conflictingEnds = 0;
 	for (const [key, start] of starts) {
 		if (!start) continue;
-		const turn: Turn = { start, events: [], late: 0, roots: new Set() };
-		if (start.root) turn.roots.add(start.root);
+		const turn: Turn = { start, events: [] };
 		const end = ends.get(key);
-		if (end && end.line > start.line) {
-			turn.stop = end;
-			if (end.root) turn.roots.add(end.root);
-			endCount--;
-		} else if (ends.has(key)) {
-			conflictingEnds++;
-		}
+		if (end && end.line > start.line) turn.stop = end;
 		turns.set(key, turn);
 	}
 
 	const open = new Set<string | undefined>();
-	const placement = new Map<number, Turn>();
-	let unplaced = 0;
+	const placement = new Map<Evidence, Turn>();
 	for (const row of rows) {
 		if (row.kind === "task_started") {
 			open.add(row.turn);
@@ -186,49 +134,32 @@ export function reconstruct(file: Rollout): Run {
 			if (row.turn) open.delete(row.turn);
 			continue;
 		}
-		// 无显式轮次的调用按唯一开放区间归组，不能据此断定命令由哪个调用发起
+		if (row.kind === "unknown" || row.kind === "session_meta") continue;
+		// 显式轮次可以接纳晚到的条目，缺少轮次时只能归入唯一开放的区间
 		const inferred = open.size === 1 ? open.values().next().value : undefined;
 		const key = row.turn ?? inferred;
 		const turn = key ? turns.get(key) : undefined;
-		if (!turn || row.line < turn.start.line || (row.owner && row.owner !== file.thread)) {
-			if (row.owner || isCall(row) || isResult(row)) unplaced++;
-			continue;
-		}
+		if (!turn || row.line < turn.start.line || (row.owner && row.owner !== file.thread)) continue;
 		turn.events.push(row);
-		if (row.turn && row.root) turn.roots.add(row.root);
-		if (turn.stop && row.line > turn.stop.line) turn.late++;
-		if (isCall(row) || isResult(row)) placement.set(row.line, turn);
+		if (isCall(row) || isResult(row)) placement.set(row, turn);
 	}
 
-	const pairs = new Map<number, Evidence>();
-	const multipleResults = new Map<number, Evidence[]>();
-	let missingResults = 0;
+	const outputs = new Map<number, Evidence[]>();
 	for (const [key, call] of requests) {
 		if (!call) continue;
+		const turn = placement.get(call);
 		const candidates = results.get(key);
-		if (!candidates) {
-			missingResults++;
-			continue;
+		if (!turn || !candidates) continue;
+		// 多条返回必须全部满足顺序与轮次约束，不能只挑其中一条
+		const line = call.line;
+		/**
+		 * 判断候选是否为同轮的后续返回
+		 * @param result 同一协议和调用键下的返回
+		 */
+		function matches(result: Evidence): boolean {
+			return result.line > line && placement.get(result) === turn;
 		}
-		// 重复返回可能是分段或补充信息，无法用首条或末条代表全部
-		if (candidates.length > 1) {
-			multipleResults.set(call.line, candidates);
-			continue;
-		}
-		const result = candidates[0];
-		if (!result || result.line <= call.line) continue;
-		const origin = placement.get(call.line);
-		const target = placement.get(result.line);
-		if (origin && target && origin !== target) continue;
-		pairs.set(call.line, result);
+		if (candidates.every(matches)) outputs.set(line, candidates);
 	}
-	const compactionLinks = new Map<number, number>();
-	for (const [response, row] of compact) {
-		const record = usage.get(response);
-		if (row && record) compactionLinks.set(row.line, record.line);
-	}
-	return {
-		starts: startCount, turns, unlinkedEnds: endCount, conflictingEnds, unplaced, calls, pairs, multipleResults,
-		unpairedResults: resultCount - pairs.size, anonymousResults, missingResults, compactionLinks,
-	};
+	return { turns, outputs };
 }

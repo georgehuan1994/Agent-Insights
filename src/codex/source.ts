@@ -220,12 +220,3 @@ export function iterateLocalSession(path: string, sessions: string): Iterable<So
 	if (!id || unique(files.physical.get(id)) !== path) throw new ReadFailure("missing-rollout");
 	return assemble(path, files);
 }
-
-/**
- * 完整装配需要同时查看所有来源的调用方所需的数据
- * @param path 服务端根据目录索引找到的文件路径
- * @param sessions 当前 Codex 的 sessions 根目录
- */
-export function loadLocalSession(path: string, sessions: string): SourceFile[] {
-	return [...iterateLocalSession(path, sessions)];
-}

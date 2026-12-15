@@ -61,10 +61,10 @@ UED 在 L21–22 新建会话。L29 发出 `session/prompt`，L78 收到同连�
 
 ## 4. 复查入口
 
-在仓库根目录运行 `node docs/stage-0/verify-links.mjs` 可复核指针和调用交集。该脚本不读 SQLite，不判定权限应答。逐行复核时按本次日志总行数与请求边界选样，并使用以下顺序。
+逐行复核时按本次日志总行数与请求边界选样，并使用以下顺序。
 
 1. 在 UED 的 `state.json` 与 `workspaces/*.json` 读取字面键 `acp.sessionHistory`，取 `agentId = codex` 的完整 `sessionIdOnAgent`。用 [scanRollouts](../../src/codex/source.ts) 的文件名索引和只读线程表交叉核对，候选须唯一。
-2. 独立确认首行。通过者交给 [readRollout](../../src/codex/rollout.ts) 与 [reconstruct](../../src/codex/reconstruct.ts) 复核声明与返回。冲突者仅在本机比较文件身份和解压字节，停止执行归属。
+2. 独立确认首行。通过者交给 [readSnapshot](../../src/codex/rollout.ts) 与 [reconstruct](../../src/codex/reconstruct.ts) 复核声明与返回。冲突者仅在本机比较文件身份和解压字节，停止执行归属。
 3. 逐份检查 `logs/<启动目录>/<窗口>/acpProtocol.log`，保留物理行和原始方向。用完整会话 ID 和工具 ID 建索引，另按文件、连接、请求发起方向和请求号检查 RPC。方法缺失或缺端点时单列证据限制，避免按行序硬配。
 
 ## 附录 · 同一份后端历史读两遍会怎样？
