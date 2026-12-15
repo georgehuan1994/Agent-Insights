@@ -5,8 +5,9 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
+import { sourceStamp } from "../shared/node/source.js";
 import { readCatalog, type ISessionInfo } from "./catalog.js";
-import { iterateLocalSession, sourceStamp } from "./source.js";
+import { iterateLocalSession } from "./source.js";
 
 const main = "00000000-0000-0000-0000-000000000001";
 const branch = "00000000-0000-0000-0000-000000000002";

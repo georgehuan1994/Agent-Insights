@@ -1,6 +1,6 @@
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import type { ICatalog, ISessionInfo } from "../codex/catalog.js";
-import { protectLine } from "../replay/privacy.js";
+import { protectLine } from "../shared/privacy.js";
 import { agentMeta, scanClaude, type IClaudeFile } from "./source.js";
 
 /** Claude Code 主会话的目录预览信息 */

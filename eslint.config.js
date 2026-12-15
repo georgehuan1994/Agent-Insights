@@ -32,7 +32,7 @@ const callers = new Set([...imports.keys(), ...server, ...Object.keys(workers), 
 function boundaries(caller = "", node = false) {
 	const extra = imports.get(caller) ?? new Map();
 	const files = [...extra.keys()].map(path => path + ".ts");
-	const restricted = [...server, "replay/privacy"].filter(path => !extra.has(path)).map(path => path + ".ts");
+	const restricted = server.filter(path => !extra.has(path)).map(path => path + ".ts");
 	const paths = [];
 	const syntax = [
 		{
@@ -75,7 +75,7 @@ function boundaries(caller = "", node = false) {
 				...zones.map(zone => ({ ...zone, except: [...zone.except, ...files] })),
 				{ target: ".", from: [...restricted, "ued/indexer.mjs", "web/worker-entry.mjs"] },
 				{ target: ["web/protocol.ts", "web/providers.ts"], from: "web", except: ["protocol.ts", "providers.ts"] },
-				{ target: [...server.map(file => file + ".ts"), "web/protocol.ts", "web/providers.ts"], from: "replay", except: ["model.ts", "privacy.ts", "build.ts"] },
+				{ target: [...server.map(file => file + ".ts"), "web/protocol.ts", "web/providers.ts"], from: "replay", except: ["model.ts", "build.ts"] },
 				...(node ? [] : [{ target: ["shared", "web", "replay"], from: "shared/node" }]),
 			],
 		}],

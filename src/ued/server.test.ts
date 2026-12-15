@@ -68,6 +68,10 @@ async function hostApi(t: TestContext): Promise<void> {
 	const window = list.items.find((r) => r.child);
 	assert.ok(window);
 
+	// 两个来源均已启用，使用真实存在的会话 ID 检查相似目录前缀仍被拒绝
+	await get(origin + "-extra/claude~" + outer, 404);
+	await get("/api/claude/sessions-extra/" + inner, 404);
+
 	// 从宿主入口区分实际工具失败、权限取消和历史展示的完成状态
 	const { replay, snapshot } = await get<ILoaded>(target);
 	assert.equal(replay.provider, "ued");
@@ -78,8 +82,11 @@ async function hostApi(t: TestContext): Promise<void> {
 	assert.equal(entries.find((e) => e.key === "W1-11")?.status, "completed");
 	assert.equal(replay.rounds.find((r) => r.kind === "load")?.entries.some((item) => item.key === "W1-11"), true);
 
-	// 核对 SDK 链接、原生内容块和保存批次，文件监听项不能冒充工具调用
-	assert.ok(call.links?.some((link) => link.href.includes(inner)));
+	// 宿主调用应能跳到同一窗口行和 SDK 映射的原生内容块，定位参数只编码一次
+	assert.ok(call.links?.some((link) => link.href === "#/ued/sessions/" + window.id + "?at=W1%3A3"));
+	assert.ok(call.links?.some((link) => link.href === "#/claude/sessions/" + inner + "?at=A%3A2%5B1%5D"));
+
+	// 核对原生内容块和保存批次，文件监听项不能冒充工具调用
 	assert.match(call.note!, /SDK/);
 	assert.ok(call.lines.some((ref) => ref.source?.startsWith("N") && ref.line === 2 && ref.block === 1));
 	assert.ok(call.lines.some((ref) => ref.location?.includes("batches[0]")));
@@ -112,9 +119,11 @@ async function hostApi(t: TestContext): Promise<void> {
 	assert.equal(left.status, "已返回");
 	assert.ok(!items.find((i) => i.key === "A-2-2")?.lines.some((l) => l.source));
 
-	// 独立窗口应提供返回宿主会话的入口
+	// 原生内容块和独立窗口都应能返回外层宿主会话中的同一条工具调用
+	const hostCall = "#/ued/sessions/claude~" + outer + "?at=W1%3A3";
+	assert.ok(left.links?.some((link) => link.href === hostCall));
 	const byWindow = await get<ILoaded>(origin + "/" + window.id);
-	assert.ok(byWindow.replay.rounds.some((r) => r.entries.some((e) => e.links?.some((l) => l.href.includes(outer)))));
+	assert.ok(byWindow.replay.rounds.some((r) => r.entries.some((e) => e.links?.some((link) => link.href === hostCall))));
 
 	// 即使追加的是未完成行，也要检测文件变化并使旧快照失效
 	assert.equal((await get<IChangeResult>(target + "/changes" + qs)).changed, false);
@@ -185,6 +194,9 @@ async function codex(t: TestContext): Promise<void> {
 	assert.equal(visible?.text, "你好");
 	assert.equal(visible?.lines.length, 3);
 	assert.match(visible?.note ?? "", /拼接文本/);
+
+	// 返回 Codex 消息时沿用不带产品名的路由，定位到原生文件中的完整消息行
+	assert.ok(visible?.links?.some((link) => link.href === "#/sessions/" + outer + "?at=A%3A3"));
 
 	// 将文件首行改成另一会话的 ID，确认冲突时只保留两条宿主记录
 	writeFileSync(raw, content.replace(outer, inner));

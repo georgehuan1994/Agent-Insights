@@ -3,8 +3,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { ReadFailure } from "../codex/rollout.js";
-import { sourceStamp } from "../codex/source.js";
+import { ReadFailure } from "../shared/node/errors.js";
+import { sourceStamp } from "../shared/node/source.js";
 import { childStamp, loadClaudeSession, scanClaude } from "./source.js";
 
 const sessionId = "aaaaaaaa-0000-0000-0000-000000000001";

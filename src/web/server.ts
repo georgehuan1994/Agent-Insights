@@ -2,11 +2,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ReadFailure } from "../codex/rollout.js";
+import { ReadFailure } from "../shared/node/errors.js";
 import { readCatalog, type ICatalog, type ISessionInfo } from "../codex/catalog.js";
 import { readClaudeCatalog } from "../claude/catalog.js";
 import { HostDirectory } from "../ued/catalog.js";
-import { providerFor, providers } from "./providers.js";
+import { isRouteId, matchProvider, providerRoutes, type TProvider } from "../shared/provider.js";
 import { ReplayCache } from "./cache.js";
 import { assets } from "./assets.js";
 import type { IDirectory, TSessionRow } from "./protocol.js";
@@ -87,7 +87,7 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 	const staticFiles = assets();
 	const hostIndex = uedHome ? new HostDirectory(uedHome) : undefined;
 	const cache = new ReplayCache(home, claudeHome, hostIndex);
-	const catalogs = new Map<string, ICatalog>();
+	const catalogs = new Map<TProvider, ICatalog>();
 
 	/**
 	 * 按产品和会话路径处理目录、详情及快照查询
@@ -95,29 +95,32 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 	 * @param signal 客户端提前断开时触发的取消信号
 	 */
 	async function api(url: URL, signal: AbortSignal): Promise<unknown> {
-		// 核验产品前缀和数据源配置，将各产品的路径统一为会话路由
+		// 服务端只接受已注册的目录路径，不使用浏览器导航的默认产品
 		const args = url.searchParams;
 		const route = url.pathname.slice("/api".length);
-		const provider = providerFor(route);
-		const prefix = providers[provider].path;
-		if (route !== prefix && !route.startsWith(prefix + "/")) throw new ReadFailure("not-found");
-		const path = "/sessions" + route.slice(prefix.length);
+		const provider = matchProvider(route);
+		if (!provider) throw new ReadFailure("not-found");
 		if (provider === "claude" && !claudeHome || provider === "ued" && !hostIndex) throw new ReadFailure("not-found");
+
+		// 区分目录首页和空标识，保留末尾斜杠及多余路径段以便后续拒绝
+		const prefix = providerRoutes[provider].path;
+		const listing = route === prefix;
+		const parts = route.slice(prefix.length + 1).split("/");
 
 		// 列表请求刷新目录，后续快照查询可沿用已有目录
 		let catalog = catalogs.get(provider);
-		if (provider === "ued" && hostIndex && (!catalog || route === prefix || !route.slice(prefix.length + 1).includes("/"))) {
+		if (provider === "ued" && hostIndex && (!catalog || parts.length === 1)) {
 			// 宿主列表允许逐步补全日志条目，打开详情前需等索引确认所属窗口
-			if (route !== prefix) await hostIndex.ready();
+			if (!listing) await hostIndex.ready();
 			catalog = hostIndex.catalog();
 			catalogs.set(provider, catalog);
-		} else if (!catalog || path === "/sessions") {
+		} else if (!catalog || listing) {
 			catalog = provider === "claude" && claudeHome ? readClaudeCatalog(claudeHome) : readCatalog(home);
 			catalogs.set(provider, catalog);
 		}
 
 		// 仅当启动终端的线程确实出现在 Codex 目录中时才标为当前会话
-		if (path === "/sessions") {
+		if (listing) {
 			const current = provider === "codex" ? process.env.CODEX_THREAD_ID : undefined;
 			const items = catalog.items.map(publicRow);
 			const directory: IDirectory = { items, degraded: catalog.degraded };
@@ -126,13 +129,12 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 		}
 
 		// 校验会话标识并区分产品，避免相同 UUID 的会话访问彼此的快照
-		const parts = ("/api" + path).split("/");
-		const thread = parts[3];
-		if (!thread || !/^[a-zA-Z0-9_~-]+$/.test(thread)) throw new ReadFailure("not-found");
+		const [thread, action, file, line] = parts;
+		if (!thread || !isRouteId(thread)) throw new ReadFailure("not-found");
 		const id = provider === "codex" ? thread : provider + ":" + thread;
 
 		// 详情请求只能打开当前目录中已确认的分支
-		if (parts.length === 4) {
+		if (parts.length === 1) {
 			/**
 			 * 判断目录项是否对应请求的会话
 			 * @param row 本机目录行
@@ -148,8 +150,8 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 		// 后续变更检查、搜索和按行读取必须指向已加载的快照
 		const snapshot = args.get("snapshot");
 		if (!snapshot) throw new ReadFailure("bad-request");
-		if (parts.length === 5 && parts[4] === "changes") return { changed: await cache.changes(id, snapshot) };
-		if (parts.length === 5 && parts[4] === "search") {
+		if (parts.length === 2 && action === "changes") return { changed: await cache.changes(id, snapshot) };
+		if (parts.length === 2 && action === "search") {
 			// 拒绝空白和过长查询，统一按小写文本检索
 			const term = args.get("q")?.trim();
 			if (!term || term.length > 1024) throw new ReadFailure("bad-request");
@@ -157,9 +159,9 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 		}
 
 		// 原始记录只能通过快照内的文件标签和正整数行号定位
-		if (parts.length === 7 && parts[4] === "records" && parts[5] && /^[A-Z]+[0-9]*$/.test(parts[5])
-			&& parts[6] && /^[1-9]\d*$/.test(parts[6]) && Number.isSafeInteger(Number(parts[6]))) {
-			return cache.record(id, snapshot, parts[5], Number(parts[6]));
+		if (parts.length === 4 && action === "records" && file && /^[A-Z]+[0-9]*$/.test(file)
+			&& line && /^[1-9]\d*$/.test(line) && Number.isSafeInteger(Number(line))) {
+			return cache.record(id, snapshot, file, Number(line));
 		}
 		throw new ReadFailure("not-found");
 	}

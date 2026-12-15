@@ -1,5 +1,6 @@
 import { createElement, type IconNode, Check, Copy, ExternalLink, Files, ArrowUp, ArrowDown, X, ArrowLeft,
 	ChevronRight, WrapText, Maximize2, Search, ArrowUpRight } from "lucide";
+import { isRouteId, matchProvider, providerRoutes } from "../shared/provider.js";
 import type { IEntry, IOrigin, IRecordLine } from "./model.js";
 
 const icons: Record<string, IconNode> = {
@@ -320,12 +321,17 @@ async function openRecord(button: HTMLElement, file: IOrigin, record: IRecordLin
  */
 function localLink(href: string): boolean {
 	const [path, query, extra] = href.split("?");
-	if (!path || !/^#\/(?:(?:ued|claude)\/)?sessions\/[\w~-]+$/.test(path) || extra !== undefined) return false;
+	if (!path?.startsWith("#") || extra !== undefined) return false;
+
+	// 只接受已注册的目录和单个会话标识，排除目录首页及更深的 API 路径
+	const route = path.slice(1);
+	const provider = matchProvider(route);
+	if (!provider || !isRouteId(route.slice(providerRoutes[provider].path.length + 1))) return false;
 
 	// 仅允许指定记录位置和物理分支，不接受其他参数
 	for (const [field, value] of new URLSearchParams(query)) {
 		if (field === "at" && /^[a-z]+\d*:[1-9]\d*(?:\[\d+\])?$/i.test(value)) continue;
-		if (field === "branch" && /^[\w~-]+$/.test(value)) continue;
+		if (field === "branch" && isRouteId(value)) continue;
 		return false;
 	}
 	return true;

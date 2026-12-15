@@ -1,12 +1,10 @@
 import { basename } from "node:path";
 import { buildClaudeReplay } from "../claude/replay.js";
 import { scanClaude } from "../claude/source.js";
-import { ReadFailure } from "../codex/rollout.js";
+import type { TBackend } from "../shared/provider.js";
+import { ReadFailure } from "../shared/node/errors.js";
 import { iterateLocalSession, scanRollouts, type ISourceFile } from "../codex/source.js";
 import { buildReplay, type IEntry, type IOrigin, type IRecordLine, type IReplay } from "../replay/model.js";
-
-/** 可与宿主日志关联的原生会话后端 */
-type TBackend = "claude" | "codex";
 
 /** 按事件类别和 ID 分组的原生匹配候选表，键如 `tool:call_demo01`、`message:msg_demo01` */
 type TMatches = Map<string, INativeMatch[]>;

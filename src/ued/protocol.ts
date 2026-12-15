@@ -1,4 +1,5 @@
-import { protectLine } from "../replay/privacy.js";
+import type { TBackend } from "../shared/provider.js";
+import { protectLine } from "../shared/privacy.js";
 
 /** ACP 协议对象中尚未逐项校验的字段表 */
 type TFields = Record<string, unknown>;
@@ -15,7 +16,7 @@ export interface IFrame {
 	time?: number;
 
 	/** 发送或接收该帧的原生后端，缺失连接标识时无法判定归属 */
-	backend: "codex" | "claude";
+	backend: TBackend;
 
 	/** 当前日志内由后端原名和连接编号组成的标识，如 `claude-code#demo` */
 	channel: string;

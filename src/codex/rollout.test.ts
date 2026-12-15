@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 
+import { ReadFailure } from "../shared/node/errors.js";
 import { history, localStart, reconstruct } from "./reconstruct.js";
-import { readSnapshot, ReadFailure } from "./rollout.js";
+import { readSnapshot } from "./rollout.js";
 
 const root = "00000000-0000-0000-0000-000000000001";
 const child = "00000000-0000-0000-0000-000000000002";

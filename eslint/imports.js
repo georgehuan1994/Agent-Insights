@@ -19,15 +19,6 @@ export const entries = [
 
 // 迁移时与原导入一起删除，测试会检查每项是否仍有实际引用
 export const migration = [
-	// 第一阶段，读取、遮盖和产品路由
-	[["claude/source", "claude/source.test", "ued/catalog", "ued/native", "ued/replay", "web/cache", "web/server", "web/worker"],
-		"codex/rollout", "ReadFailure"],
-	[["claude/source", "claude/source.test", "ued/catalog", "ued/changes", "ued/changes.test", "ued/replay", "web/cache"],
-		"codex/source", "sourceStamp"],
-	[["claude/catalog", "claude/events", "ued/catalog", "ued/changes", "ued/protocol", "ued/replay", "replay/model"],
-		"replay/privacy", "protectLine"],
-	[["ued/observations"], "web/providers", "providers"],
-
 	// 第二阶段，只允许已使用的目录与回放类型
 	[["claude/catalog", "ued/catalog", "web/server"], "codex/catalog", "type ICatalog", "type ISessionInfo"],
 	[["web/protocol"], "codex/catalog", "type ISessionInfo"],

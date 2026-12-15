@@ -1,5 +1,5 @@
 import type { IEntry, IOrigin, IRecordLine, IReplay, IRound } from "../replay/model.js";
-import { providers } from "../web/providers.js";
+import { isRouteId, providerRoutes, type TProvider } from "../shared/provider.js";
 import type { IFrame } from "./protocol.js";
 import { validId, type IWindowLog } from "./catalog.js";
 
@@ -77,10 +77,10 @@ export function addSource(replay: IReplay, origin: IOrigin): string {
  * @param at 编码前的来源定位，窗口日志如 `W1:12`，原生内容块如 `A:12[1]`，留空时只打开目标
  * @param provider 目标所属的已注册数据源
  */
-export function jump(item: IEntry, label: string, target: string, at = "", provider: keyof typeof providers = "ued"): void {
+export function jump(item: IEntry, label: string, target: string, at = "", provider: TProvider = "ued"): void {
 	// 只允许目录标识出现在本地路由中，定位参数单独编码
-	if (!/^[a-zA-Z0-9_~-]+$/.test(target)) return;
-	const href = "#" + providers[provider].path + "/" + target + (at ? "?at=" + encodeURIComponent(at) : "");
+	if (!isRouteId(target)) return;
+	const href = "#" + providerRoutes[provider].path + "/" + target + (at ? "?at=" + encodeURIComponent(at) : "");
 
 	// 按完整链接去重，保留同一会话中指向不同记录的入口
 	const links = item.links ??= [];

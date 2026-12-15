@@ -1,5 +1,5 @@
 import type { IEntry, IRecordLine, IRound } from "../replay/model.js";
-import { protectLine } from "../replay/privacy.js";
+import { protectLine } from "../shared/privacy.js";
 import type { IClaudeSource } from "./source.js";
 
 /** Claude Code 记录中尚未校验的字段集合 */

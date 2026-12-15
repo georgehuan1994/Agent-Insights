@@ -3,6 +3,7 @@ import { marked } from "marked";
 import { type IconNode, Aperture, UserRound, Terminal, Wrench, FileDiff, Network, Layers3, Play,
 	CircleCheck, CircleDashed, Globe, ArrowUpRight, ChevronRight, X, Unplug, PanelsTopLeft, MessageSquare,
 	ShieldQuestion, History, Eye, TriangleAlert } from "lucide";
+import { providerRoutes } from "../shared/provider.js";
 import type { IEntry, IRound } from "./model.js";
 import { clock, duration, el, icon } from "./view.js";
 
@@ -17,7 +18,7 @@ export const hostGroups = ["全部", "会话", "历史加载", "权限", "执行
  * @param item 待检查的时间线条目
  */
 export function linkedHost(item: IEntry): boolean {
-	for (const link of item.links ?? []) if (link.href.startsWith("#/ued/sessions/")) return true;
+	for (const link of item.links ?? []) if (link.href.startsWith("#" + providerRoutes.ued.path + "/")) return true;
 	return false;
 }
 

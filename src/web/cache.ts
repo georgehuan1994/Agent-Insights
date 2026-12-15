@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { MessageChannel, Worker } from "node:worker_threads";
-import { ReadFailure } from "../codex/rollout.js";
+import { ReadFailure } from "../shared/node/errors.js";
 import { childStamp } from "../claude/source.js";
-import { sourceStamp } from "../codex/source.js";
+import { sourceStamp } from "../shared/node/source.js";
 import type { IRecordLine, IReplay } from "../replay/model.js";
 import type { ILoaded, TQuery, IReply } from "./worker.js";
 import type { HostDirectory, IHostSources } from "../ued/catalog.js";

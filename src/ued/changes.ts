@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Dirent, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { sourceStamp } from "../codex/source.js";
-import { protectLine } from "../replay/privacy.js";
+import { sourceStamp } from "../shared/node/source.js";
+import { protectLine } from "../shared/privacy.js";
 
 /** 一个存储范围内会话文件变更索引的位置和更新时间 */
 export interface IChangeIndex {

@@ -1,4 +1,5 @@
-import { protectLine } from "./privacy.js";
+import type { TProvider } from "../shared/provider.js";
+import { protectLine } from "../shared/privacy.js";
 import { isCall, localStart } from "../codex/reconstruct.js";
 import { relate, type IRelation } from "../codex/relations.js";
 import type { IEvidence } from "../codex/rollout.js";
@@ -139,8 +140,8 @@ export interface IReplay {
 	/** 是否单独打开了子代理会话 */
 	standaloneAgent?: boolean;
 
-	/** 解析来源，离线 Codex 快照可以省略 */
-	provider?: "codex" | "claude" | "ued";
+	/** 解析来源，Codex 的在线和离线快照均可省略 */
+	provider?: TProvider;
 
 	/** 本次回放涉及的来源文件列表 */
 	files: IOrigin[];

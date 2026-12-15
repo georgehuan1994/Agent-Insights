@@ -2,9 +2,9 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, type Dirent } from 
 import { join, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { ICatalog, ISessionInfo } from "../codex/catalog.js";
-import { sourceStamp } from "../codex/source.js";
-import { ReadFailure } from "../codex/rollout.js";
-import { protectLine } from "../replay/privacy.js";
+import { sourceStamp } from "../shared/node/source.js";
+import { ReadFailure } from "../shared/node/errors.js";
+import { protectLine } from "../shared/privacy.js";
 import { listChanges } from "./changes.js";
 import { parseProtocol } from "./protocol.js";
 

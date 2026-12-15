@@ -126,7 +126,7 @@ JSONL 记录
 - [会话目录](../../src/claude/catalog.ts)仅采样主文件头尾，最多取开头 640 KiB 和末尾 64 KiB。以文件修改时间排序，窗口外的重命名可能漏掉。子代理使用父会话 ID 和 `agentId` 共同定位。当前样本没有可验证的归档分类。
 - [文件读取](../../src/claude/source.ts)检查目录层级、文件名和行内身份，拒绝链接和重复候选。单文件上限 256 MiB。末尾仍在写入的残行暂缓解析，已换行的损坏记录使该文件不可用。子文件缺失或损坏不会阻止查看父会话。
 - [回放组装](../../src/claude/replay.ts)只关联有明确派发证据的直接子文件。元数据缺失、重复或与结果冲突时，不提供父子跳转。子目录中新出现的文件和已关联文件的变化都会触发更新提示。
-- [事件重建](../../src/claude/events.ts)只把可归属的公开事件送入时间线。原始行 API 仅提供与这些条目关联的记录。压缩摘要、推理块、凭据等经[遮盖](../../src/replay/privacy.ts)后再进入界面。搜索并非对整个配置目录做全文检索，普通对话、路径及工具输入输出仍可能含私人信息。
+- [事件重建](../../src/claude/events.ts)只把可归属的公开事件送入时间线。原始行 API 仅提供与这些条目关联的记录。压缩摘要、推理块、凭据等经[遮盖](../../src/shared/privacy.ts)后再进入界面。搜索并非对整个配置目录做全文检索，普通对话、路径及工具输入输出仍可能含私人信息。
 - `GET /api/claude/sessions` 提供目录。其下的 `/:id`、`/:id/records/:file/:line`、`/:id/search` 和 `/:id/changes` 与 Codex 共用读取、快照和来源校验。行号从 1 开始，块下标从 0 开始。用 `pnpm test` 和 `pnpm test:web` 在临时合成文件上复核跨产品切换和原文对应关系。
 
 产品层的背景资料可参阅 [Claude Code 工作原理](https://code.claude.com/docs/en/how-claude-code-works)和 [Codex App Server](https://developers.openai.com/codex/app-server/)。本文的文件命名、字段关系、样本计数和异常边界来自本机观测，不能据此承诺未来版本格式或复原服务端请求。

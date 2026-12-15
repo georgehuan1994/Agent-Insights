@@ -1,17 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import { win32 } from "node:path";
-import { sourceStamp } from "../codex/source.js";
-import { ReadFailure } from "../codex/rollout.js";
+import type { TBackend } from "../shared/provider.js";
+import { sourceStamp } from "../shared/node/source.js";
+import { ReadFailure } from "../shared/node/errors.js";
 import type { IEntry, IRecordLine, IReplay, IRound } from "../replay/model.js";
-import { protectLine } from "../replay/privacy.js";
+import { protectLine } from "../shared/privacy.js";
 import { readChanges } from "./changes.js";
 import { coverage } from "./coverage.js";
 import { windowFrames, type IHostSources } from "./catalog.js";
 import { addSource, appendWindow, jump, type IObservation } from "./observations.js";
 import { nativeIndex, readNative, type INativeMatch } from "./native.js";
-
-/** 可与 UED 回放关联的原生会话后端 */
-type TBackend = "claude" | "codex";
 
 /** 从宿主数据构建的回放及其原生关联信息 */
 interface IProjection {

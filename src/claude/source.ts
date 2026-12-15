@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { ReadFailure } from "../codex/rollout.js";
-import { sourceStamp } from "../codex/source.js";
+import { ReadFailure } from "../shared/node/errors.js";
+import { sourceStamp } from "../shared/node/source.js";
 
 /** 已校验的 Claude Code 会话文件快照，包含原文、位置和关联元数据 */
 export interface IClaudeSource {

@@ -5,7 +5,7 @@ import { appendFileSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { sourceStamp } from "../codex/source.js";
+import { sourceStamp } from "../shared/node/source.js";
 import { listChanges, readChanges } from "./changes.js";
 
 /** 变更索引与清单共用的测试会话 ID */

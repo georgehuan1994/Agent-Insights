@@ -1,10 +1,10 @@
 import { parentPort, type MessagePort } from "node:worker_threads";
-import { ReadFailure } from "../codex/rollout.js";
+import { ReadFailure } from "../shared/node/errors.js";
 import { iterateLocalSession, type ISourceFile } from "../codex/source.js";
 import { buildReplay, type IRecordLine, type IReplay } from "../replay/model.js";
 import { childStamp } from "../claude/source.js";
 import { buildClaudeReplay } from "../claude/replay.js";
-import type { TProvider } from "./providers.js";
+import type { TProvider } from "../shared/provider.js";
 import type { IHostSources } from "../ued/catalog.js";
 import { buildHostReplay, observeNative } from "../ued/replay.js";
 

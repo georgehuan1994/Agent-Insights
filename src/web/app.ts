@@ -4,7 +4,8 @@ import { el, get, icon, clock } from "../replay/view.js";
 import type { IRecordLine } from "../replay/model.js";
 import type { IChangeResult, IDirectory, ILoaded, ISearchResult, TSessionRow } from "./protocol.js";
 import { mark, setupLibrary, switchLibrary, updateDirectory } from "./library.js";
-import { providerFor, providers, type TProvider } from "./providers.js";
+import { providerFor, type TProvider } from "../shared/provider.js";
+import { providers } from "./providers.js";
 
 /** 页面当前展示的会话分支、快照和初始定位信息 */
 interface IViewed {

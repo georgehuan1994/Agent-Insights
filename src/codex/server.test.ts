@@ -110,7 +110,7 @@ async function replay(t: TestContext): Promise<void> {
 	assert.match(html, /<script src="\/app\.js"/);
 	assert.doesNotMatch(html, /仅在原行可见|id="snapshot"/);
 
-	// 未创建状态库时应降级返回分支标识，目录中不能包含磁盘文件名及返回正文
+	// Codex 沿用不带产品名的目录入口，未创建状态库时仍应列出分支并隐藏文件名和返回正文
 	const list = await request(port, root, { ...headers, Origin: "http://127.0.0.1:" + port });
 	assert.equal(list.status, 200);
 	const catalog = await list.json();
@@ -123,6 +123,7 @@ async function replay(t: TestContext): Promise<void> {
 	assert.equal(result.status, 200);
 	const data = await result.json();
 	assert.ok(data.snapshot);
+	assert.equal(data.replay.files[0]?.thread, thread);
 	assert.doesNotMatch(JSON.stringify(data), /仅在原行可见/);
 	const entry = data.replay.rounds[0].entries[1];
 	assert.equal(entry.key, "A-4");
@@ -168,6 +169,13 @@ async function rejected(t: TestContext): Promise<void> {
 	for (const fields of blocked) {
 		const response = await request(port, root, fields);
 		assert.ok(response.status >= 400 && response.status < 500);
+	}
+
+	// 即使线程存在，相似的路径段也不能回退到 Codex 会话，末尾空 ID 同样无效
+	for (const path of [root + "-extra/" + thread, "/api/sessionX/" + thread, root + "/"]) {
+		const response = await request(port, path);
+		assert.equal(response.status, 404, path);
+		assert.equal((await response.json()).error, "not-found", path);
 	}
 
 	// 使用有效快照对照不存在的分支、无效快照、隐藏行及越界路径

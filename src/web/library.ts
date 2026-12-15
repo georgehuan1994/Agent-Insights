@@ -2,7 +2,8 @@ import { Archive, ChevronRight, Folder, FolderOpen, GitBranch, MessageSquare, Ne
 	ChevronsDownUp, ChevronsUpDown, PanelsTopLeft, X } from "lucide";
 import { el, get, icon } from "../replay/view.js";
 import type { IDirectory, TSessionRow } from "./protocol.js";
-import { providers, type TProvider } from "./providers.js";
+import type { TProvider } from "../shared/provider.js";
+import { providers } from "./providers.js";
 
 /** 侧栏的会话分类，agents 在宿主目录中对应窗口 */
 type TMode = "normal" | "archive" | "agents";
@@ -15,7 +16,7 @@ const searchFolded = new Set<string>();
 let mode: TMode = "normal";
 let items: TSessionRow[] = [];
 let active = "";
-let prefix = "#/sessions/";
+let prefix = "#" + providers.codex.path + "/";
 let host = false;
 let groups = new Map<string, TSessionRow[]>();
 
