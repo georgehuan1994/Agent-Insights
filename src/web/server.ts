@@ -3,13 +3,13 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReadFailure } from "../codex/rollout.js";
-import { readCatalog, type Catalog, type SessionInfo } from "../codex/catalog.js";
+import { readCatalog, type ICatalog, type ISessionInfo } from "../codex/catalog.js";
 import { readClaudeCatalog } from "../claude/catalog.js";
 import { HostDirectory } from "../ued/catalog.js";
 import { providerFor, providers } from "./providers.js";
 import { ReplayCache } from "./cache.js";
 import { assets } from "./assets.js";
-import type { Directory, SessionRow } from "./protocol.js";
+import type { IDirectory, TSessionRow } from "./protocol.js";
 
 const host = "127.0.0.1";
 const failures = new Map<string, number>([
@@ -22,7 +22,7 @@ const failures = new Map<string, number>([
  * 只公开目录读取器已验证的标识，拒绝将任意请求参数当作磁盘路径
  * @param item 本地目录记录
  */
-function publicRow(item: SessionInfo): SessionRow {
+function publicRow(item: ISessionInfo): TSessionRow {
 	const branches: string[] = [];
 	for (const branch of item.branches) branches.push(branch.id);
 	return { ...item, branches };
@@ -56,7 +56,7 @@ function local(req: IncomingMessage): boolean {
  * @param item 本机目录项
  * @param branch 前端显式选择的分支 ID
  */
-function selectPath(item: SessionInfo, branch: string | null): string {
+function selectPath(item: ISessionInfo, branch: string | null): string {
 	if (!item.branches.length) throw new ReadFailure("not-found");
 	const id = branch ?? item.preferred;
 	if (!id) throw new ReadFailure("choose-branch");
@@ -74,7 +74,7 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 	const staticFiles = assets();
 	const hostIndex = uedHome ? new HostDirectory(uedHome) : undefined;
 	const cache = new ReplayCache(home, claudeHome, hostIndex);
-	const catalogs = new Map<string, Catalog>();
+	const catalogs = new Map<string, ICatalog>();
 
 	/**
 	 * 列表请求重新读取轻量索引，其他操作按不可变快照查找
@@ -102,7 +102,7 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 		if (path === "/sessions") {
 			const current = provider === "codex" ? process.env.CODEX_THREAD_ID : undefined;
 			const items = catalog.items.map(publicRow);
-			const directory: Directory = { items, degraded: catalog.degraded };
+			const directory: IDirectory = { items, degraded: catalog.degraded };
 			for (const item of items) if (item.id === current) directory.current = current;
 			return directory;
 		}
@@ -116,7 +116,7 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 			 * 目录 ID 是唯一允许的会话入口
 			 * @param row 本机目录行
 			 */
-			function byId(row: SessionInfo): boolean {
+			function byId(row: ISessionInfo): boolean {
 				return row.id === thread;
 			}
 			const item = catalog.items.find(byId);

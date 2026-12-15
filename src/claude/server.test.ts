@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createApp } from "../web/server.js";
-import type { ChangeResult, Directory, Loaded, SearchResult } from "../web/protocol.js";
-import type { RecordLine } from "../replay/model.js";
+import type { IChangeResult, IDirectory, ILoaded, ISearchResult } from "../web/protocol.js";
+import type { IRecordLine } from "../replay/model.js";
 import { sampleClaude } from "./fixture.js";
 
 /**
@@ -54,16 +54,16 @@ async function api(t: TestContext): Promise<void> {
 		assert.doesNotMatch(body, /HIDDEN_/);
 		return JSON.parse(body);
 	}
-	assert.equal((await read<Directory>(root)).items[0]?.name, "核对工具");
-	const other = await read<Loaded>(codex);
-	const data = await read<Loaded>(path);
+	assert.equal((await read<IDirectory>(root)).items[0]?.name, "核对工具");
+	const other = await read<ILoaded>(codex);
+	const data = await read<ILoaded>(path);
 	assert.equal(data.replay.provider, "claude");
 	assert.equal(data.replay.rounds.length, 1);
 	assert.equal(data.replay.rounds[0]?.entries[1]?.lines[1]?.line, 4);
 	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[1]?.line, 3);
 	assert.equal(data.replay.rounds[0]?.entries[2]?.lines[0]?.raw, "");
 	const query = "?snapshot=" + data.snapshot;
-	const row = await read<RecordLine>(path + "/records/A/2" + query);
+	const row = await read<IRecordLine>(path + "/records/A/2" + query);
 	assert.ok(row.masked);
 	assert.equal(JSON.parse(row.raw).message.content[2].id, "read-right");
 	await read(path + "/records/A/5" + query, 404);
@@ -71,31 +71,31 @@ async function api(t: TestContext): Promise<void> {
 	await read(path + "/records/A/2?snapshot=" + other.snapshot, 410);
 	await read(codex + "/records/A/2" + query, 410);
 	const search = path + "/search" + query + "&q=";
-	assert.deepEqual((await read<SearchResult>(search + "A:2")).matches, { "A-2-1": 2, "A-2-2": 2 });
+	assert.deepEqual((await read<ISearchResult>(search + "A:2")).matches, { "A-2-1": 2, "A-2-2": 2 });
 	for (const term of ["read-right", "A:2[2]"]) {
-		assert.deepEqual((await read<SearchResult>(search + term)).matches, { "A-2-2": 2 });
+		assert.deepEqual((await read<ISearchResult>(search + term)).matches, { "A-2-2": 2 });
 	}
-	assert.deepEqual((await read<SearchResult>(search + "HIDDEN_")).matches, {});
+	assert.deepEqual((await read<ISearchResult>(search + "HIDDEN_")).matches, {});
 	const check = path + "/changes" + query;
-	assert.equal((await read<ChangeResult>(check)).changed, false);
+	assert.equal((await read<IChangeResult>(check)).changed, false);
 	// 主文件没有写入，子代理文件与旁路元数据在首次读取后才产生
 	mkdirSync(sub, { recursive: true });
 	const child = { sessionId: id, agentId: "child", type: "user", isSidechain: true, message: { content: "子任务" } };
 	writeFileSync(join(sub, "agent-child.jsonl"), JSON.stringify(child) + "\n");
 	const meta = join(sub, "agent-child.meta.json");
 	writeFileSync(meta, JSON.stringify({ toolUseId: "delegate" }));
-	assert.equal((await read<ChangeResult>(check)).changed, true);
-	const next = await read<Loaded>(path);
+	assert.equal((await read<IChangeResult>(check)).changed, true);
+	const next = await read<ILoaded>(path);
 	assert.equal(next.replay.files[1]?.label, "S1");
 	assert.equal(next.replay.rounds[0]?.entries.at(-1)?.peer, "child");
 	await read(root);
-	const standalone = await read<Loaded>(path + "~child");
+	const standalone = await read<ILoaded>(path + "~child");
 	assert.equal(standalone.replay.standaloneAgent, true);
 	assert.equal(standalone.replay.files.length, 1);
 	assert.equal(standalone.replay.rounds[0]?.entries[0]?.kind, "AgentTask");
 	await read(path + "/records/A/2" + query, 410);
 	writeFileSync(meta, JSON.stringify({ toolUseId: "delegate", stoppedByUser: true }));
-	const last = await read<Loaded>(path);
+	const last = await read<ILoaded>(path);
 	assert.equal(last.replay.rounds[0]?.entries.at(-1)?.status, "子代理已被用户停止");
 }
 

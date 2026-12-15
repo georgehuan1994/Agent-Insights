@@ -4,18 +4,18 @@ import { MessageChannel, Worker } from "node:worker_threads";
 import { ReadFailure } from "../codex/rollout.js";
 import { childStamp } from "../claude/source.js";
 import { sourceStamp } from "../codex/source.js";
-import type { RecordLine, Replay } from "../replay/model.js";
-import type { Loaded, Query, Reply } from "./worker.js";
-import type { HostDirectory, HostSources } from "../ued/catalog.js";
+import type { IRecordLine, IReplay } from "../replay/model.js";
+import type { ILoaded, TQuery, IReply } from "./worker.js";
+import type { HostDirectory, IHostSources } from "../ued/catalog.js";
 
-interface Snapshot {
+interface ISnapshot {
 	/** 服务端临时标识，不接受外部路径 */
 	snapshot: string;
 	/** 仅含定位和展示数据，原文按行查询 */
-	replay: Replay;
+	replay: IReplay;
 }
 
-interface Slot {
+interface ISlot {
 	/** 线程 ID */
 	id: string;
 	/** 物理末端路径，同线程的不同分支不能混用 */
@@ -27,7 +27,7 @@ interface Slot {
 	/** 持有可见行正文的唯一 Worker */
 	worker: Worker;
 	/** 同一物理分支的并发读取共享一次解析 */
-	ready: Promise<Loaded>;
+	ready: Promise<ILoaded>;
 	/** 当前等待解析的请求数 */
 	waiters: number;
 	/** 就绪后写入快照对应的来源标识 */
@@ -43,7 +43,7 @@ interface Slot {
  * @param worker 持有快照的 Worker
  * @param query 本次内部请求
  */
-function ask<T>(worker: Worker, query: Query): Promise<T> {
+function ask<T>(worker: Worker, query: TQuery): Promise<T> {
 	const { port1, port2 } = new MessageChannel();
 	/**
 	 * 在投递消息前绑定响应与关闭事件
@@ -56,7 +56,7 @@ function ask<T>(worker: Worker, query: Query): Promise<T> {
 		 * 仅接收 Worker 已转换的错误码
 		 * @param message Worker 回应
 		 */
-		function receive(message: Reply): void {
+		function receive(message: IReply): void {
 			answered = true;
 			if (message.error) reject(new ReadFailure(message.error));
 			else resolve(message.value as T);
@@ -83,7 +83,7 @@ function ask<T>(worker: Worker, query: Query): Promise<T> {
  * 检查所有关联来源的元数据，不重新读取或解压正文
  * @param slot 已装配的文件快照
  */
-function changed(slot: Slot): boolean {
+function changed(slot: ISlot): boolean {
 	if (!slot.stamps) return false;
 	if (slot.children !== undefined && childStamp(slot.path) !== slot.children) return true;
 	for (const [path, stamp] of slot.stamps) {
@@ -97,7 +97,7 @@ function changed(slot: Slot): boolean {
  * @param slot 正在加载的快照
  * @param signal 当前 HTTP 请求的取消信号
  */
-async function waitFor(slot: Slot, signal?: AbortSignal): Promise<Loaded> {
+async function waitFor(slot: ISlot, signal?: AbortSignal): Promise<ILoaded> {
 	if (!signal) return slot.ready;
 	const controller = signal;
 	/**
@@ -105,7 +105,7 @@ async function waitFor(slot: Slot, signal?: AbortSignal): Promise<Loaded> {
 	 * @param resolve 本次消费者的完成函数
 	 * @param reject 本次消费者的取消函数
 	 */
-	function wait(resolve: (result: Loaded) => void, reject: (reason: Error) => void): void {
+	function wait(resolve: (result: ILoaded) => void, reject: (reason: Error) => void): void {
 		/** 取消属于一个消费者，不直接停止 Worker */
 		function cancel(): void { reject(new ReadFailure("aborted")); }
 		/** 结束后删除监听，避免请求连带持有快照 */
@@ -113,7 +113,7 @@ async function waitFor(slot: Slot, signal?: AbortSignal): Promise<Loaded> {
 		controller.addEventListener("abort", cancel, { once: true });
 		void slot.ready.then(resolve, reject).finally(release);
 	}
-	return new Promise<Loaded>(wait);
+	return new Promise<ILoaded>(wait);
 }
 
 /** 限制常驻快照及解析任务总数，最近使用的快照保留在队尾 */
@@ -125,7 +125,7 @@ export class ReplayCache {
 	/** 服务共享的只读宿主目录 */
 	private readonly host?: HostDirectory;
 	/** 包含正在解析任务的 LRU */
-	private readonly slots = new Map<string, Slot>();
+	private readonly slots = new Map<string, ISlot>();
 	/** 关闭后不再创建新的任务 */
 	private closed = false;
 
@@ -135,7 +135,7 @@ export class ReplayCache {
 	 * @param claudeHome 启用 Claude Code 时的配置根目录
 	 * @param host 启用 UED 时的目录服务
 	 */
-	constructor(home: string, claudeHome?: string, host?: HostDirectory) {
+	public constructor(home: string, claudeHome?: string, host?: HostDirectory) {
 		this.sessions = join(home, "sessions");
 		this.claudeHome = claudeHome;
 		this.host = host;
@@ -145,7 +145,7 @@ export class ReplayCache {
 	 * 释放实例并禁止再次从快照 ID 找到该实例
 	 * @param slot 被淘汰或取消的对象
 	 */
-	private async release(slot: Slot): Promise<void> {
+	private async release(slot: ISlot): Promise<void> {
 		if (!this.slots.delete(slot.token)) return;
 		slot.failure ??= "expired";
 		await slot.worker.terminate();
@@ -157,15 +157,15 @@ export class ReplayCache {
 	 * @param path 服务器核准的物理路径
 	 * @param sources 当前来源涉及的窗口和宿主历史
 	 */
-	private create(id: string, path: string, sources?: HostSources): Slot {
-		const oldest: Slot | undefined = this.slots.values().next().value;
+	private create(id: string, path: string, sources?: IHostSources): ISlot {
+		const oldest: ISlot | undefined = this.slots.values().next().value;
 		if (this.slots.size >= 3 && oldest) void this.release(oldest);
 		const worker = new Worker(new URL("./worker-entry.mjs", import.meta.url), {
 			execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 1536 },
 		});
 		const provider = id.startsWith("ued:") ? "ued" : id.startsWith("claude:") ? "claude" : "codex";
-		const slot: Slot = { id, path, scope: JSON.stringify(sources), worker, token: randomUUID(), waiters: 0,
-			ready: ask<Loaded>(worker, { action: "load", provider, id: id.slice(id.indexOf(":") + 1), path,
+		const slot: ISlot = { id, path, scope: JSON.stringify(sources), worker, token: randomUUID(), waiters: 0,
+			ready: ask<ILoaded>(worker, { action: "load", provider, id: id.slice(id.indexOf(":") + 1), path,
 				sessions: this.sessions, claudeHome: this.claudeHome, sources }) };
 		const all = this.slots;
 		/**
@@ -191,7 +191,7 @@ export class ReplayCache {
 	 * @param id 线程 ID
 	 * @param token 服务端签发的快照 ID
 	 */
-	private current(id: string, token: string): Slot {
+	private current(id: string, token: string): ISlot {
 		const slot = this.slots.get(token);
 		if (!slot?.stamps || slot.id !== id || slot.failure) throw new ReadFailure("expired");
 		this.slots.delete(token);
@@ -205,13 +205,13 @@ export class ReplayCache {
 	 * @param path 服务端目录给出的物理分支
 	 * @param signal 请求中断信号
 	 */
-	async load(id: string, path: string, signal?: AbortSignal): Promise<Snapshot> {
+	public async load(id: string, path: string, signal?: AbortSignal): Promise<ISnapshot> {
 		if (this.host) await this.host.ready();
 		const sources = this.host?.sources(id);
 		const scope = JSON.stringify(sources);
 		if (signal?.aborted) throw new ReadFailure("aborted");
 		if (this.closed) throw new ReadFailure("expired");
-		let slot: Slot | undefined;
+		let slot: ISlot | undefined;
 		for (const item of this.slots.values()) {
 			if (item.id === id && item.path === path && item.scope === scope && !item.failure && !changed(item)) {
 				slot = item;
@@ -246,7 +246,7 @@ export class ReplayCache {
 	 * @param file 文件标签
 	 * @param line 从 1 开始的物理行号
 	 */
-	async record(id: string, snapshot: string, file: string, line: number): Promise<RecordLine> {
+	public async record(id: string, snapshot: string, file: string, line: number): Promise<IRecordLine> {
 		return ask(this.current(id, snapshot).worker, { action: "record", file, line });
 	}
 
@@ -256,7 +256,7 @@ export class ReplayCache {
 	 * @param snapshot 快照 ID
 	 * @param term 字面搜索词或行号
 	 */
-	async search(id: string, snapshot: string, term: string): Promise<Record<string, number>> {
+	public async search(id: string, snapshot: string, term: string): Promise<Record<string, number>> {
 		return ask(this.current(id, snapshot).worker, { action: "search", term });
 	}
 
@@ -265,7 +265,7 @@ export class ReplayCache {
 	 * @param id 线程 ID
 	 * @param snapshot 快照 ID
 	 */
-	async changes(id: string, snapshot: string): Promise<boolean> {
+	public async changes(id: string, snapshot: string): Promise<boolean> {
 		const slot = this.current(id, snapshot);
 		if (changed(slot)) return true;
 		if (this.host) await this.host.ready();
@@ -273,7 +273,7 @@ export class ReplayCache {
 	}
 
 	/** 应用退出时回收所有解析线程 */
-	async close(): Promise<void> {
+	public async close(): Promise<void> {
 		this.closed = true;
 		this.host?.close();
 		const pending: Promise<void>[] = [];

@@ -1,29 +1,29 @@
 import { parentPort, type MessagePort } from "node:worker_threads";
 import { ReadFailure } from "../codex/rollout.js";
-import { iterateLocalSession, type SourceFile } from "../codex/source.js";
-import { buildReplay, type RecordLine, type Replay } from "../replay/model.js";
+import { iterateLocalSession, type ISourceFile } from "../codex/source.js";
+import { buildReplay, type IRecordLine, type IReplay } from "../replay/model.js";
 import { childStamp } from "../claude/source.js";
 import { buildClaudeReplay } from "../claude/replay.js";
-import type { Provider } from "./providers.js";
-import type { HostSources } from "../ued/catalog.js";
+import type { TProvider } from "./providers.js";
+import type { IHostSources } from "../ued/catalog.js";
 import { buildHostReplay, observeNative } from "../ued/replay.js";
 
-export interface Loaded {
+export interface ILoaded {
 	/** 仅携带时间线和行定位信息，原文保留在 Worker */
-	replay: Replay;
+	replay: IReplay;
 	/** 与文件读取使用同一时点的元数据，用于后续的轻量轮询 */
 	stamps: Map<string, string>;
 	/** Claude 主流在扫描前记录的子代理目录版本，包含当时不存在的空目录 */
 	children?: string;
 }
 
-export type Query = {
+export type TQuery = {
 	/** 加载本机物理分支 */
 	action: "load";
 	/** 已注册的内置解析来源 */
-	provider: Provider;
+	provider: TProvider;
 	/** 宿主索引选出的可信目录和候选窗口 */
-	sources?: HostSources;
+	sources?: IHostSources;
 	/** 要求首行与所选线程 ID 一致 */
 	id: string;
 	/** 服务端已解析出的物理文件路径 */
@@ -46,32 +46,32 @@ export type Query = {
 	term: string;
 };
 
-interface Request {
+interface IRequest {
 	/** 每个请求独占的回复通道 */
 	port: MessagePort;
 	/** 仅服务器内部可构造的命令 */
-	query: Query;
+	query: TQuery;
 }
 
-export interface Reply {
+export interface IReply {
 	/** 不含文件内容的固定错误码 */
 	error?: string;
 	/** 按命令分别返回时间线、单条原文或行号表 */
-	value?: Loaded | RecordLine | Record<string, number>;
+	value?: ILoaded | IRecordLine | Record<string, number>;
 }
 
 // 每个 Worker 只解析一个快照，避免后续查询混入其他线程或文件的新版本
-const lines = new Map<string, RecordLine>();
-let model: Replay | undefined;
+const lines = new Map<string, IRecordLine>();
+let model: IReplay | undefined;
 
 /**
  * 一次读取中提取页面可用信息，未投影和未遮盖的私密行不入缓存
  * @param query 已核准的线程 ID 和来源路径
  */
-function load(query: Extract<Query, { action: "load" }>): Loaded {
+function load(query: Extract<TQuery, { action: "load" }>): ILoaded {
 	const stamps = new Map<string, string>();
 	/** 每个来源完成投影即释放其原始行，后续子代理定位只依赖主链的元数据 */
-	function* sources(): Generator<SourceFile> {
+	function* sources(): Generator<ISourceFile> {
 		for (const source of iterateLocalSession(query.path, query.sessions)) {
 			if (source.path === query.path && source.file.thread !== query.id) throw new ReadFailure("identity-conflict");
 			if (!source.stamp) throw new ReadFailure("changed");
@@ -81,7 +81,7 @@ function load(query: Extract<Query, { action: "load" }>): Loaded {
 		}
 	}
 	const children = query.provider === "claude" && !query.id.includes("~") ? childStamp(query.path) : undefined;
-	let replay: Replay;
+	let replay: IReplay;
 	if (query.provider === "ued") {
 		if (!query.sources) throw new ReadFailure("missing-rollout");
 		replay = buildHostReplay(query.sources, query.id, query.sessions, query.claudeHome, stamps);
@@ -111,7 +111,7 @@ function load(query: Extract<Query, { action: "load" }>): Loaded {
  * @param ref 当前条目对该行的引用
  * @param needle 小写查询词
  */
-function contains(row: RecordLine | undefined, ref: RecordLine, needle: string): boolean {
+function contains(row: IRecordLine | undefined, ref: IRecordLine, needle: string): boolean {
 	if (!row?.raw.toLowerCase().includes(needle)) return false;
 	if (ref.block === undefined) return true;
 	const record = JSON.parse(row.raw);
@@ -126,7 +126,7 @@ function contains(row: RecordLine | undefined, ref: RecordLine, needle: string):
  * @param replay 当前 Worker 持有的快照
  * @param term 输入的关键词、L19 或 C:19 等定位表达式
  */
-function search(replay: Replay, term: string): Record<string, number> {
+function search(replay: IReplay, term: string): Record<string, number> {
 	const needle = term.trim().toLowerCase();
 	const location = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/.exec(needle);
 	const hits: Record<string, number> = {};
@@ -152,7 +152,7 @@ function search(replay: Replay, term: string): Record<string, number> {
  * 只从完成投影的快照读取，不根据 HTTP 参数拼接磁盘路径
  * @param query 加载、读取或搜索请求
  */
-function answer(query: Query): Reply {
+function answer(query: TQuery): IReply {
 	if (query.action === "load" && !model) return { value: load(query) };
 	if (!model) return { error: "expired" };
 	if (query.action === "search") return { value: search(model, query.term) };
@@ -188,7 +188,7 @@ function code(error: unknown): string {
  * 请求通过独立的 MessagePort 回复，结束时释放监听器
  * @param request 主线程传递的命令及回复端口
  */
-function handle({ query, port }: Request): void {
+function handle({ query, port }: IRequest): void {
 	try {
 		port.postMessage(answer(query));
 	} catch (error) {

@@ -10,7 +10,7 @@ export const rolloutFilename: RegExp = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\d
 	+ ")(?:_(" + uuid + "))?\\.jsonl(\\.zst)?$", "i");
 
 /** 保留回放和原文定位所需的元数据 */
-export interface Evidence {
+export interface IEvidence {
 	/** 从 1 开始的原始行号 */
 	line: number;
 	/** 解压后行末下一字节的位置 */
@@ -39,7 +39,7 @@ export interface Evidence {
 	duration?: number;
 }
 
-interface Prefix {
+interface IPrefix {
 	/** 前缀所在的物理 rollout ID */
 	source: string;
 	/** 不包含该序号 */
@@ -48,7 +48,7 @@ interface Prefix {
 	offset: number;
 }
 
-export interface Rollout {
+export interface IRollout {
 	/** 文件名末段的物理 ID */
 	id: string;
 	/** 首行确定的线程 ID */
@@ -64,9 +64,9 @@ export interface Rollout {
 	/** 边界覆盖了有明确本线程证据的旧记录，无法按该字段丢弃前缀 */
 	boundaryConflict?: boolean;
 	/** 物理前缀引用 */
-	base?: Prefix;
+	base?: IPrefix;
 	/** 包括继承历史的逐行投影 */
-	rows: Evidence[];
+	rows: IEvidence[];
 }
 
 /** 对外诊断只暴露固定原因和行号 */
@@ -79,7 +79,7 @@ export class ReadFailure extends Error {
 	 * @param reason 固定的异常分类
 	 * @param line 物理行号
 	 */
-	constructor(reason: string, line = 0) {
+	public constructor(reason: string, line = 0) {
 		super(reason);
 		this.line = line;
 	}
@@ -114,7 +114,7 @@ function count(value: unknown): number | undefined {
  * 读取物理前缀引用，字段不全不能猜测切点
  * @param value 首条元数据的 history_base
  */
-function prefix(value: unknown): Prefix | undefined {
+function prefix(value: unknown): IPrefix | undefined {
 	if (value == null) return undefined;
 	const base = object(value);
 	const source = id(base.thread_id);
@@ -135,7 +135,7 @@ const items = new Set(["CommandExecution", "FileChange", "McpToolCall", "CollabA
  * @param type 外层记录的类型
  * @param data 外层记录的 payload
  */
-function project(row: Evidence, type: string, data: Record<string, unknown>): void {
+function project(row: IEvidence, type: string, data: Record<string, unknown>): void {
 	const tag = id(data.type) ?? "";
 	if (type === "response_item") {
 		if (responses.has(tag)) {
@@ -184,9 +184,9 @@ function project(row: Evidence, type: string, data: Record<string, unknown>): vo
  * @param thread 文件名的首个 ID
  * @param physical 文件名的末个 ID
  */
-function decode(raw: Buffer, thread: string, physical: string): Rollout {
-	const rows: Evidence[] = [];
-	const file: Rollout = { id: physical, thread, rows };
+function decode(raw: Buffer, thread: string, physical: string): IRollout {
+	const rows: IEvidence[] = [];
+	const file: IRollout = { id: physical, thread, rows };
 	const utf8 = new TextDecoder("utf-8", { fatal: true });
 	for (let pos = 0; pos < raw.length;) {
 		const lf = raw.indexOf(10, pos);
@@ -220,7 +220,7 @@ function decode(raw: Buffer, thread: string, physical: string): Rollout {
 			if ((record.ordinal != null && ordinal === undefined) || (line > 1 && (previous === undefined
 				? ordinal !== undefined : ordinal !== previous + 1))) throw new ReadFailure("ordinal");
 			const ms = Date.parse(id(record.timestamp) ?? "");
-			const row: Evidence = { line, end, ordinal, time: Number.isFinite(ms) ? ms : undefined, kind: "unknown" };
+			const row: IEvidence = { line, end, ordinal, time: Number.isFinite(ms) ? ms : undefined, kind: "unknown" };
 			project(row, type, data);
 			rows.push(row);
 		} catch (error) {
@@ -286,9 +286,9 @@ function decompress(bytes: Buffer): Buffer {
 	return parts.length === 1 && parts[0] ? parts[0] : Buffer.concat(parts, total);
 }
 
-export interface Snapshot {
+export interface ISnapshot {
 	/** 与原文使用同一批字节的定位信息 */
-	file: Rollout;
+	file: IRollout;
 	/** 按解压后物理偏移截取的原文，仅供本机查看 */
 	raw: Buffer;
 }
@@ -298,7 +298,7 @@ export interface Snapshot {
  * @param path Codex 标准名称的明文或压缩文件
  * @param end 上层分支声明的排他字节边界，省略时读取全文件
  */
-export function readSnapshot(path: string, end?: number): Snapshot {
+export function readSnapshot(path: string, end?: number): ISnapshot {
 	const match = rolloutFilename.exec(basename(path));
 	if (!match?.[1]) throw new ReadFailure("name");
 	try {

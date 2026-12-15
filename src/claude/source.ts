@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { ReadFailure } from "../codex/rollout.js";
 import { sourceStamp } from "../codex/source.js";
 
-export interface ClaudeSource {
+export interface IClaudeSource {
 	/** 当前回放的短名，A 为选定文件，S1 起为关联子文件 */
 	label: string;
 	/** 通过来源验证的本机绝对路径 */
@@ -31,7 +31,7 @@ export interface ClaudeSource {
 	stoppedByUser?: boolean;
 }
 
-export interface ClaudeFile {
+export interface IClaudeFile {
 	/** 目录中的逻辑 ID，子代理增加主会话命名空间 */
 	id: string;
 	/** 枚举得到的文件绝对路径 */
@@ -44,7 +44,7 @@ export interface ClaudeFile {
 	agentId?: string;
 }
 
-interface Meta {
+interface IMeta {
 	/** 只接受安全的短类型名，不取派发正文 */
 	type?: string;
 	/** 元数据关联的调用 ID */
@@ -102,9 +102,9 @@ export function childStamp(mainPath: string): string {
  * 按 Claude 项目目录的固定层级建立白名单，不递归进入工具结果和备份
  * @param home Claude Code 配置根目录
  */
-export function scanClaude(home: string): ClaudeFile[] {
+export function scanClaude(home: string): IClaudeFile[] {
 	const root = resolve(home, "projects");
-	const files: ClaudeFile[] = [];
+	const files: IClaudeFile[] = [];
 	for (const folder of list(root)) {
 		if (!folder.isDirectory()) continue;
 		const project = join(root, folder.name);
@@ -130,7 +130,7 @@ export function scanClaude(home: string): ClaudeFile[] {
  * 旁路文件只用于验证工具归属，不从 description 等字段还原用户消息
  * @param file 已枚举的子代理文件
  */
-export function agentMeta(file: ClaudeFile): Meta | undefined {
+export function agentMeta(file: IClaudeFile): IMeta | undefined {
 	if (!file.agentId) return undefined;
 	const metaPath = file.path.slice(0, -6) + ".meta.json";
 	const metaStamp = sourceStamp(metaPath);
@@ -147,21 +147,21 @@ export function agentMeta(file: ClaudeFile): Meta | undefined {
 	}
 }
 
-interface Dispatch {
+interface IDispatch {
 	/** 用于与 sourceToolAssistantUUID 交叉验证的派发消息 ID */
 	assistant?: string;
 	/** 回执中的子代理 ID，异步未返回或用户中断时可能不存在 */
 	result?: string;
 }
 
-type Calls = Map<string, Dispatch | null>;
+type TCalls = Map<string, IDispatch | null>;
 
 /**
  * 在一次解码中收集关联依据，结果到达顺序不参与配对
  * @param index 仅属于当前主文件的调用索引
  * @param value 解码后的事件
  */
-function dispatch(index: Calls, value: Record<string, unknown>): void {
+function dispatch(index: TCalls, value: Record<string, unknown>): void {
 	const { message, toolUseResult } = value;
 	if (!message || typeof message !== "object" || !("content" in message) || !Array.isArray(message.content)) return;
 	for (const part of message.content) {
@@ -191,7 +191,7 @@ function dispatch(index: Calls, value: Record<string, unknown>): void {
  * @param stamp 读取前后的相同标记
  * @param calls 主文件需要收集派发关系时提供
  */
-function decode(file: ClaudeFile, data: Buffer, stamp: string, calls?: Calls): ClaudeSource {
+function decode(file: IClaudeFile, data: Buffer, stamp: string, calls?: TCalls): IClaudeSource {
 	const raw: string[] = [];
 	const offsets: number[] = [];
 	const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -236,7 +236,7 @@ function decode(file: ClaudeFile, data: Buffer, stamp: string, calls?: Calls): C
  * @param calls 主流派发索引
  * @param meta 关联子代理时使用的元数据
  */
-function read(file: ClaudeFile, calls?: Calls, meta?: Meta): ClaudeSource {
+function read(file: IClaudeFile, calls?: TCalls, meta?: IMeta): IClaudeSource {
 	const stamp = sourceStamp(file.path);
 	if (!stamp) throw new ReadFailure("missing-rollout");
 	try {
@@ -264,18 +264,18 @@ function read(file: ClaudeFile, calls?: Calls, meta?: Meta): ClaudeSource {
  * @param id 逻辑目录 ID
  * @param path 服务端从目录选定的物理路径
  */
-export function loadClaudeSession(home: string, id: string, path: string): ClaudeSource[] {
+export function loadClaudeSession(home: string, id: string, path: string): IClaudeSource[] {
 	const all = scanClaude(home);
-	const ids = new Map<string, ClaudeFile | null>();
+	const ids = new Map<string, IClaudeFile | null>();
 	for (const file of all) ids.set(file.id, ids.has(file.id) ? null : file);
 	const selected = ids.get(id);
 	if (!selected || selected.path !== path) throw new ReadFailure("missing-rollout");
 	if (selected.agentId) return [read(selected, undefined, agentMeta(selected))];
 
-	const calls: Calls = new Map();
+	const calls: TCalls = new Map();
 	const sources = [read(selected, calls)];
-	const unique = new Map<string, ClaudeFile | null>();
-	const metadata = new Map<string, Meta>();
+	const unique = new Map<string, IClaudeFile | null>();
+	const metadata = new Map<string, IMeta>();
 	for (const file of all) {
 		if (!file.agentId || selected.project !== file.project || selected.session !== file.session || !ids.get(file.id)) continue;
 		const meta = agentMeta(file);

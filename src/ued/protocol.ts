@@ -1,8 +1,8 @@
 import { protectLine } from "../replay/privacy.js";
 
-type Fields = Record<string, unknown>;
+type TFields = Record<string, unknown>;
 
-export interface Frame {
+export interface IFrame {
 	/** 从 1 开始的物理行号 */
 	line: number;
 	/** 原始 UTF-8 文件中的行首字节偏移 */
@@ -42,7 +42,7 @@ export interface Frame {
 	/** 正文的协议字段名 */
 	kind?: "params" | "result" | "error";
 	/** 已遮盖的正文对象，不含日志文本和外层字段名 */
-	data: Fields;
+	data: TFields;
 	/** 展示时不可当作未经处理的原件 */
 	masked: boolean;
 	/** 协议头报告的 RPC 耗时，单位为毫秒 */
@@ -61,8 +61,8 @@ const hidden = "〔内容已遮盖〕";
  * 未知对象形态不参与字段提取
  * @param value 任意协议值
  */
-function fields(value: unknown): Fields {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
+function fields(value: unknown): TFields {
+	return value && typeof value === "object" && !Array.isArray(value) ? value as TFields : {};
 }
 
 /**
@@ -78,7 +78,7 @@ function identifier(value: unknown): string | undefined {
  * @param frame 当前物理观察
  * @param raw 仅包含 params、result 或 error 的原始 JSON
  */
-function payload(frame: Frame, raw: string): Fields {
+function payload(frame: IFrame, raw: string): TFields {
 	const safe = protectLine(raw);
 	frame.masked = safe.masked;
 	/**
@@ -116,9 +116,9 @@ function payload(frame: Frame, raw: string): Fields {
  * @param line 物理行号
  * @param offset 行首字节位置
  */
-function decode(raw: string, line: number, offset: number): Frame {
+function decode(raw: string, line: number, offset: number): IFrame {
 	const head = header.exec(raw);
-	const frame: Frame = { line, offset, channel: "", backend: head?.[5] === "claude-code" ? "claude" : "codex",
+	const frame: IFrame = { line, offset, channel: "", backend: head?.[5] === "claude-code" ? "claude" : "codex",
 		direction: head?.[7] === "→" ? "send" : "receive", type: "Gap", method: "", data: {}, masked: true, gap: "invalid" };
 	if (!head) return frame;
 	frame.channel = head[5] + "#" + head[6];
@@ -144,8 +144,8 @@ function decode(raw: string, line: number, offset: number): Frame {
 	}
 	delete frame.gap;
 	frame.method = method!;
-	frame.type = type as Frame["type"];
-	frame.kind = kind as Frame["kind"];
+	frame.type = type as IFrame["type"];
+	frame.kind = kind as IFrame["kind"];
 	frame.id = id;
 	if (duration && Number.isSafeInteger(Number(duration))) frame.duration = Number(duration);
 	frame.session = identifier(frame.data.sessionId);
@@ -159,7 +159,7 @@ function decode(raw: string, line: number, offset: number): Frame {
  * @param request 已在同一连接内找到的反向请求
  * @param reply 当前响应
  */
-function compatible(request: Frame, reply: Frame): boolean {
+function compatible(request: IFrame, reply: IFrame): boolean {
 	if (reply.session && request.session && reply.session !== request.session) return false;
 	const exact = request.method === reply.method;
 	if (reply.kind !== "result") return exact;
@@ -183,8 +183,8 @@ function compatible(request: Frame, reply: Frame): boolean {
  * 独立维护每一发起方向的请求号空间，同号冲突不猜测归属
  * @param frames 当前文件按物理行排列的观察
  */
-function pairFrames(frames: Frame[]): void {
-	const connections = new Map<string, Map<string, Frame | null>>();
+function pairFrames(frames: IFrame[]): void {
+	const connections = new Map<string, Map<string, IFrame | null>>();
 	for (const frame of frames) {
 		if (!frame.id || (frame.type !== "Request" && frame.type !== "Response")) continue;
 		const request = frame.type === "Request";
@@ -214,11 +214,11 @@ function pairFrames(frames: Frame[]): void {
 	}
 }
 
-interface Segment {
+interface ISegment {
 	/** 同一外层会话当前覆盖的闭合请求 */
-	active: Set<Frame>;
+	active: Set<IFrame>;
 	/** 该外层会话最近一次 SDK 初始化证据 */
-	init?: Frame;
+	init?: IFrame;
 }
 
 /**
@@ -226,7 +226,7 @@ interface Segment {
  * @param start 请求端点
  * @param end 响应端点
  */
-function interval(start: Frame, end: Frame): Frame["phase"] {
+function interval(start: IFrame, end: IFrame): IFrame["phase"] {
 	if (start.direction !== "send" || end.kind !== "result") return;
 	switch (start.method) {
 		case "session/load": return "load";
@@ -239,8 +239,8 @@ function interval(start: Frame, end: Frame): Frame["phase"] {
  * 扫描第二遍，将晚到的 RPC 端点回填至原来的行，并保留初始化分段
  * @param frames 已完成双向配对的观察
  */
-function segments(frames: Frame[]): void {
-	const channels = new Map<string, Map<string, Segment>>();
+function segments(frames: IFrame[]): void {
+	const channels = new Map<string, Map<string, ISegment>>();
 	for (const frame of frames) {
 		if (frame.type === "Request" && frame.method === "initialize") channels.delete(frame.channel);
 		if (!frame.session) continue;
@@ -293,8 +293,8 @@ function segments(frames: Frame[]): void {
  * 在单个 ACP 日志内重建证据，末尾换行不创建额外记录
  * @param text 固定快照的 UTF-8 全文，保留原始换行
  */
-export function parseProtocol(text: string): Frame[] {
-	const frames: Frame[] = [];
+export function parseProtocol(text: string): IFrame[] {
+	const frames: IFrame[] = [];
 	let offset = 0;
 	for (let begin = 0; begin < text.length;) {
 		const lf = text.indexOf("\n", begin);

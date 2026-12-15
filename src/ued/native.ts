@@ -2,21 +2,21 @@ import { basename } from "node:path";
 import { buildClaudeReplay } from "../claude/replay.js";
 import { scanClaude } from "../claude/source.js";
 import { ReadFailure } from "../codex/rollout.js";
-import { iterateLocalSession, scanRollouts, type SourceFile } from "../codex/source.js";
-import { buildReplay, type Entry, type Origin, type RecordLine, type Replay } from "../replay/model.js";
+import { iterateLocalSession, scanRollouts, type ISourceFile } from "../codex/source.js";
+import { buildReplay, type IEntry, type IOrigin, type IRecordLine, type IReplay } from "../replay/model.js";
 
-type Backend = "claude" | "codex";
-type Matches = Map<string, NativeMatch[]>;
+type TBackend = "claude" | "codex";
+type TMatches = Map<string, INativeMatch[]>;
 
-export interface NativeMatch {
+export interface INativeMatch {
 	/** 原生标识，仅在已验证的会话范围内比较 */
 	id: string;
 	/** 区分工具、助手消息和文件变更的键空间 */
 	kind: "tool" | "message" | "change";
 	/** 已配对并完成脱敏的原生回放条目 */
-	item: Entry;
+	item: IEntry;
 	/** 该条目所在的原生文件 */
-	source: Origin;
+	source: IOrigin;
 	/** 原生声明的工具名称 */
 	name?: string;
 	/** 仅供对照的文件路径，永不打开 */
@@ -51,8 +51,8 @@ function unique(paths: string[], transcripts: string[]): string | undefined {
  * @param transcripts 同后端、同会话的历史路径提示
  * @param stamps 参与本次快照的原生文件版本
  */
-export function readNative(backend: Backend, session: string, sessions: string, claudeHome: string | undefined,
-	transcripts: string[], stamps: Map<string, string>): Replay | undefined {
+export function readNative(backend: TBackend, session: string, sessions: string, claudeHome: string | undefined,
+	transcripts: string[], stamps: Map<string, string>): IReplay | undefined {
 	if (backend === "claude") {
 		if (!claudeHome) return;
 		const paths: string[] = [];
@@ -63,7 +63,7 @@ export function readNative(backend: Backend, session: string, sessions: string, 
 	const path = unique(scanRollouts(sessions).threads.get(session) ?? [], transcripts);
 	if (!path) return;
 	/** 原生层已验证历史引用，只读到目标文件为止，避免带入其他线程的子代理 */
-	function* sources(): Generator<SourceFile> {
+	function* sources(): Generator<ISourceFile> {
 		for (const source of iterateLocalSession(path!, sessions)) {
 			const { file } = source;
 			if (source.path === path && (file.thread !== session || file.session && file.session !== session)) {
@@ -90,7 +90,7 @@ export function readNative(backend: Backend, session: string, sessions: string, 
  * @param line 原生回放引用
  * @param source 当前轮次的文件
  */
-function record(line: RecordLine, source: Origin): Record<string, unknown> {
+function record(line: IRecordLine, source: IOrigin): Record<string, unknown> {
 	if (!line.raw || line.projected || (line.source && line.source !== source.label)
 		|| line.line < source.first || line.line > source.last) return {};
 	return JSON.parse(line.raw);
@@ -119,7 +119,7 @@ function identifier(value: unknown): string | undefined {
  * @param session 目标主会话 ID
  * @param standalone 是否通过子代理入口单独打开
  */
-function claude(item: Entry, source: Origin, session: string, standalone = false): NativeMatch | undefined {
+function claude(item: IEntry, source: IOrigin, session: string, standalone = false): INativeMatch | undefined {
 	const [line, result] = item.lines;
 	if (item.kind !== "function_call" || line?.block === undefined) return;
 	const row = record(line, source);
@@ -133,7 +133,7 @@ function claude(item: Entry, source: Origin, session: string, standalone = false
 	const id = identifier(use?.id);
 	if (!id || use.type !== "tool_use") return;
 	const path = use.input?.file_path;
-	const match: NativeMatch = { kind: "tool", id, source, item, name: typeof use.name === "string" ? use.name : undefined,
+	const match: INativeMatch = { kind: "tool", id, source, item, name: typeof use.name === "string" ? use.name : undefined,
 		paths: typeof path === "string" && path !== "〔内容已遮盖〕" ? [path] : [] };
 	if (!result || result.block === undefined || !match.paths.length) return match;
 	const output = record(result, source);
@@ -153,7 +153,7 @@ function claude(item: Entry, source: Origin, session: string, standalone = false
  * @param item Codex 原生回放条目
  * @param source 原生轮次的来源
  */
-function codex(item: Entry, source: Origin): NativeMatch | undefined {
+function codex(item: IEntry, source: IOrigin): INativeMatch | undefined {
 	const call = item.kind === "function_call" || item.kind === "custom_tool_call";
 	if (!call && !["AgentMessage", "CommandExecution", "McpToolCall", "FileChange"].includes(item.kind)) return;
 	for (const line of item.lines) {
@@ -179,7 +179,7 @@ function codex(item: Entry, source: Origin): NativeMatch | undefined {
  * @param index 当前索引
  * @param match 待添加的单条原生证据
  */
-function append(index: Matches, match: NativeMatch): void {
+function append(index: TMatches, match: INativeMatch): void {
 	const key = match.kind + ":" + match.id;
 	const entries = index.get(key) ?? [];
 	entries.push(match);
@@ -192,14 +192,14 @@ function append(index: Matches, match: NativeMatch): void {
  * @param backend 与原生快照对应的后端
  * @param session 目标会话 ID
  */
-export function nativeIndex(replay: Replay, backend: Backend, session: string): Matches {
-	const index: Matches = new Map();
-	const sources = new Map<string, Origin>();
+export function nativeIndex(replay: IReplay, backend: TBackend, session: string): TMatches {
+	const index: TMatches = new Map();
+	const sources = new Map<string, IOrigin>();
 	for (const source of replay.files) sources.set(source.label, source);
 	for (const round of replay.rounds) {
 		const source = sources.get(round.source);
 		if (!source || backend === "codex" && source.thread !== session) continue;
-		const local: Matches = new Map();
+		const local: TMatches = new Map();
 		for (const item of round.entries) {
 			const match = backend === "claude" ? claude(item, source, session, replay.standaloneAgent) : codex(item, source);
 			if (match) append(local, match);

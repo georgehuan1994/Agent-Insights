@@ -12,7 +12,7 @@ const first = "a1111111111111111";
 const second = "a2222222222222222";
 const message = JSON.stringify({ type: "user", sessionId, version: "2.1.287", message: { content: "示例提问" } });
 
-interface Fixture {
+interface IFixture {
 	/** 当前测试创建的 Claude 配置目录 */
 	home: string;
 	/** 主流绝对路径 */
@@ -25,7 +25,7 @@ interface Fixture {
  * 创建独立的主会话与空子目录
  * @param t 管理临时文件生命周期
  */
-function fixture(t: TestContext): Fixture {
+function fixture(t: TestContext): IFixture {
 	const home = mkdtempSync(join(tmpdir(), "insights-claude-source-"));
 	/** 仅清理当前用例的临时目录 */
 	function cleanup(): void {

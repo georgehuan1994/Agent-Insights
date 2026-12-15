@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { loadSession } from "./source.js";
 import { renderPage } from "../replay/build.js";
-import { buildReplay, type Replay } from "../replay/model.js";
+import { buildReplay, type IReplay } from "../replay/model.js";
 
 /** 构造用于验证物理字节、行号与转义边界的合成记录 */
 function sample(): string[] {
@@ -27,7 +27,7 @@ function sample(): string[] {
 }
 
 /** 用真正的读取器验证 CRLF 和中文对行偏移的影响 */
-function fixture(): Replay {
+function fixture(): IReplay {
 	const root = mkdtempSync(join(tmpdir(), "insights-page-"));
 	try {
 		const path = join(root, "rollout-2026-01-01T00-00-00-11111111-1111-1111-1111-111111111111.jsonl");

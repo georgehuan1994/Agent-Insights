@@ -1,6 +1,6 @@
 import { createElement, type IconNode, Check, Copy, ExternalLink, Files, ArrowUp, ArrowDown, X, ArrowLeft,
 	ChevronRight, WrapText, Maximize2, Search, ArrowUpRight } from "lucide";
-import type { Entry, Origin, RecordLine } from "./model.js";
+import type { IEntry, IOrigin, IRecordLine } from "./model.js";
 
 const icons: Record<string, IconNode> = {
 	Copy, ExternalLink, Files, ArrowUp, ArrowDown, X, ArrowLeft, ChevronRight, WrapText, Maximize2, Search,
@@ -138,14 +138,14 @@ function highlight(text: string, block?: number): void {
 }
 
 let pretty = true;
-let current: RecordLine | undefined;
-let chosen: RecordLine | undefined;
+let current: IRecordLine | undefined;
+let chosen: IRecordLine | undefined;
 let path = "";
 let rendered = "";
 let retrieval: AbortController | undefined;
 
 /** 与当前会话快照绑定的异步原文请求 */
-export type ReadRecord = (file: string, line: number, signal: AbortSignal) => Promise<RecordLine>;
+export type TReadRecord = (file: string, line: number, signal: AbortSignal) => Promise<IRecordLine>;
 
 /** 切换会话时清空上一条可能仍在传输中的记录 */
 export function clearRecord(): void {
@@ -171,7 +171,7 @@ export function clearRecord(): void {
  * @param files 快照文件索引
  * @param item 重新渲染后的同一条目
  */
-export function restoreRecord(file: Origin, files: Map<string, Origin>, item: Entry): RecordLine | undefined {
+export function restoreRecord(file: IOrigin, files: Map<string, IOrigin>, item: IEntry): IRecordLine | undefined {
 	if (!chosen) return;
 	for (const record of item.lines) {
 		if (files.get(record.source ?? file.label)?.path === path && record.line === chosen.line &&
@@ -202,7 +202,7 @@ function renderJson(): void {
  * @param reader 本机服务的按行读取入口，离线快照不传入
  * @param scroll 用户更新当前快照前的阅读位置
  */
-async function openRecord(button: HTMLElement, file: Origin, record: RecordLine, reader?: ReadRecord, scroll?: number): Promise<void> {
+async function openRecord(button: HTMLElement, file: IOrigin, record: IRecordLine, reader?: TReadRecord, scroll?: number): Promise<void> {
 	retrieval?.abort();
 	const request = new AbortController();
 	retrieval = request;
@@ -278,7 +278,7 @@ function localLink(href: string): boolean {
  * 只允许应用内的会话与行定位链接，日志中的路径、协议和站外地址不可导航
  * @param item 当前条目
  */
-function explain(item: Entry): void {
+function explain(item: IEntry): void {
 	const box = get("relation");
 	const gap = item.kind === "ued_gap";
 	box.classList.toggle("gap", gap);
@@ -307,7 +307,7 @@ function explain(item: Entry): void {
  * @param reader 动态获取当前快照原行
  * @param scroll 首次打开时恢复的滚动位置
  */
-export function inspect(item: Entry, file: Origin, files: Map<string, Origin>, preferred?: RecordLine, reader?: ReadRecord, scroll?: number): void {
+export function inspect(item: IEntry, file: IOrigin, files: Map<string, IOrigin>, preferred?: IRecordLine, reader?: TReadRecord, scroll?: number): void {
 	clearRecord();
 	explain(item);
 	const tabs = get("records");

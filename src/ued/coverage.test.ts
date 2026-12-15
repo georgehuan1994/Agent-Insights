@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Entry } from "../replay/model.js";
+import type { IEntry } from "../replay/model.js";
 import { coverage } from "./coverage.js";
 
 const path = "C:/sample/file.ts";
@@ -13,7 +13,7 @@ const patch = { oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: ["-ol
  * @param text 原生 unified_diff
  * @param extra 同一事件中其他路径下的变更
  */
-function entry(text: string, extra: Record<string, unknown> = {}): Entry {
+function entry(text: string, extra: Record<string, unknown> = {}): IEntry {
 	const changes = { [path]: { type: "update", move_path: null, unified_diff: text }, ...extra };
 	const item = { type: "FileChange", id: "example", status: "completed", changes };
 	const raw = JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item } });

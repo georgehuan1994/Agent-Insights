@@ -2,22 +2,22 @@ import { lstatSync, readdirSync, type Dirent } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { history, localStart } from "./reconstruct.js";
-import { ReadFailure, readSnapshot, rolloutFilename, type Rollout } from "./rollout.js";
+import { ReadFailure, readSnapshot, rolloutFilename, type IRollout } from "./rollout.js";
 
-export interface SourceFile {
+export interface ISourceFile {
 	/** 主分支按顺序标为 A、B 等，直属子代理标为 S1、S2 等 */
 	label: string;
 	/** 用于定位原件的本机绝对路径 */
 	path: string;
 	/** 主分支仅含所选分叉前缀，子文件保留原始行号和继承边界 */
-	file: Rollout;
+	file: IRollout;
 	/** 第 n 行对应下标 n - 1，保留原始空白并去除行结束符 */
 	raw: string[];
 	/** 文件读取前后保持一致的元数据，仅供服务端检测磁盘变更 */
 	stamp?: string;
 }
 
-interface FileIndex {
+interface IFileIndex {
 	/** history_base 引用的物理文件 ID，保留冲突候选 */
 	physical: Map<string, string[]>;
 	/** 线程 ID 可能对应多个物理文件 */
@@ -32,7 +32,7 @@ interface FileIndex {
  * @param index 两个来源共用的物理索引
  * @param archived 当前目录是否属于归档
  */
-function scanDirectory(root: string, index: FileIndex, archived: boolean): void {
+function scanDirectory(root: string, index: IFileIndex, archived: boolean): void {
 	let entries: Dirent[];
 	try {
 		if (!lstatSync(root).isDirectory()) return;
@@ -59,9 +59,9 @@ function scanDirectory(root: string, index: FileIndex, archived: boolean): void 
  * 只读文件名，兼顾普通目录和归档目录之间的跨文件引用
  * @param sessions 本机 Codex 的 sessions 目录
  */
-export function scanRollouts(sessions: string): FileIndex {
+export function scanRollouts(sessions: string): IFileIndex {
 	const root = resolve(sessions);
-	const index: FileIndex = { physical: new Map(), threads: new Map(), archived: new Set() };
+	const index: IFileIndex = { physical: new Map(), threads: new Map(), archived: new Set() };
 	scanDirectory(root, index, false);
 	if (basename(root) === "sessions") {
 		scanDirectory(join(dirname(root), "archived_sessions"), index, true);
@@ -107,7 +107,7 @@ export function sourceStamp(path: string): string {
  * @param path 本机绝对路径
  * @param end 父级分支排他字节偏移
  */
-function readSource(path: string, end?: number): SourceFile {
+function readSource(path: string, end?: number): ISourceFile {
 	const stamp = sourceStamp(path);
 	if (!stamp) throw new ReadFailure("missing-rollout");
 	const { file, raw } = readSnapshot(path, end);
@@ -126,7 +126,7 @@ function readSource(path: string, end?: number): SourceFile {
  * @param main 按分支顺序排列的文件
  * @param threads 逻辑线程到文件路径的候选表
  */
-function* children(main: SourceFile[], threads: Map<string, string[]>): Generator<SourceFile> {
+function* children(main: ISourceFile[], threads: Map<string, string[]>): Generator<ISourceFile> {
 	let count = 0;
 	const seen = new Set<string>();
 	// 主分支之间的交互不能让已截断的父文件再次被整份读入
@@ -136,7 +136,7 @@ function* children(main: SourceFile[], threads: Map<string, string[]>): Generato
 			if (!row.peer || (row.owner && row.owner !== file.thread) || seen.has(row.peer)) continue;
 			const paths = threads.get(row.peer);
 			if (!paths?.[0] || paths.length !== 1) continue;
-			let child: SourceFile;
+			let child: ISourceFile;
 			try {
 				child = readSource(paths[0]);
 			} catch (error) {
@@ -171,11 +171,11 @@ function label(position: number): string {
  * @param path 用户选定的末端 rollout 路径
  * @param files 父级物理文件与子代理候选表
  */
-function* assemble(path: string, files: FileIndex): Generator<SourceFile> {
+function* assemble(path: string, files: IFileIndex): Generator<ISourceFile> {
 	const tip = readSource(path);
 	const { physical, threads } = files;
-	const sources = new Map<string, SourceFile>();
-	const index = new Map<string, Rollout[]>();
+	const sources = new Map<string, ISourceFile>();
+	const index = new Map<string, IRollout[]>();
 	let current = tip;
 	for (;;) {
 		sources.set(current.file.id, current);
@@ -187,7 +187,7 @@ function* assemble(path: string, files: FileIndex): Generator<SourceFile> {
 	// 除字节边界外，还必须核对父子文件两侧的 ordinal、物理 ID 及引用环
 	const segments = history(tip.file, index);
 	if (!segments) throw new ReadFailure("invalid-history");
-	const main: SourceFile[] = [];
+	const main: ISourceFile[] = [];
 	for (const { file, length } of segments) {
 		const source = sources.get(file.id);
 		if (!source || source.raw.length !== length) throw new ReadFailure("invalid-history");
@@ -204,7 +204,7 @@ function* assemble(path: string, files: FileIndex): Generator<SourceFile> {
  * @param path 用户指定的末端文件路径
  * @param sessions 父级物理文件与子代理所在的 sessions 目录
  */
-export function loadSession(path: string, sessions: string): SourceFile[] {
+export function loadSession(path: string, sessions: string): ISourceFile[] {
 	return [...assemble(resolve(path), scanRollouts(sessions))];
 }
 
@@ -213,7 +213,7 @@ export function loadSession(path: string, sessions: string): SourceFile[] {
  * @param path 服务端根据目录索引找到的文件路径
  * @param sessions 当前 Codex 的 sessions 根目录
  */
-export function iterateLocalSession(path: string, sessions: string): Iterable<SourceFile> {
+export function iterateLocalSession(path: string, sessions: string): Iterable<ISourceFile> {
 	const files = scanRollouts(sessions);
 	const match = rolloutFilename.exec(basename(path));
 	const id = match?.[2] ?? match?.[1];

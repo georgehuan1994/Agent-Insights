@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
-import { readCatalog, type SessionInfo } from "./catalog.js";
+import { readCatalog, type ISessionInfo } from "./catalog.js";
 import { iterateLocalSession, sourceStamp } from "./source.js";
 
 const main = "00000000-0000-0000-0000-000000000001";
@@ -48,7 +48,7 @@ function stub(home: string, id: string, folder = "sessions", suffix = ".jsonl"):
  * @param items 列表结果
  * @param id 线程 ID
  */
-function lookup(items: SessionInfo[], id: string): SessionInfo {
+function lookup(items: ISessionInfo[], id: string): ISessionInfo {
 	for (const item of items) if (item.id === id) return item;
 	throw new Error("目标会话未列出");
 }

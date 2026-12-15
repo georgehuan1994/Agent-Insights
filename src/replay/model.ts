@@ -1,10 +1,10 @@
 import { protectLine } from "./privacy.js";
 import { isCall, localStart } from "../codex/reconstruct.js";
-import { relate, type Relation } from "../codex/relations.js";
-import type { Evidence } from "../codex/rollout.js";
-import type { SourceFile } from "../codex/source.js";
+import { relate, type IRelation } from "../codex/relations.js";
+import type { IEvidence } from "../codex/rollout.js";
+import type { ISourceFile } from "../codex/source.js";
 
-export interface RecordLine {
+export interface IRecordLine {
 	/** 跨来源证据的快照内短名，缺失时沿用当前组的来源 */
 	source?: string;
 	/** 结构化文件里的数组定位，此时 line 是快照内序号 */
@@ -27,7 +27,7 @@ export interface RecordLine {
 	masked: boolean;
 }
 
-export interface Entry {
+export interface IEntry {
 	/** 关联依据、冲突或证据缺口 */
 	note?: string;
 	/** 跳到同一应用里的其他证据视角 */
@@ -56,10 +56,10 @@ export interface Entry {
 	/** 子代理线程 ID，只有文件存在时可进入 */
 	peer?: string;
 	/** 选中项对应的来源行 */
-	lines: RecordLine[];
+	lines: IRecordLine[];
 }
 
-export interface Round {
+export interface IRound {
 	/** 宿主按请求区间或文件分组时的标题 */
 	title?: string;
 	/** 宿主观察范围，未指定时沿用原生轮次 */
@@ -69,10 +69,10 @@ export interface Round {
 	/** 来源文件的页面短名 */
 	source: string;
 	/** 按主记录行号排列的事件 */
-	entries: Entry[];
+	entries: IEntry[];
 }
 
-export interface Origin {
+export interface IOrigin {
 	/** 当前页面内的文件短名 */
 	label: string;
 	/** 绝对路径 */
@@ -87,15 +87,15 @@ export interface Origin {
 	last: number;
 }
 
-export interface Replay {
+export interface IReplay {
 	/** 通过目录直接打开一个独立子代理，没有载入父会话 */
 	standaloneAgent?: boolean;
 	/** 解析来源，离线 Codex 快照可以省略 */
 	provider?: "codex" | "claude" | "ued";
 	/** 主线程及直接子代理的文件目录 */
-	files: Origin[];
+	files: IOrigin[];
 	/** 只包含可查看的消息与执行记录 */
-	rounds: Round[];
+	rounds: IRound[];
 	/** 生成时间，毫秒 */
 	created: number;
 	/** 选取的客户端版本 */
@@ -108,7 +108,7 @@ export interface Replay {
  * @param row 物理来源行
  * @param label 对照标签
  */
-function lineOf(source: SourceFile, row: Evidence, label: string): RecordLine {
+function lineOf(source: ISourceFile, row: IEvidence, label: string): IRecordLine {
 	const raw = source.raw[row.line - 1];
 	if (!raw) throw new Error("来源行缺失");
 	return { line: row.line, ordinal: row.ordinal, offset: source.file.rows[row.line - 2]?.end ?? 0,
@@ -152,7 +152,7 @@ function preview(value: unknown): string {
  * @param source 当前来源
  * @param relation 已校验的同轮关系
  */
-function entriesFor(source: SourceFile, relation: Relation): Entry {
+function entriesFor(source: ISourceFile, relation: IRelation): IEntry {
 	const { primary: row, links } = relation;
 	const kind = row.kind;
 	const message = kind === "UserMessage" || kind === "AgentMessage";
@@ -168,7 +168,7 @@ function entriesFor(source: SourceFile, relation: Relation): Entry {
 	const p = JSON.parse(primary.raw).payload;
 	const it = p.item ?? {};
 	const duration = row.duration ?? (row.finish && row.start && row.finish >= row.start ? row.finish - row.start : undefined);
-	const entry: Entry = { key: source.label + "-" + row.line, kind, title: kind, text: "", lines,
+	const entry: IEntry = { key: source.label + "-" + row.line, kind, title: kind, text: "", lines,
 		time: row.time, duration, peer: row.peer };
 	if (message) {
 		entry.title = kind === "UserMessage" ? "你" : "Codex";
@@ -213,14 +213,14 @@ function entriesFor(source: SourceFile, relation: Relation): Entry {
  * 建立只供本地使用的快照，禁止把完整文件缓存带入页面
  * @param sources 按分支顺序加载的文件
  */
-export function buildReplay(sources: Iterable<SourceFile>): Replay {
-	const files: Origin[] = [];
-	const rounds: Round[] = [];
+export function buildReplay(sources: Iterable<ISourceFile>): IReplay {
+	const files: IOrigin[] = [];
+	const rounds: IRound[] = [];
 	const agents = new Map<string, string>();
 	let version = "";
 	for (const source of sources) {
 		const { file, label, path } = source;
-		const group = new Map<string, Round>();
+		const group = new Map<string, IRound>();
 		const child = /^S\d+$/.test(label);
 		if (!child && source.raw[0]) version = JSON.parse(source.raw[0]).payload.cli_version ?? "";
 		files.push({ label, path, thread: file.thread, first: localStart(file) + 1, last: file.rows.length,

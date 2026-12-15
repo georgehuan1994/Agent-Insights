@@ -5,14 +5,14 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { rolloutFilename } from "./rollout.js";
 import { scanRollouts } from "./source.js";
 
-export interface Branch {
+export interface IBranch {
 	/** 文件名最后的物理 ID，必要时与线程 ID 不同 */
 	id: string;
 	/** 服务端已枚举的绝对路径，不接受客户端指定路径 */
 	path: string;
 }
 
-export interface SessionInfo {
+export interface ISessionInfo {
 	/** 逻辑线程 ID */
 	id: string;
 	/** 有长度限制的列表标题 */
@@ -28,30 +28,30 @@ export interface SessionInfo {
 	/** 可核对的直属父线程 ID */
 	parent?: string;
 	/** 可唯一定位的物理分支，缺失或冲突时可为空 */
-	branches: Branch[];
+	branches: IBranch[];
 	/** 唯一来源或数据库指向的物理 ID，不按修改时间推测 */
 	preferred?: string;
 }
 
-export interface Catalog {
+export interface ICatalog {
 	/** 主会话、归档和子代理合并去重后的列表 */
-	items: SessionInfo[];
+	items: ISessionInfo[];
 	/** 状态数据库无法读取，工作目录和父子关系可能不完整 */
 	degraded: boolean;
 }
 
-interface IndexEntry {
+interface IIndexEntry {
 	/** 最近写入的会话名称 */
 	name: string;
 	/** 名称索引的更新时间，毫秒 */
 	updated: number;
 }
 
-type Row = Record<string, SQLOutputValue>;
+type TRow = Record<string, SQLOutputValue>;
 
-interface State {
+interface IState {
 	/** 只含列表所需的元数据 */
-	threads: Map<string, Row>;
+	threads: Map<string, TRow>;
 	/** 已登记的子代理父子关系 */
 	parents: Map<string, string>;
 }
@@ -85,9 +85,9 @@ function caption(value: unknown): string {
  * 读取名称索引的最后一条有效标题，允许末行尚在写入
  * @param home 当前用户的 Codex 根目录
  */
-function indexNames(home: string): Map<string, IndexEntry> {
+function indexNames(home: string): Map<string, IIndexEntry> {
 	const path = join(home, "session_index.jsonl");
-	const names = new Map<string, IndexEntry>();
+	const names = new Map<string, IIndexEntry>();
 	if (!regular(path)) return names;
 	let text: string;
 	try {
@@ -113,7 +113,7 @@ function indexNames(home: string): Map<string, IndexEntry> {
  * 只读打开状态库，查询字段限于列表必需的名称、工作区、关系和路径提示
  * @param home 当前用户的 Codex 根目录
  */
-function readState(home: string): State | undefined {
+function readState(home: string): IState | undefined {
 	const path = join(home, "state_5.sqlite");
 	if (!regular(path)) return undefined;
 	let db: DatabaseSync | undefined;
@@ -130,7 +130,7 @@ function readState(home: string): State | undefined {
 		}
 		// title 有时包含整个提问，仅在缺少名称时使用其短前缀
 		if (fields.has("title")) selected.push("substr(title, 1, 160) AS title");
-		const threads = new Map<string, Row>();
+		const threads = new Map<string, TRow>();
 		for (const row of db.prepare("SELECT " + selected.join(", ") + " FROM threads").all()) {
 			if (typeof row.id === "string" && uuid.test(row.id)) threads.set(row.id, row);
 		}
@@ -154,7 +154,7 @@ function readState(home: string): State | undefined {
  * 某些审查线程没有父子边，只有来源标记
  * @param row 对应的线程元数据
  */
-function childSource(row: Row): boolean {
+function childSource(row: TRow): boolean {
 	if (row.thread_source === "subagent" || row.thread_source === "guardian_review") return true;
 	if (typeof row.agent_path === "string" && row.agent_path && row.agent_path !== "/root") return true;
 	if (row.source === "subagent") return true;
@@ -189,7 +189,7 @@ function physicalName(path: string): string {
  * @param branches 可用分支候选
  * @param hint 库中记录的路径
  */
-function preferredBranch(branches: Branch[], hint: unknown): string | undefined {
+function preferredBranch(branches: IBranch[], hint: unknown): string | undefined {
 	if (branches.length === 1) return branches[0]?.id;
 	if (typeof hint === "string") {
 		const name = physicalName(hint);
@@ -219,7 +219,7 @@ function modified(paths: string[]): number {
  * @param left 第一条会话
  * @param right 第二条会话
  */
-function byActivity(left: SessionInfo, right: SessionInfo): number {
+function byActivity(left: ISessionInfo, right: ISessionInfo): number {
 	return right.updated - left.updated || left.id.localeCompare(right.id);
 }
 
@@ -227,18 +227,18 @@ function byActivity(left: SessionInfo, right: SessionInfo): number {
  * 从线程、文件名及名称索引合并列表，不打开任何 rollout 正文
  * @param home CODEX_HOME 或用户目录下的 .codex
  */
-export function readCatalog(home: string): Catalog {
+export function readCatalog(home: string): ICatalog {
 	const files = scanRollouts(join(home, "sessions"));
 	const state = readState(home);
 	const names = indexNames(home);
 	const ids = new Set([...files.threads.keys(), ...names.keys(), ...(state?.threads.keys() ?? [])]);
-	const items: SessionInfo[] = [];
+	const items: ISessionInfo[] = [];
 	for (const id of ids) {
 		const row = state?.threads.get(id) ?? {};
 		const index = names.get(id);
 		const parent = state?.parents.get(id);
 		const paths = files.threads.get(id) ?? [];
-		const branches: Branch[] = [];
+		const branches: IBranch[] = [];
 		let archived = paths.length > 0;
 		for (const path of paths) {
 			if (!files.archived.has(path)) archived = false;

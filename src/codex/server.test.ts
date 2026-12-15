@@ -24,7 +24,7 @@ const records = [
 	output,
 ];
 
-interface Fixture {
+interface IFixture {
 	/** 仅在测试中由系统分配的本机端口 */
 	port: number;
 	/** 测试用会话原件，支持在运行中追加记录 */
@@ -35,7 +35,7 @@ interface Fixture {
  * 启动不依赖本机 Codex 账号和数据库的独立 HTTP 服务
  * @param t 当前测试的资源生命周期
  */
-async function fixture(t: TestContext): Promise<Fixture> {
+async function fixture(t: TestContext): Promise<IFixture> {
 	const home = mkdtempSync(join(tmpdir(), "insights-server-"));
 	const dir = join(home, "sessions", "2026", "01", "01");
 	mkdirSync(dir, { recursive: true });

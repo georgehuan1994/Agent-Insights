@@ -1,42 +1,42 @@
 import { ChevronDown, ChevronRight, FileJson2, GitBranch, Minimize2, Maximize2 } from "lucide";
-import type { Entry, Origin, RecordLine, Replay, Round } from "./model.js";
+import type { IEntry, IOrigin, IRecordLine, IReplay, IRound } from "./model.js";
 import { group, groups, hostGroup, hostGroups, linkedHost, tile } from "./stream.js";
-import { clearRecord, clock, el, get, icon, inspect, restoreRecord, setupCode, setupIcons, type ReadRecord } from "./view.js";
+import { clearRecord, clock, el, get, icon, inspect, restoreRecord, setupCode, setupIcons, type TReadRecord } from "./view.js";
 
-interface Selection {
+interface ISelection {
 	/** 选中的可见条目 */
-	item: Entry;
+	item: IEntry;
 	/** 事件来源 */
-	file: Origin;
+	file: IOrigin;
 	/** 对应的时间线节点 */
 	node: HTMLElement;
 	/** 检索或来源导航指定的目标页签 */
-	record?: RecordLine;
+	record?: IRecordLine;
 }
 
-export interface ReplayReader {
+export interface IReplayReader {
 	/** 从选定快照获取一条原始记录 */
-	record: ReadRecord;
+	record: TReadRecord;
 	/** 由解析线程检索正文和工具返回 */
 	search(term: string, signal: AbortSignal): Promise<Record<string, number>>;
 }
 
-let replay: Replay;
-let reader: ReplayReader | undefined;
+let replay: IReplay;
+let reader: IReplayReader | undefined;
 let lookup: AbortController | undefined;
 let hits: Record<string, number> | undefined;
 let codeScroll: number | undefined;
-const files = new Map<string, Origin>();
-const children = new Map<string, Origin>();
+const files = new Map<string, IOrigin>();
+const children = new Map<string, IOrigin>();
 const stream = get("stream");
 const query = get<HTMLInputElement>("query");
 const picker = get<HTMLDialogElement>("picker");
-const visible = new Map<string, Selection>();
+const visible = new Map<string, ISelection>();
 const mobile = matchMedia("(max-width: 760px)");
 let agent = "";
 let filter = 0;
 let selected = "";
-let active: Round[] = [];
+let active: IRound[] = [];
 let keys: string[] = [];
 let searchTimer: number;
 let width = stream.clientWidth;
@@ -60,7 +60,7 @@ function keepView(): void {
 	if (anchor && stream.contains(anchor)) stream.scrollTop = anchor.offsetTop - anchorY;
 	rememberView();
 }
-interface ReturnPoint {
+interface IReturnPoint {
 	/** 主分支选中的记录 */
 	key: string;
 	/** 聊天区滚动位置 */
@@ -70,15 +70,15 @@ interface ReturnPoint {
 	/** 检索条件 */
 	query: string;
 }
-interface EvidenceTarget {
+interface IEvidenceTarget {
 	/** 文件在时间线上首次被引用的位置 */
-	round: Round;
+	round: IRound;
 	/** 需要选中的条目 */
-	item: Entry;
+	item: IEntry;
 	/** 同一条目中指向该文件的页签 */
-	record: RecordLine;
+	record: IRecordLine;
 }
-let previous: ReturnPoint | undefined;
+let previous: IReturnPoint | undefined;
 
 /** 关闭窄屏原始记录面板 */
 function dismiss(): void {
@@ -131,7 +131,7 @@ function next(): void { move(1); }
  * 查找用户输入或其它可阅读的轮次起点
  * @param round 目标轮次
  */
-function firstMessage(round: Round): Entry | undefined {
+function firstMessage(round: IRound): IEntry | undefined {
 	for (const item of round.entries) if (item.kind === "UserMessage") return item;
 	return replay.provider === "claude" || replay.provider === "ued" ? round.entries[0] : round.entries[1] ?? round.entries[0];
 }
@@ -140,7 +140,7 @@ function firstMessage(round: Round): Entry | undefined {
  * 选取最后一轮完整对话，方便先查看已经落盘的执行结果
  * @param rounds 当前分支的所有轮次
  */
-function landing(rounds: Round[]): Round | undefined {
+function landing(rounds: IRound[]): IRound | undefined {
 	for (const round of rounds.toReversed()) {
 		if (replay.provider === "ued" && round.kind === "prompt") return round;
 		if (round.entries.at(-1)?.kind === "task_complete") return round;
@@ -154,7 +154,7 @@ function landing(rounds: Round[]): Round | undefined {
  * @param source 当前文件标记
  * @param term 小写查询
  */
-function matchLine(item: Entry, source: string, term: string): RecordLine | undefined {
+function matchLine(item: IEntry, source: string, term: string): IRecordLine | undefined {
 	if (!term || (reader && !hits?.[item.key])) return;
 	const locator = /^(?:([a-z]+\d*)\s*[:：]\s*l?|l)(\d+)(?:\[(\d+)\])?$/i.exec(term);
 	for (const line of item.lines) {
@@ -173,7 +173,7 @@ function matchLine(item: Entry, source: string, term: string): RecordLine | unde
  * 显示宿主自己的请求范围，不将工作区记录、加载或文件批次编号为对话轮次
  * @param round 宿主分组
  */
-function hostHeader(round: Round): HTMLElement {
+function hostHeader(round: IRound): HTMLElement {
 	const names = { load: "历史加载", resume: "恢复会话", prompt: "输入请求", session: "会话信息", files: "文件追踪", window: "窗口活动" };
 	const title = round.title || (round.kind ? names[round.kind] : "宿主记录");
 	const header = el("div", "task_started host-round");
@@ -189,7 +189,7 @@ function hostHeader(round: Round): HTMLElement {
  * 仅在当前原生分支有宿主记录时展示额外分类
  * @param round 被检查的原生轮次
  */
-function hasLink(round: Round): boolean {
+function hasLink(round: IRound): boolean {
 	const file = files.get(round.source);
 	if (!file || (agent ? file.label !== agent : file.agent)) return false;
 	return round.entries.some(linkedHost);
@@ -201,7 +201,7 @@ function hasLink(round: Round): boolean {
  * @param align 是否把对应轮次的开头移到视口顶部
  * @param preferred 来源文件菜单选定的证据
  */
-function render(desired = "", align = false, preferred?: RecordLine): void {
+function render(desired = "", align = false, preferred?: IRecordLine): void {
 	const term = query.value.trim().toLowerCase();
 	const frag = document.createDocumentFragment();
 	const host = replay.provider === "ued";
@@ -329,7 +329,7 @@ async function showResults(desired = "", top?: number): Promise<void> {
  * @param round 目标轮次
  * @param target 跳转到附加证据的实际所在条目
  */
-function jump(label: string, round?: Round, target?: EvidenceTarget): void {
+function jump(label: string, round?: IRound, target?: IEvidenceTarget): void {
 	window.clearTimeout(searchTimer);
 	lookup?.abort();
 	if (!agent) previous = { key: selected, scroll: stream.scrollTop, filter, query: query.value };
@@ -399,7 +399,7 @@ function closePicker(): void { picker.close(); }
  * @param round 目标轮次
  * @param target 附加证据在时间线中的位置
  */
-function option(label: string, title: string, subtitle: string, file: Origin, round?: Round, target?: EvidenceTarget): void {
+function option(label: string, title: string, subtitle: string, file: IOrigin, round?: IRound, target?: IEvidenceTarget): void {
 	const button = el("button", "option");
 	const details = el("div");
 	details.append(el("strong", "", title), el("small", "", subtitle));
@@ -437,8 +437,8 @@ function showSources(): void {
 	get("pickerTitle").textContent = "来源文件 · " + name + " " + replay.version;
 	const choices = get("choices");
 	choices.replaceChildren();
-	const targets = new Map<string, EvidenceTarget>();
-	const first = new Map<string, Round>();
+	const targets = new Map<string, IEvidenceTarget>();
+	const first = new Map<string, IRound>();
 	for (const round of replay.rounds) {
 		if (!first.has(round.source)) first.set(round.source, round);
 		for (const item of round.entries) {
@@ -448,7 +448,7 @@ function showSources(): void {
 			}
 		}
 	}
-	const sections = new Map<string, Origin[]>();
+	const sections = new Map<string, IOrigin[]>();
 	for (const file of replay.files) {
 		const section = host ? "宿主与关联来源" : !first.has(file.label) && targets.has(file.label) ? "关联来源" :
 			file.agent || replay.standaloneAgent ? "子代理" : "主会话";
@@ -572,7 +572,7 @@ export function resetReplay(): void {
  * @param preserve 更新同一分支时保留选择和阅读位置
  * @param locator 从本机链接第一次打开的文件行号和可选块号
  */
-export async function mount(data: Replay, name: string, remote?: ReplayReader, preserve = false, locator?: string): Promise<void> {
+export async function mount(data: IReplay, name: string, remote?: IReplayReader, preserve = false, locator?: string): Promise<void> {
 	const peer = files.get(agent)?.thread;
 	if (!preserve) resetReplay();
 	window.clearTimeout(searchTimer);
@@ -620,7 +620,7 @@ export async function mount(data: Replay, name: string, remote?: ReplayReader, p
 		await showResults();
 		return;
 	}
-	const main: Round[] = [];
+	const main: IRound[] = [];
 	for (const round of replay.rounds) if (!files.get(round.source)?.agent) main.push(round);
 	const initial = landing(main);
 	render(initial && firstMessage(initial)?.key, true);
@@ -647,6 +647,6 @@ document.onkeydown = shortcuts;
 
 const offline = document.getElementById("snapshot");
 if (offline?.textContent) {
-	const data: Replay & { name: string } = JSON.parse(offline.textContent);
+	const data: IReplay & { name: string } = JSON.parse(offline.textContent);
 	void mount(data, data.name);
 }

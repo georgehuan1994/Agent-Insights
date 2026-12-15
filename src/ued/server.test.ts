@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { sampleClaude } from "../claude/fixture.js";
-import type { RecordLine } from "../replay/model.js";
-import type { ChangeResult, Directory, Loaded, SearchResult } from "../web/protocol.js";
+import type { IRecordLine } from "../replay/model.js";
+import type { IChangeResult, IDirectory, ILoaded, ISearchResult } from "../web/protocol.js";
 import { createApp } from "../web/server.js";
 import { sampleHost } from "./fixture.js";
 
@@ -51,11 +51,11 @@ async function hostApi(t: TestContext): Promise<void> {
 	const origin = "/api/ued/sessions";
 	const target = origin + "/claude~" + outer;
 	const native = "/api/claude/sessions/" + inner;
-	const list = await get<Directory>(origin);
+	const list = await get<IDirectory>(origin);
 	assert.ok(list.items.some((r) => r.id === "claude~" + outer && r.name.includes("变更调查")));
 	const window = list.items.find((r) => r.child);
 	assert.ok(window);
-	const { replay, snapshot } = await get<Loaded>(target);
+	const { replay, snapshot } = await get<ILoaded>(target);
 	assert.equal(replay.provider, "ued");
 	const entries = replay.rounds.flatMap((r) => r.entries);
 	const call = entries.find((e) => e.key === "W1-3")!;
@@ -71,15 +71,15 @@ async function hostApi(t: TestContext): Promise<void> {
 	assert.ok(!call.lines.some((ref) => ref.source === "W1" && ref.line === 6));
 	assert.deepEqual(call.lines.filter((ref) => ref.label.startsWith("权限")).map((ref) => ref.line), [4, 5]);
 	const qs = "?snapshot=" + snapshot;
-	const frame = await get<RecordLine>(target + "/records/W1/3" + qs);
+	const frame = await get<IRecordLine>(target + "/records/W1/3" + qs);
 	assert.ok(frame.masked && frame.projected);
 	assert.equal(JSON.parse(frame.raw).params.update.title, "Read left.ts");
-	assert.equal((await get<SearchResult>(target + "/search" + qs + "&q=W1:7")).matches[call.key], 7);
+	assert.equal((await get<ISearchResult>(target + "/search" + qs + "&q=W1:7")).matches[call.key], 7);
 	await get(native + "/records/W1/3" + qs, 410);
 	await get(target + "/records/W1/1234" + qs, 404);
 	await get(target + "/records/..%2Fstate.json/1" + qs, 404);
 	await get(origin + "/claude~nope", 404);
-	const back = await get<Loaded>(native);
+	const back = await get<ILoaded>(native);
 	const items = back.replay.rounds.flatMap((r) => r.entries);
 	assert.equal(items.filter((i) => i.key === "A-2-1").length, 1);
 	const left = items.find((i) => i.key === "A-2-1")!;
@@ -87,12 +87,12 @@ async function hostApi(t: TestContext): Promise<void> {
 	assert.ok(left.lines.some((l) => l.source === "W1" && l.line === 11));
 	assert.equal(left.status, "已返回");
 	assert.ok(!items.find((i) => i.key === "A-2-2")?.lines.some((l) => l.source));
-	const byWindow = await get<Loaded>(origin + "/" + window.id);
+	const byWindow = await get<ILoaded>(origin + "/" + window.id);
 	assert.ok(byWindow.replay.rounds.some((r) => r.entries.some((e) => e.links?.some((l) => l.href.includes(outer)))));
-	assert.equal((await get<ChangeResult>(target + "/changes" + qs)).changed, false);
+	assert.equal((await get<IChangeResult>(target + "/changes" + qs)).changed, false);
 	appendFileSync(log, "unfinished");
-	assert.equal((await get<ChangeResult>(target + "/changes" + qs)).changed, true);
-	const next = await get<Loaded>(target);
+	assert.equal((await get<IChangeResult>(target + "/changes" + qs)).changed, true);
+	const next = await get<ILoaded>(target);
 	assert.notEqual(next.snapshot, snapshot);
 	await get(target + "/records/W1/3" + qs, 410);
 }
@@ -134,7 +134,7 @@ async function codex(t: TestContext): Promise<void> {
 	const address = server.address();
 	assert.ok(address && typeof address !== "string");
 	/** 从纯日志深链打开，首屏等待该日志的索引 */
-	async function read(): Promise<Loaded> {
+	async function read(): Promise<ILoaded> {
 		const r = await fetch("http://127.0.0.1:" + (address as { port: number }).port + "/api/ued/sessions/codex~" + outer,
 			{ headers: { "X-Agent-Insights": "1" } });
 		assert.equal(r.status, 200);

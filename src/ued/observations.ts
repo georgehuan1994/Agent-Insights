@@ -1,9 +1,9 @@
-import type { Entry, Origin, RecordLine, Replay, Round } from "../replay/model.js";
+import type { IEntry, IOrigin, IRecordLine, IReplay, IRound } from "../replay/model.js";
 import { providers } from "../web/providers.js";
-import type { Frame } from "./protocol.js";
-import { validId, type WindowLog } from "./catalog.js";
+import type { IFrame } from "./protocol.js";
+import { validId, type IWindowLog } from "./catalog.js";
 
-export interface Observation {
+export interface IObservation {
 	/** 外层归属范围 */
 	outer: string;
 	/** 内层身份仅在初始化所属区间内成立 */
@@ -13,7 +13,7 @@ export interface Observation {
 	/** 声明、文本和文件分用不同的匹配规则 */
 	kind: "tool" | "message" | "change" | "permission";
 	/** 页面中的一次有范围观察 */
-	item: Entry;
+	item: IEntry;
 	/** 所属位置或宿主分片 */
 	source: string;
 	/** 关联到完整会话的入口 */
@@ -27,13 +27,13 @@ export interface Observation {
 	/** 明确提供的结构化补丁 */
 	patch?: unknown[];
 	/** 在原始日志中声明的内层映射 */
-	init?: RecordLine;
+	init?: IRecordLine;
 	/** 单条权限往返或变更分片关联到同一工具后仍各自可定位 */
-	related?: RecordLine[];
+	related?: IRecordLine[];
 	/** 仅在同一连接与调用区间内挂接权限观察 */
 	scope?: string;
 	/** 文件列表项汇集同一文件各批次的原生证据 */
-	fileEntry?: Entry;
+	fileEntry?: IEntry;
 }
 
 /**
@@ -41,7 +41,7 @@ export interface Observation {
  * @param replay 目标视图
  * @param origin 新增来源
  */
-export function addSource(replay: Replay, origin: Origin): string {
+export function addSource(replay: IReplay, origin: IOrigin): string {
 	const existing = replay.files.find((f) => f.path === origin.path);
 	if (existing) {
 		existing.last = Math.max(existing.last, origin.last);
@@ -59,7 +59,7 @@ export function addSource(replay: Replay, origin: Origin): string {
  * @param at 可选物理行定位
  * @param provider 应用注册的来源
  */
-export function jump(item: Entry, label: string, target: string, at = "", provider: keyof typeof providers = "ued"): void {
+export function jump(item: IEntry, label: string, target: string, at = "", provider: keyof typeof providers = "ued"): void {
 	if (!/^[a-zA-Z0-9_~-]+$/.test(target)) return;
 	const href = "#" + providers[provider].path + "/" + target + (at ? "?at=" + encodeURIComponent(at) : "");
 	const links = item.links ??= [];
@@ -97,7 +97,7 @@ function content(value: unknown): string {
  * @param source 相应日志文件短名
  * @param label 证据页签
  */
-function record(frame: Frame, source: string, label: string): RecordLine {
+function record(frame: IFrame, source: string, label: string): IRecordLine {
 	const { data, kind, originalMethod, method, ...header } = frame;
 	const raw = JSON.stringify({ ...header, method: originalMethod ?? method,
 		matchedMethod: originalMethod ? method : undefined, [kind ?? "gapInfo"]: data });
@@ -120,7 +120,7 @@ const events: Record<string, string> = {
  * @param event 通知类型或方法
  * @param tool 工具声明或局部更新
  */
-function describe(frame: Frame, event: string, tool: boolean): Pick<Entry, "title" | "text" | "kind"> {
+function describe(frame: IFrame, event: string, tool: boolean): Pick<IEntry, "title" | "text" | "kind"> {
 	const data = frame.data;
 	const u = fields(data.update);
 	const inner = frame.inner && frame.inner !== frame.session;
@@ -150,18 +150,18 @@ function describe(frame: Frame, event: string, tool: boolean): Pick<Entry, "titl
  * @param target 目标会话键或窗口键
  * @param observations 用于原生关联的有限观察集合
  */
-export function appendWindow(replay: Replay, log: WindowLog, frames: Frame[], target: string, observations: Observation[]): void {
+export function appendWindow(replay: IReplay, log: IWindowLog, frames: IFrame[], target: string, observations: IObservation[]): void {
 	const window = log.id === target;
 	const relevant = new Set<string>();
 	for (const f of frames) {
 		if (f.backend + "~" + f.session === target || f.backend + "~" + f.inner === target) relevant.add(f.channel);
 	}
 	const source = addSource(replay, { label: log.label, path: log.path, thread: log.id, first: 1, last: frames.length });
-	const byCall = new Map<string, Observation>();
-	const exchange = new Map<number, Entry>();
-	const permissions: Observation[] = [];
-	let lastMessage: Observation | undefined;
-	let round: Round | undefined;
+	const byCall = new Map<string, IObservation>();
+	const exchange = new Map<number, IEntry>();
+	const permissions: IObservation[] = [];
+	let lastMessage: IObservation | undefined;
+	let round: IRound | undefined;
 	let lastGroup = "";
 	for (const f of frames) {
 		const host = f.backend + "~" + f.session;
@@ -203,7 +203,7 @@ export function appendWindow(replay: Replay, log: WindowLog, frames: Frame[], ta
 			replay.rounds.push(round);
 			lastGroup = group;
 		}
-		const item: Entry = { key: source + "-" + f.line, ...describe(f, event, tool),
+		const item: IEntry = { key: source + "-" + f.line, ...describe(f, event, tool),
 			clock: f.time === undefined ? undefined : new Date(f.time).toISOString().slice(11, 19),
 			lines: [record(f, source, tool ? "工具" : msg ? "分块" : f.type === "Request" ? "请求" : "观察")] };
 		if (f.type === "Request") {
@@ -223,7 +223,7 @@ export function appendWindow(replay: Replay, log: WindowLog, frames: Frame[], ta
 		const id = permission ? f.tool : objectId;
 		if (!id) continue;
 		const init = f.innerLine && f.inner !== f.session ? frames[f.innerLine - 1] : undefined;
-		const observation: Observation = { outer: f.session, session: f.inner || f.session, host, source, scope: stem,
+		const observation: IObservation = { outer: f.session, session: f.inner || f.session, host, source, scope: stem,
 			id, item, kind: permission ? "permission" : msg ? "message" : "tool", history: f.phase === "load",
 			name: text(cc.toolName) || undefined, init: init ? record(init, source, "SDK 映射") : undefined };
 		observations.push(observation);
