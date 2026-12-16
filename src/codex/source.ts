@@ -65,7 +65,8 @@ function scanDirectory(root: string, index: IFileIndex, archived: boolean): void
 		const match = rolloutFilename.exec(entry.name);
 		if (!match?.[1]) continue;
 
-		// 文件名只有一个 ID 时，线程 ID 同时用作物理文件 ID
+		// 文件名格式为 rollout-YYYY-MM-DDTHH-mm-ss-<线程 ID>[_<物理文件 ID>].jsonl[.zst]
+		// 文件名只有一个 ID 时，线程 ID 同时作为物理文件 ID
 		const thread = match[1];
 		const id = match[2] ?? thread;
 		index.physical.set(id, [...(index.physical.get(id) ?? []), path]);

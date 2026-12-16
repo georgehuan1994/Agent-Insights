@@ -51,62 +51,81 @@ interface IUnavailable {
 	preferred?: never;
 }
 
-/** Codex 逻辑线程，归档与子线程身份相互独立 */
-export type TCodexSession = ILocalSession & {
+/** 原生主会话或主线程的身份 */
+interface IMainSession {
+	/** 是否为子会话或子线程 */
+	child: false;
+
+	/** 主会话或主线程没有父项 */
+	parent?: never;
+}
+
+/** Codex 逻辑线程的公共字段 */
+interface ICodexSessionBase extends ILocalSession {
 	/** 目录中以逻辑线程 ID 索引的产品 */
 	provider: "codex";
 
 	/** 是否已归档 */
 	archived: boolean;
-} & ({
-	/** 原生主线程 */
-	child: false;
+}
 
-	/** 主线程没有父项 */
-	parent?: never;
-} | {
-	/** 子线程可能只有来源标记而无法确定父线程 */
+/** Codex 子线程的身份 */
+interface ICodexChild {
+	/** 是否为子线程 */
 	child: true;
 
-	/** 直属父线程 ID，如 `123e4567-e89b-12d3-a456-426614174000` */
+	/** 直属父线程 ID，如 `123e4567-e89b-12d3-a456-426614174000`，仅有来源标记时可能未知 */
 	parent?: string;
-}) & (IUnavailable | {
+}
+
+/** Codex 线程可打开的文件及首选分支 */
+interface ICodexAvailable {
 	/** 排除物理 ID 冲突后可打开的文件 */
 	branches: [IFileBranch, ...IFileBranch[]];
 
 	/** 唯一候选或状态库指向的物理 ID，无法确定时省略 */
 	preferred?: string;
-});
+}
 
-/** Claude Code 目录条目，主会话与子代理各自可能出现文件冲突 */
-export type TClaudeSession = ILocalSession & {
+/** Codex 逻辑线程，归档与子线程身份相互独立 */
+export type TCodexSession = ICodexSessionBase
+	& (IMainSession | ICodexChild)
+	& (IUnavailable | ICodexAvailable);
+
+/** Claude Code 主会话和子代理的公共字段 */
+interface IClaudeSessionBase extends ILocalSession {
 	/** 目录标识为主会话 ID 或带代理后缀的组合 ID */
 	provider: "claude";
 
 	/** Claude Code 目录不区分归档状态 */
 	archived: false;
-} & ({
-	/** 主会话 */
-	child: false;
+}
 
-	/** 主会话没有父项 */
-	parent?: never;
-} | {
-	/** 子代理，目录标识如 `123e4567-e89b-12d3-a456-426614174000~demo01` */
+/** Claude Code 子代理的身份，目录标识如 `123e4567-e89b-12d3-a456-426614174000~demo01` */
+interface IClaudeChild {
+	/** 是否为子代理 */
 	child: true;
 
 	/** 所属主会话的 ID */
 	parent: string;
-}) & (IUnavailable | {
+}
+
+/** Claude Code 会话或子代理可打开的文件及首选分支 */
+interface IClaudeAvailable {
 	/** 没有冲突时只允许一个会话文件 */
 	branches: [IFileBranch];
 
 	/** 与该文件分支相同的目录标识 */
 	preferred: string;
-});
+}
 
-/** 宿主目录中的会话、窗口或仅含文件追踪的入口 */
-export type THostSession = ISession & {
+/** Claude Code 目录条目，主会话与子代理各自可能出现文件冲突 */
+export type TClaudeSession = IClaudeSessionBase
+	& (IMainSession | IClaudeChild)
+	& (IUnavailable | IClaudeAvailable);
+
+/** 所有宿主目录入口的公共字段 */
+interface IHostSessionBase extends ISession {
 	/** 通过宿主索引定位的产品 */
 	provider: "ued";
 
@@ -118,7 +137,10 @@ export type THostSession = ISession & {
 
 	/** 默认打开的目录键，与分支 ID 一致，如 `claude~demo01` */
 	preferred: string;
-} & ({
+}
+
+/** 宿主目录中的后端会话 */
+interface IHostBackendSession extends IHostSessionBase {
 	/** 后端会话 */
 	kind: "session";
 
@@ -127,22 +149,31 @@ export type THostSession = ISession & {
 
 	/** 历史索引中的工作目录，未记录时为空字符串 */
 	cwd: string;
-} | {
+}
+
+/** 宿主目录中的独立窗口 */
+interface IHostWindow extends IHostSessionBase {
 	/** 宿主启动期间的独立窗口 */
 	kind: "window";
 
-	/** 窗口单独分组 */
+	/** 是否单独列入窗口分组 */
 	child: true;
 
 	/** 宿主启动时间，如 `20260102T030405` */
 	run: string;
-} | {
+}
+
+/** 宿主目录中仅含文件追踪的入口 */
+interface IHostChanges extends IHostSessionBase {
 	/** 仅有文件追踪的入口，如 `changes~demo01` */
 	kind: "changes";
 
 	/** 是否单独列入窗口分组 */
 	child: false;
-});
+}
+
+/** 按入口类别区分的宿主目录条目 */
+export type THostSession = IHostBackendSession | IHostWindow | IHostChanges;
 
 /** 同一时刻按目录 ID 排序的原生会话 */
 type TNativeSession = TCodexSession | TClaudeSession;

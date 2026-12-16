@@ -119,16 +119,16 @@ function selectTarget(item: TSessionInfo, branch: string | null): TSelectedTarge
 
 /**
  * 创建提供会话目录和回放查询的本地只读服务
- * @param home Codex 数据根目录，如 `D:\.codex`
+ * @param codexHome Codex 数据根目录，如 `D:\.codex`
  * @param claudeHome Claude Code 配置根目录，如 `D:\.claude`，省略时关闭该来源
  * @param uedHome UED 数据根目录，如 `D:\Universe Editor`，省略时关闭宿主来源
  * @returns 尚未监听端口的 HTTP 服务
  */
-export function createApp(home: string, claudeHome?: string, uedHome?: string): Server {
+export function createApp(codexHome: string, claudeHome?: string, uedHome?: string): Server {
 	// 同一服务内的请求共享静态资源、宿主索引和快照缓存
 	const staticFiles = assets();
 	const hostIndex = uedHome ? new HostDirectory(uedHome) : undefined;
-	const cache = new ReplayCache(home, claudeHome, hostIndex);
+	const cache = new ReplayCache(codexHome, claudeHome, hostIndex);
 	const catalogs = new Map<TProvider, TCatalog>();
 
 	/**
@@ -157,7 +157,7 @@ export function createApp(home: string, claudeHome?: string, uedHome?: string): 
 			catalog = hostIndex.catalog();
 			catalogs.set(provider, catalog);
 		} else if (!catalog || listing) {
-			catalog = provider === "claude" && claudeHome ? readClaudeCatalog(claudeHome) : readCatalog(home);
+			catalog = provider === "claude" && claudeHome ? readClaudeCatalog(claudeHome) : readCatalog(codexHome);
 			catalogs.set(provider, catalog);
 		}
 

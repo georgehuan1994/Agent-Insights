@@ -27,6 +27,15 @@ interface IState {
 	parents: Map<string, string>;
 }
 
+/**
+ * 早期 Codex 用 STATE_DB_VERSION 拼出 state_<版本>.sqlite
+ * 在 SQLite 功能还没稳定时，开发者可以提高编号，让 Codex 换一个库并从会话日志重新回填，不必为每次变化兼容旧库。见 PR #10623 https://github.com/openai/codex/pull/10623
+ *
+ * 2026 年 2 月，PR #11581 把编号从 4 改成了 5，但没有公开说明这次递增的具体原因。
+ * 2026 年 5 月，PR #21847 移除了靠换文件名重建数据库的机制，保留 state_5.sqlite 作为固定名称，后续改用原地迁移。
+ */
+const STATE_DB_NAME = "state_5.sqlite";
+
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
@@ -99,7 +108,7 @@ function indexNames(home: string): Map<string, IIndexEntry> {
  * @returns 线程元数据和父子索引，状态库不可用时返回 undefined
  */
 function readState(home: string): IState | undefined {
-	const path = join(home, "state_5.sqlite");
+	const path = join(home, STATE_DB_NAME);
 	if (!regular(path)) return undefined;
 	let db: DatabaseSync | undefined;
 	try {
@@ -232,27 +241,40 @@ function modified(paths: string[]): number {
  * @param home Codex 根目录，取自 `CODEX_HOME` 或用户目录下的 `.codex`，如 `D:\.codex`
  */
 export function readCatalog(home: string): TCodexCatalog {
-	// 合并文件目录、状态库和名称索引中的线程，即使文件缺失也保留目录条目
-	const files = scanRollouts(join(home, "sessions"));
-	const state = readState(home);
-	const names = indexNames(home);
-	const ids = new Set([...files.threads.keys(), ...names.keys(), ...(state?.threads.keys() ?? [])]);
 	const items: TCodexSession[] = [];
-	for (const id of ids) {
-		const row = state?.threads.get(id) ?? {};
-		const index = names.get(id);
-		const parent = state?.parents.get(id);
-		const paths = files.threads.get(id) ?? [];
-		const branches: IFileBranch[] = [];
+	const codexCatalog: TCodexCatalog = { provider: "codex", items: [], degraded: false };
 
-		// 状态库未标明归档情况时，只有找到文件且全部位于归档目录才视为已归档
+	// 只扫描 sessions/ 和同级 archived_sessions/ 中的 rollout-*.jsonl[.zst] 文件名，不读取日志正文
+	// 按第一个 UUID 归入逻辑线程；物理文件 ID 取第二个 UUID，没有时复用线程 ID
+	const fileIndex = scanRollouts(join(home, "sessions"));
+
+	// 打开根目录下的 state_5.sqlite，先看 threads 实际有哪些列，再查询所需字段
+	// 如果存在 thread_spawn_edges，还建立「子线程 ID → 父线程 ID」的表
+	const state = readState(home);
+
+	// 逐行读 session_index.jsonl 建立名称索引，用于补充会话名称和更新时间
+	const names = indexNames(home);
+
+	// 取三个来源的线程 ID 并集，保留只见于日志、状态库或名称索引的线程
+	const threadIds = new Set([...fileIndex.threads.keys(), ...names.keys(), ...(state?.threads.keys() ?? [])]);
+	for (const threadId of threadIds) {
+		const row = state?.threads.get(threadId) ?? {};
+		const index = names.get(threadId);
+		const parent = state?.parents.get(threadId);
+
+		// paths 是按线程分组的候选路径，fileBranches 只收录可用物理 ID 唯一定位的分支路径
+		const paths = fileIndex.threads.get(threadId) ?? [];
+		const fileBranches: IFileBranch[] = [];
+
+		// 状态库未标明归档情况时，按全部候选路径判断，不因物理 ID 冲突而忽略文件所在目录
 		let archived = paths.length > 0;
 		for (const path of paths) {
-			if (!files.archived.has(path)) archived = false;
-			const physical = rolloutFilename.exec(basename(path))?.[2] ?? id;
+			if (!fileIndex.archived.has(path)) archived = false;
+			const physical = rolloutFilename.exec(basename(path))?.[2] ?? threadId;
 
-			// 相同物理 ID 的冲突文件不可通过仅含 ID 的请求区分
-			if (files.physical.get(physical)?.length === 1) branches.push({ kind: "file", id: physical, path });
+			// 只有物理 ID 唯一的文件才会被加入分支列表
+			// 相同物理 ID 的冲突文件不可通过仅含 ID 的请求区分，例如未压缩文件和压缩副本同时存在并共用 B，项目不会擅自选一个，B 整个从可选列表排除
+			if (fileIndex.physical.get(physical)?.length === 1) fileBranches.push({ kind: "file", id: physical, path });
 		}
 
 		// 优先采用状态库的活动时间，缺失时依次使用文件修改时间和名称更新时间
@@ -261,16 +283,21 @@ export function readCatalog(home: string): TCodexCatalog {
 
 		// 优先展示可用的会话名称，再尝试标题，最后用线程 ID 前缀区分会话
 		const item = {
-			provider: "codex" as const, id,
-			name: caption(row.name) || index?.name || caption(row.title) || "Codex · " + id.slice(0, 8),
+			provider: "codex" as const, id: threadId,
+			name: caption(row.name) || index?.name || caption(row.title) || "Codex · " + threadId.slice(0, 8),
 			cwd: workspace(row.cwd), updated, archived: row.archived == null ? archived : row.archived === 1,
 			...(parent || childSource(row) ? { child: true, parent } as const : { child: false } as const),
 		};
 
-		// 缺少可选文件的目录项不携带首选分支
-		items.push(hasBranches(branches)
-			? { ...item, branches, preferred: preferredBranch(branches, row.rollout_path) }
+		// 首选分支返回物理 ID；只有一个分支时直接选中，多个时仅用 rollout_path 的文件名作线索
+		// 没有可选分支时保留目录项，不提供首选分支
+		items.push(hasBranches(fileBranches)
+			? { ...item, branches: fileBranches, preferred: preferredBranch(fileBranches, row.rollout_path) }
 			: { ...item, branches: [] });
 	}
-	return { provider: "codex", items: items.sort(byActivity), degraded: !state };
+
+	// 按活动时间排序会话列表
+	codexCatalog.items = items.sort(byActivity);
+	codexCatalog.degraded = !state;
+	return codexCatalog;
 }
