@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { MessageChannel, Worker } from "node:worker_threads";
-import { ReadFailure } from "../shared/node/errors.js";
-import { childStamp } from "../claude/source.js";
-import { sourceStamp } from "../shared/node/source.js";
-import { sessionKey, type TSelectedTarget } from "../shared/catalog.js";
-import type { TDisplayLine } from "../shared/replay.js";
-import { projectLine, projectReplay } from "../shared/projection.js";
-import type { ILoaded } from "./protocol.js";
+import { ReadFailure } from "../../shared/node/errors.js";
+import { childStamp } from "../../claude/source.js";
+import { sourceStamp } from "../../shared/node/source.js";
+import { sessionKey, type TSelectedTarget } from "../../shared/catalog.js";
+import type { TDisplayLine } from "../../shared/replay.js";
+import { projectLine, projectReplay } from "../../shared/projection.js";
+import type { ILoaded } from "../protocol.js";
 import type { TWorkerLoaded, TQuery, TReply, TResult } from "./worker.js";
-import type { HostDirectory, IHostSources } from "../ued/catalog.js";
+import type { HostDirectory, IHostSources } from "../../ued/catalog.js";
 
 /** 解析任务在加载中、查询可用及失效后的互斥状态 */
 type TSlotState = {

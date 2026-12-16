@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { createApp } from "../web/server.js";
+import { createApp } from "../web/server/index.js";
 
 const thread = "11111111-1111-4111-8111-111111111111";
 const broken = "22222222-2222-4222-8222-222222222222";
@@ -173,6 +173,41 @@ async function replay(t: TestContext): Promise<void> {
 }
 
 /**
+ * 验证仅启用 Codex 时的当前线程标记和其他产品的访问限制
+ * @param t 测试上下文
+ */
+async function codexOnly(t: TestContext): Promise<void> {
+	const { port } = await fixture(t);
+	const previous = process.env.CODEX_THREAD_ID;
+	try {
+		// 只有目录中存在的逻辑线程才可标记为当前线程
+		process.env.CODEX_THREAD_ID = thread;
+		const matched = await request(port, root);
+		assert.equal(matched.status, 200);
+		assert.equal((await matched.json()).current, thread);
+
+		// 刷新时不再匹配，应省略标记并避免泄露其他目录的线程 ID
+		process.env.CODEX_THREAD_ID = missing;
+		const unmatched = await request(port, root);
+		assert.equal(unmatched.status, 200);
+		assert.equal("current" in (await unmatched.json()), false);
+	} finally {
+		if (previous === undefined) delete process.env.CODEX_THREAD_ID;
+		else process.env.CODEX_THREAD_ID = previous;
+	}
+
+	// 未启用的产品在目录、详情和快照查询中均应返回 404，优先于快照参数校验
+	for (const [directory, id] of [["/api/claude/sessions", thread], ["/api/ued/sessions", "codex~" + thread]] as const) {
+		const session = directory + "/" + id;
+		for (const path of [directory, session, session + "/changes", session + "/changes?snapshot=unknown"]) {
+			const response = await request(port, path);
+			assert.equal(response.status, 404, path);
+			assert.equal((await response.json()).error, "not-found", path);
+		}
+	}
+}
+
+/**
  * 验证 HTTP 在无候选、显式空选择和多物理分支之间的处理顺序
  * @param t 测试上下文
  */
@@ -245,9 +280,21 @@ async function rejected(t: TestContext): Promise<void> {
 		assert.equal((await response.json()).error, "not-found", path);
 	}
 
-	// 使用有效快照对照不存在的分支、无效快照、隐藏行及越界路径
+	// 用有效快照区分搜索参数错误与路径错误，末尾空段不能被忽略
 	const data = await (await request(port, detail)).json();
 	const query = "?snapshot=" + encodeURIComponent(data.snapshot);
+	for (const term of ["%20", "a".repeat(1025)]) {
+		const response = await request(port, detail + "/search" + query + "&q=" + term);
+		assert.equal(response.status, 400);
+		assert.deepEqual(await response.json(), { error: "bad-request" });
+	}
+	for (const suffix of ["/changes/", "/records/A/4/", "/records/A/0", "/records/A/9007199254740992"]) {
+		const response = await request(port, detail + suffix + query);
+		assert.equal(response.status, 404, suffix);
+		assert.deepEqual(await response.json(), { error: "not-found" });
+	}
+
+	// 使用有效快照对照不存在的分支、无效快照、隐藏行及越界路径
 	for (const path of [root + "/" + missing, detail + "/records/A/4?snapshot=unknown",
 		root + "/" + broken + "/records/A/4" + query, detail + "/records/A/4",
 		detail + "/records/A/1" + query, detail + "/records/A/3" + query, detail + "/records/A/100" + query,
@@ -265,5 +312,6 @@ async function rejected(t: TestContext): Promise<void> {
 }
 
 void test("HTTP API 按快照从合成会话检索工具返回并检测 JSONL 追加", replay);
+void test("仅启用 Codex 时只标记目录内的当前线程并拒绝其他产品的请求", codexOnly);
 void test("HTTP API 区分空候选、空选择和未指定的多分支，物理 ID 只用于选定文件", branches);
 void test("HTTP API 拒绝跨域、越界与隐藏行，坏文件不影响正常会话", rejected);

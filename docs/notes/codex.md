@@ -83,7 +83,7 @@ SQLite 文件不一定都在根目录，Codex 支持用 [`sqlite_home`](https://
 | 环节 | Codex 官方 | Agent Insights |
 | --- | --- | --- |
 | 列出会话 | `thread/list` 主要查状态库，默认路径可扫描 rollout 补齐或修复元数据 | [目录读取](../../src/codex/catalog.ts#L243)合并状态库、名称索引和文件扫描结果，不回写 Codex 数据。缺文件的线程仍可列出，但不能打开回放 |
-| 选择分支 | 优先用正在写入的 rollout，再查状态库记录的路径。已知分页线程的选定文件不可用时，不会扫描并换成同 ID 的旧分支 | [首选分支](../../src/codex/catalog.ts#L209)只有一个文件候选时直接选它；有多个时，用状态库 `rollout_path` 的文件名匹配。匹配不了就[让用户选](../../src/web/server.ts#L104)，不按修改时间猜 |
+| 选择分支 | 优先用正在写入的 rollout，再查状态库记录的路径。已知分页线程的选定文件不可用时，不会扫描并换成同 ID 的旧分支 | [首选分支](../../src/codex/catalog.ts#L209)只有一个文件候选时直接选它；有多个时，用状态库 `rollout_path` 的文件名匹配。匹配不了就[让用户选](../../src/web/server/codex.ts#L64)，不按修改时间猜 |
 | 加载历史 | 界面可通过分页接口回看；`thread/resume` 从选定 rollout 重建模型上下文，必要时以压缩检查点为起点 | 不调用 `thread/resume`，也不查 `thread_history_1.sqlite`。[来源加载](../../src/codex/source.ts#L192)沿 `history_base` 核对并拼接历史前缀，再将所选主分支和可核验的直属子代理记录生成[回放快照](../../src/codex/replay.ts#L135)。压缩只是时间线事件，不是回放的起点 |
 
 **例子：** 回退后状态库指向新 rollout，但磁盘上只剩旧 rollout。对已知的分页线程，官方不会用旧文件冒充当前历史继续执行；Agent Insights 仍可能打开那份唯一可读的旧记录。能回看这份记录，不等于 Codex 会从这里继续。

@@ -66,6 +66,7 @@ pnpm codex:replay "C:\path\to\rollout-….jsonl"
 | 想了解的问题 | 研究记录 |
 | --- | --- |
 | 为什么从开发 CLI 转向分析现有 Agent？最终应用如何配合 IDE？ | [立项与产品方向](docs/project.md) |
+| Web 如何读取三种产品的目录、选择分支并加载回放？ | [从请求入口对照目录字段与分支选择](docs/architecture.md#三种产品的请求流程) |
 | Codex 从磁盘到时间线经过哪些步骤？ | [Stage 1 总览与全量反例](docs/stage-1/README.md) · [持久化协议与并行命令](docs/stage-1/protocol.md) |
 | 如何识别子线程继承、旧分支和压缩用量？ | [线程与分支](docs/stage-1/threads.md) · [上下文与用量](docs/stage-1/context.md) · [记录版本差异](docs/stage-1/variants.md) |
 | 如何区分用户输入和工具回执？同一行的四个工具如何配对？ | [Stage 2 · Claude Code 协议与 Codex 对照](docs/stage-2/README.md) · [真实案例](docs/stage-2/cases.md) |

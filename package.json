@@ -6,7 +6,7 @@
     "node": ">=22.23.2"
   },
   "scripts": {
-    "dev": "tsx src/web/server.ts",
+    "dev": "tsx src/web/server/index.ts",
     "codex:replay": "tsx src/replay/build.ts",
     "test": "node --import tsx --test src/codex/*.test.ts src/claude/*.test.ts src/ued/*.test.ts src/shared/*.test.ts src/shared/node/*.test.ts src/web/contracts.test.ts eslint/*.test.js",
     "test:web": "node --import tsx --test src/web/browser.test.ts",

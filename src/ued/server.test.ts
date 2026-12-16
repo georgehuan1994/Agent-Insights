@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { sampleClaude } from "../claude/fixture.js";
 import type { TDisplayLine } from "../shared/replay.js";
 import type { IChangeResult, TDirectory, ILoaded, ISearchResult } from "../web/protocol.js";
-import { createApp } from "../web/server.js";
+import { createApp } from "../web/server/index.js";
 import { sampleHost } from "./fixture.js";
 
 /** 测试窗口中的宿主会话 ID */
@@ -64,6 +64,8 @@ async function hostApi(t: TestContext): Promise<void> {
 
 	// 在目录中同时查找外层会话和独立窗口入口
 	const list = await get<TDirectory<"ued">>(origin);
+	assert.equal(list.degraded, false);
+	assert.ok(!("current" in list));
 	assert.ok(list.items.some((r) => r.id === "claude~" + outer && r.name.includes("变更调查")));
 	const window = list.items.find((r) => r.child);
 	assert.ok(window);
@@ -74,6 +76,10 @@ async function hostApi(t: TestContext): Promise<void> {
 	// 两个来源均已启用，使用真实存在的会话 ID 检查相似目录前缀仍被拒绝
 	await get(origin + "-extra/claude~" + outer, 404);
 	await get("/api/claude/sessions-extra/" + inner, 404);
+
+	// 宿主会话只有一个分支，显式传空值需重新选择，关联的窗口键也不能代替会话键
+	assert.deepEqual(await get(target + "?branch=", 409), { error: "choose-branch" });
+	await get(target + "?branch=" + window.id, 404);
 
 	// 从宿主入口区分实际工具失败、权限取消和历史展示的完成状态
 	const { replay, snapshot } = await get<ILoaded>(target);
@@ -135,7 +141,7 @@ async function hostApi(t: TestContext): Promise<void> {
 	// 原生内容块和独立窗口都应能返回外层宿主会话中的同一条工具调用
 	const hostCall = "#/ued/sessions/claude~" + outer + "?at=W1%3A3";
 	assert.ok(left.links?.some((link) => link.href === hostCall));
-	const byWindow = await get<ILoaded>(origin + "/" + window.id);
+	const byWindow = await get<ILoaded>(origin + "/" + window.id + "?branch=" + window.id);
 	assert.ok(byWindow.replay.rounds.some((r) => r.entries.some((e) => e.links?.some((link) => link.href === hostCall))));
 
 	// 即使追加的是未完成行，也要检测文件变化并使旧快照失效

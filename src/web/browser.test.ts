@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { chromium, type Page, type Route } from "playwright-core";
 import { sampleClaude } from "../claude/fixture.js";
 import { sampleHost } from "../ued/fixture.js";
-import { createApp } from "./server.js";
+import { createApp } from "./server/index.js";
 
 const alpha = "11111111-1111-4111-8111-111111111111";
 const beta = "22222222-2222-4222-8222-222222222222";

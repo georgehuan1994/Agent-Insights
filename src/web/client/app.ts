@@ -1,10 +1,10 @@
 import { CircleAlert, LoaderCircle, RefreshCw, Inbox } from "lucide";
-import { mount, resetReplay, type IReplayReader } from "../replay/client.js";
-import { el, get, icon, clock } from "../replay/view.js";
-import type { TDisplayLine } from "../shared/replay.js";
-import type { IChangeResult, TDirectory, ILoaded, ISearchResult, TSessionRow } from "./protocol.js";
+import { mount, resetReplay, type IReplayReader } from "../../replay/client.js";
+import { el, get, icon, clock } from "../../replay/view.js";
+import type { TDisplayLine } from "../../shared/replay.js";
+import type { IChangeResult, TDirectory, ILoaded, ISearchResult, TSessionRow } from "../protocol.js";
 import { mark, setupLibrary, switchLibrary, updateDirectory } from "./library.js";
-import { providerFor, type TProvider } from "../shared/provider.js";
+import { providerFor, type TProvider } from "../../shared/provider.js";
 import { providers } from "./providers.js";
 
 /** 页面当前展示的会话分支、快照和初始定位信息 */

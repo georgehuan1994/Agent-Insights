@@ -7,7 +7,7 @@
 			"request": "launch",
 			"runtimeExecutable": "node",
 			"runtimeArgs": ["--import", "tsx"],
-			"program": "${workspaceFolder}/src/web/server.ts",
+			"program": "${workspaceFolder}/src/web/server/index.ts",
 			"cwd": "${workspaceFolder}",
 			"console": "internalConsole",
 			"outputCapture": "std",

@@ -18,7 +18,7 @@ const src = join(cwd, "src");
 for (const file of [
 	...readdirSync("src", { recursive: true }).filter(file => /\.(ts|mjs)$/.test(file)),
 	...directories.map(dir => dir + "/nested/data.ts"),
-	"shared/node/fixture.ts", "shared-extra/a.ts", "claude/deep/b.ts",
+	"shared/node/fixture.ts", "shared-extra/a.ts", "claude/deep/b.ts", "web/server/nested/data.ts",
 ]) {
 	const path = join(src, file);
 	mkdirSync(dirname(path), { recursive: true });
@@ -56,7 +56,7 @@ test("六个分区的普通文件和嵌套目录遵循相同的依赖方向", as
 test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async () => {
 	for (const [file, code, expected = rule] of [
 		["shared/catalog.ts", 'import { readCatalog } from "../codex/catalog.js"'],
-		["shared/provider.ts", 'import { providers } from "../web/providers.js"'],
+		["shared/provider.ts", 'import { providers } from "../web/client/providers.js"'],
 		["shared/privacy.ts", 'import { readFileSync } from "node:fs"', "import/no-nodejs-modules"],
 		["shared/node/errors.ts", 'import { readSnapshot } from "../../codex/rollout.js"'],
 		["claude/source.ts", 'import { sourceStamp } from "../codex/source.js"'],
@@ -67,24 +67,78 @@ test("公共模块不可反向引用，浏览器与 Node 依赖隔离", async ()
 		["shared/node/source.ts", 'import { scanClaude } from "../../claude/source.js"'],
 		["shared/fields.ts", 'import "./node/errors.js"'],
 		["shared/node/read.ts", 'import { value } from "./fixture.js"', "no-restricted-imports"],
-		["web/app.ts", 'import { build } from "esbuild"', "no-restricted-imports"],
 		["shared/locator.ts", 'import type { Stats } from "node:fs"', "import/no-nodejs-modules"],
-		["web/app.ts", 'import { ReplayCache } from "./cache.js"'],
-		["web/app.ts", 'import "./Cache.js"', "import/no-unresolved"],
+		["web/client/app.ts", 'import "./Library.js"', "import/no-unresolved"],
 		["shared/fields.ts", 'process.getBuiltinModule("node:fs")', "no-restricted-globals"],
 		["shared/deep/x.ts", 'import "../../shared-extra/a.js"'],
 		["codex/deep/a.ts", 'import "../../claude/deep/b.js"'],
-		["web/providers.ts", 'export { createApp } from "./server.js"'],
-		["web/library.ts", 'import "../replay/build.js"'],
-		["web/ui/helpers.ts", 'import { resolve } from "path"', "import/no-nodejs-modules"],
 		["replay/view.ts", 'await import("node:fs/promises")', "import/no-nodejs-modules"],
 		["replay/client.ts", 'import { buildReplay } from "../codex/replay.js"'],
 		["codex/replay.ts", 'import { mount } from "../replay/client.js"'],
-		["replay/stream.ts", 'import { el } from "../web/library.js"'],
+		["replay/stream.ts", 'import { mark } from "../web/client/library.js"'],
 		["replay/format.ts", 'import "../shared/node/source.js"'],
-		["web/assets.ts", 'import "../ued/fixture.js"'],
+		["web/server/assets.ts", 'import "../../ued/fixture.js"'],
 		["codex/source.ts", 'import "./source.test.js"', "no-restricted-imports"],
 	]) await verify(file, code, expected);
+});
+
+test("Web 客户端与服务端只能共用 HTTP 契约和公共纯模块", async () => {
+	for (const [file, code, expected = rule] of [
+		["web/client/app.ts", 'import { build } from "esbuild"', "no-restricted-imports"],
+		["web/client/app.ts", 'import { ReplayCache } from "../server/cache.js"'],
+		["web/client/library.ts", 'import "../../replay/build.js"'],
+		["web/client/providers.ts", 'export { createApp } from "../server/index.js"'],
+		["web/client/providers.ts", 'import { mark } from "./library.js"'],
+		["web/client/ui/helpers.ts", 'import { resolve } from "path"', "import/no-nodejs-modules"],
+		["web/client/ui/helpers.ts", 'import type { T } from "../../server/nested/data.js"'],
+		["web/client/app.ts", 'import { ReadFailure } from "../../shared/node/errors.js"'],
+		["web/server/index.ts", 'import { providers } from "../client/providers.js"'],
+		["web/server/assets.ts", 'await import("../client/app.js")'],
+		["web/server/nested/data.ts", 'import { mount } from "../../../replay/client.js"'],
+		["web/protocol.ts", 'import { providers } from "./client/providers.js"'],
+		["web/protocol.ts", 'import type { TQuery } from "./server/worker.js"'],
+		["web/protocol.ts", 'import { ReadFailure } from "../shared/node/errors.js"'],
+		["web/browser.test.ts", 'import { ReplayCache } from "./server/cache.js"'],
+	]) await verify(file, code, expected);
+
+	for (const [file, code] of [
+		["web/client/app.ts", 'import type { TDirectory } from "../protocol.js"'],
+		["web/server/codex.ts", 'import type { ICodexDirectory } from "../protocol.js"'],
+		["web/protocol.ts", 'import type { TProvider } from "../shared/provider.js"'],
+		["web/client/app.ts", 'import { providers } from "./providers.js"'],
+		["web/browser.test.ts", 'import { createApp } from "./server/index.js"'],
+		["web/contracts.test.ts", 'import type { TQuery } from "./server/worker.js"'],
+	]) await verify(file, code);
+});
+
+test("服务入口组合三个产品，各分支只读取本产品的目录并复用快照查询", async () => {
+	for (const [file, code, expected = rule] of [
+		["web/server/index.ts", 'import { readCatalog } from "../../codex/catalog.js"'],
+		["web/server/index.ts", 'import { createCodexApi, readCatalog } from "./codex.js"', "no-restricted-imports"],
+		["web/server/claude.ts", 'import { readCatalog } from "../../codex/catalog.js"'],
+		["web/server/codex.ts", 'import { createUedApi } from "./ued.js"'],
+		["web/server/ued.ts", 'import { HostDirectory } from "../../ued/catalog.js"', "no-restricted-imports"],
+		["web/server/codex.ts", 'import { ReplayCache } from "./cache.js"', "no-restricted-imports"],
+		["web/server/claude.ts", 'import * as snapshot from "./snapshot.js"', "no-restricted-imports"],
+		["web/server/ued.ts", 'export { querySnapshot } from "./snapshot.js"', "no-restricted-syntax"],
+		["web/server/snapshot.ts", 'import { createClaudeApi } from "./claude.js"'],
+	]) await verify(file, code, expected);
+
+	for (const [file, code] of [
+		["web/server/index.ts", 'import { createCodexApi } from "./codex.js"'],
+		["web/server/index.ts", 'import { createClaudeApi } from "./claude.js"'],
+		["web/server/index.ts", 'import { createUedApi } from "./ued.js"'],
+		["web/server/index.ts", 'import { HostDirectory } from "../../ued/catalog.js"'],
+		["web/server/codex.ts", 'import { readCatalog } from "../../codex/catalog.js"'],
+		["web/server/claude.ts", 'import { readClaudeCatalog } from "../../claude/catalog.js"'],
+		["web/server/ued.ts", 'import type { HostDirectory } from "../../ued/catalog.js"'],
+		["web/server/snapshot.ts", 'import type { ReplayCache } from "./cache.js"'],
+	]) await verify(file, code);
+
+	for (const provider of ["codex", "claude", "ued"]) {
+		await verify("web/server/" + provider + ".ts", 'import { querySnapshot } from "./snapshot.js"');
+		await verify("web/server/" + provider + ".ts", 'import type { ReplayCache } from "./cache.js"');
+	}
 });
 
 test("产品内部类型不能跨目录传播，受限入口只能由指定文件引用获准的符号", async () => {
@@ -95,14 +149,14 @@ test("产品内部类型不能跨目录传播，受限入口只能由指定文�
 		["claude/events.ts", 'await import("../codex/rollout.js")'],
 		["ued/native.ts", 'import type { ISegment } from "../codex/reconstruct.js"'],
 		["codex/relations.ts", 'import type { ISegment } from "../ued/protocol.js"'],
-		["web/server.ts", 'import type { TEvidence } from "../codex/rollout.js"'],
-		["web/cache.ts", 'import type { ISnapshot } from "../codex/rollout.js"'],
-		["web/worker.ts", 'import { createApp } from "./server.js"'],
-		["web/server.ts", 'import type { TWorkerLoaded } from "./worker.js"'],
+		["web/server/index.ts", 'import type { TEvidence } from "../../codex/rollout.js"'],
+		["web/server/cache.ts", 'import type { ISnapshot } from "../../codex/rollout.js"'],
+		["web/server/worker.ts", 'import { createApp } from "./index.js"'],
+		["web/server/index.ts", 'import type { TWorkerLoaded } from "./worker.js"'],
 		["ued/native.ts", 'import { buildReplay, type TEvidence } from "../codex/replay.js"', "no-restricted-imports"],
 		["replay/build.ts", 'export { buildReplay } from "../codex/replay.js"', "no-restricted-syntax"],
-		["ued/observations.ts", 'import * as ui from "../web/providers.js"'],
-		["ued/replay.ts", 'import { providers } from "../web/providers.js"'],
+		["ued/observations.ts", 'import * as ui from "../web/client/providers.js"'],
+		["ued/replay.ts", 'import { providers } from "../web/client/providers.js"'],
 		["ued/native.ts", 'import { loadSession } from "../codex/source.js"', "no-restricted-imports"],
 		["claude/source.test.ts", 'import type { TEvidence } from "../codex/rollout.js"'],
 	]) await verify(file, code, expected);
@@ -114,18 +168,18 @@ test("嵌套路径、动态导入、类型查询与 Worker 入口使用同一依
 		["claude/events.ts", 'type T = import("../codex/rollout.js").TEvidence', "@typescript-eslint/consistent-type-imports"],
 		["claude/events.ts", 'import raw = require("../codex/rollout.js")', "@typescript-eslint/no-require-imports"],
 		["claude/events.ts", 'require("../codex/rollout.js")', "@typescript-eslint/no-require-imports"],
-		["ued/observations.ts", 'await import("../web/providers.js")'],
-		["ued/indexer.mjs", 'await tsImport("../web/server.ts", import.meta.url)', "no-restricted-syntax"],
-		["web/worker-entry.mjs", 'await tsImport("../replay/build.ts", import.meta.url)', "no-restricted-syntax"],
-		["ued/catalog.ts", 'new Worker(new URL("../web/worker-entry.mjs", import.meta.url))', "no-restricted-syntax"],
-		["web/server.ts", 'import "./worker-entry.mjs"'],
+		["ued/observations.ts", 'await import("../web/client/providers.js")'],
+		["ued/indexer.mjs", 'await tsImport("../web/server/index.ts", import.meta.url)', "no-restricted-syntax"],
+		["web/server/worker-entry.mjs", 'await tsImport("../../replay/build.ts", import.meta.url)', "no-restricted-syntax"],
+		["ued/catalog.ts", 'new Worker(new URL("../web/server/worker-entry.mjs", import.meta.url))', "no-restricted-syntax"],
+		["web/server/index.ts", 'import "./worker-entry.mjs"'],
 		["ued/catalog.ts", 'import "./indexer.mjs"'],
 		["ued/catalog.ts", 'import { Worker as Thread } from "node:worker_threads"', "no-restricted-syntax"],
 		["ued/indexer.mjs", 'import { tsImport as load } from "tsx/esm/api"', "no-restricted-syntax"],
-		["web/cache.ts", 'import * as threads from "node:worker_threads"', "no-restricted-imports"],
+		["web/server/cache.ts", 'import * as threads from "node:worker_threads"', "no-restricted-imports"],
 	]) await verify(file, code, expected);
 	await verify("shared/fields.ts", "await import(path)", "no-restricted-syntax");
-	await verify("ued/catalog.ts", 'new Worker("./src/web/worker-entry.mjs")', "no-restricted-syntax");
+	await verify("ued/catalog.ts", 'new Worker("./src/web/server/worker-entry.mjs")', "no-restricted-syntax");
 });
 
 test("允许同模块引用、共享数据、原生核验、离线构建和集成测试", async () => {
@@ -135,20 +189,21 @@ test("允许同模块引用、共享数据、原生核验、离线构建和集�
 		["shared/catalog.ts", 'import type { TProvider } from "./provider.js"'],
 		["ued/observations.ts", 'import { providerRoutes } from "../shared/provider.js"'],
 		["replay/view.ts", 'import { matchProvider } from "../shared/provider.js"'],
-		["web/server.ts", 'import { ReadFailure } from "../shared/node/errors.js"'],
+		["web/server/index.ts", 'import { ReadFailure } from "../../shared/node/errors.js"'],
 		["shared/node/source.ts", 'import { lstatSync } from "node:fs"'],
 		["claude/source.ts", 'import { ReadFailure } from "../shared/node/errors.js"'],
 		["ued/native.ts", 'import { scanRollouts, type ISourceFile } from "../codex/source.js"'],
 		["codex/replay.ts", 'import type { TEvidence } from "./rollout.js"'],
 		["ued/native.ts", 'import { buildReplay } from "../codex/replay.js"'],
-		["web/worker.ts", 'import { buildReplay } from "../codex/replay.js"'],
+		["web/server/worker.ts", 'import { buildReplay } from "../../codex/replay.js"'],
 		["replay/build.ts", 'import { buildReplay } from "../codex/replay.js"'],
-		["web/cache.ts", 'new Worker(new URL("./worker-entry.mjs", import.meta.url))'],
+		["web/server/cache.ts", 'new Worker(new URL("./worker-entry.mjs", import.meta.url))'],
+		["web/server/worker-entry.mjs", 'await tsImport("./worker.ts", import.meta.url)'],
 		["ued/indexer.mjs", 'await tsImport("./catalog.ts", import.meta.url)'],
 		["replay/build.ts", 'import { loadSession } from "../codex/source.js"'],
-		["web/app.ts", 'import { mount } from "../replay/client.js"'],
-		["web/cache.ts", 'import type { TQuery } from "./worker.js"'],
-		["claude/server.test.ts", 'import { createApp } from "../web/server.js"'],
+		["web/client/app.ts", 'import { mount } from "../../replay/client.js"'],
+		["web/server/cache.ts", 'import type { TQuery } from "./worker.js"'],
+		["claude/server.test.ts", 'import { createApp } from "../web/server/index.js"'],
 		["web/browser.test.ts", 'import { sampleHost } from "../ued/fixture.js"'],
 	]) await verify(file, code);
 });

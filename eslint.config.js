@@ -13,10 +13,9 @@ const zones = [
 	{ target: "web", from: ".", except: ["web", "replay", "shared"] },
 ];
 
-// 混合目录中的服务端入口单独授权，普通文件默认按浏览器代码检查
-const server = ["web/assets", "web/cache", "web/server", "web/worker", "replay/build"];
-const workers = { "web/cache": "./worker-entry.mjs", "ued/catalog": "./indexer.mjs" };
-const scripts = { "web/worker-entry": "./worker.ts", "ued/indexer": "./catalog.ts" };
+// 两类 Worker 只能由指定模块启动，入口脚本只加载同目录内的实现
+const workers = { "web/server/cache": "./worker-entry.mjs", "ued/catalog": "./indexer.mjs" };
+const scripts = { "web/server/worker-entry": "./worker.ts", "ued/indexer": "./catalog.ts" };
 const imports = new Map();
 for (const [callers, target, ...names] of [...entries, ...integration]) {
 	for (const caller of callers) {
@@ -26,13 +25,18 @@ for (const [callers, target, ...names] of [...entries, ...integration]) {
 	}
 }
 
-const callers = new Set([...imports.keys(), ...server, ...Object.keys(workers), ...Object.keys(scripts)]);
+const callers = new Set([...imports.keys(), ...Object.keys(workers), ...Object.keys(scripts)]);
 
 // import 插件按解析后的文件路径检查目录，ESLint 核心规则按导入名限定入口
 function boundaries(caller = "", node = false) {
 	const extra = imports.get(caller) ?? new Map();
 	const files = [...extra.keys()].map(path => path + ".ts");
-	const restricted = server.filter(path => !extra.has(path)).map(path => path + ".ts");
+
+	// 服务端内部的依赖也按调用者授权，新增模块不会自动对客户端或测试开放
+	const serverFiles = files.filter(path => path.startsWith("web/server/")).map(path => posix.relative("web/server", path));
+	const restricted = ["ued/indexer.mjs"];
+	if (!extra.has("replay/build")) restricted.push("replay/build.ts");
+
 	const paths = [];
 	const syntax = [
 		{
@@ -73,9 +77,11 @@ function boundaries(caller = "", node = false) {
 			basePath: join(import.meta.dirname, "src"),
 			zones: [
 				...zones.map(zone => ({ ...zone, except: [...zone.except, ...files] })),
-				{ target: ".", from: [...restricted, "ued/indexer.mjs", "web/worker-entry.mjs"] },
-				{ target: ["web/protocol.ts", "web/providers.ts"], from: "web", except: ["protocol.ts", "providers.ts"] },
-				{ target: [...server.map(file => file + ".ts"), "web/protocol.ts", "web/providers.ts"], from: "replay", except: ["build.ts"] },
+				{ target: ".", from: restricted },
+				{ target: ".", from: "web/server", except: serverFiles },
+				{ target: "web/server", from: "web", except: ["server", "protocol.ts"] },
+				{ target: ["web/protocol.ts", "web/client/providers.ts"], from: "web", except: ["protocol.ts"] },
+				{ target: ["web/server", "web/protocol.ts", "web/client/providers.ts", "replay/build.ts"], from: "replay", except: ["build.ts"] },
 				...(node ? [] : [{ target: ["shared", "web", "replay"], from: "shared/node" }]),
 			],
 		}],
@@ -109,14 +115,14 @@ export default [
 	},
 	{
 		files: ["src/{shared,replay,web}/**/*"],
-		ignores: ["src/shared/node/**", "src/**/*.test.*", "src/**/fixture.*", "src/web/worker-entry.mjs", ...server.map(file => "src/" + file + ".ts")],
+		ignores: ["src/shared/node/**", "src/**/*.test.*", "src/**/fixture.*", "src/web/server/**", "src/replay/build.ts"],
 		rules: {
 			"import/no-nodejs-modules": "error",
 			"no-restricted-globals": ["error", "process", "Buffer", "require"],
 		},
 	},
 	{
-		files: ["src/shared/node/**"],
+		files: ["src/shared/node/**", "src/web/server/**", "src/replay/build.ts"],
 		rules: boundaries("", true),
 	},
 	{
@@ -125,7 +131,7 @@ export default [
 	},
 	...[...callers].map(caller => ({
 		files: ["src/" + caller + (scripts[caller] ? ".mjs" : ".ts")],
-		rules: boundaries(caller, server.includes(caller) || caller.endsWith(".test") || !!scripts[caller]),
+		rules: boundaries(caller, caller.startsWith("web/server/") || caller === "replay/build" || caller.endsWith(".test") || !!scripts[caller]),
 	})),
 	{
 		files: ["src/**/*.ts"],

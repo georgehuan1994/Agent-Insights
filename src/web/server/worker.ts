@@ -1,13 +1,13 @@
 import { parentPort, type MessagePort } from "node:worker_threads";
-import { matchesLocator, parseSearchLocator } from "../shared/locator.js";
-import { ReadFailure } from "../shared/node/errors.js";
-import { iterateLocalSession, type ISourceFile } from "../codex/source.js";
-import { buildReplay } from "../codex/replay.js";
-import { childStamp } from "../claude/source.js";
-import { buildClaudeReplay } from "../claude/replay.js";
-import type { TClaudeReplay, TCodexReplay, THostReplay, TRecordLine, TReplay } from "../shared/replay.js";
-import type { IHostSources } from "../ued/catalog.js";
-import { buildHostReplay, observeNative } from "../ued/replay.js";
+import { matchesLocator, parseSearchLocator } from "../../shared/locator.js";
+import { ReadFailure } from "../../shared/node/errors.js";
+import { iterateLocalSession, type ISourceFile } from "../../codex/source.js";
+import { buildReplay } from "../../codex/replay.js";
+import { childStamp } from "../../claude/source.js";
+import { buildClaudeReplay } from "../../claude/replay.js";
+import type { TClaudeReplay, TCodexReplay, THostReplay, TRecordLine, TReplay } from "../../shared/replay.js";
+import type { IHostSources } from "../../ued/catalog.js";
+import { buildHostReplay, observeNative } from "../../ued/replay.js";
 
 /** 解析线程返回的快照，只有 Claude 主会话需要监测子代理目录 */
 export type TWorkerLoaded = {

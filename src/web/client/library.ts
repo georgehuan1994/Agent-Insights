@@ -1,8 +1,8 @@
 import { Archive, ChevronRight, Folder, FolderOpen, GitBranch, MessageSquare, Network, PanelLeft,
 	ChevronsDownUp, ChevronsUpDown, PanelsTopLeft, X } from "lucide";
-import { el, get, icon } from "../replay/view.js";
-import type { TDirectory, TSessionRow } from "./protocol.js";
-import type { TProvider } from "../shared/provider.js";
+import { el, get, icon } from "../../replay/view.js";
+import type { TDirectory, TSessionRow } from "../protocol.js";
+import type { TProvider } from "../../shared/provider.js";
 import { providers } from "./providers.js";
 
 /** 侧栏的会话分类，agents 在宿主目录中对应窗口 */

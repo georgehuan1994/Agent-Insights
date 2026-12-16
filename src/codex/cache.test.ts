@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { TSelectedTarget } from "../shared/catalog.js";
-import { ReplayCache } from "../web/cache.js";
+import { ReplayCache } from "../web/server/cache.js";
 
 const first = "00000000-0000-0000-0000-000000000001";
 const second = "00000000-0000-0000-0000-000000000002";

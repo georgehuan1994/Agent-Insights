@@ -4,7 +4,7 @@
 
 **可以。建议先做内置、只读的 UED 宿主插件，复用现有的 Codex 和 Claude Code 原生解析。** 用户可以从 UED 工作区找到会话，也能从一次原生工具调用反查编辑器所见的权限、回放、状态与变更。缺少原生文件时，仍可独立查看 UED 保存的部分。
 
-本文保留设计时的研究与验收口径。目前已实现[公共产品路由](../../src/shared/provider.ts)与[界面配置](../../src/web/providers.ts)、[宿主目录与索引](../../src/ued/catalog.ts)、[协议解析](../../src/ued/protocol.ts)、[原生匹配](../../src/ued/native.ts)和[跨来源回放](../../src/ued/replay.ts)。[使用方法](../../README.md#启动本地-web-应用)覆盖三类入口。
+本文保留设计时的研究与验收口径。目前已实现[公共产品路由](../../src/shared/provider.ts)与[界面配置](../../src/web/client/providers.ts)、[宿主目录与索引](../../src/ued/catalog.ts)、[协议解析](../../src/ued/protocol.ts)、[原生匹配](../../src/ued/native.ts)和[跨来源回放](../../src/ued/replay.ts)。[使用方法](../../README.md#启动本地-web-应用)覆盖三类入口。
 
 ## 1. 先用一次真实的 Edit 定义插件要回答的问题
 
@@ -46,10 +46,10 @@ UED 可以有自己的列表入口。它与原生来源的关系可能是一对�
 
 | 目前的实现 | 需要抽出的能力 |
 | --- | --- |
-| [服务路由](../../src/web/server.ts)通过路径选两种目录，按已枚举的条目和分支取文件。[页面](../../src/web/app.ts)和[侧栏](../../src/web/library.ts)用布尔值切换产品 | 由内置注册表描述来源、可用能力、目录入口和导航。保留已有两类深链。宿主入口可独立浏览 |
-| [Worker](../../src/web/worker.ts)在 buildReplay 和 [buildClaudeReplay](../../src/claude/replay.ts) 之间选择，原文索引使用文件短名和行号 | 先由原生解析导出有限的关联键。另建宿主观察索引，按需关联。不同来源在各自快照内读取证据 |
+| [服务路由](../../src/web/server/index.ts)通过路径选两种目录，按已枚举的条目和分支取文件。[页面](../../src/web/client/app.ts)和[侧栏](../../src/web/client/library.ts)用布尔值切换产品 | 由内置注册表描述来源、可用能力、目录入口和导航。保留已有两类深链。宿主入口可独立浏览 |
+| [Worker](../../src/web/server/worker.ts)在 buildReplay 和 [buildClaudeReplay](../../src/claude/replay.ts) 之间选择，原文索引使用文件短名和行号 | 先由原生解析导出有限的关联键。另建宿主观察索引，按需关联。不同来源在各自快照内读取证据 |
 | [回放模型](../../src/shared/replay.ts)已按 `provider` 区分 Codex、Claude Code 与 UED，条目按来源和轮次组织 | 保留现有时间线投影，在其旁边挂接观察与关系。独立的宿主记录可单独显示。一个 UED 窗口无需伪造一个原生轮次 |
-| [快照缓存](../../src/web/cache.ts)已检查来源文件和 Claude 子目录 | 分开记录协议文件前缀、索引版本、分片代次及原生快照。任一端更新，重新核验受影响的关系 |
+| [快照缓存](../../src/web/server/cache.ts)已检查来源文件和 Claude 子目录 | 分开记录协议文件前缀、索引版本、分片代次及原生快照。任一端更新，重新核验受影响的关系 |
 | [原文遮盖](../../src/shared/privacy.ts)与现有读取接口面向原生行 | 增加带日志前缀的参数、结构化索引、补丁和基线的独立投影。默认只给摘要与位置。原始正文按需受控展示 |
 
 ### 最小交换内容

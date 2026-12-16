@@ -1,4 +1,4 @@
-import { providerRoutes, type IProviderRoute, type TProvider } from "../shared/provider.js";
+import { providerRoutes, type IProviderRoute, type TProvider } from "../../shared/provider.js";
 
 /** 单个产品的目录路由和界面配置 */
 interface IProviderInfo extends IProviderRoute {
