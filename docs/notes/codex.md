@@ -36,23 +36,23 @@ Codex 的本地数据根目录由 `CODEX_HOME` 指定。未设置时，Windows �
 
 ```text
 .codex/
-|-- config.toml                       # 用户级配置：模型、权限、MCP 等
-|-- auth.json                         # 文件模式下的登录凭据，不要分享
-|-- sessions/
-|   `-- YYYY/MM/DD/
-|       `-- rollout-*.jsonl[.zst]     # 按日期保存的会话事件日志
-|-- archived_sessions/
-|   `-- rollout-*.jsonl[.zst]         # 已归档的会话日志
-|-- session_index.jsonl               # 线程 ID、显示名称、名称更新时间
-|-- state_5.sqlite                    # 线程元数据、归档状态、父子关系等
-|-- thread_history_1.sqlite           # 用于分页读取的线程历史
-|-- logs_2.sqlite                     # 运行诊断日志，不是对话正文
-|-- goals_1.sqlite                    # 持久化的线程目标
-|-- memories_1.sqlite                 # 记忆功能相关数据
-|-- queue_1.sqlite                    # 等待处理的用户输入队列
-|-- skills/                           # 技能相关文件
-|-- rules/                            # 命令规则
-`-- plugins/                          # 插件相关文件
+├── config.toml                       # 用户级配置：模型、权限、MCP 等
+├── auth.json                         # 文件模式下的登录凭据，不要分享
+├── sessions/
+│   └── YYYY/MM/DD/
+│       └── rollout-*.jsonl[.zst]     # 按日期保存的会话事件日志
+├── archived_sessions/
+│   └── rollout-*.jsonl[.zst]         # 已归档的会话日志
+├── session_index.jsonl               # 线程 ID、显示名称、名称更新时间
+├── state_5.sqlite                    # 线程元数据、归档状态、父子关系等
+├── thread_history_1.sqlite           # 用于分页读取的线程历史
+├── logs_2.sqlite                     # 运行诊断日志，不是对话正文
+├── goals_1.sqlite                    # 持久化的线程目标
+├── memories_1.sqlite                 # 记忆功能相关数据
+├── queue_1.sqlite                    # 等待处理的用户输入队列
+├── skills/                           # 技能相关文件
+├── rules/                            # 命令规则
+└── plugins/                          # 插件相关文件
 ```
 
 SQLite 文件不一定都在根目录，Codex 支持用 [`sqlite_home`](https://learn.chatgpt.com/docs/config-file/config-reference#configtoml) 指定状态库位置。数据库旁的 `-wal` 和 `-shm` 是 SQLite 配套文件，不是另一份会话记录。`auth.json` 是否存在取决于凭据存储方式。

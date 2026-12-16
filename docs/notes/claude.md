@@ -21,14 +21,14 @@
 
 ```text
 ~/.claude/
-`-- projects/
-    `-- D--demo/
-        |-- 123e4567-e89b-12d3-a456-426614174000.jsonl
-        `-- 123e4567-e89b-12d3-a456-426614174000/
-            |-- subagents/
-            |   |-- agent-demo01.jsonl
-            |   `-- agent-demo01.meta.json
-            `-- tool-results/
+└── projects/
+    └── D--demo/
+        ├── 123e4567-e89b-12d3-a456-426614174000.jsonl
+        └── 123e4567-e89b-12d3-a456-426614174000/
+            ├── subagents/
+            │   ├── agent-demo01.jsonl
+            │   └── agent-demo01.meta.json
+            └── tool-results/
 ```
 
 [文件枚举](../../src/claude/source.ts#L186)从传入的 Claude Code 根目录进入 `projects/`，只认项目目录直属的 `<会话 UUID>.jsonl` 和 `<会话 UUID>/subagents/agent-<代理 ID>.jsonl`，不会把 `tool-results/` 或单独一份 `.meta.json` 当成会话。扫描子代理目录也不要求旁边一定有主 `.jsonl` 文件。
