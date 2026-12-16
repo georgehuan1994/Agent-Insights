@@ -1,6 +1,6 @@
 # Stage 3 · 从 Universe Editor 验证统一事件模型
 
-[项目首页](../../README.md) · [研究路线](../project.md) · [Stage 0 宿主基线](../stage-0/universe-editor.md) · [Stage 1 Codex](../stage-1/README.md) · [Stage 2 Claude Code](../stage-2/README.md)
+[项目首页](../../README.md) · [Stage 0 宿主基线](../stage-0/universe-editor.md) · [Codex 会话数据与解析](../codex.md) · [Claude Code 会话数据与解析](../claude-code.md)
 
 **建议把 UED 作为同一次执行的另一位记录者。** 从 UED 进入时，可以看到窗口、交互、权限选择、历史回放和变更批次。从 Claude Code 或 Codex 进入时，可以看到原生声明、结果、子代理和执行事件。经证据核实后，两条路径应该会合到同一次调用，同时保留各自的记录和无法裁决的差异。
 
@@ -22,7 +22,7 @@
 
 ## 先看一条在研究期间改变结论的记录
 
-[Stage 2 的第三个案例](../stage-2/cases.md#3-工具已返回子代理完成了吗)中，514 行的 Claude 主文件在 L512 声明了一次工具调用，到文件结尾还没找到返回。当时若只能选四个标签，你会选择成功、失败、运行中，还是未见返回？
+[首次读取](universe.md#1-一次真实的增量复核)时，514 行的 Claude 主文件在 L512 声明了一次工具调用，到文件结尾还没找到返回。当时若只能选四个标签，你会选择成功、失败、运行中，还是未见返回？
 
 18:00，UED 也只记录了请求和一条未决的权限询问。18:09 复查，原生文件增加 4 行，同一窗口的协议日志增加 99 行。两边的证据对上了。
 
@@ -113,5 +113,5 @@ flowchart LR
 
 - 本轮只读复查已有本机数据，未启动 Agent、执行历史工具、修改 UED 状态或导出原文。文档中的字母、数字代号只用于本次定位。用户数据目录处于活动状态，各产品之间没有全局快照。
 - 18:00 到 18:09，更新通知从 58,584 增至 58,681，变更索引文件项从 2,503 增至 2,537，批次仍为 972。不同时间的两个总数不能相减后直接解释为新增执行。
-- 跨来源交集与原生调用配对的核对方法见 [Stage 0 宿主记录](../stage-0/universe-editor.md)和 [Stage 2 逐行案例](../stage-2/cases.md)。分段核对、反向请求、补丁内容比较和前缀实验的方法见各专题。
+- 跨来源交集与原生调用配对的核对方法见 [Stage 0 宿主记录](../stage-0/universe-editor.md)和 [Claude Code 工具调用配对](../claude-code.md#配对与异常)。分段核对、反向请求、补丁内容比较和前缀实验的方法见各专题。
 - [ACP 会话加载语义](https://agentclientprotocol.com/protocol/v1/session-setup)和[工具调用语义](https://agentclientprotocol.com/protocol/v1/tool-calls)用于核对公开协议。UED 私有字段的解释分别标明本机记录和 0.27.0 发布包中的实现依据。
