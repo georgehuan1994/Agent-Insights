@@ -3,6 +3,7 @@ import { build as vite } from "vite";
 import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
+import { unpackDevtools } from "./sync-devtools.mjs";
 
 const options = { platform: "node", format: "esm", target: "node22", bundle: true, legalComments: "inline", external: ["esbuild"] };
 
@@ -35,5 +36,27 @@ writeFileSync("packages/testing/dist/index.d.ts",'export * from "./testing/index
 
 await vite({
 	root: resolve("apps/workbench"), configFile: false, esbuild: { jsx: "automatic" },
-	build: { outDir: resolve("dist/web"), emptyOutDir: true, chunkSizeWarningLimit: 700 },
+	build: {
+		outDir: resolve("dist/web"), emptyOutDir: true, chunkSizeWarningLimit: 700,
+		rollupOptions: {
+			// 分离依赖版本稳定的交互组件，文件差异模块继续由视图按需加载
+			output: {
+				manualChunks(id) {
+					if (/\/node_modules\/(?:@radix-ui|radix-ui|@tanstack|cmdk|react-resizable-panels)\//.test(id)) return "controls";
+				},
+			},
+			// 工作台仅在浏览器运行，React 服务端组件边界指令在本构建中没有作用
+			onwarn(warning,report) {
+				if (warning.code === "MODULE_LEVEL_DIRECTIVE" && warning.message.includes('"use client"')) return;
+				report(warning);
+			},
+		},
+	},
 });
+
+// 火焰图在单独页面初始化 DevTools 环境，保留上游模块的相对导入
+unpackDevtools("dist/web/flame");
+cpSync("apps/workbench/flame/index.html", "dist/web/flame/index.html");
+cpSync("apps/workbench/flame/upstream/LICENSE", "dist/web/flame/LICENSE");
+cpSync("apps/workbench/flame/upstream/THIRD_PARTY_NOTICES", "dist/web/flame/THIRD_PARTY_NOTICES");
+await build({ entryPoints: ["apps/workbench/flame/frame.ts"], outfile: "dist/web/flame/frame.js", format: "esm", target: "es2022" });

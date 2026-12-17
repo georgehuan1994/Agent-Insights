@@ -12,6 +12,14 @@
 
 四份产品教材按产品原生格式维护。有关 Agent Insights 本身的设计、协议和贡献说明放在 `docs/architecture` 或本指南。
 
+## 工作台组件
+
+优先使用[工作台已有的组件和交互库](docs/architecture/design-v2.md#52-技术选型)。新增视图复用 `apps/workbench/display.tsx` 的按钮、页签、弹层和状态展示。调整事件行高时同步核对虚拟列表和窄屏布局。
+
+按[图标用途与样式](docs/architecture/design-v2.md#视觉与图标)复用 `apps/workbench/icons.ts` 中的图标。新增图标在该模块按需引入 Phosphor 组件，继承主题颜色。纯图标按钮提供操作名称和提示。保留品牌标识和 DevTools 原生资源。
+
+时间轴使用固定修订的 Chrome DevTools Frontend。日常构建从仓库中的归档校验并展开资源。更新时按[离线资源维护说明](apps/workbench/flame/README.md)复核依赖清单、上游接口、许可及浏览器测试。
+
 ## 测试
 
 提交前执行以下命令。`pnpm test` 和 `pnpm test:web` 都会构建 `dist`，请按顺序运行。浏览器测试使用本机 Chrome、Chromium 或 Edge，也可通过 `CHROME_PATH` 指定可执行文件。

@@ -1,0 +1,104 @@
+/** 同一时钟内的起止毫秒或从 1 开始的顺序轴编号 */
+export type FlameInterval = [number, number];
+
+/** 火焰图显示的活动摘要，不传入原始证据或完整消息 */
+export interface FlameEntry {
+	/** 当前快照内的活动标识，如 `check-2` */
+	id: string;
+
+	/** 活动起点，单位与时钟一致 */
+	start: number;
+
+	/** 活动终点，点事件与起点相等 */
+	end: number;
+
+	/** 活动标题 */
+	title: string;
+
+	/** 已记录的结果，如 `failed` */
+	outcome?: string;
+
+	/** 计量轨道的采样值，普通活动省略 */
+	value?: number;
+}
+
+/** 同类活动共用一条轨道，重叠区间在轨道内分层 */
+export interface FlameTrack {
+	/** 轨道语义键，插件如 `ext.tests` */
+	key: string;
+
+	/** 轨道名称 */
+	title: string;
+
+	/** 按开始时间升序排列的活动 */
+	entries: FlameEntry[];
+}
+
+/** 仅当快照、时钟或轨道排列变化时重新传入的数据 */
+export interface FlameData {
+	/** 当前可见的有序轨道 */
+	tracks: FlameTrack[];
+
+	/** 可浏览的完整区间 */
+	full: FlameInterval;
+
+	/** 是否使用顺序轴 */
+	sequence: boolean;
+}
+
+/** 无须重建活动索引的显示状态 */
+export interface FlameState {
+	/** 是否使用浅色主题 */
+	light: boolean;
+
+	/** 当前活动标识，空字符串表示没有选择 */
+	selected: string;
+
+	/** 分析区间，缺省时不框选 */
+	range?: FlameInterval;
+
+	/** 可见视窗，缺省时显示全局 */
+	window?: FlameInterval;
+
+	/** 已标记活动的标识 */
+	marks: string[];
+}
+
+/** 同源子页面向工作台回传的交互 */
+export interface FlameCallbacks {
+	/** 定位单个活动 */
+	select: (id: string) => void;
+
+	/** 显示同一位置的所有候选活动 */
+	cluster: (ids: string[]) => void;
+
+	/** 更新可见视窗 */
+	window: (value: FlameInterval) => void;
+
+	/** 更新或取消分析区间 */
+	range: (value: FlameInterval | undefined) => void;
+
+	/** 展示悬停信息 */
+	hover: (text: string) => void;
+
+	/** 转交工作台快捷键，如 `Ctrl+k` */
+	key?: (key: string) => void;
+}
+
+/** 隔离页面提供的火焰图控制接口 */
+export interface FlameApi {
+	/** 替换轨道数据和事件回调 */
+	mount: (data: FlameData, callbacks: FlameCallbacks) => void;
+
+	/** 同步选择、视窗和主题 */
+	setState: (state: FlameState) => void;
+
+	/** 释放当前实例的监听和活动数据 */
+	dispose: () => void;
+}
+
+/** 已完成初始化的同源火焰图页面 */
+export type FlameWindow = Window & {
+	/** 独立于主页面 DOM 的图表实例接口 */
+	flame: FlameApi;
+};

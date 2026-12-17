@@ -1,9 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowRight, ArrowUpRight, Braces, ChevronLeft, ChevronRight, Files, GitCompare, Maximize2, Minimize2, Pin, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff";
+import { Collapsible, ToggleGroup } from "radix-ui";
+import { ArrowRight, CaretLeft, CaretRight, ExternalLink, fileIcon, Compare as CompareIcon, Maximize, Restore, Pin, X, groups } from "./icons.ts";
 import type { Contributions, Entity, EvidenceRef, Inspector as Component, Measurement } from "@agent-insights/sdk";
 import type { Detail, Related, Snapshot } from "../../packages/engine/protocol.ts";
-import { CopyButton, duration, elapsed, format, group, groups, IconButton, Markdown, outcomes, time } from "./display.tsx";
+import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
 import { api, inspectors, link, move, restored, select, update, useApp, open, type Baseline, type Loaded } from "./model.ts";
+import "./detail.css";
+
+// 仅在查看补丁时加载差异表和配套样式，避免阻塞会话首屏
+const DiffView = lazy(() => import("./patch.tsx"));
 
 /**
  * 获取选中对象信息，异步核对其他来源时保持原阅读位置
@@ -20,6 +26,8 @@ export function useDetail(snapshot: string, entity: string, side = "after", watc
 		if (!entity) return;
 		const controller = new AbortController();
 		let timer: number;
+
+		/** 查询当前活动，关联核对尚未结束或当前正在阅读关联时定期更新 */
 		const read = async () => {
 			try {
 				const next = await api<Detail>("inspect", {snapshot,entity,side},controller.signal);
@@ -40,7 +48,7 @@ export function useDetail(snapshot: string, entity: string, side = "after", watc
  * 为长文本和嵌套值提供可复制的独立块
  * @param props 标签、内容及展示模式
  */
-function Block({name,value,type}: {
+function Block({name,value,type,collapsed=false}: {
 	/** 字段名称 */
 	name: string;
 
@@ -49,9 +57,12 @@ function Block({name,value,type}: {
 
 	/** 渲染组件 */
 	type?: Component["type"];
+
+	/** 是否默认收起低频属性 */
+	collapsed?: boolean;
 }) {
 	const content = format(value);
-	return <details open className="block"><summary>{name}<i /><CopyButton text={content} /></summary>
+	return <details open={!collapsed} className="block"><Summary><span className="truncate" title={name}>{name}</span><i /><CopyButton label={"复制"+name} text={content} /></Summary>
 		{type === "markdown" ? <Markdown text={content}/> :
 			type === "diff" ? <Patch text={content}/> :
 			type === "table" && Array.isArray(value) ? <div className="table-wrap"><table><tbody>{value.map((row,i) =>
@@ -61,41 +72,33 @@ function Block({name,value,type}: {
 }
 
 /**
- * 安全渲染纯文本差异，不解释插件中的终端指令
+ * 只将带完整文件头的补丁交给差异表，保留插件直接提供的局部片段
  * @param props 按行组织的补丁
  */
 export function Patch({text}: {
 	/** 补丁文本 */
 	text: string;
 }) {
-	if (text.length > 300_000) return <pre>{text}</pre>;
-	return <pre className="diff">{text.split("\n").map((s,i) => <div key={i} className={s.startsWith("-") ? "del" : s.startsWith("+") ? "add" : ""}>{s || " "}</div>)}</pre>;
+	// 缺失文件头时解析器会误用前两行，超长补丁也避免为每一行创建表格节点
+	if (text.length > 300_000 || !/^(?:diff --git |--- [^\n]*\n\+\+\+ )/.test(text) || text.split("\n",3001).length > 3000) {
+		return <pre className="raw-patch">{text}</pre>;
+	}
+	return <Suspense fallback={<p className="note" role="status">正在加载差异…</p>}><DiffView text={text}/></Suspense>;
 }
 
 /**
- * 在固定行数内寻找最近同步点，避免长输出比较时产生平方级内存占用
+ * 从两份完整文本生成带行号的统一差异，正文和文件版本共用同一算法
  * @param a 变更前文本
  * @param b 变更后文本
+ * @returns 统一补丁或内容一致提示，超出计算预算时返回 undefined
  */
 export function diff(a: string,b: string) {
 	if (a === b) return "内容一致";
-	const left = a.split("\n"), right = b.split("\n");
-	const out: string[] = [];
-	let i=0,j=0;
-	while (i < left.length || j < right.length) {
-		if (left[i] === right[j]) {
-			out.push("  "+left[i++]); j++;
-			continue;
-		}
-		let n = 1;
-		while (n<24 && i+n<left.length && j+n<right.length && left[i+n]!==right[j] && left[i]!==right[j+n]) n++;
-		if (j===right.length || i<left.length && left[i+n]===right[j]) out.push("- "+left[i++]);
-		else if (i===left.length || right[j+n]===left[i]) out.push("+ "+right[j++]);
-		else {
-			out.push("- "+left[i++]); out.push("+ "+right[j++]);
-		}
-	}
-	return out.join("\n");
+
+	// 使用固定版本名，避免把本机路径写入生成的补丁或让路径中的换行改变补丁结构
+	return createTwoFilesPatch("a/before","b/after",a,b,undefined,undefined,{
+		headerOptions:FILE_HEADERS_ONLY, context:4, timeout:80, maxEditLength:4000
+	});
 }
 
 /**
@@ -108,30 +111,51 @@ function address(ref: EvidenceRef) {
 }
 
 /**
- * 在采集原文和结构化展示之间切换
- * @param props 对应证据
+ * 显示证据原文与格式化结果，检查器中的多条证据共用一个地址栏
+ * @param props 采集记录及检查器提供的导航和本机编辑器操作
  */
-export function Evidence({refData}: {
+export function Evidence({refData,records,record=0,openSource}: {
 	/** 采集记录 */
 	refData: EvidenceRef;
+
+	/** 检查器中的全部证据，独立嵌入的证据省略 */
+	records?: EvidenceRef[];
+
+	/** 当前证据下标，从 0 开始 */
+	record?: number;
+
+	/** 在本机编辑器中打开经过核验的文档 */
+	openSource?: () => void;
 }) {
 	const [pretty,setPretty] = useState(true);
-	let formatted: string | undefined;
-	try {
-		if (refData.raw) formatted = JSON.stringify(JSON.parse(refData.raw),null,2);
-	} catch {
-		// 纯文本证据只提供原文
-	}
+	const formatted = useMemo(() => {
+		// 只有可解析的 JSON 才提供格式切换，原文始终保留采集时的空白
+		try {
+			if (refData.raw) return JSON.stringify(JSON.parse(refData.raw),null,2);
+		} catch {
+			return;
+		}
+	},[refData.raw]);
 	const pos = address(refData);
 	const content = (pretty && formatted || refData.raw) ?? "此处只保留了定位信息";
 	return <section className="proof">
-		<div className="bar"><span className="mono">{pos}</span><i/><CopyButton text={pos}/></div>
-		<div className="bar">
+		<div className="bar proof-address">
+			{records && records.length > 1 ? <>
+				<IconButton icon={CaretLeft} label="上一条证据" disabled={record<=0} onClick={() => move({record:record-1},true)}/>
+				<select aria-label="证据位置" title={pos} value={record} onChange={e => move({record:+e.target.value},true)}>
+					{records.map((r,i) => <option key={i} value={i}>{i+1} / {records.length} · {r.label ? r.label+" · " : ""}{address(r)}</option>)}
+				</select>
+				<IconButton icon={CaretRight} label="下一条证据" disabled={record>=records.length-1} onClick={() => move({record:record+1},true)}/>
+			</> : <span className="mono" title={pos}>{refData.label && refData.label+" · "}{pos}</span>}
+			<CopyButton text={pos} label="复制证据位置"/>
+		</div>
+		{(openSource || refData.projected || refData.masked || refData.raw !== undefined) && <div className="bar proof-tools">
+			{openSource && <button onClick={openSource} aria-label="在 VS Code 打开原文件" title="本机原文件可能含有工作台已遮盖的内容"><ExternalLink/>VS Code</button>}
 			{refData.projected && <span className="tag">投影</span>}
 			{refData.masked && <span className="tag warn">已遮盖</span>}
-			<i/>{formatted && <button aria-pressed={pretty} onClick={() => setPretty(!pretty)}><Braces/>{pretty ? "格式化" : "原文"}</button>}
-			{refData.raw && <CopyButton text={content}/>}
-		</div>
+			<i/>{formatted && <button aria-pressed={pretty} onClick={() => setPretty(!pretty)}>格式化</button>}
+			{refData.raw !== undefined && <CopyButton text={content} label="复制证据正文"/>}
+		</div>}
 		<pre>{content}</pre></section>;
 }
 
@@ -173,9 +197,13 @@ function ComparisonTable({left,right}: {
 		const changed=JSON.stringify(a)!==JSON.stringify(b);
 		return {k,a,b,changed};
 	});
+	/**
+	 * 保留短字段并收起超长内容，展开后允许复制完整值
+	 * @param value 一侧的原始属性值
+	 */
 	const content=(value:unknown)=>{
 		const raw=format(value);
-		if (raw.length>350) return <details><summary>{raw.slice(0,60)}…</summary><pre>{raw}</pre><CopyButton text={raw}/></details>;
+		if (raw.length>350) return <details><Summary><span className="truncate">{raw.slice(0,60)}…</span></Summary><pre>{raw}</pre><CopyButton text={raw} label="复制属性值"/></details>;
 		return value==="" ? '""' : raw;
 	};
 	const count=pairs.filter(p=>p.changed).length;
@@ -183,7 +211,7 @@ function ComparisonTable({left,right}: {
 		<div className="bar"><small>{count} 个字段有变化</small><i/><button aria-pressed={changedOnly} onClick={()=>setChanged(!changedOnly)}>仅看变化</button></div>
 		<table><thead><tr><th>字段</th><th>基准</th><th>当前</th></tr></thead><tbody>
 			{pairs.filter(p=>!changedOnly || p.changed).map(({k,a,b,changed}) => <tr key={k} className={changed ? "changed" : ""}>
-				<th>{k}</th><td>{content(a)}</td><td>{content(b)}</td>
+				<th scope="row">{k}</th><td>{content(a)}</td><td>{content(b)}</td>
 			</tr>)}
 		</tbody></table>
 	</div>;
@@ -206,11 +234,22 @@ function Compare({base,entity,metrics}: {
 	const a = base.detail.entity, b = entity;
 	const start=elapsed(a), end=elapsed(b);
 	const delta=start!==undefined && end!==undefined ? end-start : undefined;
-	return <details open className="comparison"><summary><GitCompare/>比较结果<i/>
-		{delta!==undefined && <small>耗时 {delta>0?"+":""}{duration(delta)}</small>}</summary>
-		<ComparisonTable left={comparable(a,base.measurements)} right={comparable(b,metrics)}/>
-		{(a.text!==undefined || b.text!==undefined) && <Block name="正文差异" value={diff(a.text ?? "未记录",b.text ?? "未记录")} type="diff"/>}
-	</details>;
+	const patch=useMemo(() => a.text!==undefined && b.text!==undefined ? diff(a.text,b.text) : undefined,[a.text,b.text]);
+	return <Collapsible.Root defaultOpen className="comparison">
+		<Collapsible.Trigger className="comparison-heading">
+			<CaretRight aria-hidden/>比较结果<i/>
+			{delta!==undefined && <small className="mono">耗时 {delta>0?"+":""}{duration(delta)}</small>}
+		</Collapsible.Trigger>
+		<Collapsible.Content>
+			<ComparisonTable left={comparable(a,base.measurements)} right={comparable(b,metrics)}/>
+			{patch!==undefined ? <Block name="正文差异" value={patch} type="diff"/> :
+				(a.text!==undefined || b.text!==undefined) && <>
+					<p className="note">{a.text===undefined ? "基准未记录正文" : b.text===undefined ? "当前活动未记录正文" : "差异过大，分别显示两份正文"}</p>
+					{a.text!==undefined && <Block name="基准正文" value={a.text}/>}
+					{b.text!==undefined && <Block name="当前正文" value={b.text}/>}
+				</>}
+		</Collapsible.Content>
+	</Collapsible.Root>;
 }
 
 /** 检查器的快照和插件声明 */
@@ -226,40 +265,44 @@ interface IInspector {
  * 呈现执行详情、可检索的属性和来源提供的扩展
  * @param props 已解析的对象与快照
  */
-function Properties({entity,data,extensions}: IInspector & {
+function Properties({entity,data,extensions,metrics}: IInspector & {
 	/** 选中的完整对象 */
 	entity: Entity;
+
+	/** 当前对象对应的计量读数 */
+	metrics: Measurement[];
 }) {
 	const extra = entity.attributes ?? {};
 	const blocks = extensions?.inspectors ?? [];
 	const handled = new Set(blocks.flatMap(b => b.fields));
-	const metrics = data.info.measurements.filter(m => m.subject===entity.id);
 	const versions = data.info.revisions.filter(v => v.entity===entity.id);
 	const actor = data.info.actors.find(a => a.id===entity.actor);
 	const key = group(entity);
-	const [label,Icon] = groups[key]!;
 	return <>
-		<div className="identity">
-			<div className="row"><Icon style={{color:"var(--"+key+")"}}/><span>{label} · #{entity.sequence}</span><i/><span className={entity.outcome}>{entity.outcome ? outcomes[entity.outcome] : ""}</span></div>
-			<h2>{entity.title}</h2>
-		</div>
-		<dl>
-			<dt>类型</dt><dd>{entity.kind} · {entity.type}</dd>
-			{entity.phase && <><dt>阶段</dt><dd>{entity.phase}</dd></>}
-			{entity.actor && <><dt>执行者</dt><dd>{actor?.name ?? entity.actor}</dd></>}
-			<dt>开始</dt><dd title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd>
-			<dt>耗时</dt><dd>{duration(elapsed(entity))}</dd>
-			{metrics.map((m,i) => <div className="pair" key={i}><dt>{m.metric}</dt><dd>{m.value.toLocaleString()} {m.unit} · {m.mode}</dd></div>)}
-		</dl>
-		{versions.length>0 && <button className="stretch" onClick={() => {move({view:"文件",reveal:true},true);update({drawer:undefined});}}><Files/>{versions.length} 个文件版本<i/><ArrowRight/></button>}
-		{entity.text && <Block name="正文" value={entity.text} type={key==="message" ? "markdown" : "code"}/>}
+		{entity.text!==undefined && <Block name={key==="command" || key==="tool" ? "执行结果" : "正文"} value={entity.text} type={key==="message" ? "markdown" : "code"}/>}
+		{versions.length>0 && <button className="stretch" onClick={() => {move({view:"文件",reveal:true},true);update({drawer:undefined});}}>{fileIcon}{versions.length} 个文件版本<i/><ArrowRight/></button>}
+		<details open>
+			<Summary>活动属性</Summary>
+			<dl>
+				<dt>类型</dt><dd>{entity.kind} · {entity.type}</dd>
+				{entity.phase && <><dt>阶段</dt><dd>{entity.phase}</dd></>}
+				{entity.actor && <><dt>执行者</dt><dd>{actor?.name ?? entity.actor}</dd></>}
+				<dt>开始</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd>
+				{metrics.map((m,i) => <div className="pair" key={i}><dt>{m.metric}</dt><dd className="mono">{m.value.toLocaleString()} {m.unit} · {m.mode}</dd></div>)}
+			</dl>
+		</details>
 		{blocks.map(b => {
 			const fields = b.fields.filter(k => Object.hasOwn(extra,k));
 			if (!fields.length) return null;
+			if (b.type==="properties") return <details open key={b.id}><Summary>{b.title}</Summary>
+				<dl>{fields.map(k => <div className="pair" key={k}><dt>{k}</dt><dd className="field-value">
+					<span>{format(extra[k])}</span><CopyButton text={format(extra[k])} label={"复制"+k}/>
+				</dd></div>)}</dl>
+			</details>;
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
 		{Object.entries(extra).filter(([k]) => !handled.has(k)).map(([k,v]) => <Block key={k} name={k} value={v}/>)}
-		<Block name="对象标识" value={entity.id}/>
+		<Block name="对象标识" value={entity.id} collapsed/>
 	</>;
 }
 
@@ -276,14 +319,21 @@ function StateView({detail,data,base}: IInspector & {
 }) {
 	const side=useApp(s=>s.at.side);
 	const entries=Object.entries(detail.state);
+	/**
+	 * 标明状态采样时点，避免混淆选中活动与比较基准各自的状态边界
+	 * @param value 采样位于事件之前或之后
+	 */
 	const sideTitle=(value:string)=>value==="before"?"事件前":"事件后";
 	return <>
 		<div className="bar">
-			{(["before","after"] as const).map(v=><button key={v} aria-pressed={side===v} onClick={()=>move({side:v},true)}>{sideTitle(v)}</button>)}
+			<ToggleGroup.Root className="detail-mode row" type="single" aria-label="状态边界" value={side}
+				onValueChange={v=>{if (v==="before" || v==="after") move({side:v},true);}}>
+				{(["before","after"] as const).map(v=><ToggleGroup.Item key={v} value={v}>{sideTitle(v)}</ToggleGroup.Item>)}
+			</ToggleGroup.Root>
 			<i/><small>#{detail.entity.sequence}</small>
 		</div>
 		<p className="note">仅展示可从已采集记录还原的状态，缺失项未知</p>
-		{base && <details open><summary><GitCompare/>基准{sideTitle(base.side)}与当前{sideTitle(side)}</summary>
+		{base && <details open><Summary>基准{sideTitle(base.side)}与当前{sideTitle(side)}</Summary>
 			<ComparisonTable left={new Map(Object.entries(base.detail.state))} right={new Map(entries)}/>
 		</details>}
 		<dl className="state-text">{entries.filter(([,value])=>!Array.isArray(value) && typeof value!=="object").map(([k,v])=>
@@ -291,7 +341,7 @@ function StateView({detail,data,base}: IInspector & {
 		)}</dl>
 		{entries.map(([k,v])=>{
 			if (!Array.isArray(v)) return typeof v==="object" ? <Block key={k} value={v} name={k}/> : null;
-			return <details open key={k}><summary>{k}<small>{v.length}</small><i/><CopyButton text={format(v)}/></summary>
+			return <details open={v.length>0} key={k}><Summary>{k}<small>{v.length}</small><i/><CopyButton text={format(v)} label={"复制"+k}/></Summary>
 				{!v.length && <p className="note">暂无可显示的记录</p>}
 				{v.map((item,i)=>{
 					const version=typeof item?.版本==="string" ? data.info.revisions.find(r=>r.id===item.版本) : undefined;
@@ -299,7 +349,7 @@ function StateView({detail,data,base}: IInspector & {
 						select(version.entity,true,{view:"文件",version:version.id});
 						update({drawer:undefined});
 					}}>
-						<div className="row"><Files/>{item.路径}<i/><ArrowRight/></div>
+						<div className="row">{fileIcon}<span className="truncate" title={item.路径}>{item.路径}</span><i/><ArrowRight/></div>
 						<small>{item.材料}{item.检查点 && " · "+item.检查点}{item.生效===false && " · 未生效"}</small>
 					</button>;
 					return <div key={i} className="state-item">{format(item)}</div>;
@@ -326,7 +376,10 @@ function Relationships({data,detail,recheck}: IInspector & {
 	const controller=useRef<AbortController|null>(null);
 	useEffect(()=>()=>controller.current?.abort(),[data.snap.id,id]);
 
-	// 点击前再核对两端版本，即使入口在请求期间变化也不自动打开新版本
+	/**
+	 * 点击后再核对两端版本，任意一端变化时保留原视图并更新关联提示
+	 * @param peer 待跳转的另一快照及其关联记录
+	 */
 	const follow=async (peer:Related)=>{
 		const c=controller.current=new AbortController();
 		const origin=useApp.getState().at;
@@ -369,10 +422,10 @@ function Relationships({data,detail,recheck}: IInspector & {
 		{detail.related.map(({entity,agent,confidence},i) => <section key={i}>
 			<button className="relation" disabled={checking} onClick={() => void follow(detail.related[i]!)}>
 				<small>{agent} · {confidence==="confirmed" ? "已确认" : "候选"} · {entity.phase ?? entity.type}</small>
-				<div className="row">{entity.title}<i/><ArrowUpRight/></div>
+				<div className="row">{entity.title}<i/><ArrowRight/></div>
 			</button>
 			{entity.text && <Block name="记录" value={entity.text}/>}
-			{entity.evidence.map((ref,j) => <details key={j}><summary>关联证据 {j+1}</summary><Evidence refData={ref}/></details>)}
+			{entity.evidence.map((ref,j) => <details key={j}><Summary>关联证据 {j+1}</Summary><Evidence refData={ref}/></details>)}
 		</section>)}
 	</>;
 }
@@ -381,20 +434,27 @@ function Relationships({data,detail,recheck}: IInspector & {
  * 检查器跟随选择，比较基准保留其原有快照身份
  * @param props 数据来源与布局动作
  */
-export function Inspector({data,extensions,large,toggle}: IInspector & {
+export function Inspector({data,extensions,large,toggle,onClose}: IInspector & {
 	/** 是否已最大化 */
 	large: boolean;
 
 	/** 切换最大化 */
 	toggle: () => void;
+
+	/** 关闭桌面检查器或窄屏抽屉 */
+	onClose?: () => void;
 }) {
 	const {at,base} = useApp();
 	const {selected,panel,record,side} = at;
 	const [generation,setGeneration] = useState(0);
 	const [,detail,error] = useDetail(data.snap.id,selected,side,panel==="关联",generation);
 	const ref = useRef<HTMLDivElement>(null);
+	const [comparing,setComparing] = useState(false);
+	const previousScroll = useRef<number | undefined>(undefined);
 	const evidence = detail?.entity.evidence ?? [];
 	const active = evidence[record];
+
+	/** 让本机服务校验证据来源，仅打开当前仍在查看的原始记录 */
 	const showSource = async () => {
 		try {
 			const result = await api<{
@@ -408,45 +468,72 @@ export function Inspector({data,extensions,large,toggle}: IInspector & {
 			update({notice:"源文件已变化或不可用，请刷新后重新定位"});
 		}
 	};
-	const metrics = data.info.measurements.filter(m=>m.subject===selected);
+
+	// 详情页直接展示比较，其余页签临时查看时保留原来的证据或状态内容
+	const metrics = useMemo(() => data.info.measurements.filter(m=>m.subject===selected),[data.info.measurements,selected]);
 	const pinned = base?.snapshot===data.snap.id && base.detail.entity.id===selected && base.side===side;
+	const canCompare = !!base && !pinned && !!detail;
+	const preview = canCompare && comparing && panel!=="详情";
+	const identity = detail?.entity ?? data.byId.get(selected);
 	useLayoutEffect(() => {
+		previousScroll.current = undefined;
+		setComparing(false);
 		if (detail && ref.current) ref.current.scrollTop = restored("inspector") ?? 0;
-	},[selected,panel,record,!!detail,base]);
-	return <aside className="inspector">
-		<div className="bar tabs">
-			{inspectors.map(p => <button key={p} aria-pressed={p===panel} onClick={() => move({panel:p},true)}>{p}{p==="关联" && !!detail?.related.length && <span className="dot"/>}</button>)}
-			<i/><IconButton label={large?"还原检查器":"最大化检查器"} icon={large?Minimize2:Maximize2} onClick={toggle}/>
-			<button className="mobile square" aria-label="关闭检查器" onClick={() => update({drawer:undefined})}><X/></button>
+	},[data.snap.id,selected,panel,record,side,!!detail,base]);
+
+	// 隐藏原面板后再更新滚动位置，避免较短的比较结果截断原来的阅读偏移
+	useLayoutEffect(() => {
+		if (!ref.current || previousScroll.current===undefined) return;
+		ref.current.scrollTop = preview ? 0 : previousScroll.current;
+		if (!preview) previousScroll.current = undefined;
+	},[preview]);
+
+	const body = <div id="detail" ref={ref} className="scroll">
+		<div className="inspector-head">
+			{identity && <div className="identity">
+				<div className="row"><span>{groups[group(identity)]![0]} <span className="mono">#{identity.sequence}</span></span>
+					<i/>{elapsed(identity)!==undefined && <span className="mono">{duration(elapsed(identity))}</span>}
+					{identity.outcome && <Status value={identity.outcome}/>}
+				</div>
+				{detail ? <h2 title={identity.title}>{identity.title}</h2> : <strong className="truncate">{identity.title}</strong>}
+			</div>}
+			{base && <div className="bar pinned">
+				<Pin aria-hidden/>
+				<span className="truncate" title={base.detail.entity.title+" · "+base.snapshot}>基准 #{base.detail.entity.sequence} · {base.detail.entity.title}</span>
+				{base.snapshot!==data.snap.id && <small title={base.snapshot}>快照 {base.snapshot.slice(0,6)}</small>}
+				{canCompare && panel!=="详情" && <button className="compare-action" aria-pressed={preview} onClick={()=>{
+					if (!preview) previousScroll.current=ref.current?.scrollTop ?? 0;
+					setComparing(!preview);
+				}}>{preview?"返回"+panel:"查看比较"}</button>}
+				{base.snapshot===data.snap.id && <IconButton label="定位比较基准" icon={ArrowRight} onClick={()=>select(base.detail.entity.id,true,{side:base.side,view:"事件",panel:"详情"})}/>}
+				<IconButton label="清除基准" icon={X} onClick={() => update({base:undefined})}/>
+			</div>}
 		</div>
-		{base && <div className="bar pinned"><Pin/><span className="truncate" title={base.snapshot}>基准 #{base.detail.entity.sequence} · {base.detail.entity.title}</span><i/>
-			{base.snapshot!==data.snap.id ? <small title={base.snapshot}>固定快照 {base.snapshot.slice(0,6)}</small> :
-				<IconButton label="定位比较基准" icon={ArrowUpRight} onClick={()=>select(base.detail.entity.id,true,{side:base.side,view:"事件",panel:"详情"})}/>}
-			<IconButton label="清除基准" icon={X} onClick={() => update({base:undefined})}/></div>}
-		<div id="detail" ref={ref} className="scroll">
-			{!detail ? <p className="empty">{!selected ? "选择活动以查看详情" : error ?? "正在加载…"}</p> : <>
+		{!detail ? <p className="empty">{!selected ? "选择活动以查看详情" : error ?? "正在加载…"}</p> : <>
+			{canCompare && (panel==="详情" || preview) && <Compare base={base} entity={detail.entity} metrics={metrics}/>}
+			<div hidden={preview} key={selected}>
 				{panel==="详情" && <>
-					{base && !pinned && <Compare base={base} entity={detail.entity} metrics={metrics}/>}
 					{pinned && <p className="note">已固定为基准，选择另一项活动即可比较</p>}
-					<Properties entity={detail.entity} data={data} extensions={extensions}/>
+					<Properties entity={detail.entity} data={data} extensions={extensions} metrics={metrics}/>
 				</>}
 				{panel==="状态" && <StateView data={data} detail={detail} base={pinned ? undefined : base}/>}
 				{panel==="关联" && <Relationships data={data} detail={detail} recheck={()=>setGeneration(n=>n+1)}/>}
-				{panel==="证据" && <>
-					{evidence.length>0 && <div className="bar">
-						<IconButton icon={ChevronLeft} label="上一条证据" disabled={record<=0} onClick={() => move({record:record-1},true)}/>
-						<select aria-label="证据位置" value={record} onChange={e => move({record:+e.target.value},true)}>{evidence.map((r,i) => <option key={i} value={i}>{i+1} / {evidence.length} · {r.label ?? address(r)}</option>)}</select>
-						<IconButton icon={ChevronRight} label="下一条证据" disabled={record>=evidence.length-1} onClick={() => move({record:record+1},true)}/>
-					</div>}
-					{active && /\.(?:jsonl?|log|txt|ndjson)$/i.test(active.path) && <button
-						title="本机原文件可能含有工作台已遮盖的内容" onClick={()=>void showSource()}><ArrowUpRight/>在 VS Code 打开原文件</button>}
-					{active ? <Evidence refData={active}/> : <p className="empty">{evidence.length ? "证据定位已失效" : "此对象没有附加证据"}</p>}
-				</>}
-			</>}
-		</div>
+				{panel==="证据" && (active ? <Evidence refData={active} records={evidence} record={record}
+					openSource={/\.(?:jsonl?|log|txt|ndjson)$/i.test(active.path) ? showSource : undefined}/> :
+					<div className="empty">{evidence.length ? <>证据定位已失效<button onClick={()=>move({record:0},true)}>查看第一条证据</button></> : "此对象没有附加证据"}</div>)}
+			</div>
+		</>}
+	</div>;
+
+	return <aside className="inspector" aria-label="活动检查器">
+		<Tabs items={inspectors} value={panel} label="检查器视图" onChange={p=>move({panel:p},true)}
+			dot={detail?.related.length ? "关联" : undefined} content={body}>
+			<IconButton className="inspect-resize" label={large?"还原检查器":"最大化检查器"} icon={large?Restore:Maximize} onClick={toggle}/>
+			<IconButton label="关闭检查器" icon={X} onClick={onClose ?? (()=>update({drawer:undefined}))}/>
+		</Tabs>
 		<div className="bar inspect-foot">
-			<button disabled={!detail || pinned} onClick={() => detail && update({base:{snapshot:data.snap.id,entry:at.entry,detail,side,measurements:metrics}})}><GitCompare/>{pinned?"当前基准":base?"替换基准":"设为比较基准"}</button>
-			<i/><small>定位链接</small><CopyButton text={location.origin+location.pathname+link(at)}/>
+			<button disabled={!detail || pinned} onClick={() => detail && update({base:{snapshot:data.snap.id,entry:at.entry,detail,side,measurements:metrics}})}><CompareIcon/>{pinned?"当前基准":base?"替换基准":"设为比较基准"}</button>
+			<i/><small>定位链接</small><CopyButton label="复制定位链接" text={location.origin+location.pathname+link(at)}/>
 		</div>
 	</aside>;
 }

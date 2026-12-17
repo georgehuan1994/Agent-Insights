@@ -3,15 +3,36 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Workspace } from "../../packages/engine/workspace.js";
 
+const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
+let flameAssets: Set<string> | undefined;
+
+/**
+ * 只放行火焰图入口与构建时逐项校验的离线资源
+ * @param path 同源静态路径，如 `/flame/frame.js`
+ */
+function flameAsset(path: string) {
+	if (!path.startsWith("/flame/")) return false;
+	if (!flameAssets) {
+		const manifest = JSON.parse(readFileSync(new URL("./web/flame/manifest.json", import.meta.url), "utf8"));
+		flameAssets = new Set(["/flame/index.html", "/flame/frame.js",
+			...Object.keys(manifest.sha256).map(name => "/flame/upstream/" + name)]);
+	}
+	return flameAssets.has(path);
+}
+
 /**
  * 只返回工作台构建中的固定资源，拒绝任意文件读取
  * @param path 请求路径
  * @param response 本机 HTTP 响应
  */
 function asset(path: string, response: ServerResponse) {
-	const name = path === "/" ? "index.html" : /^\/assets\/[a-zA-Z0-9_-]+\.(css|js)$/.test(path) ? path.slice(1) : undefined;
+	const name = path === "/" ? "index.html" : /^\/assets\/[a-zA-Z0-9_-]+\.(css|js)$/.test(path) || flameAsset(path) ? path.slice(1) : undefined;
 	if (!name) return response.writeHead(404).end();
-	const type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "text/javascript" : "text/html";
+
+	// 工作台自身拒绝嵌入，仅允许火焰图文档由本机同源页面加载
+	if (path === "/") response.setHeader("Content-Security-Policy", policy + "frame-src 'self'; frame-ancestors 'none'");
+	if (path === "/flame/index.html") response.setHeader("Content-Security-Policy", policy + "frame-ancestors 'self'");
+	const type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "text/javascript" : name.endsWith(".json") ? "application/json" : "text/html";
 	const body = readFileSync(fileURLToPath(new URL("./web/" + name, import.meta.url)));
 	response.writeHead(200, { "Content-Type": type + "; charset=utf-8" }).end(body);
 }
@@ -80,7 +101,7 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
  */
 export function server(workspace: Workspace) {
 	return createServer(async (req,res) => {
-		res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+		res.setHeader("Content-Security-Policy", policy + "frame-ancestors 'none'");
 		res.setHeader("X-Content-Type-Options", "nosniff");
 		res.setHeader("Referrer-Policy", "no-referrer");
 		res.setHeader("Cross-Origin-Resource-Policy", "same-origin");

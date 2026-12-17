@@ -38,6 +38,9 @@ interface Location {
 	/** 结构化查询 */
 	query: string;
 
+	/** 是否在查询和分析区间内仅显示失败、拒绝的活动 */
+	exceptions: boolean;
+
 	/** 活动时钟域，省略时由数据决定 */
 	clock?: string;
 
@@ -119,7 +122,7 @@ interface State {
 	/** 比较基准 */
 	base?: Baseline;
 
-	/** 窄屏当前展开的面板 */
+	/** 当前临时打开的会话目录或检查器 */
 	drawer?: "nav" | "inspect";
 
 	/** 当前弹窗 */
@@ -144,7 +147,7 @@ export function link(at: Location): string {
 function initial(): Location {
 	const params = new URLSearchParams(location.hash.slice(1));
 	return {
-		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "",
+		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions:false,
 		anchor:params.get("anchor") ?? undefined,
 		panel: inspectors.find(x => x === params.get("inspect")) ?? "详情",
 		view: views.find(x => x === params.get("tab")) ?? "事件",
@@ -232,7 +235,11 @@ export function restored(area: "scroll" | "inspector") {
 export function select(id: string, reveal = false, patch: Partial<Location> = {}) {
 	restore = undefined;
 	move({ selected: id, record: 0, version:undefined, reveal, ...patch }, true);
-	if (matchMedia("(max-width: 900px)").matches) update({ drawer: "inspect" });
+}
+
+/** 显式查看当前对象，避免方向键浏览或切换文件版本时遮住列表 */
+export function inspect() {
+	if (current().data) update({ drawer: "inspect" });
 }
 
 /**
@@ -278,7 +285,7 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 	const { signal } = controller;
 	const preserve = current().data?.snap.entry === entry;
 	if (!preserve) update({ data: undefined });
-	update({ busy: true, stale: false, error: undefined, drawer: undefined });
+	update({ busy: true, stale: false, error: undefined });
 	try {
 		const snap = checked ?? await api<Snapshot>("open", { entry }, signal);
 		const [rows, info] = await Promise.all([pages(snap.id, "", signal), api<Overview>("summary", { snapshot: snap.id }, signal)]);
@@ -314,7 +321,7 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 		const at = location ?? current().at;
 		const selected = at.selected || rows[0]?.id || "";
 		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor!==at.anchor);
-		update({ busy: false, data: { snap, rows, info, parent, byId }, notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
+		update({ busy: false, drawer:undefined, data: { snap, rows, info, parent, byId }, notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
 		move({ ...at, window:location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
 			record:lost ? 0 : at.record, version:lost ? undefined : at.version });
 	} catch (e) {
@@ -331,7 +338,7 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 export function open(entry: string, selected = "", checked?: Snapshot) {
 	restore = undefined;
 	const next: Location = {
-		entry, selected, query: "", panel: "详情", view: "事件", record: 0, folded: new Set(), sort: "", flat: false, reveal: true,
+		entry, selected, query: "", exceptions:false, panel: "详情", view: "事件", record: 0, folded: new Set(), sort: "", flat: false, reveal: true,
 		side:"after", version:undefined,
 		range: undefined, window: undefined, clock: undefined
 	};
@@ -348,6 +355,8 @@ export function useSummary(snapshot:string,pending?:boolean) {
 	useEffect(()=>{
 		if (!pending) return;
 		const c=new AbortController();
+
+		/** 仅更新仍在查看的快照，并在分析未结束时继续轮询 */
 		const tick=async()=>{
 			try {
 				const info=await api<Overview>("summary",{snapshot},c.signal);

@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Bookmark, ChartGantt, FoldVertical, Focus, Maximize, Minus, Plus, SlidersHorizontal, X } from "lucide-react";
+import { Checkbox, Select, Toolbar } from "radix-ui";
+import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Minus, Plus, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
 import type { Contributions } from "@agent-insights/sdk";
-import type { Row } from "../../packages/engine/protocol.ts";
-import { duration, group, groups, IconButton, pref, save } from "./display.tsx";
+import { Dialog, duration, group, IconButton, Popup, portal, pref, save } from "./display.tsx";
 import { move, select, useApp, useViewport, type Interval, type Loaded } from "./model.ts";
+import type { FlameApi, FlameData, FlameTrack, FlameWindow } from "./flame/contract.ts";
 
 /** 单个时钟域内的坐标及事件索引 */
 export interface Axis {
@@ -49,105 +50,58 @@ export function axisFor(data: Loaded, clock?: string): Axis {
 	return { name, clocks, points, full: points.size ? [lo,Math.max(hi,lo+1)] : [0,1] };
 }
 
-/** 轨道条目，数值非空时绘制读数 */
-type Sample = [Row, Interval, number?];
-
-/** 时间有序的小块，缩小到单个像素后保留峰值和异常 */
-interface Bucket {
-	/** 包含的最早起点 */
-	start: number;
-
-	/** 包含的最晚终点 */
-	end: number;
-
-	/** 原始样本，精确命中测试和放大绘制共用 */
-	items: Sample[];
-
-	/** 峰值所在的样本 */
-	peak: Sample;
-
-	/** 是否有失败或权限拒绝 */
-	failed: boolean;
-}
-
-/** 同一轨道的所有绘制数据 */
-interface TrackData {
-	/** 本地轨道标识 */
-	key: string;
-
-	/** 面板标题 */
-	title: string;
-
-	/** 可按时间定位的采样值 */
-	items: Sample[];
-
-	/** 按时间分组的可见性索引 */
-	buckets: Bucket[];
-
-	/** 数值轨道的参考最大值 */
-	max: number;
-
-	/** 是否含失败或拒绝结果 */
-	failed: boolean;
-}
-
 /**
- * 聚合到标准轨道并保留插件扩展轨道
- * @param data 当前数据
- * @param axis 单一时钟域
- * @param extensions 插件配置
+ * 将插件声明和活动摘要投影到同一个时钟，按轨道分配火焰图数据
+ * @param data 当前快照与计量读数
+ * @param axis 可比较的时间或顺序
+ * @param extensions 会话来源声明的轨道
  */
-function tracks(data: Loaded, axis: Axis, extensions?: Contributions) {
-	const tracks = new Map<string, TrackData>();
+function tracks(data:Loaded,axis:Axis,extensions?:Contributions) {
+	const result=new Map<string,FlameTrack>();
 	/**
-	 * 追加绘图采样
-	 * @param key 轨道键
+	 * 只向图表传入绘制和选择需要的摘要，保留原始时间单位
+	 * @param key 稳定轨道键，扩展轨道如 `ext.tests`
 	 * @param title 轨道标题
-	 * @param row 对象
-	 * @param value 可选计量值
+	 * @param id 活动标识
+	 * @param value 计量读数，普通活动省略
 	 */
-	function add(key: string, title: string, row: Row, value?: number) {
-		const point = axis.points.get(row.id);
-		if (!point) return;
-		const track = tracks.get(key) ?? { key, title, items: [] as Sample[], buckets: [], max: 1, failed:false };
-		track.items.push([row,point,value]);
-		if (row.outcome==="failed" || row.outcome==="denied") track.failed=true;
-		track.max = Math.max(track.max, value ?? 0);
-		tracks.set(key,track);
+	function append(key:string,title:string,id:string,value?:number) {
+		const point=axis.points.get(id), row=data.byId.get(id);
+		if(!point || !row) return;
+		let track=result.get(key);
+		if(!track) {
+			track={key,title,entries:[]};
+			result.set(key,track);
+		}
+		track.entries.push({id,start:point[0],end:point[1],title:row.title,outcome:row.outcome,value});
 	}
-	for (const row of data.rows) {
-		const key = group(row);
-		// 同一语义下的插件轨道覆盖默认轨道，避免重复绘制同一次活动
-		const matching=extensions?.tracks?.filter(t=>t.type!=="counter" && t.kind===row.kind) ?? [];
-		if (!matching.length) add(key,groups[key]![0],row);
-		for (const ext of matching) add("ext." + ext.id,ext.title,row);
+
+	// 将扩展规则索引到类型，避免为每个事件遍历所有插件声明
+	const byKind=new Map<string,Array<NonNullable<Contributions["tracks"]>[number]>>();
+	for(const t of extensions?.tracks??[]) {
+		if(t.type==="counter" || !t.kind) continue;
+		const items=byKind.get(t.kind)??[];
+		items.push(t);
+		byKind.set(t.kind,items);
 	}
-	for (const metric of data.info.measurements) {
-		const entity = data.byId.get(metric.subject);
-		if (!entity) continue;
-		const ext = extensions?.tracks?.find(t => t.type === "counter" && t.metric === metric.metric);
-		const title = ext?.title ?? extensions?.metrics?.find(m => m.id === metric.metric)?.title ?? metric.metric;
-		add("metric." + metric.metric, title, entity, metric.value);
-	}
-	// 拖动和缩放只遍历相交的块，选中对象时复用同一索引
-	for (const track of tracks.values()) {
-		track.items.sort((a,b)=>a[1][0]-b[1][0]);
-		for (let i=0;i<track.items.length;i+=24) {
-			const items = track.items.slice(i,i+24);
-			const start = items[0]![1][0];
-			let end = start;
-			let peak = items[0]!;
-			let failed = false;
-			for (const sample of items) {
-				end = Math.max(end,sample[1][1]);
-				if ((sample[2] ?? 0) > (peak[2] ?? 0)) peak=sample;
-				if (sample[0].outcome==="failed" || sample[0].outcome==="denied") failed=true;
-			}
-			track.buckets.push({ start,end,items,peak,failed });
+	for(const row of data.rows) {
+		const matches=byKind.get(row.kind);
+		if(matches){
+			for(const t of matches) append("ext."+t.id,t.title,row.id);
+		} else {
+			const key=group(row);
+			append(key,groups[key]![0],row.id);
 		}
 	}
-	const rank = Object.keys(groups);
-	return [...tracks.values()].sort((a,b) => (rank.indexOf(a.key)+1 || 99) - (rank.indexOf(b.key)+1 || 99));
+
+	// 计量以活动为定位依据，与活动本身共享选择
+	for(const m of data.info.measurements) {
+		const title=extensions?.tracks?.find(t=>t.type==="counter" && t.metric===m.metric)?.title ??
+			extensions?.metrics?.find(item=>item.id===m.metric)?.title ?? m.metric;
+		append("metric."+m.metric,title,m.subject,m.value);
+	}
+	for(const track of result.values()) track.entries.sort((a,b)=>a.start-b.start || b.end-a.end);
+	return [...result.values()];
 }
 
 /**
@@ -162,7 +116,7 @@ function clamp(from: number,width: number,full: Interval): Interval {
 	return [start,start+size];
 }
 
-/** 概览绘图数据 */
+/** 由工作台负责布局、选择和筛选的执行概览 */
 interface ITimeline {
 	/** 本次执行的完整数据 */
 	data: Loaded;
@@ -175,237 +129,174 @@ interface ITimeline {
 
 	/** 是否使用浅色方案 */
 	light: boolean;
+
+	/** 是否只保留时间轴工具栏 */
+	collapsed: boolean;
+
+	/** 切换时间轴展开状态 */
+	toggle: ()=>void;
+
+	/** 转交来自子页面的全局快捷键 */
+	shortcut:(key:string)=>void;
 }
 
 /**
- * 仅对当前时钟进行缩放和刷选，保留分析区间
- * @param props 概览绘图数据
+ * 使用本机 DevTools 火焰图提供时间刻度、命中、缩放和区间框选
+ * @param props 当前数据和工作台状态
  */
-export function Timeline({ data, axis, extensions, light }: ITimeline) {
-	const at = useApp(s => s.at);
-	const canvas = useRef<HTMLCanvasElement>(null);
-	const [width,setWidth] = useState(400);
-	const [room,setRoom] = useState(146);
-	const [marks,setMarks] = useState<string[]>([]);
-	const [hover,setHover] = useState("");
-	const [brush,setBrush] = useState<Interval>();
-	const [hide,setHide] = useState(() => pref<string[]>("hide",[]));
-	const [menu,setMenu] = useState(false);
-	const [expanded,setExpanded] = useState(false);
-	const [order,setOrder] = useState(()=>pref<string[]>("order",[]));
-	const [drag,setDrag] = useState<[number,Interval,boolean]>();
-	const all = useMemo(() => {
-		const list=tracks(data,axis,extensions);
-		const rank=(key:string)=>order.includes(key)?order.indexOf(key):order.length;
-		return list.sort((a,b)=>rank(a.key)-rank(b.key));
+export function Timeline({data,axis,extensions,light,collapsed,toggle,shortcut}:ITimeline) {
+	const selected=useApp(s=>s.at.selected);
+	const range=useApp(s=>s.at.range);
+	const [api,setApi]=useState<FlameApi>();
+	const [error,setError]=useState(false);
+	const [marks,setMarks]=useState<string[]>([]);
+	const [hide,setHide]=useState(()=>pref<string[]>("hide",[]));
+	const [order,setOrder]=useState(()=>pref<string[]>("order",[]));
+	const [menu,setMenu]=useState(false);
+	const [cluster,setCluster]=useState<string[]>([]);
+	const [limit,setLimit]=useState(80);
+	const [hover,setHover]=useState("");
+	const keys=useRef(shortcut);
+	keys.current=shortcut;
+	const sequence=axis.name==="sequence";
+	const all=useMemo(()=>{
+		const result=tracks(data,axis,extensions);
+		const defaults=Object.keys(groups);
+
+		// 有限高度内先保留轮次与异常轨道，显式排序始终优先
+		const failed=new Set(result.filter(t=>t.entries.some(e=>e.outcome==="failed" || e.outcome==="denied")).map(t=>t.key));
+
+		/**
+		 * 计算自定义顺序和缺省顺序下的轨道优先级
+		 * @param key 轨道键
+		 */
+		const rank=(key:string)=>order.includes(key)?order.indexOf(key):
+			order.length+(key==="turn"?0:failed.has(key)?1:2+(defaults.indexOf(key)+1||99));
+		return result.sort((a,b)=>rank(a.key)-rank(b.key));
 	},[data,axis,extensions,order]);
-	const reorder = (i:number, to:number) => {
-		const keys=all.map(t=>t.key);
-		[keys[i],keys[to]]=[keys[to]!,keys[i]!];
-		setOrder(keys); save("order",keys);
-	};
-	const visible = useMemo(() => all.filter(t => !hide.includes(t.key)),[all,hide]);
-	const rowHeight=20;
-	const capacity=Math.max(1,Math.floor((room-23)/rowHeight));
-	const chart = useMemo(() => {
-		if (expanded || capacity>=visible.length) return visible;
-		const show = new Set([...visible.filter(t=>t.failed), ...visible.slice(0,capacity)].slice(0,capacity));
-		return visible.filter(t=>show.has(t));
-	},[visible,expanded,capacity]);
-	const sequence = axis.name === "sequence";
-	const viewport = useViewport();
-	const [a,b] = viewport ? clamp(viewport[0],viewport[1]-viewport[0],axis.full) : axis.full;
-	const pan = (start:number,span:number) => useViewport.setState(clamp(start,span,axis.full),true);
-	const labelWidth = width > 540 ? 110 : 80;
-	const unit = Math.max(width-labelWidth-15,1)/(b-a);
-	const height = 23 + chart.length*rowHeight;
-	const coord = (x: number) => a + Math.max(0,Math.min(b-a,(x-labelWidth)/unit));
-	const fmt = (n: number) => sequence ? "#" + Math.round(n) : duration(n-axis.full[0]);
-	const zoom = (factor: number,center = (a+b)/2) => pan(center-(center-a)*factor,(b-a)*factor);
-	const focus = () => {
-		const point = axis.points.get(at.selected);
-		if (!point) return;
-		const size = Math.max((point[1]-point[0])*2,sequence ? 12 : 1000);
-		pan((point[0]+point[1]-size)/2,size);
-	};
-	useLayoutEffect(() => {
-		const observer = new ResizeObserver(entries => {
-			setWidth(Math.round(entries[0]!.contentRect.width));
-			setRoom(Math.round(entries[0]!.contentRect.height));
+	const source=useMemo<FlameData>(()=>({sequence,full:axis.full,tracks:all.filter(t=>!hide.includes(t.key))}),[sequence,axis,all,hide]);
+
+	// 数据变化时才重建投影，单次缩放不复制整份事件列表
+	useLayoutEffect(()=>{
+		if(!api) return;
+		api.mount(source,{
+			select:id=>select(id,true,{view:"事件"}),
+			cluster:ids=>{setLimit(80);setCluster(ids);},
+			window:value=>useViewport.setState(value,true),
+			range:value=>move({range:value && sequence?[Math.round(value[0]),Math.round(value[1])]:value,reveal:false}),
+			key:key=>keys.current(key),
+			hover:setHover,
 		});
-		observer.observe(canvas.current!.parentElement!);
-		return () => observer.disconnect();
-	},[]);
-	useEffect(() => {
-		const el = canvas.current!;
-		const wheel = (e: WheelEvent) => {
-			if (!e.ctrlKey && !e.shiftKey && expanded && height > el.parentElement!.clientHeight) return;
-			e.preventDefault();
-			if (e.shiftKey || e.deltaX) pan(a+(e.deltaX || e.deltaY)/unit,b-a);
-			else zoom(e.deltaY < 0 ? .8 : 1.25,coord(e.offsetX));
-		};
-		el.addEventListener("wheel",wheel,{passive:false});
-		return () => el.removeEventListener("wheel",wheel);
-	});
-	const extent = brush ?? at.range;
-	useLayoutEffect(() => {
-		const node = canvas.current!;
-		const dpr = devicePixelRatio || 1;
-		// 仅尺寸变化时重建画布缓冲，平移与缩放复用现有像素空间
-		if (node.width !== Math.round(width*dpr)) node.width = Math.round(width*dpr);
-		if (node.height !== Math.round(height*dpr)) node.height = Math.round(height*dpr);
-		const ctx = node.getContext("2d")!;
-		ctx.setTransform(dpr,0,0,dpr,0,0);
-		ctx.clearRect(0,0,width,height);
-		const pos = (n: number) => labelWidth + (n-a)*unit;
-		const style = getComputedStyle(node);
-		const color = (name: string) => style.getPropertyValue("--"+name).trim() || style.getPropertyValue("--accent");
-		const grid = color("line");
-		const steps = Math.max(2,Math.floor((width-labelWidth)/93));
-		ctx.font = "11px Consolas, monospace";
-		for (let i = 0;i<=steps;i++) {
-			const n = a+i*(b-a)/steps;
-			const left = Math.floor(pos(n));
-			ctx.fillStyle = grid;
-			ctx.fillRect(left,20,1,height-20);
-			ctx.fillStyle = color("muted");
-			ctx.textAlign = !i ? "left" : i === steps ? "right" : "center";
-			ctx.fillText(fmt(n),left,14);
-		}
-		ctx.textAlign = "left";
-		chart.forEach((track,i) => {
-			const y = 23+i*rowHeight;
-			const tint = color(track.key);
-			ctx.fillStyle = grid;
-			ctx.fillRect(0,y-3,width,1);
-			ctx.fillStyle = tint;
-			ctx.fillRect(11,y+3,3,10);
-			ctx.fillStyle = color("muted");
-			ctx.font = "12px 'Segoe UI','Microsoft YaHei',sans-serif";
-			ctx.fillText(track.title,21,y+12,labelWidth-31);
-			ctx.fillStyle = tint;
-			ctx.globalAlpha = .76;
-			const pixels = new Set<number>();
-			const failed: number[] = [];
-			for (const bucket of track.buckets) {
-				if (bucket.start>b) break;
-				if (bucket.end<a) continue;
-				if (bucket.start>=a && bucket.end<=b && (bucket.end-bucket.start)*unit<1) {
-					const left=Math.floor(pos(bucket.start));
-					if (bucket.failed) failed.push(left);
-					const v=bucket.peak[2];
-					if (v===undefined && pixels.has(left)) continue;
-					pixels.add(left);
-					const h=v===undefined ? 11 : Math.max(1,v/track.max*15);
-					ctx.fillRect(left,y+14-h,3,h);
-					continue;
-				}
-				for (const [item,[x1,x2],v] of bucket.items) {
-					if (x1>b || x2<a) continue;
-					const left = Math.floor(pos(Math.max(a,x1)));
-					if (item.outcome === "failed" || item.outcome === "denied") failed.push(left);
-					const size = Math.max(3,pos(Math.min(b,x2))-left);
-					if (size < 4 && pixels.has(left) && v === undefined) continue;
-					pixels.add(left);
-					const h = v === undefined ? 11 : Math.max(1,v/track.max*15);
-					ctx.fillRect(left,y+14-h,size,h);
-				}
-			}
-			ctx.globalAlpha = 1;
-			ctx.fillStyle = color("danger");
-			failed.forEach(x => ctx.fillRect(x,y,4,16));
-		});
-		if (extent && extent[1]>=a && extent[0]<=b) {
-			const left = pos(Math.max(a,extent[0]));
-			ctx.globalAlpha = .17;
-			ctx.fillStyle = color("accent");
-			ctx.fillRect(left,21,pos(Math.min(b,extent[1]))-left,height-21);
-			ctx.globalAlpha = 1;
-		}
-		for (const id of marks) {
-			const t=axis.points.get(id)?.[0];
-			if (t===undefined || t<a || t>b) continue;
-			const x=Math.floor(pos(t));
-			ctx.fillStyle=color("warm");
-			ctx.fillRect(x,20,1,height-20);
-			ctx.fillRect(x,20,6,5);
-		}
-		const point = axis.points.get(at.selected);
-		if (point && point[0]>=a && point[0]<=b) {
-			const x = Math.round(pos(point[0]));
-			ctx.fillStyle = color("accent");
-			ctx.fillRect(x,19,1.5,height-19);
-			ctx.beginPath();
-			ctx.moveTo(x-5,19); ctx.lineTo(x+5,19); ctx.lineTo(x,25);
-			ctx.fill();
-		}
-	},[chart,a,b,width,height,light,extent,at.selected,axis,unit,labelWidth,marks]);
-	const hit = (x:number,y:number) => {
-		const track = chart[Math.floor((y-20)/rowHeight)];
-		if (!track || x < labelWidth) return [];
-		const point = coord(x);
-		const hits: Sample[] = [];
-		for (const bucket of track.buckets) {
-			if (bucket.start > point+3/unit) break;
-			if (bucket.end < point-4/unit) continue;
-			for (const item of bucket.items) if (item[1][0]<=point+3/unit && item[1][1]>=point-4/unit) hits.push(item);
-		}
-		return hits;
+	},[api,source,sequence]);
+	useEffect(()=>()=>api?.dispose(),[api]);
+	useLayoutEffect(()=>{
+		if(!api) return;
+
+		/**
+		 * 直接同步视窗，连续滚轮操作无需每帧重新渲染整组工具栏和选项
+		 * @param viewport 可见区间，省略时显示全局
+		 */
+		const sync=(viewport?:Interval)=>api.setState({light,selected,window:viewport,range,marks});
+		sync(useViewport.getState());
+		return useViewport.subscribe(sync);
+	},[api,source,light,selected,range,marks]);
+
+	const point=axis.points.get(selected);
+
+	/**
+	 * 显示分析区间端点，时间轴以首个活动为原点
+	 * @param n 时钟坐标或从 1 开始的活动序号
+	 */
+	const fmt=(n:number)=>sequence?"#"+Math.round(n):duration(n-axis.full[0]);
+
+	/**
+	 * 以最近一次滚动后的实际视窗为中心缩放
+	 * @param factor 目标跨度与当前跨度之比
+	 */
+	const zoom=(factor:number)=>{
+		const [a,b]=useViewport.getState()??axis.full;
+		const span=(b-a)*factor;
+		useViewport.setState(clamp((a+b-span)/2,span,axis.full),true);
 	};
-	const [cluster,setCluster] = useState<Sample[]>([]);
-	const [limit,setLimit] = useState(80);
-	return <section className="timeline">
+
+	/** 围绕当前活动显示一段包含前后文的区间 */
+	const focus=()=>{
+		if(!point) return;
+		const span=Math.max((point[1]-point[0])*2,sequence?12:1000);
+		useViewport.setState(clamp((point[0]+point[1]-span)/2,span,axis.full),true);
+	};
+
+	/**
+	 * 交换两个轨道的位置并保存完整顺序
+	 * @param i 原轨道下标，从 0 开始
+	 * @param to 相邻目标轨道下标，从 0 开始
+	 */
+	const reorder=(i:number,to:number)=>{
+		const next=all.map(t=>t.key);
+		[next[i],next[to]]=[next[to]!,next[i]!];
+		setOrder(next);
+		save("order",next);
+	};
+
+	return <section className={"timeline"+(collapsed?" collapsed":"")}>
 		<div className="bar">
-			<ChartGantt /><b>执行概览</b>
-			<select value={axis.name} aria-label="时钟域" onChange={e => move({clock:e.target.value,range:undefined,window:undefined})}>
-				{axis.clocks.map(name => <option key={name} value={name}>{name === "sequence" ? "顺序轴" : name === "unix" ? "时间轴" : name}</option>)}
-			</select>
-			{at.range && <button className="tag" title="清除分析区间" onClick={() => move({range:undefined})}>{fmt(at.range[0])} – {fmt(at.range[1])}<X /></button>}
-			<i />
-			{visible.length > capacity && <button title="展开所有轨道" onClick={() => setExpanded(!expanded)}><FoldVertical />{expanded ? "折叠" : "+"+(visible.length-capacity)}</button>}
-			<IconButton label="标记当前活动" icon={Bookmark} active={marks.includes(at.selected)} disabled={!axis.points.has(at.selected)}
-				onClick={()=>setMarks(marks.includes(at.selected)?marks.filter(x=>x!==at.selected):[...marks,at.selected])}/>
-			<IconButton label="管理轨道" icon={SlidersHorizontal} onClick={() => setMenu(!menu)} active={menu} />
-			<IconButton label="缩小" icon={Minus} onClick={() => zoom(1.5)} />
-			<IconButton label="放大" icon={Plus} onClick={() => zoom(.65)} />
-			<IconButton label="聚焦当前对象" icon={Focus} disabled={!axis.points.has(at.selected)} onClick={focus} />
-			<IconButton label="返回全局" icon={Maximize} onClick={() => useViewport.setState(undefined,true)} />
+			<button className="overview-title" aria-expanded={!collapsed} aria-label={collapsed?"展开时间轴":"收起时间轴"} onClick={toggle}>
+				{collapsed?<CaretRight/>:<CaretDown/>}<span>执行概览</span>
+			</button>
+			<Select.Root value={axis.name} onValueChange={clock=>move({clock,range:undefined,window:undefined})}>
+				<Select.Trigger aria-label="时钟域" className="clock"><Select.Value/><CaretDown/></Select.Trigger>
+				<Select.Portal container={portal()}>
+					<Select.Content className="popup clocks" position="popper" align="start" sideOffset={4} collisionPadding={6}>
+						<Select.Viewport>{axis.clocks.map(name=><Select.Item key={name} value={name}>
+							<Select.ItemText>{name==="sequence"?"顺序轴":name==="unix"?"时间轴":name}</Select.ItemText>
+							<i/><Select.ItemIndicator><Check/></Select.ItemIndicator>
+						</Select.Item>)}</Select.Viewport>
+					</Select.Content>
+				</Select.Portal>
+			</Select.Root>
+			{range && <button className="range" aria-label="清除分析区间" title="清除分析区间" onClick={()=>move({range:undefined})}>
+				<span className="mono truncate">{fmt(range[0])} – {fmt(range[1])}</span><X/>
+			</button>}
+			<i/>
+			<Toolbar.Root className="row chart-tools" aria-label="时间轴工具">
+				<Toolbar.Button asChild><IconButton label="标记当前活动" icon={Bookmark} active={marks.includes(selected)} disabled={!point}
+					onClick={()=>setMarks(marks.includes(selected)?marks.filter(x=>x!==selected):[...marks,selected])}/></Toolbar.Button>
+				<Popup label="管理轨道" icon={SlidersHorizontal} open={menu} onOpenChange={setMenu}>
+					{all.map((t,i)=><div className="row" key={t.key}>
+						<label><Checkbox.Root className="checkbox" checked={!hide.includes(t.key)} onCheckedChange={visible=>{
+							const next=visible?hide.filter(x=>x!==t.key):[...hide,t.key];
+							setHide(next);save("hide",next);
+						}}><Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
+						<span className="truncate">{t.title}</span><i/><small>{t.entries.length.toLocaleString()}</small></label>
+						<IconButton label={"上移"+t.title} icon={ArrowUp} disabled={!i} onClick={()=>reorder(i,i-1)}/>
+						<IconButton label={"下移"+t.title} icon={ArrowDown} disabled={i===all.length-1} onClick={()=>reorder(i,i+1)}/>
+					</div>)}
+					{marks.map(id=><button key={id} className="stretch" onClick={()=>{select(id,true);setMenu(false);}}>
+						{bookmarkIcon}<span className="truncate">{data.byId.get(id)?.title}</span>
+					</button>)}
+				</Popup>
+				<Toolbar.Separator className="rule"/>
+				<Toolbar.Button asChild><IconButton label="缩小" icon={Minus} disabled={collapsed} onClick={()=>zoom(1.5)}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label="放大" icon={Plus} disabled={collapsed} onClick={()=>zoom(.65)}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label="聚焦当前对象" icon={Focus} disabled={!point||collapsed} onClick={focus}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label="返回全局" icon={FitTimeline} disabled={collapsed} onClick={()=>useViewport.setState(undefined,true)}/></Toolbar.Button>
+			</Toolbar.Root>
 		</div>
-		{menu && <div className="popup">{all.map((t,i) => <div className="row" key={t.key}><label><input type="checkbox" checked={!hide.includes(t.key)} onChange={() => {
-			const keys = hide.includes(t.key) ? hide.filter(x=>x!==t.key) : [...hide,t.key];
-			setHide(keys); save("hide",keys); setExpanded(true);
-		}} />{t.title} <i />{t.items.length}</label>
-			<IconButton label="上移" icon={ArrowUp} disabled={!i} onClick={()=>reorder(i,i-1)}/>
-			<IconButton label="下移" icon={ArrowDown} disabled={i===all.length-1} onClick={()=>reorder(i,i+1)}/>
-		</div>)}{marks.map(id=><button key={id} onClick={()=>{select(id,true);setMenu(false);}}><Bookmark/><span className="truncate">{data.byId.get(id)?.title}</span></button>)}<button onClick={() => setMenu(false)}>完成</button></div>}
-		{cluster.length > 0 && <div className="popup"><button onClick={() => setCluster([])}>命中 {cluster.length} 项 <X /></button>{cluster.slice(0,limit).map(([row],i) => <button key={i} onClick={() => { select(row.id,true); setCluster([]); }}><span className="truncate">{row.sequence} · {row.title}</span></button>)}
-			{cluster.length>limit && <button onClick={()=>setLimit(limit+80)}>显示更多</button>}
-		</div>}
-		<div className="canvas-wrap">
-			<canvas ref={canvas} role="img" aria-label="执行轨道，事件可在下方表格逐项定位" style={{height}}
-				onPointerDown={e => { canvas.current!.setPointerCapture(e.pointerId); setDrag([e.nativeEvent.offsetX,[a,b],e.shiftKey]); }}
-				onPointerMove={e => {
-					const x = e.nativeEvent.offsetX;
-					if (drag) {
-						if (drag[2]) pan(drag[1][0]+(drag[0]-x)/unit,b-a);
-						else setBrush([coord(Math.min(x,drag[0])),coord(Math.max(x,drag[0]))]);
-					}
-					const matches = hit(x,e.nativeEvent.offsetY);
-					setHover(matches.length > 1 ? fmt(coord(x))+" · "+matches.length+" 项" : matches[0]?.[0].title ?? "");
-				}}
-				onPointerLeave={() => setHover("")}
-				onPointerCancel={() => { setDrag(undefined); setBrush(undefined); }}
-				onPointerUp={e => {
-					const x = e.nativeEvent.offsetX;
-					if (drag && Math.abs(drag[0]-x) < 4) {
-						const matches = hit(x,e.nativeEvent.offsetY);
-						if (matches.length===1) select(matches[0]![0].id,true);
-						else { setLimit(80); setCluster(matches); }
-					} else if (brush) move({ range: sequence ? [Math.round(brush[0]),Math.round(brush[1])] : brush,reveal:false });
-					setDrag(undefined); setBrush(undefined);
-				}}
-				onDoubleClick={focus} />
+		<div className="flame-wrap">
+			<iframe title="执行轨道" src="/flame/index.html" onLoad={e=>{
+				const next=(e.currentTarget.contentWindow as FlameWindow|null)?.flame;
+				setApi(next);setError(!next);
+			}}/>
+			{(error || !source.tracks.length) && <div className="empty">{error?"时间轴加载失败，仍可在下方浏览活动":all.length?"请在管理轨道中显示轨道":"当前时钟没有活动"}</div>}
 		</div>
-		<div className="timeline-hint truncate">{hover || `${axis.points.size.toLocaleString()} / ${data.rows.length.toLocaleString()} 项 · 拖选分析区间　滚轮缩放　Shift + 拖动平移`}</div>
+		<div className="chart-hint truncate">{hover || (axis.points.size.toLocaleString()+" 项 · 拖动平移 · Shift + 拖动框选 · 滚轮缩放")}</div>
+		{cluster.length>0 && <Dialog title={"选择活动 · "+cluster.length+" 项"} onClose={()=>setCluster([])}>
+			<div className="scroll">{cluster.slice(0,limit).map(id=>{
+				const row=data.byId.get(id);
+				return row && <button key={id} className="stretch" onClick={()=>{select(id,true,{view:"事件"});setCluster([]);}}>
+					<small>#{row.sequence}</small><span className="truncate">{row.title}</span>
+				</button>;
+			})}{cluster.length>limit && <button onClick={()=>setLimit(limit+80)}>显示更多</button>}</div>
+		</Dialog>}
 	</section>;
 }

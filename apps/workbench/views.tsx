@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, ArrowUpRight, ChevronRight, FileDiff } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { ToggleGroup } from "radix-ui";
+import { ArrowRight, fileIcon, Search, X } from "./icons.ts";
 import type { Contributions, Measurement, Revision } from "@agent-insights/sdk";
 import type { Row } from "../../packages/engine/protocol.ts";
-import { CopyButton, duration, elapsed, format, time } from "./display.tsx";
+import { CopyButton, duration, elapsed, format, IconButton, ROW_HEIGHT, time, Summary } from "./display.tsx";
 import { diff, Evidence, Patch } from "./inspector.tsx";
 import { api, move, select, useApp, type Interval, type Loaded } from "./model.ts";
 import type { Axis } from "./timeline.tsx";
@@ -28,19 +30,20 @@ export interface IView {
  * @param id 版本键
  */
 function useRevision(snapshot: string,id?: string) {
-	const [result,setResult] = useState<Revision | string>();
+	const [result,setResult] = useState<[string,string,Revision | string]>();
 	useEffect(() => {
-		setResult(undefined);
 		if (!id) return;
 		const c = new AbortController();
 		void api<Revision>("revision",{snapshot,id},c.signal).then(data => {
-			if (!c.signal.aborted) setResult(data);
+			if (!c.signal.aborted) setResult([snapshot,id,data]);
 		}).catch(e => {
-			if (!c.signal.aborted) setResult((e as Error).message);
+			if (!c.signal.aborted) setResult([snapshot,id,(e as Error).message]);
 		});
 		return () => c.abort();
 	},[snapshot,id]);
-	return result;
+
+	// 切换版本的首帧也要排除上一份正文和错误消息
+	return result?.[0]===snapshot && result[1]===id ? result[2] : undefined;
 }
 
 /**
@@ -53,6 +56,8 @@ export function Files({data,rows}: IView) {
 	const [mode,setMode] = useState("差异");
 	const [query,setQuery] = useState("");
 	const {artifacts,revisions} = data.info;
+
+	// 范围外的活动仅在从检查器或关联面板明确定位时临时展示
 	const subjects = useMemo(() => new Set(rows.map(r=>r.id)),[rows]);
 	const versions = useMemo(() => {
 		const map = new Map<string, typeof revisions>();
@@ -63,71 +68,107 @@ export function Files({data,rows}: IView) {
 		}
 		return map;
 	},[revisions,subjects,at.selected,at.reveal]);
-	const files = artifacts.filter(f=>versions.has(f.id) || rows.length===data.rows.length);
-	const active = revisions.find(v => v.id===at.version && v.entity===at.selected && versions.has(v.artifact)) ??
-		revisions.find(v => v.entity===at.selected && versions.has(v.artifact)) ?? versions.values().next().value?.[0];
-	const file = files.find(f=>f.id===active?.artifact) ?? files[0];
+
+	// 路径筛选同时约束文件列表、版本历史和正文，输入时不改写事件选择
+	const files = useMemo(() => artifacts.filter(f=>versions.has(f.id) || rows.length===data.rows.length),
+		[artifacts,versions,rows.length,data.rows.length]);
+	const filter = query.trim().toLowerCase();
+	const matches = useMemo(() => filter ? files.filter(f=>f.path.toLowerCase().includes(filter)) : files,[files,filter]);
+	const selected = revisions.find(v => v.entity===at.selected && (!at.version || v.id===at.version) && versions.get(v.artifact)?.includes(v));
+	const file = matches.find(f=>f.id===selected?.artifact) ?? matches.find(f=>versions.has(f.id)) ?? matches[0];
 	const peers = versions.get(file?.id ?? "") ?? [];
-	const rev = useRevision(data.snap.id,active?.id);
+	const active = selected && selected.artifact===file?.id ? selected : peers[0];
 	const compare = peers.find(v=>v.id===baseline);
-	const base = useRevision(data.snap.id,compare?.id);
-	const target = typeof rev==="object" && rev.id===active?.id ? rev : undefined;
+
+	// 保留文件路径的尾部，长目录和大量文件只渲染视窗附近的固定高度行
+	const scroller = useRef<HTMLDivElement>(null);
+	const getItemKey = useMemo(() => (index:number)=>matches[index]!.id,[matches]);
+	const virtual = useVirtualizer({
+		count:matches.length, getScrollElement:()=>scroller.current, estimateSize:()=>ROW_HEIGHT,
+		getItemKey, overscan:6
+	});
+	const position = matches.findIndex(f=>f.id===file?.id);
+	useLayoutEffect(() => {
+		if (position>=0) virtual.scrollToIndex(position,{align:"auto"});
+	},[virtual,position,query]);
+
+	const rev = useRevision(data.snap.id,active?.id);
+	const base = useRevision(data.snap.id,mode==="差异" ? compare?.id : undefined);
+	const target = typeof rev==="object" ? rev : undefined;
+	const before = compare ? typeof base==="object" ? base.after : undefined : target?.before;
+	const after = target?.after;
 	const text = useMemo(() => {
-		if (!target) return;
-		if (mode!=="差异") return mode==="修改前" ? target.before : target.after;
-		if (compare) {
-			if (typeof base!=="object" || base.id!==compare.id || base.after===undefined || target.after===undefined) return;
-			return diff(base.after,target.after);
-		}
-		if (target.patch !== undefined) return target.patch;
-		if (target.before!==undefined && target.after!==undefined) return diff(target.before,target.after);
-	},[target,mode,compare,base]);
+		if (mode==="修改前") return target?.before;
+		if (mode==="修改后") return after;
+
+		// 单次修改优先使用来源保存的补丁，跨版本比较只取双方完整的修改后内容
+		if (!compare && target?.patch!==undefined) return target.patch;
+		if (before!==undefined && after!==undefined) return diff(before,after);
+	},[target,mode,compare,before,after]);
+
 	if (!files.length) return <p className="empty">当前范围没有文件记录</p>;
-	return <div className="scroll files" id="events">
-		<div className="bar">
-			<FileDiff/>
-			<input type="search" placeholder="筛选路径" aria-label="筛选路径" value={query} onChange={e=>setQuery(e.target.value)}/>
-			<i/><small>{files.length} 个文件</small>
+	return <div className="files scroll" id="events">
+		<div className="file-layout">
+			<section className="file-sidebar" aria-label="文件列表">
+				<div className="bar">
+					<div className="input"><Search aria-hidden/>
+						<input type="search" placeholder="筛选路径" aria-label="筛选路径" value={query} onChange={e=>setQuery(e.target.value)}/>
+						{query && <IconButton icon={X} label="清除路径筛选" onClick={()=>setQuery("")}/>}
+					</div>
+					<small role="status">{query && matches.length+" / "}{files.length} 个文件</small>
+				</div>
+				<div className="filelist scroll" ref={scroller}>
+					<div style={{height:virtual.getTotalSize(),position:"relative"}}>
+						{virtual.getVirtualItems().map(item=>{
+							const f = matches[item.index]!;
+							const changes = versions.get(f.id) ?? [];
+							return <button key={item.key} className="stretch virtual" style={{transform:"translateY("+item.start+"px)"}}
+								aria-pressed={file?.id===f.id} title={f.path} disabled={!changes.length} onClick={()=>{
+									const latest = changes.at(-1)!;
+									setBaseline("");
+									select(latest.entity,true,{version:latest.id});
+								}}>{fileIcon}<span className="path truncate"><bdi>{f.path}</bdi></span>
+								<small title={changes.length+" 个版本"}>{changes.length}</small>
+							</button>;
+						})}
+					</div>
+				</div>
+			</section>
+			{!file ? <p className="empty">没有匹配的文件</p> : <section className="file-content" aria-label="文件版本">
+				<h3 className="mono">{file.path}</h3>
+				<div className="history">
+					{peers.map((v,i)=>{
+						const row = data.byId.get(v.entity);
+						return <button key={v.id} className="stretch" aria-pressed={v.id===active?.id} onClick={()=>select(v.entity,true,{version:v.id})}>
+							<small className="mono">v{i+1}</small>
+							<span className="truncate">{row?.title}{row?.actor && " · "+row.actor}</span><i/>
+							{v.checkpoint!==undefined && <span className="tag truncate">检查点 {v.checkpoint}</span>}
+							{v.active===false && <small>未生效</small>}
+							<small className="mono">{row && time(row)}</small>
+						</button>;
+					})}
+				</div>
+				{active ? <>
+					<div className="bar version-tools">
+						<ToggleGroup.Root className="detail-mode row" type="single" aria-label="文件内容" value={mode}
+							onValueChange={v=>{if (v) setMode(v);}}>
+							{["差异","修改前","修改后"].map(m=><ToggleGroup.Item key={m} value={m}>{m}</ToggleGroup.Item>)}
+						</ToggleGroup.Root>
+						<i/>
+						{mode==="差异" && <select aria-label="比较文件版本" value={compare?.id ?? ""} onChange={e=>setBaseline(e.target.value)}>
+							<option value="">本次修改</option>{peers.map((v,i)=><option key={v.id} value={v.id}>对比 v{i+1}</option>)}
+						</select>}
+						{text!==undefined && <CopyButton text={text} label={"复制文件"+mode}/>}
+					</div>
+					{typeof rev==="string" ? <p className="note">{rev}</p> : !target || compare && !base && mode==="差异" ? <p className="note">正在加载版本…</p> :
+						text!==undefined ? mode==="差异" ? <Patch text={text}/> : <pre>{text || "（空文件）"}</pre> :
+						<p className="note">{compare && typeof base==="string" ? base : before!==undefined && after!==undefined ?
+							"差异过大，请分别查看版本内容" : "未采集完整的版本内容，请查看修改描述和证据"}</p>}
+					{target?.evidence?.map((ref,i)=><details key={i}><Summary>文件证据 {i+1}</Summary><Evidence refData={ref}/></details>)}
+					<button className="stretch locate-version" onClick={()=>select(active.entity,true,{view:"事件",panel:"详情"})}>定位执行活动<i/><ArrowRight/></button>
+				</> : <p className="empty">此文件没有可查看的历史版本</p>}
+			</section>}
 		</div>
-		<div className="filelist">
-			{files.filter(f=>f.path.toLowerCase().includes(query.toLowerCase())).map(f=>{
-				const changes = versions.get(f.id) ?? [];
-				return <button key={f.id} className="stretch" aria-pressed={file?.id===f.id} title={f.path} disabled={!changes.length} onClick={()=>{
-					const latest = changes.at(-1)!;
-					setBaseline(""); select(latest.entity,true,{version:latest.id});
-				}}><ChevronRight/><span className="path truncate">{f.path}</span><i/><small>{changes.length}</small></button>;
-			})}
-		</div>
-		{file && <h3 className="mono">{file.path}</h3>}
-		<div className="history">
-			{peers.map((v,i)=>{
-				const row = data.byId.get(v.entity);
-				return <button key={v.id} className="stretch" aria-pressed={v.id===active?.id} onClick={()=>{
-					select(v.entity,true,{version:v.id});
-				}}>
-					<small>v{i+1}</small>
-					<span className="truncate">{row?.title} · {row?.actor}</span><i/>
-					{v.checkpoint!==undefined && <span className="tag">检查点 {v.checkpoint}</span>}
-					{v.active===false && <small>未生效</small>}
-					<small>{row && time(row)}</small><ArrowUpRight/>
-				</button>;
-			})}
-		</div>
-		{active && <>
-			<div className="bar">
-				{["差异","修改前","修改后"].map(m=><button key={m} aria-pressed={m===mode} onClick={()=>setMode(m)}>{m}</button>)}
-				<i/>
-				{mode==="差异" && <select aria-label="比较文件版本" value={compare?.id ?? ""} onChange={e=>setBaseline(e.target.value)}>
-					<option value="">本次修改</option>{peers.map((v,i)=><option key={v.id} value={v.id}>对比 v{i+1}</option>)}
-				</select>}
-				{text!==undefined && <CopyButton text={text}/>}
-			</div>
-			{typeof rev==="string" ? <p className="note">{rev}</p> : !target || compare && !base && mode==="差异" ? <p className="note">正在加载版本…</p> :
-				text!==undefined ? mode==="差异" ? <Patch text={text}/> : <pre>{text}</pre> :
-				<p className="note">{compare && typeof base==="string" ? base : "未采集完整的版本内容，请查看修改描述和证据"}</p>}
-			{target?.evidence?.map((ref,i)=><details key={i}><summary>文件证据 {i+1}</summary><Evidence refData={ref}/></details>)}
-			<button className="stretch" onClick={()=>select(active.entity,true,{view:"事件",panel:"详情"})}>定位执行活动<i/><ArrowRight/></button>
-		</>}
 	</div>;
 }
 
@@ -206,14 +247,18 @@ export function Stats({rows,data,axis,extensions}: IView) {
 		}
 		return [...groups].map(([name,items])=>({
 			name,items,total:measure(items,axis,range).total,
-			failed:items.filter(r=>r.outcome==="failed").length,success:items.filter(r=>r.outcome==="success").length
+			abnormal:items.filter(r=>r.outcome==="failed" || r.outcome==="denied").length,success:items.filter(r=>r.outcome==="success").length
 		})).sort((a,b)=>(b.total ?? 0)-(a.total ?? 0) || b.items.length-a.items.length);
 	},[rows,axis,range,field]);
 	const metrics = useMemo(()=>summarize(data.info.measurements.filter(m=>subjects.has(m.subject)),extensions),[data,subjects,extensions]);
 	const diagnostics = data.info.diagnostics.filter(d=>!d.entity || subjects.has(d.entity));
 	const versions = data.info.revisions.filter(v=>subjects.has(v.entity));
+
+	// 累计耗时按最大分组归一化，只用于比较各组的相对耗时，不表示占全局时间的比例
+	const longest = groups[0]?.total ?? 0;
 	return <div className="scroll stats" id="events">
-		<h3>{range?"分析区间":"当前范围"} · {rows.length.toLocaleString()} 项 · {axis.name}</h3>
+		<div className="bar"><b>{range?"分析区间":"当前范围"}</b><small>{rows.length.toLocaleString()} 项</small><i/>
+			<small>{axis.name==="sequence" ? "顺序轴" : axis.name==="unix" ? "时间轴" : axis.name}</small></div>
 		<div className="numbers">
 			{[["经过时间",duration(counts.span)],["区间并集",duration(counts.active)],["累计耗时",duration(counts.total)],["已知耗时",counts.known+" / "+rows.length]].map(([k,v])=><div key={k}><small>{k}</small><b>{v}</b></div>)}
 		</div>
@@ -222,15 +267,24 @@ export function Stats({rows,data,axis,extensions}: IView) {
 		<div className="bar"><b>活动分布</b><i/><select aria-label="统计分组" value={field} onChange={e=>setField(e.target.value)}>
 			<option value="kind">类别</option><option value="actor">执行者</option><option value="title">名称</option><option value="model">模型</option></select>
 		</div>
-		<div className="summary"><span>分组</span><span>数量</span><span>成功</span><span>失败</span><span>累计耗时</span></div>
+		<div className="summary"><span>分组</span><span>数量</span><span>成功</span><span title="失败或拒绝的活动">异常</span><span>累计耗时</span></div>
+		{!groups.length && <p className="note">当前范围没有匹配的活动</p>}
 		{groups.slice(0,limit).map(g=><details key={g.name}>
-			<summary className="summary"><span className="truncate"><ChevronRight/>{g.name}</span><span>{g.items.length}</span><span>{g.success}</span><span className={g.failed?"failed":""}>{g.failed}</span><span>{duration(g.total)}</span></summary>
+			<Summary className="summary">
+				<span className="truncate" title={g.name}>{g.name}</span>
+				<span>{g.items.length.toLocaleString()}</span>
+				<span>{g.success.toLocaleString()}</span>
+				<span className={g.abnormal?"failed":""}>{g.abnormal.toLocaleString()}</span>
+				<span className="timing">{longest>0 && !!g.total && <span aria-hidden style={{width:g.total/longest*100+"%"}}/>}{duration(g.total)}</span>
+			</Summary>
 			<Members rows={g.items}/>
 		</details>)}
 		{groups.length>limit && <button onClick={()=>setLimit(limit+100)}>更多分组 · 共 {groups.length} 项</button>}
 		<h3>用量与读数 · {metrics.length}</h3>
 		{metrics.slice(0,limit).map(({key,values,title,item,value,rule})=><details key={key}>
-			<summary>{title}<small>{item.mode} · {rule}</small><i/>{value===undefined ? values.length+" 项" : value.toLocaleString()+" "+item.unit}</summary>
+			<Summary><span className="truncate" title={title}>{title}</span><small>{item.mode} · {rule}</small><i/>
+				<span className="mono">{value===undefined ? values.length+" 项" : value.toLocaleString()+" "+item.unit}</span>
+			</Summary>
 			<p className="note">范围 · {item.scope}</p>
 			{values.slice(0,limit).map((v,i)=><button key={i} className="stretch" onClick={()=>select(v.subject,true,{view:"事件"})}>
 				<span className="truncate">{data.byId.get(v.subject)?.title}</span><i/>{v.value.toLocaleString()} {v.unit}<ArrowRight/></button>)}
@@ -244,7 +298,7 @@ export function Stats({rows,data,axis,extensions}: IView) {
 				<span className={d.severity==="error"?"failed":d.severity==="warning"?"warn":""}>{d.message}</span><i/>{d.entity && <ArrowRight/>}
 			</button>
 			{d.candidates?.map(c=><button key={c} disabled={!data.byId.has(c)} onClick={()=>select(c,true,{view:"事件"})}>候选 · {data.byId.get(c)?.title ?? c}</button>)}
-			{d.evidence?.map((ref,j)=><details key={j}><summary>诊断依据</summary><Evidence refData={ref}/></details>)}
+			{d.evidence?.map((ref,j)=><details key={j}><Summary>诊断依据</Summary><Evidence refData={ref}/></details>)}
 		</section>)}
 		{diagnostics.length>limit && <button onClick={()=>setLimit(limit+100)}>更多诊断 · 共 {diagnostics.length} 项</button>}
 	</div>;

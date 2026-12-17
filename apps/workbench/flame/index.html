@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8">
+	<title>执行时间轴</title>
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<style>
+		:root {
+			color-scheme: dark;
+			--bg: #1f1f1f;
+			--line: #343434;
+			--text: #e4e4e4;
+			--muted: #abafb5;
+			--accent: #4daafc;
+			--mark: #e2b565;
+			--danger: #ff8e88;
+			--sys-color-on-surface: var(--muted);
+			--sys-color-primary: var(--accent);
+			--sys-color-state-focus-ring: var(--accent);
+			--sys-color-state-hover-on-subtle: #8883;
+			--sys-color-state-ripple-primary: color-mix(in srgb, var(--accent) 12%, transparent);
+			--sys-color-cdt-base-container: var(--bg);
+			--sys-color-neutral-container: var(--line);
+			--sys-color-on-surface-subtle: var(--muted);
+			--sys-color-token-subtle: var(--muted);
+			--sys-color-neutral-outline: var(--line);
+			--ref-palette-neutral10: var(--line);
+			--ref-palette-pink50: var(--accent);
+			--app-color-strokestyle: var(--line);
+			--color-background-opacity-80: var(--bg);
+			--sys-size-1: 1px;
+			--sys-size-2: 2px;
+			--sys-size-3: 4px;
+			--sys-size-4: 6px;
+			--sys-size-5: 8px;
+			--sys-size-8: 14px;
+			--sys-size-9: 16px;
+			--drop-shadow: 0 1px 6px #0004;
+		}
+		:root.light {
+			color-scheme: light;
+			--bg: #fff;
+			--line: #e0e0e0;
+			--text: #242424;
+			--muted: #545a61;
+			--accent: #005fb8;
+			--mark: #875500;
+			--danger: #b42318;
+		}
+		body { margin: 0; display: flex; height: 100vh; overflow: hidden; background: var(--bg); color: var(--text); font: 12px/17px "Segoe UI","Microsoft YaHei UI",sans-serif }
+		aside { position: relative; flex: none; width: clamp(92px, 13%, 126px); border-right: 1px solid var(--line); color: var(--muted); overflow: hidden }
+		aside::after { content: ""; position: absolute; inset: 0 0 auto; height: 17px; background: var(--bg) }
+		aside div { position: relative; padding: 0 8px 0 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box }
+		aside .error::after { content: "!"; position: absolute; right: 4px; top: 0; color: var(--danger); font-weight: bold }
+		aside button { position: absolute; inset: 0 0 auto; padding: 0 12px 0 18px; border: 0; color: inherit; font: inherit; background: none; cursor: pointer; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+		aside button::before { content: ""; width: 5px; height: 5px; border-right: 1px solid; border-bottom: 1px solid; position: absolute; top: 5px; left: 6px; transform: rotate(-45deg) }
+		aside button[aria-expanded=true]::before { transform: rotate(45deg) translateY(-1px) }
+		aside button:hover { background: #8882; color: var(--text) }
+		aside button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
+		main, #chart { position: relative; min-width: 0; flex: auto; display: flex }
+		.vbox { display: flex; flex-direction: column }
+		.flex-auto { flex: auto }
+		#overlays { position: absolute; inset: 16px 0 0; overflow: hidden; pointer-events: none }
+		#overlays i { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--accent) }
+		#overlays .range { border-inline: 1px solid var(--accent); background: var(--sys-color-state-ripple-primary) }
+		#overlays .mark { border-color: var(--mark); border-left-style: dashed }
+		#overlays .mark::before { content: ""; position: absolute; width: 5px; height: 5px; background: var(--mark) }
+	</style>
+</head>
+<body>
+	<aside aria-label="轨道名称"><section></section></aside>
+	<main><div id="chart"></div><div id="overlays"></div></main>
+	<script type="module" src="./frame.js"></script>
+</body>
+</html>

@@ -16,6 +16,15 @@ export default [
 		},
 	},
 	{
+		files: ["apps/workbench/**/*.ts", "apps/workbench/**/*.tsx"],
+		ignores: ["apps/workbench/icons.ts"],
+		rules: {
+			"no-restricted-imports": ["error", { patterns: [
+				{ group: ["@phosphor-icons/*"], message: "工作台图标统一在 icons.ts 中按用途引入" },
+			] }],
+		},
+	},
+	{
 		files: ["plugins/**/*.ts", "examples/**/*.ts"],
 		rules: {
 			"no-restricted-imports": ["error", { patterns: [

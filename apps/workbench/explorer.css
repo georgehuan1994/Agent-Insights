@@ -1,0 +1,323 @@
+/* 会话目录使用整行选中和可折叠的项目标题 */
+.library,.browser,.grid-wrap {
+	display:flex;
+	flex-direction:column;
+	height:100%;
+	min-height:0;
+	min-width:0;
+	overflow:hidden;
+}
+.library {
+	background:var(--panel);
+}
+.library .library-head {
+	gap:2px;
+	padding:0 5px 0 10px;
+}
+.library-head b {
+	white-space:nowrap;
+}
+.library-head small {
+	margin-left:3px;
+}
+.filter-box {
+	display:grid;
+	grid-template-columns:minmax(0,1fr);
+	gap:5px;
+	padding:6px;
+	border-bottom:1px solid var(--line);
+}
+.filter-box .row {
+	gap:3px;
+}
+.filter-summary {
+	justify-self:start;
+	color:var(--accent);
+}
+.session-filters {
+	display:grid;
+	gap:5px;
+	width:min(260px,77vw);
+}
+.popup .session-filters label {
+	display:grid;
+	grid-template-columns:44px minmax(0,1fr);
+	align-items:center;
+	height:auto;
+	padding:1px 3px;
+	font-size:12px;
+}
+.popup .session-filters button {
+	justify-content:center;
+}
+.session-action {
+	width:100%;
+	text-align:left;
+	border-radius:0;
+	color:var(--text);
+}
+.library .session-action.folder {
+	justify-content:flex-start;
+	gap:4px;
+	height:var(--row-height);
+	padding:0 10px 0 5px;
+	font-size:12px;
+	font-weight:600;
+	background:var(--header);
+	color:var(--text);
+}
+.library .session-action.folder:hover {
+	background:var(--hover);
+}
+.folder small {
+	font-weight:400;
+}
+.session .session-action {
+	display:block;
+	height:44px;
+	padding:3px 10px 3px 24px;
+}
+.session .row+.row {
+	padding-right:20px;
+}
+.folder svg {
+	width:14px;
+	height:14px;
+}
+.session .row svg {
+	color:var(--icon);
+}
+.session .star {
+	position:absolute;
+	bottom:1px;
+	right:3px;
+	width:22px;
+	height:22px;
+}
+.session .star[aria-pressed=true] {
+	background:transparent;
+	color:var(--warm);
+}
+@media(hover:hover) {
+	.session:not(:hover,:focus-within) .star[aria-pressed=false] {
+		opacity:0;
+	}
+}
+.library .diag {
+	border-top:1px solid var(--line);
+	flex-shrink:0;
+}
+
+/* 只给异常和筛选范围外提示添加语义色，按钮选中状态沿用通用交互样式 */
+.browser {
+	background:var(--bg);
+}
+.browser .search {
+	gap:3px;
+	padding:0 6px;
+	background:var(--bg);
+}
+.search .input {
+	padding-right:2px;
+}
+.search .input .square {
+	width:20px;
+	height:20px;
+	margin-right:0;
+}
+#query::-webkit-search-cancel-button {
+	appearance:none;
+}
+.search .match-count {
+	margin-inline:4px;
+	text-align:right;
+}
+.search .exceptions {
+	gap:4px;
+	font-size:12px;
+}
+.outside {
+	color:var(--warm);
+	padding-inline:4px;
+}
+
+/* 表头与滚动区预留一致的滚动条宽度，避免首行和列标题错位 */
+.grid-wrap {
+	flex:1;
+}
+.event-header,.event-list {
+	scrollbar-gutter:stable;
+	scrollbar-width:thin;
+}
+.event-header {
+	flex:none;
+	overflow:hidden;
+	background:var(--panel);
+	border-bottom:1px solid var(--line);
+}
+.grid-head,.event {
+	display:grid;
+	align-items:center;
+	height:var(--row-height);
+}
+.grid-head button {
+	height:100%;
+	padding:0 8px;
+	justify-content:flex-start;
+	border-radius:0;
+	gap:2px;
+	font-size:12px;
+}
+.grid-head button+button {
+	border-left:1px solid var(--line);
+}
+.grid-head [data-column=title] {
+	padding-left:12px;
+}
+.event {
+	cursor:pointer;
+	user-select:none;
+}
+.event-name {
+	display:flex;
+	align-items:center;
+	overflow:hidden;
+	gap:5px;
+	padding-right:6px;
+}
+.event-name>svg,.message-title>svg {
+	color:var(--icon);
+}
+.event-name .fold {
+	width:17px;
+	height:20px;
+	padding:0;
+	flex:none;
+	margin-right:-3px;
+}
+.event-name .fold svg,.grid-head svg {
+	width:14px;
+	height:14px;
+}
+.event>span {
+	padding:0 8px;
+	font-size:12px;
+}
+.event .mono,.event.context .event-name {
+	color:var(--muted);
+}
+.event [data-column=outcome] {
+	display:flex;
+	align-items:center;
+}
+.event [data-column=duration],.event [data-column=sequence] {
+	text-align:right;
+}
+.grid-head [data-column=duration],.event [data-column=duration] {
+	padding-inline:5px;
+}
+.grid-head [data-column=duration],.grid-head [data-column=sequence] {
+	justify-content:flex-end;
+}
+.message {
+	cursor:pointer;
+	border-bottom:1px solid var(--line);
+	padding:8px 12px;
+}
+.message-title {
+	font-size:12px;
+	color:var(--muted);
+}
+.message-title b {
+	flex-shrink:0;
+	max-width:32%;
+}
+.message .markdown {
+	padding-left:21px;
+	max-height:360px;
+	overflow:auto;
+}
+.message[aria-current=true] .markdown {
+	max-height:none;
+}
+.message pre {
+	padding:6px 0 3px 21px;
+}
+.event:hover,.message:hover {
+	background:var(--hover);
+}
+.session .session-action[aria-current=true],.event[aria-selected=true],.message[aria-current=true] {
+	color:var(--bright);
+	background:var(--inactive);
+	box-shadow:inset 2px 0 var(--accent);
+}
+.sessions:focus-within .session-action[aria-current=true],
+.event-list:focus-within :is(.event[aria-selected=true],.message[aria-current=true]) {
+	background:var(--choose);
+}
+.event[aria-selected=true] :is(.mono,.event-name) {
+	color:inherit;
+}
+
+/* 命令结果直接按组排列，选中行和键盘说明与工作台一致 */
+.commands .input {
+	margin:8px;
+}
+.commands [cmdk-list] {
+	max-height:min(46vh,384px);
+	padding-bottom:4px;
+}
+.commands [cmdk-group-heading] {
+	padding:6px 12px 3px;
+	color:var(--muted);
+	font-size:12px;
+	font-weight:600;
+}
+.commands [cmdk-group]+[cmdk-group] {
+	margin-top:4px;
+	border-top:1px solid var(--line);
+}
+.commands [cmdk-item] {
+	display:flex;
+	align-items:center;
+	min-height:27px;
+	gap:6px;
+	padding:3px 12px;
+	cursor:pointer;
+}
+.commands [cmdk-item][data-selected=true] {
+	background:var(--choose);
+	color:var(--bright);
+}
+.command-help {
+	border-top:1px solid var(--line);
+}
+.plugins p,.command-help .note {
+	overflow-wrap:anywhere;
+}
+.plugins summary {
+	min-height:32px;
+}
+.plugins summary .truncate {
+	font-weight:600;
+}
+@media(max-width:900px) {
+	.library .pin-library {
+		display:none;
+	}
+}
+@media(max-width:560px) {
+	.browser .search {
+		padding-inline:4px;
+		gap:1px;
+	}
+	.search .exceptions {
+		padding-inline:4px;
+	}
+	.search .match-count {
+		margin-inline:2px;
+	}
+	.message {
+		padding-inline:8px;
+	}
+}

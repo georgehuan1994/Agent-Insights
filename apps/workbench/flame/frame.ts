@@ -1,0 +1,435 @@
+import type { FlameApi, FlameCallbacks, FlameData, FlameEntry, FlameInterval, FlameState } from "./contract.ts";
+
+const host = document.querySelector<HTMLElement>("#chart")!;
+const labels = document.querySelector<HTMLElement>("aside section")!;
+const overlays = document.querySelector<HTMLElement>("#overlays")!;
+const rowHeight = 17;
+
+/** 固定版本中火焰图事件携带的活动下标，从 0 开始 */
+interface ChartEvent {
+	/** 活动下标，离开活动时为 -1 */
+	data: number;
+}
+
+/** 在独立文档里初始化 DevTools 单例，避免其 DOM 扩展影响 React 工作台 */
+async function initialize() {
+	// 仅加载已通过构建校验的本机模块，不启动浏览器调试连接、开发者工具外壳或远程服务
+	const base = "./upstream/";
+	const { FlameChart } = await import(base + "ui/legacy/components/perf_ui/perf_ui.js");
+	const common = await import(base + "core/common/common.js");
+	const host = await import(base + "core/host/host.js");
+	const locale = await import(base + "core/i18n/i18n.js");
+	const ui = await import(base + "ui/legacy/legacy.js");
+	const { ThemeSupport } = await import(base + "ui/legacy/theme_support/theme_support.js");
+
+	/** 将 DevTools 的设置置于子页内存，界面偏好统一交由父页面保存 */
+	const storage = () => new common.Settings.SettingsStorage({});
+	const settings = common.Settings.Settings.instance({
+		console: common.Console.Console.instance(), syncedStorage: storage(), globalStorage: storage(), localStorage: storage(),
+	});
+	locale.DevToolsLocale.DevToolsLocale.instance({
+		create: true, data: { navigatorLanguage: "zh", settingLanguage: "zh", lookupClosestDevToolsLocale: () => "zh" },
+	});
+	await locale.i18n.fetchAndRegisterLocaleData("zh");
+	ThemeSupport.instance({ setting: settings.createSetting("ui-theme", "default") });
+	ui.ZoomManager.ZoomManager.instance({ forceNew: true, win: window, frontendHost: host.InspectorFrontendHost.InspectorFrontendHostInstance });
+	ui.UIUtils.initializeUIUtils(document);
+	return { FlameChart, ThemeSupport };
+}
+
+/**
+ * 判定需要在缩小后仍保留醒目标记的异常
+ * @param entry 活动摘要
+ */
+function failed(entry: FlameEntry) {
+	return entry.outcome === "failed" || entry.outcome === "denied";
+}
+
+/**
+ * 用相邻层分开重叠活动，保证同层按起点排序以供 DevTools 二分查找
+ * @param data 同一时钟的全部可见轨道
+ * @param folded 已折叠的多层轨道键
+ * @param toggle 使用轨道标题展开或折叠该轨道
+ */
+function project(data: FlameData, folded: Set<string>, toggle: (key: string) => void) {
+	const entries: FlameEntry[] = [];
+	const entryLevels: number[] = [];
+	const entryStartTimes: number[] = [];
+	const entryTotalTimes: number[] = [];
+	const lanes: number[][] = [];
+	const kinds: string[] = [];
+	const peaks: number[] = [];
+	const overflow = new Map<number, FlameEntry[]>();
+	const byId = new Map<string,number>();
+	const hidden = new Map<string,string>();
+	labels.replaceChildren();
+	for (const track of data.tracks) {
+		const offset = lanes.length;
+		const ends: number[] = [];
+		let multiple = false;
+		let peak = 1;
+		for (const item of track.entries) {
+			// DevTools 使用右开区间，将恰好位于末端的点向内移千分之一单位
+			const start = Math.min(item.start, data.full[1] - .001);
+
+			// 折叠后只保留第一层，将隐藏项映射回所属轨道供外部选择时展开
+			let level = ends.findIndex(end => end <= start);
+			if (level < 0) level = Math.min(ends.length, 7);
+			if (level > 0) {
+				multiple = true;
+				if (folded.has(track.key)) {
+					if (!hidden.has(item.id)) hidden.set(item.id,track.key);
+					continue;
+				}
+			}
+
+			// 第八层将重叠记录保留为候选集，避免为同一时间的上万条活动分配等量图层
+			const lane = lanes[offset + level] ??= [];
+			const last = lane.at(-1);
+			const end = Math.max(start + .001, item.end);
+			peak = Math.max(peak, item.value ?? 0);
+			if (last !== undefined && ends[level]! > start) {
+				const members = overflow.get(last) ?? [entries[last]!];
+				members.push(item);
+				overflow.set(last, members);
+				ends[level] = Math.max(ends[level]!, end);
+				entryTotalTimes[last] = ends[level]! - entryStartTimes[last]!;
+				if (failed(item)) entries[last] = item;
+				if (!byId.has(item.id)) byId.set(item.id, last);
+				continue;
+			}
+
+			// 离散事件保留最小可绘制跨度，声明和悬停反馈仍使用原始时间
+			ends[level] = end;
+			if (!byId.has(item.id)) byId.set(item.id, entries.length);
+			lane.push(entries.length);
+			entryLevels.push(offset + level);
+			entryStartTimes.push(start);
+			entryTotalTimes.push(end - start);
+			entries.push(item);
+		}
+		if (!ends.length) continue;
+		for (let index = 0; index < ends.length; index++) {
+			kinds.push(track.key);
+			peaks.push(peak);
+		}
+		// 上游共享标题行会覆盖紧贴时间零点的记录，折叠按钮放在独立的标签栏
+		const label = document.createElement("div");
+		label.style.height = ends.length * rowHeight + "px";
+		if (track.entries.some(failed)) label.className = "error";
+		if (multiple) {
+			const slot = labels.childElementCount;
+			const button = document.createElement("button");
+			button.textContent = track.title;
+			button.setAttribute("aria-expanded", String(!folded.has(track.key)));
+			button.title = (folded.has(track.key) ? "展开" : "折叠") + track.title + "轨道";
+			button.onclick = () => {
+				toggle(track.key);
+				labels.children[slot]?.querySelector("button")?.focus({preventScroll:true});
+			};
+			label.append(button);
+		} else label.textContent = label.title = track.title;
+		labels.append(label);
+	}
+	return { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, kinds, peaks, byId, overflow, hidden };
+}
+
+/**
+ * 加载工作台轨道，渲染、滚轮、平移、命中与框选交给官方火焰图
+ * @param runtime 隔离文档中已初始化的上游环境
+ * @param data 当前轨道与完整区间
+ * @param callbacks 工作台的选择与视窗操作
+ */
+function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData, callbacks: FlameCallbacks) {
+	const { FlameChart, ThemeSupport } = runtime;
+	const folded = new Set<string>();
+	let { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, kinds, peaks, byId, overflow, hidden } = project(data,folded,toggle);
+	let chartData = FlameChart.FlameChartTimelineData.create({ entryLevels, entryStartTimes, entryTotalTimes, groups: [] });
+	const events = new AbortController();
+	let state: FlameState = { light: false, selected: "", marks: [] };
+	let view = data.full;
+	let dragging: FlameInterval | undefined;
+	let colorMode: boolean | undefined;
+	let selected = -1;
+	let syncing = false;
+
+	/**
+	 * 切换轨道折叠状态并保持工作台的视窗和当前选择
+	 * @param key 多层轨道键
+	 */
+	function toggle(key: string) {
+		if (!folded.delete(key)) folded.add(key);
+		controller.setState(state, true);
+	}
+
+	/**
+	 * 将相对毫秒格式化为标尺读数，顺序轴还原为原始活动序号
+	 * @param amount 距完整区间起始位置的差
+	 */
+	function format(amount: number) {
+		if (data.sequence) return Number.isInteger(amount) ? "#" + (amount + data.full[0]) : "";
+		if (amount < 1000) return +amount.toFixed(2) + " ms";
+		return +(amount / 1000).toFixed(3) + " s";
+	}
+
+	/**
+	 * 将执行结果与轨道类别分开着色，未知轨道使用中性背景
+	 * @param index 图表中的活动下标
+	 */
+	function color(index: number) {
+		const entry = entries[index]!;
+		if (failed(entry)) return state.light ? "#f6cdca" : "#753d3c";
+		if (entry.start === entry.end) return state.light ? "#536e88" : "#91aec6";
+		switch (kinds[entryLevels[index]!]) {
+			case "turn": return state.light ? "#d8e6f4" : "#344e68";
+			case "agent": case "model": return state.light ? "#e3def4" : "#534664";
+			case "command": case "tool": return state.light ? "#d1e9e4" : "#335851";
+			case "file": return state.light ? "#e7e2ca" : "#5b5238";
+			default: return state.light ? "#dfe4e9" : "#414c57";
+		}
+	}
+
+	/**
+	 * 同步左侧轨道标签与分析区间标记，覆盖层不接收指针事件
+	 */
+	function decorateView() {
+		labels.style.transform = "translateY(" + (chart.levelToOffset(0) - chart.getScrollOffset()) + "px)";
+		const [lo, hi] = view;
+		const section = dragging ?? state.range;
+		const content = document.createDocumentFragment();
+
+		/**
+		 * 按当前视窗裁剪标记，避免离屏时间映射到超大 CSS 坐标
+		 * @param kind 标记用途
+		 * @param start 活动起点或区间左边界
+		 * @param end 区间右边界，单点标记省略
+		 */
+		function line(kind: string, start: number, end = start) {
+			if (end < lo || start > hi) return;
+			const mark = document.createElement("i");
+			mark.className = kind;
+			mark.style.left = (Math.max(lo,start) - lo) * 100 / (hi - lo) + "%";
+			mark.style.width = (Math.min(hi,end) - Math.max(lo,start)) * 100 / (hi - lo) + "%";
+			content.append(mark);
+		}
+		if (section) line("range", section[0], section[1]);
+		if (selected >= 0) line("current", entryStartTimes[selected]!);
+		for (const id of state.marks) {
+			const index = byId.get(id);
+			if (index !== undefined) line("mark", entryStartTimes[index]!);
+		}
+		overlays.replaceChildren(content);
+	}
+
+	// 仅扩展 DevTools 的数据、样式和活动修饰接口，保留上游布局及命中索引
+	const provider = {
+		minimumBoundary: () => data.full[0],
+		totalTime: () => data.full[1] - data.full[0],
+		maxStackDepth: () => Math.max(lanes.length, 1),
+		timelineData: () => chartData,
+		hasTrackConfigurationMode: () => false,
+		// DevTools 在右边界外多推算一个刻度，该标签只有部分可见时略去
+		formatValue: (value: number) => value + data.full[0] <= view[1] ? format(value) : "",
+		entryTitle: (index: number) => overflow.has(index) ? overflow.get(index)!.length + " 项活动" : entries[index]!.title,
+		entryColor: color,
+		entryFont: () => null,
+		textColor: () => state.light ? "#242424" : "#f3f3f3",
+		canJumpToEntry: () => false,
+		forceDecoration: (index: number) => {
+			// 密集的点与计量样本交给上游按像素合并，避免每帧逐项补绘十万根刻线
+			const entry = entries[index]!;
+			return failed(entry) || lanes[entryLevels[index]!]!.length <= 2048 && (entry.value !== undefined || entry.start === entry.end);
+		},
+		decorateEntry: (index: number, ctx: CanvasRenderingContext2D, _title: string, x: number, y: number, width: number, height: number) => {
+			const entry = entries[index]!;
+			if (entry.value !== undefined) {
+				const bar = Math.max(1, Math.round((height - 1) * entry.value / peaks[entryLevels[index]!]!));
+				ctx.fillStyle = state.light ? "#62958c" : "#72b2a2";
+				ctx.fillRect(x, y + height - bar - 1, Math.max(2, width), bar);
+				return true;
+			}
+
+			// 点事件不伪造耗时，以窄刻线标出实际位置，最右侧事件向内对齐
+			if (entry.end === entry.start) {
+				const size = data.sequence ? 6 : 4;
+				ctx.fillStyle = failed(entry) ? (state.light ? "#b42318" : "#ff8e88") : color(index);
+				ctx.fillRect(Math.max(0,Math.min(x - size / 2,chart.canvas.clientWidth - size)), y + 2, size, height - 5);
+				return true;
+			}
+
+			// 缩小到亚像素时单列异常不遮盖相邻的正常区间
+			if (failed(entry)) {
+				ctx.fillStyle = state.light ? "#b42318" : "#ff8e88";
+				ctx.fillRect(x, y, width < 4 ? 1 : 3, height - 1);
+			}
+			return false;
+		},
+		preparePopoverElement: (index: number) => {
+			const entry = entries[index]!;
+			const popover = document.createElement("div");
+			const result = entry.outcome === "denied" ? "拒绝" : failed(entry) ? "失败" : entry.outcome === "success" ? "成功" : "";
+			const duration = data.sequence || entry.end === entry.start ? "" : format(entry.end - entry.start);
+			popover.textContent = [entry.title, format(entry.start - data.full[0]), duration, result, entry.value].filter(v => v !== undefined && v !== "").join(" · ");
+			return popover;
+		},
+	};
+	const chart = new FlameChart.FlameChart(provider, {
+		windowChanged: (start: number, end: number) => {
+			if (syncing || end <= start) return;
+			view = [start,end];
+			chart.setWindowTimes(start,end);
+			callbacks.window(view);
+		},
+		updateRangeSelection: (start: number, end: number) => {
+			dragging = data.sequence ? [Math.round(start),Math.round(end)] : [start,end];
+			decorateView();
+		},
+		updateSelectedGroup: () => {},
+	}, { selectedElementOutline: true });
+
+	/**
+	 * 聚合同一层内点击位置左右三像素命中的活动，键盘定位不经过此步骤
+	 * @param index DevTools 返回的命中条目
+	 * @param x 最后一次鼠标点击的横坐标
+	 */
+	function choose(index: number, x: number) {
+		const lane = lanes[entryLevels[index]!]!;
+		const unit = (view[1] - view[0]) / Math.max(1, chart.canvas.clientWidth);
+		const start = view[0] + (x - 3) * unit, end = start + 6 * unit;
+		const matches = new Set<string>();
+
+		// 同层区间互不重叠，先二分定位首个终点不早于命中范围的候选
+		let left = 0, right = lane.length;
+		while (left < right) {
+			const mid = (left + right) >>> 1;
+			const n = lane[mid]!;
+			if (entryStartTimes[n]! + entryTotalTimes[n]! < start) left = mid + 1;
+			else right = mid;
+		}
+		for (let i = left; i < lane.length; i++) {
+			const n = lane[i]!;
+			if (entryStartTimes[n]! > end) break;
+			const list = overflow.get(n);
+			if (list) {
+				for (const entry of list) if (entry.start <= end && entry.end >= start) matches.add(entry.id);
+			} else matches.add(entries[n]!.id);
+		}
+		if (matches.size > 1) callbacks.cluster([...matches]);
+		else callbacks.select(matches.values().next().value ?? entries[index]!.id);
+	}
+
+	// 数据选择和视窗独立，程序恢复历史位置时不回传组件自动定位产生的滚动
+	chart.setBarHeight(rowHeight);
+	chart.markAsRoot();
+	chart.show(host);
+	chart.addEventListener("LatestDrawDimensions", decorateView);
+	chart.addEventListener("EntryHovered", ({data}: ChartEvent) => callbacks.hover(entries[data]?.title ?? ""));
+	chart.addEventListener("EntrySelected", ({data}: ChartEvent) => { if (entries[data]) callbacks.select(entries[data]!.id); });
+	let mouseX: number | undefined;
+	chart.canvas.addEventListener("click", (e: MouseEvent) => { mouseX = e.offsetX; }, true);
+	chart.addEventListener("EntryInvoked", ({data}: ChartEvent) => {
+		if (entries[data]) {
+			if (mouseX === undefined) callbacks.select(entries[data]!.id);
+			else choose(data, mouseX);
+		}
+		mouseX = undefined;
+	});
+	chart.canvas.addEventListener("contextmenu", (e: Event) => {
+		e.preventDefault();
+		e.stopImmediatePropagation();
+	}, true);
+
+	// 框选时仅更新轻量覆盖层，松开指针后再计算工作台筛选结果
+	window.addEventListener("pointerup", () => {
+		if (!dragging) return;
+		callbacks.range(dragging);
+		dragging = undefined;
+	}, { signal: events.signal });
+	window.addEventListener("pointercancel", () => {
+		dragging = undefined;
+		decorateView();
+	}, { signal: events.signal });
+	window.addEventListener("keydown", event => {
+		const key = event.key.toLowerCase();
+		const command = event.key === "Escape" ? "Escape" : event.altKey && /^[1-4]$/.test(key) ? "Alt+" + key :
+			(event.ctrlKey || event.metaKey) && /^[kfp]$/.test(key) ? "Ctrl+" + key : undefined;
+		if (!command || !callbacks.key) return;
+		event.preventDefault();
+		event.stopPropagation();
+		callbacks.key(command);
+	}, { signal: events.signal, capture: true });
+	const resize = new ResizeObserver(() => chart.doResize());
+	resize.observe(host);
+
+	const controller = {
+		setState: (next: FlameState, rebuild = false) => {
+			// 原生平移与缩放已更新图表，只保留回传的视窗供后续折叠时恢复
+			if (!rebuild && next.window === view && next.selected === state.selected && next.light === colorMode &&
+				next.marks === state.marks && next.range === state.range) {
+				state = next;
+				return;
+			}
+
+			// 列表定位到折叠层时展开对应轨道，切换主题或视窗时保留用户的折叠选择
+			const key = hidden.get(next.selected);
+			if (rebuild || (key && next.selected !== state.selected && folded.delete(key))) {
+				({ entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, kinds, peaks, byId, overflow, hidden } = project(data,folded,toggle));
+				chartData = FlameChart.FlameChartTimelineData.create({ entryLevels, entryStartTimes, entryTotalTimes, groups: [] });
+				colorMode = undefined;
+			}
+			state = { ...next };
+			syncing = true;
+			if (colorMode !== state.light) {
+				colorMode = state.light;
+				document.documentElement.classList.toggle("light", colorMode);
+				ThemeSupport.clearThemeCache();
+				chart.setDataProvider({ ...provider });
+				chart.update();
+			}
+			view = state.window ?? data.full;
+			chart.setWindowTimes(view[0], view[1]);
+			selected = byId.get(state.selected) ?? -1;
+			chart.setSelectedEntry(selected);
+			if (!state.range && !dragging) chart.chartViewport.hideRangeSelection();
+			decorateView();
+			syncing = false;
+		},
+		dispose: () => {
+			events.abort();
+			resize.disconnect();
+			chart.detach();
+			labels.replaceChildren();
+			overlays.replaceChildren();
+		},
+	};
+	return controller;
+}
+
+// 宿主页面可能先于异步模块完成加载，取消的挂载不得覆盖最新一次快照
+const ready = initialize();
+let revision = 0;
+let active: ReturnType<typeof mount> | undefined;
+let current: FlameState = { light: false, selected: "", marks: [] };
+const api: FlameApi = {
+	mount: (data, callbacks) => {
+		api.dispose();
+		const token = revision;
+		void ready.then(runtime => {
+			if (revision !== token) return;
+			active = mount(runtime,data,callbacks);
+			active.setState(current);
+		}).catch(() => {
+			if (revision === token) host.textContent = "时间轴加载失败，请重新读取工作台";
+		});
+	},
+	setState: state => {
+		current = state;
+		active?.setState(state);
+	},
+	dispose: () => {
+		revision++;
+		active?.dispose();
+		active = undefined;
+	},
+};
+Object.assign(window, { flame: api });
