@@ -336,7 +336,7 @@ function render(desired = "", align = false, preferred?: TDisplayLine): void {
 		button.dataset.tab = String(value);
 		get("filters").append(button);
 	}
-	get("context").textContent = host ? "宿主观察" : agent ? files.get(agent)?.agent?.split("/").at(-1) || agent : replay.standaloneAgent ? "子代理回放" : "会话回放";
+	get("context").textContent = host ? "UED 诊断" : agent ? files.get(agent)?.agent?.split("/").at(-1) || agent : replay.standaloneAgent ? "子代理回放" : "会话回放";
 	get("back").hidden = !agent;
 	get("rounds").replaceChildren(active.length + (host ? " 组" : " 轮"), icon(ChevronDown));
 	get("noRecord").hidden = !!keys.length;
@@ -702,7 +702,7 @@ export async function mount(data: TDisplayReplay, name: string, remote?: IReplay
 	replay = data;
 	const host = data.provider === "ued";
 	get("panes").classList.toggle("host", host);
-	get("conversation").setAttribute("aria-label", host ? "宿主观察" : "会话回放");
+	get("conversation").setAttribute("aria-label", host ? "UED 诊断" : "会话回放");
 	get("inspector").setAttribute("aria-label", "记录来源");
 
 	// 建立文件短名与子代理线程的两套索引，分别用于读取记录和进入子代理
@@ -710,7 +710,7 @@ export async function mount(data: TDisplayReplay, name: string, remote?: IReplay
 		files.set(origin.label, origin);
 		if (origin.agent) children.set(origin.thread, origin);
 	}
-	document.title = name + " · Agent Insights";
+	document.title = name + (host ? " · UED 诊断" : "") + " · Agent Insights";
 	get("name").textContent = name;
 	query.placeholder = host ? "内容、ID 或 W1:10" : "搜索内容、行号";
 	query.setAttribute("aria-label", "搜索内容、ID 或 " + (host ? "W1:10" : data.provider === "claude" ? "A:10" : "C:10") + " 这样的行号");

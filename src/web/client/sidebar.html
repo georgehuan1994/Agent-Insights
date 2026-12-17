@@ -9,7 +9,7 @@
 	</div>
 	<label class="search session-find">
 		<i data-i="Search"></i>
-		<input type="search" id="findSession" placeholder="搜索会话、目录或 ID" aria-label="搜索会话名称、工作目录或线程 ID" autocomplete="off">
+		<input type="search" id="findSession" placeholder="名称、来源、目录或 ID" aria-label="搜索会话名称、来源、工作目录或线程 ID" autocomplete="off">
 	</label>
 	<nav id="categories" aria-label="会话类别">
 		<button data-mode="normal">会话</button>
@@ -18,6 +18,7 @@
 	</nav>
 	<div id="degraded" hidden>索引暂不可用，按本地文件列出</div>
 	<div id="list" aria-label="按工作目录分组的会话"></div>
+	<a id="uedDiagnostics" title="查看 UED 窗口日志、宿主会话和文件追踪"></a>
 	<div id="localStatus"><span class="dot"></span><span id="statusText">本机只读</span><div class="grow"></div><time id="updated"></time></div>
 </aside>
 <div id="sideGrip" role="separator" aria-label="调整会话列表宽度" aria-orientation="vertical" tabindex="0"></div>

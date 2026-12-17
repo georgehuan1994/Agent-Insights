@@ -1,6 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
+import { constants, zstdDecompressSync } from "node:zlib";
 import { ReadFailure } from "../shared/node/errors.js";
 
 const maxBytes: number = 256 * 1024 * 1024;
@@ -384,41 +384,83 @@ function decode(raw: Buffer, thread: string, physical: string): IRollout {
 }
 
 /**
+ * 按 RFC 8878 §3.1.1 核对压缩帧或首个数据块的字节范围
+ * @param bytes 原始压缩字节
+ * @param start 帧起始字节偏移，从 0 开始
+ * @param firstBlock 是否只定位目录采样用的首块
+ * @returns 当前帧或首块结束后的字节偏移
+ */
+function frameEnd(bytes: Buffer, start: number, firstBlock = false): number {
+	if (!bytes.subarray(start, start + 4).equals(magic)) throw new ReadFailure("zstd-frame");
+	const flags = bytes[start + 4];
+	if (flags === undefined || (flags & 8)) throw new ReadFailure("zstd-frame");
+
+	// 按帧头标志计算可选窗口、字典 ID 和内容长度字段占用的字节数
+	const single = (flags >> 5) & 1;
+	const sizeFlag = flags >> 6;
+	const dictionary = flags & 3;
+	let pos = start + 5 + (1 - single) + (dictionary ? 1 << (dictionary - 1) : 0) + (sizeFlag ? 1 << sizeFlag : single);
+
+	// Node 22 可能接受截断的压缩帧，完整读取时逐块核对到末块和可选校验和
+	for (;;) {
+		if (pos + 3 > bytes.length) throw new ReadFailure("zstd-frame");
+		const block = bytes.readUIntLE(pos, 3);
+		const kind = (block >> 1) & 3;
+		if (kind === 3) throw new ReadFailure("zstd-frame");
+
+		// RLE 块的载荷只有一个字节，其余块使用声明的字节数
+		pos += 3 + (kind === 1 ? 1 : block >> 3);
+		if ((block & 1) && (flags & 4)) pos += 4;
+		if (pos > bytes.length) throw new ReadFailure("zstd-frame");
+		if (firstBlock || (block & 1)) return pos;
+	}
+}
+
+/**
+ * 从已枚举的 Rollout 首行读取目录元数据，首行跨出采样范围时留空
+ * @param path 物理分支的明文或压缩文件路径
+ * @param thread 文件名中的逻辑线程 ID
+ */
+export function readRolloutHeader(path: string, thread: string): Record<string, unknown> | undefined {
+	const fd = openSync(path, "r");
+	try {
+		// Zstandard 单块最多 128 KiB，额外预留帧头、块头和校验和
+		const limit = 128 * 1024;
+		const stat = fstatSync(fd);
+		if (!stat.isFile()) return;
+		const bytes = Buffer.allocUnsafe(Math.min(stat.size, limit + 32));
+		if (readSync(fd, bytes) !== bytes.length) return;
+
+		// 仅解码首个完整块，限制窗口和输出大小，避免为目录加载整份会话
+		const compressed = path.toLowerCase().endsWith(".zst");
+		const end = compressed ? frameEnd(bytes, 0, true) : bytes.length;
+		const raw = compressed ? zstdDecompressSync(bytes.subarray(0, end), {
+			finishFlush: constants.ZSTD_e_continue, maxOutputLength: limit,
+			params: { [constants.ZSTD_d_windowLogMax]: 26 },
+		}) : bytes;
+
+		// 采样只接受完整首行，子线程的 session_id 可指向根会话，文件身份由 id 标识
+		const lf = raw.indexOf(10);
+		if (lf === -1 && end !== stat.size) return;
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(lf < 0 ? raw : raw.subarray(0, lf));
+		const record = JSON.parse(text);
+		if (record?.type === "session_meta" && record.payload?.id === thread) return record.payload;
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/**
  * 依次解压连续的 Zstandard 帧并拼接原始字节
  * @param bytes 原始压缩字节
  */
 function decompress(bytes: Buffer): Buffer {
-	// Node 22 的同步解压在截断时可能只返回前几个完整块，按 RFC 8878 §3.1.1 先核对边界
 	const parts: Buffer[] = [];
 	let total = 0;
 	let pos = 0;
 	while (pos < bytes.length) {
 		const start = pos;
-		if (!bytes.subarray(pos, pos + 4).equals(magic)) throw new ReadFailure("zstd-frame");
-		const flags = bytes[pos + 4];
-		if (flags === undefined || (flags & 8)) throw new ReadFailure("zstd-frame");
-
-		// 按帧头标志计算可选窗口、字典 ID 和内容长度字段占用的字节数
-		const single = (flags >> 5) & 1;
-		const sizeFlag = flags >> 6;
-		const dictionary = flags & 3;
-		pos += 5 + (1 - single) + (dictionary ? 1 << (dictionary - 1) : 0) + (sizeFlag ? 1 << sizeFlag : single);
-
-		// 逐块检查头部和载荷长度，直到读到末块标志
-		for (;;) {
-			if (pos + 3 > bytes.length) throw new ReadFailure("zstd-frame");
-			const block = bytes.readUIntLE(pos, 3);
-			const kind = (block >> 1) & 3;
-			if (kind === 3) throw new ReadFailure("zstd-frame");
-
-			// RLE 块的载荷只有一个字节，其余块使用声明的字节数
-			pos += 3 + (kind === 1 ? 1 : block >> 3);
-			if (block & 1) break;
-		}
-
-		// 帧尾可能带有四字节校验和，须计入当前帧的长度
-		if (flags & 4) pos += 4;
-		if (pos > bytes.length) throw new ReadFailure("zstd-frame");
+		pos = frameEnd(bytes, start);
 
 		// 连续帧逐个解码，避免同步接口读完首帧就停止
 		if (total >= maxBytes) throw new ReadFailure("size");

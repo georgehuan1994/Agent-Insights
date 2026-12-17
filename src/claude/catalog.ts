@@ -1,5 +1,5 @@
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
-import { byActivity, type TClaudeCatalog, type TClaudeSession } from "../shared/catalog.js";
+import { byActivity, type TClaudeCatalog, type TClaudeSession, type TSessionClient } from "../shared/catalog.js";
 import { protectLine } from "../shared/privacy.js";
 import { agentMeta, scanClaude, type IMainFile } from "./source.js";
 
@@ -7,6 +7,9 @@ import { agentMeta, scanClaude, type IMainFile } from "./source.js";
 interface IPreview {
 	/** 会话的工作目录，如 `D:\demo`，已去除 Windows 扩展路径前缀 */
 	cwd?: string;
+
+	/** 主会话头部首次声明的客户端入口，如 `universe-editor`，仅用于查表 */
+	entrypoint?: string;
 
 	/** 用户自定义的会话标题 */
 	custom?: string;
@@ -17,6 +20,18 @@ interface IPreview {
 	/** 用户首次提问的文本摘要 */
 	prompt?: string;
 }
+
+// 入口可由调用方自定义，目录只展示已识别的名称，避免透传任意文本
+const clients = new Map<string, TSessionClient>([
+	["universe-editor", "UED"],
+	["cli", "Claude CLI"],
+	["sdk-cli", "Claude CLI"],
+	["sdk-ts", "Claude SDK"],
+	["sdk-py", "Claude SDK"],
+	["claude-desktop", "Claude Desktop"],
+	["claude-desktop-3p", "Claude Desktop"],
+	["claude-vscode", "VS Code"],
+]);
 
 /**
  * 将候选文本转换为可供会话列表展示的简短标题
@@ -75,6 +90,11 @@ function collect(preview: IPreview, bytes: Buffer, session: string, head: boolea
 
 			// 仅采纳属于当前主会话的记录，排除其他会话和子代理
 			if (row?.sessionId !== session || row.agentId != null) continue;
+
+			// 只取主线头部的首次入口，避免将中途接续或尾部重命名的客户端误作来源
+			if (head && !row.isSidechain && typeof row.entrypoint === "string" && row.entrypoint.trim()) {
+				preview.entrypoint ??= row.entrypoint;
+			}
 
 			// 从记录中读取首个可用工作目录，去掉 Windows 扩展路径前缀
 			if (!preview.cwd && typeof row.cwd === "string") {
@@ -164,6 +184,7 @@ export function readClaudeCatalog(home: string): TClaudeCatalog {
 
 			// 仅采样主会话正文，子代理名称取自元数据
 			const preview = file.kind === "main" ? sample(file, stat.size) : undefined;
+			const client = preview?.entrypoint && clients.get(preview.entrypoint);
 
 			// 主会话依次使用自定义标题、自动标题、首问和会话 ID 缩写
 			const name = file.kind === "agent"
@@ -172,6 +193,7 @@ export function readClaudeCatalog(home: string): TClaudeCatalog {
 			projects.set(id, file.project);
 			catalog.set(id, {
 				provider: "claude", id, name, cwd: preview?.cwd ?? "", updated: Math.floor(stat.mtimeMs),
+				...(client ? { client } : {}),
 				archived: false, ...relation, branches: [{ kind: "file", id, path }], preferred: id,
 			});
 		} catch {
@@ -180,12 +202,14 @@ export function readClaudeCatalog(home: string): TClaudeCatalog {
 		}
 	}
 
-	// 目录收集完成后，再让可定位的子代理沿用同一项目中主会话的工作目录
+	// 子代理沿用同一项目中主会话的目录和来源，孤立或存在冲突的文件不继承
 	const items = [...catalog.values()];
 	for (const item of items) {
-		if (item.child && item.preferred && projects.get(item.id) === projects.get(item.parent)) {
-			item.cwd = catalog.get(item.parent)?.cwd ?? "";
-		}
+		if (!item.child || !item.preferred || projects.get(item.id) !== projects.get(item.parent)) continue;
+		const parent = catalog.get(item.parent);
+		if (!parent?.preferred) continue;
+		item.cwd = parent.cwd;
+		if (parent.client) item.client = parent.client;
 	}
 	return { provider: "claude", items: items.sort(byActivity), degraded: false };
 }

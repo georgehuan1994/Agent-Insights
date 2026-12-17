@@ -15,9 +15,9 @@ type TCodexResult = ICodexDirectory | ILoaded | TSnapshotResult;
  */
 function codexRow(item: TCodexSession): TCodexRow {
 	// 目录只公开物理 ID，文件路径留在服务端用于加载
-	const { id, name, updated, cwd, archived, preferred } = item;
+	const { id, name, updated, cwd, archived, preferred, client } = item;
 	const branches = item.branches.map(branch => branch.id);
-	const row = { id, name, updated, cwd, archived, preferred, branches };
+	const row = { id, name, updated, cwd, archived, preferred, branches, client };
 
 	// 子线程可能只有来源标记，无法确定父线程 ID
 	if (item.child) return { ...row, child: true, parent: item.parent };
@@ -28,8 +28,10 @@ function codexRow(item: TCodexSession): TCodexRow {
  * 创建在当前服务内复用 Codex 线程目录的请求处理函数
  * @param home Codex 数据根目录，如 `D:\.codex`
  * @param cache 当前服务共享的回放缓存
+ * @param createdByUed 查询 UED 新建的线程 ID，未启用宿主目录时省略
  */
-export function createCodexApi(home: string, cache: ReplayCache): (url: URL, signal: AbortSignal) => Promise<TCodexResult> {
+export function createCodexApi(home: string, cache: ReplayCache, createdByUed?: (preview: boolean) => Promise<ReadonlySet<string> | undefined>):
+	(url: URL, signal: AbortSignal) => Promise<TCodexResult> {
 	const directoryPath = "/api" + providerRoutes.codex.path;
 	let catalog: TCodexCatalog | undefined;
 
@@ -45,9 +47,23 @@ export function createCodexApi(home: string, cache: ReplayCache): (url: URL, sig
 
 		// 状态库不可用时返回降级标记，启动终端的线程必须在目录中才能作为当前线程
 		if (listing) {
-			const items = catalog.items.map(codexRow);
+			const { items: threads, degraded } = catalog;
+			const items = threads.map(codexRow);
 			const current = process.env.CODEX_THREAD_ID;
-			return { items, degraded: catalog.degraded, current: items.find(item => item.id === current)?.id };
+			const directory: ICodexDirectory = { items, degraded, current: items.find(item => item.id === current)?.id };
+
+			// 原生来源缺失或只标明通用适配器时，可按宿主的新建响应核对，保留已知的其他客户端
+			const candidates = items.filter(item => !item.client || item.client === "Codex ACP");
+			if (createdByUed && candidates.length) {
+				const created = await createdByUed(url.searchParams.get("preview") === "1");
+				if (!created) return { ...directory, clientsPending: true };
+
+				// 直属子线程也可通过已核实的父线程确定所属宿主
+				for (const row of candidates) {
+					if (created.has(row.id) || (row.parent && created.has(row.parent))) row.client = "UED";
+				}
+			}
+			return directory;
 		}
 
 		// 路径中的 ID 表示逻辑线程，目录后多出的斜杠会产生无效的空 ID

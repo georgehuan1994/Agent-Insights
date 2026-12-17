@@ -2,8 +2,9 @@ import { lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
-import { byActivity, type TCodexCatalog, type TCodexSession, type IFileBranch } from "../shared/catalog.js";
-import { rolloutFilename } from "./rollout.js";
+import { byActivity, type TCodexCatalog, type TCodexSession, type IFileBranch, type TSessionClient } from "../shared/catalog.js";
+import { sourceStamp } from "../shared/node/source.js";
+import { readRolloutHeader, rolloutFilename } from "./rollout.js";
 import { scanRollouts } from "./source.js";
 
 /** 名称索引中单个线程的最新有效记录 */
@@ -26,6 +27,17 @@ interface IState {
 	/** 子线程 ID 到直属父线程 ID 的映射 */
 	parents: Map<string, string>;
 }
+
+/** 上一次目录采样的客户端标记，仅保留文件版本与标准名称 */
+interface IClientSample {
+	/** 采样时的物理文件版本 */
+	stamp: string;
+
+	/** 从首行辨认的客户端，缺少可靠依据时省略 */
+	client?: TSessionClient;
+}
+
+let previousSamples = new Map<string, IClientSample>();
 
 /**
  * 早期 Codex 用 STATE_DB_VERSION 拼出 state_<版本>.sqlite
@@ -121,7 +133,7 @@ function readState(home: string): IState | undefined {
 		for (const row of db.prepare("PRAGMA table_info(threads)").all()) if (row.name) fields.add(row.name);
 		if (!fields.has("id")) return undefined;
 		const selected = ["id"];
-		for (const key of ["name", "cwd", "archived", "rollout_path", "source", "thread_source", "agent_path",
+		for (const key of ["name", "cwd", "archived", "rollout_path", "source", "originator", "thread_source", "agent_path",
 			"recency_at_ms", "updated_at_ms", "updated_at"]) {
 			if (fields.has(key)) selected.push(key);
 		}
@@ -167,6 +179,60 @@ function childSource(row: TRow): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * 只将明确的 Codex 发起方标识转换成可公开的客户端名称
+ * @param originator 线程表或 session_meta 里的发起方，如 `codex_cli_rs`
+ * @param source 会话来源类别，如 `cli` 或 `vscode`
+ */
+function clientName(originator: unknown, source?: unknown): TSessionClient | undefined {
+	// Desktop、VS Code 和 ACP 都可能报告 vscode，不能单靠这一类别区分入口
+	if (typeof originator === "string" && originator.trim()) {
+		switch (originator.trim().toLowerCase()) {
+			case "codex desktop":
+			case "codex_desktop":
+			case "codex_work_desktop": return "Codex Desktop";
+			case "codex_cli_rs":
+			case "codex-cli":
+			case "codex-tui": return "Codex CLI";
+			case "codex_vscode": return "VS Code";
+			case "codex_exec": return "Codex Exec";
+			case "codex_sdk_ts":
+			case "codex-app-server-sdk": return "Codex SDK";
+			case "@agentclientprotocol/codex-acp":
+			case "codex-acp": return "Codex ACP";
+			case "universe-editor": return "UED";
+		}
+		return;
+	}
+
+	// 早期记录可能只包含入口类别，保留能明确辨认的两种终端模式
+	if (source === "cli") return "Codex CLI";
+	if (source === "exec") return "Codex Exec";
+}
+
+/**
+ * 仅在缺少状态库来源时采样默认分支，刷新目录时复用版本未变的结果
+ * @param path 从文件扫描结果选出的唯一分支路径
+ * @param thread 逻辑线程 ID
+ * @param samples 本次目录仍在使用的首行采样
+ */
+function sampleClient(path: string, thread: string, samples: Map<string, IClientSample>): TSessionClient | undefined {
+	const stamp = sourceStamp(path);
+	if (!stamp) return;
+	let sample = previousSamples.get(path);
+	if (sample?.stamp !== stamp) {
+		try {
+			const meta = readRolloutHeader(path, thread);
+			sample = { stamp, client: clientName(meta?.originator, meta?.source) };
+		} catch {
+			// 文件移动、残行或损坏的压缩帧不妨碍保留目录标题和分支
+			return;
+		}
+	}
+	samples.set(path, sample);
+	return sample.client;
 }
 
 /**
@@ -242,6 +308,7 @@ function modified(paths: string[]): number {
  */
 export function readCatalog(home: string): TCodexCatalog {
 	const items: TCodexSession[] = [];
+	const samples = new Map<string, IClientSample>();
 	const codexCatalog: TCodexCatalog = { provider: "codex", items: [], degraded: false };
 
 	// 只扫描 sessions/ 和同级 archived_sessions/ 中的 rollout-*.jsonl[.zst] 文件名，不读取日志正文
@@ -277,6 +344,15 @@ export function readCatalog(home: string): TCodexCatalog {
 			if (fileIndex.physical.get(physical)?.length === 1) fileBranches.push({ kind: "file", id: physical, path });
 		}
 
+		// 线程表保留逻辑会话的发起方，缺少时只检查可确定的首选文件，不跟随库中的任意路径
+		const preferred = preferredBranch(fileBranches, row.rollout_path);
+		let client = clientName(row.originator);
+		if (!client) {
+			const path = fileBranches.find(file => file.id === preferred)?.path;
+			if (path) client = sampleClient(path, threadId, samples);
+			client ??= clientName(row.originator, row.source);
+		}
+
 		// 优先采用状态库的活动时间，缺失时依次使用文件修改时间和名称更新时间
 		const updated = Number(row.recency_at_ms) || Number(row.updated_at_ms) || Number(row.updated_at) * 1000
 			|| modified(paths) || index?.updated || 0;
@@ -284,16 +360,25 @@ export function readCatalog(home: string): TCodexCatalog {
 		// 优先展示可用的会话名称，再尝试标题，最后用线程 ID 前缀区分会话
 		const item = {
 			provider: "codex" as const, id: threadId,
+			...(client && { client }),
 			name: caption(row.name) || index?.name || caption(row.title) || "Codex · " + threadId.slice(0, 8),
 			cwd: workspace(row.cwd), updated, archived: row.archived == null ? archived : row.archived === 1,
 			...(parent || childSource(row) ? { child: true, parent } as const : { child: false } as const),
 		};
 
-		// 首选分支返回物理 ID；只有一个分支时直接选中，多个时仅用 rollout_path 的文件名作线索
 		// 没有可选分支时保留目录项，不提供首选分支
 		items.push(hasBranches(fileBranches)
-			? { ...item, branches: fileBranches, preferred: preferredBranch(fileBranches, row.rollout_path) }
+			? { ...item, branches: fileBranches, preferred }
 			: { ...item, branches: [] });
+	}
+	previousSamples = samples;
+
+	// 只从状态库确认的直属父线程继承原生标记，避免目录遍历顺序影响多层子线程
+	const clients = new Map(items.map(item => [item.id, item.client]));
+	for (const item of items) {
+		if (item.client || !item.parent) continue;
+		const client = clients.get(item.parent);
+		if (client) item.client = client;
 	}
 
 	// 按活动时间排序会话列表

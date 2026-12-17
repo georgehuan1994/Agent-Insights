@@ -1,4 +1,4 @@
-import { Archive, ChevronRight, Folder, FolderOpen, GitBranch, MessageSquare, Network, PanelLeft,
+import { Activity, Archive, CalendarClock, ChevronRight, Folder, FolderOpen, GitBranch, MessageSquare, Network, PanelLeft,
 	ChevronsDownUp, ChevronsUpDown, PanelsTopLeft, X } from "lucide";
 import { el, get, icon } from "../../replay/view.js";
 import type { TDirectory, TSessionRow } from "../protocol.js";
@@ -10,6 +10,7 @@ type TMode = "normal" | "archive" | "agents";
 
 const search = get<HTMLInputElement>("findSession");
 const list = get("list");
+const diagnostics = get<HTMLAnchorElement>("uedDiagnostics");
 const small = matchMedia("(max-width: 1100px)");
 const folded = new Set<string>();
 const searchFolded = new Set<string>();
@@ -56,6 +57,15 @@ function when(ms: number): string {
 }
 
 /**
+ * 返回原生会话的可见来源标签，宿主列表沿用原有的会话和窗口标题
+ * @param row 当前产品的目录项
+ */
+function clientLabel(row: TSessionRow): string {
+	if (host) return "";
+	return "client" in row && row.client ? row.client : "来源未知";
+}
+
+/**
  * 创建侧栏中的单条会话链接
  * @param row 一条逻辑会话
  */
@@ -66,8 +76,10 @@ function session(row: TSessionRow): HTMLAnchorElement {
 	link.dataset.id = row.id;
 	link.setAttribute("aria-current", row.id === active ? "page" : "false");
 
-	// 悬浮提示保留完整路径、活动时间和分支数量
+	// 悬浮提示保留完整路径、活动时间和分支数量，并说明原生会话的记录来源
+	const client = clientLabel(row);
 	const details = [row.name, row.cwd, row.id, new Date(row.updated).toLocaleString("zh-CN")];
+	if (client) details.push(client);
 	if (row.archived) details.push("已归档");
 	if (row.branches.length > 1) details.push(row.branches.length + " 个物理分支");
 	link.title = details.join("\n");
@@ -77,7 +89,16 @@ function session(row: TSessionRow): HTMLAnchorElement {
 	link.append(icon(symbol), el("span", "session-name", row.name));
 	if (row.archived && row.child) link.append(icon(Archive));
 	if (row.branches.length > 1) link.append(icon(GitBranch));
-	link.append(el("time", "", row.branches.length ? when(row.updated) : "无文件"));
+
+	// 原生会话将来源和时间放在标题下方，给较长的客户端名留出空间
+	const time = el("time", "", row.branches.length ? when(row.updated) : "无文件");
+	if (client) {
+		const meta = el("span", "session-meta");
+		const badge = el("span", "session-client", client);
+		badge.setAttribute("aria-label", "会话来源 " + client);
+		meta.append(badge, time);
+		link.append(meta);
+	} else link.append(time);
 	return link;
 }
 
@@ -106,12 +127,15 @@ function folder(path: string, rows: TSessionRow[]): HTMLElement {
 	const block = el("div", "workspace");
 	const heading = el("button", "folder");
 
-	// 按钮显示目录末级名称和会话数，悬浮时显示完整路径
+	// 窗口按启动时间分组，日期只在显示时格式化，搜索和悬浮提示仍保留原始目录名
 	const cwd = rows[0]?.cwd || "未记录工作目录";
+	const windows = host && mode === "agents";
+	const name = windows ? cwd.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/, "$1-$2-$3 $4:$5:$6")
+		: cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd;
 	heading.title = cwd;
 	heading.setAttribute("aria-expanded", String(expanded));
-	heading.append(icon(ChevronRight), icon(expanded ? FolderOpen : Folder),
-		el("span", "folder-name", cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd), el("span", "folder-total", String(rows.length)));
+	heading.append(icon(ChevronRight), icon(windows ? CalendarClock : expanded ? FolderOpen : Folder),
+		el("span", "folder-name", name), el("span", "folder-total", String(rows.length)));
 	block.append(heading);
 	if (expanded) for (const row of rows) block.append(session(row));
 
@@ -139,7 +163,7 @@ function draw(): void {
 	// 先筛选分类和关键词，再按工作目录分组，保留各组在目录中首次出现的顺序
 	for (const item of items) {
 		if (category(item) !== mode) continue;
-		if (q && !(item.name + " " + item.id + " " + item.cwd).toLowerCase().includes(q)) continue;
+		if (q && !(item.name + " " + item.id + " " + item.cwd + " " + clientLabel(item)).toLowerCase().includes(q)) continue;
 		const key = pathKey(item);
 		if (!groups.has(key)) groups.set(key, []);
 		groups.get(key)!.push(item);
@@ -152,13 +176,13 @@ function draw(): void {
 		button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
 	}
 
-	// 宿主的子项代表窗口，列表标题、辅助标签和空状态使用相应名称
+	// 诊断目录中的窗口按启动时间分组，宿主会话和独立文件追踪沿用工作目录分组
 	const fragment = document.createDocumentFragment();
 	for (const [path, rows] of groups) fragment.append(folder(path, rows));
 	const windows = host && mode === "agents";
-	get("libraryTitle").textContent = windows ? "窗口列表" : "会话列表";
-	get("list").setAttribute("aria-label", windows ? "按工作目录分组的窗口" : "按工作目录分组的会话");
-	if (!total) fragment.append(el("div", "empty", (q ? "未找到匹配的" : "暂无此类") + (windows ? "窗口" : "会话")));
+	list.setAttribute("aria-label", windows ? "按启动时间分组的窗口日志" : "按工作目录分组的会话");
+	const kind = windows ? "窗口日志" : host ? "宿主会话或文件追踪" : "会话";
+	if (!total) fragment.append(el("div", "empty", (q ? "未找到匹配的" : "暂无") + kind));
 	list.replaceChildren(fragment);
 	updateFold();
 }
@@ -197,12 +221,13 @@ function toggleNav(): void { show(!document.body.classList.contains("nav-open"))
 function closeNav(): void { show(false); }
 
 /**
- * 在窄屏上选中会话链接后收起侧栏
+ * 在窄屏上打开会话或诊断入口时收起侧栏
  * @param event 会话列表的点击事件
  */
 function selectLink(event: MouseEvent): void {
-	// 重选同一会话不会触发 hashchange，因此在点击时直接关闭抽屉
-	if (small.matches && event.target instanceof Element && event.target.closest("a.session")) closeNav();
+	// 重选同一会话或诊断目录为空时不会触发条目定位，普通点击时直接收起抽屉
+	if (small.matches && !event.ctrlKey && !event.metaKey && !event.shiftKey
+		&& event.target instanceof Element && event.target.closest("a.session, #uedDiagnostics")) closeNav();
 }
 
 /**
@@ -321,16 +346,28 @@ export function switchLibrary(provider: TProvider): void {
 	active = "";
 	items = [];
 	search.value = "";
-	mode = "normal";
+	mode = host ? "agents" : "normal";
 	folded.clear();
 	searchFolded.clear();
 
-	// 仅 Codex 提供归档分类，宿主产品将子项显示为窗口
-	get("explorer").setAttribute("aria-label", info.name + (host ? " 会话和窗口目录" : " 会话目录"));
-	search.placeholder = host ? "搜索名称、目录或 ID" : "搜索会话、目录或 ID";
-	search.setAttribute("aria-label", host ? "搜索会话或窗口名称、工作目录或 ID" : "搜索会话名称、工作目录或线程 ID");
-	get("categories").querySelector<HTMLButtonElement>('[data-mode="archive"]')!.hidden = provider !== "codex";
-	get("categories").querySelector<HTMLButtonElement>('[data-mode="agents"]')!.textContent = host ? "窗口" : "子代理";
+	// 诊断入口始终可用，即使没有原生会话也能检查独立窗口和文件追踪
+	diagnostics.setAttribute("aria-current", host ? "page" : "false");
+	get("libraryTitle").textContent = host ? info.name : "会话列表";
+	get("explorer").setAttribute("aria-label", info.name + (host ? "目录" : " 会话目录"));
+	search.placeholder = host ? "搜索名称、目录或 ID" : "名称、来源、目录或 ID";
+	search.setAttribute("aria-label", host ? "搜索宿主会话、窗口、目录或 ID" : "搜索会话名称、来源、工作目录或线程 ID");
+
+	// 让窗口日志排在宿主会话之前，切回原生目录时恢复子代理位置和键盘导航顺序
+	const categories = get("categories");
+	const agents = categories.querySelector<HTMLButtonElement>('[data-mode="agents"]')!;
+	categories.setAttribute("aria-label", host ? "诊断类别" : "会话类别");
+	categories.querySelector<HTMLButtonElement>('[data-mode="normal"]')!.textContent = host ? "宿主会话" : "会话";
+	categories.querySelector<HTMLButtonElement>('[data-mode="archive"]')!.hidden = provider !== "codex";
+	agents.textContent = host ? "窗口日志" : "子代理";
+	if (host) categories.prepend(agents);
+	else categories.append(agents);
+
+	// 切换目录时先移除上一个来源的降级提示
 	get("degraded").textContent = host ? "部分宿主来源暂不可用，仅列出可读取的记录" : "索引暂不可用，按本地文件列出";
 	get("degraded").hidden = true;
 	draw();
@@ -338,6 +375,9 @@ export function switchLibrary(provider: TProvider): void {
 
 /** 初始化侧栏控件并绑定导航、搜索和尺寸调整事件 */
 export function setupLibrary(): void {
+	// 使用普通链接，允许用户直接在新标签页打开诊断首页
+	diagnostics.href = "#" + providers.ued.path;
+	diagnostics.append(icon(Activity), providers.ued.name, icon(ChevronRight));
 	get("toggleNav").append(icon(PanelLeft));
 	get("closeNav").append(icon(X));
 	get("sideGrip").onpointerdown = capture;
@@ -347,7 +387,7 @@ export function setupLibrary(): void {
 	get("closeNav").onclick = closeNav;
 	get("fold").onclick = toggleAll;
 	get("categories").onclick = changeMode;
-	list.onclick = selectLink;
+	get("explorer").onclick = selectLink;
 	search.oninput = find;
 	small.addEventListener("change", adjust);
 	document.addEventListener("keydown", keyboard, true);

@@ -19,6 +19,9 @@ interface IProjection {
 	/** 可与原生记录匹配的宿主事件 */
 	observations: TObservation[];
 
+	/** 查看文件批次的诊断目录键，如 `claude~demo01` 或仅有文件追踪时的 `changes~demo01` */
+	changesKey: string;
+
 	/** 各 JSON 来源文件已分配的最后一个展示行号 */
 	positions: Map<string, number>;
 }
@@ -175,7 +178,7 @@ function appendFiles(context: IHostSources, target: string, outer: string, resul
  */
 function project(context: IHostSources, target: string, stamps: Map<string, string>): IProjection {
 	const view: THostReplay = { provider: "ued", version: "ACP", created: Date.now(), rounds: [], files: [] };
-	const result: IProjection = { view, observations: [], positions: new Map() };
+	const result: IProjection = { view, observations: [], changesKey: target, positions: new Map() };
 
 	// 先组织宿主历史和协议事件，使回放可独立于原生文件查看
 	appendHistory(context, target, result, stamps);
@@ -199,8 +202,12 @@ function project(context: IHostSources, target: string, stamps: Map<string, stri
 
 	// 仅会话视图需要文件批次，同时检查目标会话及其关联的外层会话
 	if (!target.startsWith("window~")) {
+		const session = target.split("~")[1]!;
 		const ids = new Set(result.observations.map((o) => o.outer));
-		ids.add(target.split("~")[1]!);
+		ids.add(session);
+
+		// 窗口和历史均未收录该会话时，宿主目录只提供独立的文件追踪入口
+		if (!context.logs.length && !context.history.length) result.changesKey = "changes~" + session;
 		for (const outer of ids) if (context.changes.includes(outer)) appendFiles(context, target, outer, result, stamps);
 	}
 	return result;
@@ -303,10 +310,14 @@ function connect(projection: IProjection, native: TNativeReplay, backend: TBacke
 				attach(item, { ...tab, source, label: (history ? "历史 " : "UED ") + tab.label });
 			}
 
-			// 文件批次定位到会话，其他事件定位到所属宿主入口
-			const first = o.item.lines[0]!;
-			jump(item, "UED · " + (history ? "历史回放" : o.kind === "change" ? "文件批次" : o.source),
-				o.kind === "change" ? backend + "~" + session : o.host, o.source + ":" + first.line);
+			// 文件观察依次保存索引和批次，分片存储时批次还可能来自另一份文件
+			const ref = o.item.lines[o.kind === "change" ? 1 : 0]!;
+			const at = (ref.source ?? o.source) + ":" + ref.line;
+
+			// 同一原生条目只在首个入口显示完整提示，后续链接按事件和位置区分
+			const prefix = item.links?.length ? "" : "查看 UED 诊断 · ";
+			const label = history ? "历史回放 " : o.kind === "change" ? "文件批次 " : o.kind === "permission" ? "权限 " : "";
+			jump(item, prefix + label + at, o.kind === "change" ? projection.changesKey : o.host, at);
 		}
 	}
 }

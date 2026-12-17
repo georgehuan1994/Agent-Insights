@@ -66,6 +66,7 @@ async function api(t: TestContext): Promise<void> {
 	assert.equal(directory.degraded, false);
 	assert.ok(!("current" in directory));
 	assert.equal(directory.items[0]?.name, "核对工具");
+	assert.equal(directory.items[0].client, "UED");
 	assert.deepEqual(directory.items[0].branches, [id]);
 	assert.ok(!("provider" in directory) && !("provider" in directory.items[0]));
 
@@ -133,6 +134,7 @@ async function api(t: TestContext): Promise<void> {
 	const agent = withAgent.items.find(item => item.id === childId);
 	assert.ok(agent?.child);
 	assert.equal(agent.parent, id);
+	assert.equal(agent.client, "UED");
 	assert.deepEqual(agent.branches, [childId]);
 	assert.equal(agent.preferred, childId);
 

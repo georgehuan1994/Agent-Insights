@@ -51,12 +51,12 @@ function named(t: TestContext): void {
 	// 用大图和长回复隔开首问和改名记录，使两者落在不同的采样区间
 	const path = save(home, main, [
 		{ type: "queue-operation" },
-		{ type: "user", cwd: "\\\\?\\E:\\work", origin: { kind: "human" }, message: { content: [
+		{ type: "user", cwd: "\\\\?\\E:\\work", entrypoint: "universe-editor", origin: { kind: "human" }, message: { content: [
 			{ type: "image", source: { data: "x".repeat(180000) } }, { type: "text", text: "原始提问" },
 		] } },
 		{ type: "custom-title", customTitle: "旧标题" },
 		{ type: "assistant", cwd: "E:\\changed", message: { content: "y".repeat(800000) } },
-		{ type: "custom-title", customTitle: "尾部\n改名" },
+		{ type: "custom-title", customTitle: "尾部\n改名", entrypoint: "cli" },
 		{ type: "ai-title", aiTitle: "自动生成" },
 	]);
 
@@ -82,6 +82,7 @@ function named(t: TestContext): void {
 	assert.equal(items[0]?.id, main);
 	assert.equal(items[0]?.name, "尾部 改名");
 	assert.equal(items[0]?.cwd, "E:\\work");
+	assert.equal(items[0]?.client, "UED");
 	assert.equal(items[0]?.updated, 200000);
 	assert.equal(items[0]?.archived, false);
 	assert.deepEqual(items[0]?.branches, [{ kind: "file", id: main, path }]);
@@ -92,8 +93,70 @@ function named(t: TestContext): void {
 	assert.deepEqual(items[1]?.branches, [{ kind: "file", id: main + "~" + agent, path: base + ".jsonl" }]);
 	assert.equal(items[1]?.name, "Explore · abcdef");
 	assert.equal(items[1]?.cwd, items[0]?.cwd);
+	assert.equal(items[1]?.client, "UED");
 	assert.equal(items[2]?.name, "自动命名");
+	assert.equal(items[2]?.client, undefined);
 	assert.doesNotMatch(JSON.stringify(items), /PRIVATE_/);
+}
+
+/**
+ * 验证客户端标记只取当前会话主线的首次有效声明
+ * @param t 测试上下文
+ */
+function entrypoints(t: TestContext): void {
+	const home = fixture(t);
+
+	// 同一文件混入其他会话、子代理、旁支和后续客户端的事件
+	for (const [entrypoint, expected] of [
+		["cli", "Claude CLI"], ["sdk-cli", "Claude CLI"], ["sdk-ts", "Claude SDK"], ["sdk-py", "Claude SDK"],
+		["claude-desktop", "Claude Desktop"], ["claude-desktop-3p", "Claude Desktop"], ["claude-vscode", "VS Code"],
+	]) {
+		save(home, main, [
+			{ type: "user", sessionId: other, entrypoint: "universe-editor" },
+			{ type: "assistant", agentId: agent, entrypoint: "universe-editor" },
+			{ type: "user", isSidechain: true, entrypoint: "universe-editor" },
+			{ type: "user", entrypoint },
+			{ type: "assistant", entrypoint: "universe-editor" },
+		]);
+		assert.equal(readClaudeCatalog(home).items[0]?.client, expected);
+	}
+
+	// 未知入口不公开原始值，也不借用后续客户端或按 human 推断为 CLI
+	save(home, main, [
+		{ type: "user", entrypoint: "PRIVATE_CLIENT" },
+		{ type: "assistant", entrypoint: "cli" },
+	]);
+	save(home, other, [{ type: "user", origin: { kind: "human" } }]);
+	const { items } = readClaudeCatalog(home);
+	assert.equal(items.length, 2);
+	for (const item of items) assert.equal(item.client, undefined);
+	assert.doesNotMatch(JSON.stringify(items), /PRIVATE_CLIENT/);
+}
+
+/**
+ * 验证头部缺少来源时不会从尾部续接记录或异项目主会话猜测
+ * @param t 测试上下文
+ */
+function missingClient(t: TestContext): void {
+	const home = fixture(t);
+
+	// 用超出采样上限的长回复隔开头部和尾部的接续事件
+	save(home, main, [
+		{ type: "user", cwd: "E:\\work" },
+		{ type: "assistant", message: { content: "x".repeat(800000) } },
+		{ type: "user", entrypoint: "cli" },
+	]);
+	save(home, other, [{ type: "user", entrypoint: "universe-editor" }], "copy");
+
+	// 本项目仅有子代理文件，另一个项目恰好存在同名主文件
+	const sub = join(home, "projects", "E--work", other, "subagents");
+	mkdirSync(sub, { recursive: true });
+	writeFileSync(join(sub, "agent-" + agent + ".jsonl"), "");
+	const { items } = readClaudeCatalog(home);
+	assert.equal(items.length, 3);
+	assert.equal(items.find(item => item.id === main)?.client, undefined);
+	assert.equal(items.find(item => item.id === other)?.client, "UED");
+	assert.equal(items.find(item => item.child)?.client, undefined);
 }
 
 /**
@@ -159,11 +222,12 @@ function duplicates(t: TestContext): void {
 
 	// 在两个项目中写入相同的会话 ID，预期仅保留一个无法选中分支的条目
 	save(home, "random", []);
-	save(home, main, [{ type: "custom-title", customTitle: "候选一" }]);
-	save(home, main, [{ type: "custom-title", customTitle: "候选二" }], "copy");
+	save(home, main, [{ type: "custom-title", customTitle: "候选一", entrypoint: "cli" }]);
+	save(home, main, [{ type: "custom-title", customTitle: "候选二", entrypoint: "universe-editor" }], "copy");
 	const { items } = readClaudeCatalog(home);
 	assert.equal(items.length, 1);
 	assert.equal(items[0]?.preferred, undefined);
+	assert.equal(items[0]?.client, undefined);
 	assert.deepEqual(items[0]?.branches, []);
 	assert.doesNotMatch(JSON.stringify(items), /候选/);
 
@@ -180,6 +244,8 @@ function duplicates(t: TestContext): void {
 }
 
 void test("readClaudeCatalog 从头尾提取 cwd 和重命名，按 mtime 排序并区分独立子代理", named);
+void test("readClaudeCatalog 按主线首次入口区分客户端并隐藏未知标记", entrypoints);
+void test("readClaudeCatalog 不从尾部续接或跨项目主会话推断来源", missingClient);
 void test("readClaudeCatalog 识别大图首问后的 custom-title 并优先于 ai-title", large);
 void test("readClaudeCatalog 只提取首个 human 提问并屏蔽凭据", preview);
 void test("readClaudeCatalog 在缺少目录或出现重复 UUID 时不猜测路径", duplicates);

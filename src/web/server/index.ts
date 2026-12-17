@@ -61,7 +61,7 @@ export function createApp(codexHome: string, claudeHome?: string, uedHome?: stri
 	const cache = new ReplayCache(codexHome, claudeHome, hostIndex);
 
 	// 各产品独立维护自己的目录，回放仍共享同一份缓存和宿主索引
-	const codexApi = createCodexApi(codexHome, cache);
+	const codexApi = createCodexApi(codexHome, cache, hostIndex?.createdCodexThreads.bind(hostIndex));
 	const claudeApi = createClaudeApi(claudeHome, cache);
 	const uedApi = createUedApi(hostIndex, cache);
 

@@ -34,7 +34,7 @@ export function assets(): Map<string, IAsset> {
 		.replace(/<meta http-equiv="Content-Security-Policy".*?>/, "")
 		.replace("<style>/*THEME*/</style>", '<link rel="stylesheet" href="/app.css">')
 		.replace("<body>", '<body class="web">')
-		.replace('<span class="vendor">Codex</span>', '<nav id="providers" aria-label="切换产品"></nav>')
+		.replace('<span class="vendor">Codex</span>', '<nav id="providers" aria-label="切换智能体"></nav>')
 		.replace("<!--SIDEBAR_TOGGLE-->", '<button class="icon" id="toggleNav" aria-label="切换会话列表" title="切换会话列表"></button>')
 		.replace("<!--WEB_CONTROLS-->", `
 			<select id="branch" aria-label="选择物理分支" hidden></select>

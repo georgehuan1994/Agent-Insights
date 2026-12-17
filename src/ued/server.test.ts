@@ -138,9 +138,27 @@ async function hostApi(t: TestContext): Promise<void> {
 	assert.equal(left.status, "已返回");
 	assert.ok(!items.find((i) => i.key === "A-2-2")?.lines.some((l) => l.source));
 
+	// 直接通过原生快照读取右侧的 ACP 通知、权限往返和文件批次，保持同一工具调用的证据唯一
+	const nativeQs = "?snapshot=" + back.snapshot;
+	assert.deepEqual(left.lines.filter(line => line.label.startsWith("UED 权限")).map(line => line.line), [4, 5]);
+	const notification = await get<TDisplayLine>(native + "/records/W1/3" + nativeQs);
+	const request = await get<TDisplayLine>(native + "/records/W1/4" + nativeQs);
+	const response = await get<TDisplayLine>(native + "/records/W1/5" + nativeQs);
+	assert.equal(JSON.parse(notification.raw).params.update.toolCallId, "read-left");
+	assert.equal(JSON.parse(request.raw).params.toolCall.toolCallId, "read-left");
+	assert.equal(JSON.parse(response.raw).result.outcome.outcome, "cancelled");
+	const batches = left.lines.filter(line => line.location?.includes("batches[0]"));
+	assert.equal(batches.length, 1);
+	const batch = batches[0]!;
+	const change = await get<TDisplayLine>(native + "/records/" + batch.source + "/" + batch.line + nativeQs);
+	assert.equal(JSON.parse(change.raw).toolCallId, "read-left");
+
 	// 原生内容块和独立窗口都应能返回外层宿主会话中的同一条工具调用
 	const hostCall = "#/ued/sessions/claude~" + outer + "?at=W1%3A3";
-	assert.ok(left.links?.some((link) => link.href === hostCall));
+	assert.equal(left.links?.find(link => link.href === hostCall)?.label, "查看 UED 诊断 · W1:3");
+	assert.ok(left.links?.some(link => link.label === "权限 W1:4" && link.href.endsWith("?at=W1%3A4")));
+	assert.ok(left.links?.some(link => link.label === "历史回放 W1:11" && link.href.endsWith("?at=W1%3A11")));
+	assert.ok(left.links?.some(link => link.label === "文件批次 F1:2" && link.href === "#/ued/sessions/claude~" + inner + "?at=F1%3A2"));
 	const byWindow = await get<ILoaded>(origin + "/" + window.id + "?branch=" + window.id);
 	assert.ok(byWindow.replay.rounds.some((r) => r.entries.some((e) => e.links?.some((link) => link.href === hostCall))));
 
@@ -151,6 +169,19 @@ async function hostApi(t: TestContext): Promise<void> {
 	const next = await get<ILoaded>(target);
 	assert.notEqual(next.snapshot, snapshot);
 	await get(target + "/records/W1/3" + qs, 410);
+
+	// 模拟历史和窗口日志已清理但仍有按原生会话 ID 保存的文件批次
+	sampleHost(home, inner, inner);
+	writeFileSync(log, "");
+	writeFileSync(join(home, "state.json"), "{}");
+	const orphan = await get<ILoaded>(native);
+	const edit = orphan.replay.rounds.flatMap(round => round.entries).find(item => item.key === "A-2-1");
+	const tracking = "/ued/sessions/changes~" + inner;
+	assert.ok(edit?.links?.some(link => link.href === "#" + tracking + "?at=F1%3A2"));
+	const standalone = await get<ILoaded>("/api" + tracking);
+	assert.equal(standalone.replay.rounds[0]?.entries[0]?.kind, "ued_change");
+	const saved = await get<TDisplayLine>("/api" + tracking + "/records/F1/2?snapshot=" + standalone.snapshot);
+	assert.equal(saved.location, "data.files[0].batches[0]");
 }
 test("UED 宿主与 Claude 原生双向取证，回放、文件和追加请求保持隔离", hostApi);
 
@@ -167,7 +198,7 @@ async function codex(t: TestContext): Promise<void> {
 	// 原生记录用一条完整的助手消息作为比对依据
 	const raw = join(home, "sessions", "rollout-2026-01-01T00-00-00-" + outer + ".jsonl");
 	const rows = [
-		{ type: "session_meta", payload: { id: outer } },
+		{ type: "session_meta", payload: { id: outer, source: "vscode", originator: "@agentclientprotocol/codex-acp" } },
 		{ type: "event_msg", payload: { type: "task_started", turn_id: "turn" } },
 		{ type: "event_msg", payload: { type: "item_completed", turn_id: "turn",
 			item: { type: "AgentMessage", id: "msg", content: [{ type: "text", text: "你好" }] } } },
@@ -176,8 +207,10 @@ async function codex(t: TestContext): Promise<void> {
 	writeFileSync(raw, content);
 
 	// 在宿主日志中把同一条消息拆成两帧，共用消息 ID
-	const prefix = "[00:12:01] [info] [renderer:3] [codex#abc] ← Notification 'session/update' params=";
-	writeFileSync(join(folder, "acpProtocol.log"), ["你", "好"].map((text) => prefix + JSON.stringify({ sessionId: outer,
+	const protocol = join(folder, "acpProtocol.log");
+	const channel = "[00:12:01] [info] [renderer:3] [codex#abc] ";
+	const prefix = channel + "← Notification 'session/update' params=";
+	writeFileSync(protocol, ["你", "好"].map((text) => prefix + JSON.stringify({ sessionId: outer,
 		update: { sessionUpdate: "agent_message_chunk", messageId: "msg", content: { type: "text", text } } })).join("\n") + "\n");
 	const server = createApp(home, undefined, home);
 
@@ -196,16 +229,22 @@ async function codex(t: TestContext): Promise<void> {
 	await once(server, "listening");
 	const address = server.address();
 	assert.ok(address && typeof address !== "string");
+	const base = "http://127.0.0.1:" + address.port;
+	const headers = { "X-Agent-Insights": "1" };
 
 	/** 通过宿主会话直达链接读取 Codex 回放 */
 	async function read(): Promise<ILoaded> {
-		const r = await fetch("http://127.0.0.1:" + (address as {
-			/** 测试服务器实际监听的本地端口号 */
-			port: number
-		}).port + "/api/ued/sessions/codex~" + outer,
-			{ headers: { "X-Agent-Insights": "1" } });
+		const r = await fetch(base + "/api/ued/sessions/codex~" + outer, { headers });
 		assert.equal(r.status, 200);
 		return r.json();
+	}
+
+	/** 查询当前 Codex 线程在原生目录中的来源标签 */
+	async function client(): Promise<string | undefined> {
+		const r = await fetch(base + "/api/sessions", { headers });
+		assert.equal(r.status, 200);
+		const directory: TDirectory<"codex"> = await r.json();
+		return directory.items.find(item => item.id === outer)?.client;
 	}
 
 	// 直接打开仅见于日志的会话，等待首轮索引后核对两帧文本和原生消息
@@ -216,6 +255,36 @@ async function codex(t: TestContext): Promise<void> {
 
 	// 返回 Codex 消息时沿用不带产品名的路由，定位到原生文件中的完整消息行
 	assert.ok(visible?.links?.some((link) => link.href === "#/sessions/" + outer + "?at=A%3A3"));
+
+	// 仅有宿主更新、加载旧会话、孤立响应或其他后端的新建记录，都不足以将通用 ACP 标成 UED
+	const start = "→ Request 'session/new' (2) params={}";
+	const result = `← Response 'session/new' (2) result={"sessionId":"${outer}"}`;
+	const claude = channel.replace("codex", "claude-code");
+	appendFileSync(protocol, [
+		channel + `→ Request 'session/load' (1) params={"sessionId":"${outer}"}`,
+		channel + "← Response 'session/load' (1) result={}",
+		channel + result, claude + start, claude + result,
+	].join("\n") + "\n");
+	assert.equal(await client(), "Codex ACP");
+
+	// 追加成对的新建往返后直接刷新原生目录，已有的桌面来源不受同一窗口的记录影响
+	appendFileSync(protocol, channel + start + "\n" + channel + result + "\n");
+	assert.equal(await client(), "UED");
+	writeFileSync(raw, content.replace("@agentclientprotocol/codex-acp", ""));
+	assert.equal(await client(), "UED");
+	writeFileSync(raw, content.replace("@agentclientprotocol/codex-acp", "Codex Desktop"));
+	assert.equal(await client(), "Codex Desktop");
+
+	// 由桌面端创建的线程也可被 UED 接续，分块证据应挂在唯一的原生消息上
+	const response = await fetch(base + "/api/sessions/" + outer, { headers });
+	assert.equal(response.status, 200);
+	const native: ILoaded = await response.json();
+	const messages = native.replay.rounds.flatMap(round => round.entries).filter(item => item.kind === "AgentMessage");
+	assert.equal(messages.length, 1);
+	const message = messages[0]!;
+	assert.deepEqual(message.lines.filter(line => line.source === "W1").map(line => line.line), [1, 2]);
+	assert.ok(message.links?.some(link => link.label === "查看 UED 诊断 · W1:1"
+		&& link.href === "#/ued/sessions/codex~" + outer + "?at=W1%3A1"));
 
 	// 将文件首行改成另一会话的 ID，确认冲突时只保留两条宿主记录
 	writeFileSync(raw, content.replace(outer, inner));

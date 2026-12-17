@@ -36,10 +36,17 @@ interface ISession {
 	updated: number;
 }
 
+/** 原生会话记录中可识别的客户端或适配器名称，避免在列表中公开未经核验的原始字段 */
+export type TSessionClient = "UED" | "Claude CLI" | "Claude Desktop" | "Claude SDK"
+	| "Codex Desktop" | "Codex CLI" | "Codex ACP" | "Codex SDK" | "Codex Exec" | "VS Code";
+
 /** 两种原生会话都可以按工作目录分组 */
 interface ILocalSession extends ISession {
 	/** 会话工作目录，如 `D:\Projects\demo`，缺失时为空字符串 */
 	cwd: string;
+
+	/** 原生会话记录的来源，如 `Codex Desktop`，无法辨认时省略 */
+	client?: TSessionClient;
 }
 
 /** 没有可安全打开的文件时保留目录项，禁止设置首选分支 */

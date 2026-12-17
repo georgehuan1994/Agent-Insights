@@ -66,6 +66,9 @@ type TIndexedWindow = IWindowInfo & ({
 
 	/** 外层会话和内层 SDK 会话的目录键，可为空数组，单个键如 `claude~demo01` */
 	sessions: string[];
+
+	/** 由窗口发起并收到成功新建响应的 Codex 线程 ID，不含后端前缀 */
+	createdCodex: string[];
 } | {
 	/** 窗口日志读取或解析失败 */
 	state: "failed";
@@ -183,14 +186,21 @@ export function windowFrames(home: string, log: TWindowLog): ReturnType<typeof p
 export function indexWindow(home: string, log: IPendingWindow): TIndexedWindow {
 	try {
 		const ids = new Set<string>();
+		const createdCodex = new Set<string>();
 
 		// 分别收集外层会话和原生会话，使用后端名称区分相同的 ID
 		for (const frame of windowFrames(home, log)) {
 			if (frame.type === "Gap") continue;
 			if (validId(frame.session)) ids.add(frame.backend + "~" + frame.session);
 			if (validId(frame.inner)) ids.add(frame.backend + "~" + frame.inner);
+
+			// 列出或加载已有线程不能证明创建来源，只接纳配对成功的新建响应正文中的 ID
+			if (frame.backend === "codex" && frame.type === "Response" && frame.direction === "receive"
+				&& frame.method === "session/new" && frame.kind === "result" && frame.pair && validId(frame.data.sessionId)) {
+				createdCodex.add(frame.data.sessionId);
+			}
 		}
-		return { ...log, state: "ready", sessions: [...ids] };
+		return { ...log, state: "ready", sessions: [...ids], createdCodex: [...createdCodex] };
 	} catch {
 		// 读取失败时保留窗口入口，并标明索引不可用
 		return { ...log, state: "failed" };
@@ -443,6 +453,24 @@ export class HostDirectory {
 
 		// 直接打开仅见于日志的会话时，需要等待后台索引确认归属
 		await this.pending;
+	}
+
+	/**
+	 * 汇总各窗口中由 UED 通过 ACP 新建的 Codex 线程，跳过不可读的日志
+	 * @param preview 是否允许首次列目录时跳过等待，索引仍在构建时返回 undefined
+	 */
+	public async createdCodexThreads(preview: boolean): Promise<ReadonlySet<string> | undefined> {
+		this.refresh();
+		if (preview && this.pending) return;
+		await this.pending;
+
+		// 不同窗口中的请求号可以相同，跨窗口只合并已确认的线程 ID
+		const ids = new Set<string>();
+		for (const log of this.index.logs) {
+			if (log.state !== "ready") continue;
+			for (const id of log.createdCodex) ids.add(id);
+		}
+		return ids;
 	}
 
 	/**

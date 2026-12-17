@@ -1,3 +1,4 @@
+import type { TSessionClient } from "../shared/catalog.js";
 import type { TProvider } from "../shared/provider.js";
 import type { TDisplayLine, TDisplayReplay } from "../shared/replay.js";
 
@@ -8,6 +9,9 @@ export type TCodexRow = {
 
 	/** 线程的显示标题 */
 	name: string;
+
+	/** 线程的来源，如 `Codex Desktop`，无法辨认时省略 */
+	client?: TSessionClient;
 
 	/** 最近活动时间戳，单位为毫秒，未知时为 0 */
 	updated: number;
@@ -45,6 +49,9 @@ export interface ICodexDirectory {
 	/** 是否因状态库不可用而缺少其中的线程元数据 */
 	degraded: boolean;
 
+	/** 是否仍需等待宿主索引核对会话来源，仅首次预览时可能出现 */
+	clientsPending?: boolean;
+
 	/** 启动服务的终端所在的逻辑线程 ID，未在目录中匹配时省略 */
 	current?: string;
 }
@@ -60,6 +67,9 @@ export type TClaudeRow = {
 
 	/** 主会话标题或子代理名称 */
 	name: string;
+
+	/** 记录会话的客户端，如 `Claude CLI`，无法辨认时省略 */
+	client?: TSessionClient;
 
 	/** 会话文件的修改时间戳，单位为毫秒 */
 	updated: number;

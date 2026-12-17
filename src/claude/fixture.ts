@@ -10,7 +10,7 @@ import { join } from "node:path";
 export function sampleClaude(home: string, sessionId: string): string {
 	const project = join(home, "projects", "test");
 	mkdirSync(project, { recursive: true });
-	const base = { sessionId, cwd: "C:/test", version: "2.1.287" };
+	const base = { sessionId, cwd: "C:/test", version: "2.1.287", entrypoint: "universe-editor" };
 
 	// 将隐藏块放在两次调用之前，并颠倒返回顺序，检验原始块号和调用 ID 的匹配
 	const rows = [

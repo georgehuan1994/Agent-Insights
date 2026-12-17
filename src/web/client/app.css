@@ -16,10 +16,6 @@ body.web.nav-open { grid-template-columns:var(--library-width) 1px minmax(0,1fr)
 #providers a:hover { color:#222b43; background:#ffffff8c }
 #providers [aria-current=page] { color:#453cc6; background:white; box-shadow:0 1px 4px #23234b1c }
 #providers [data-provider=claude][aria-current=page] { color:#a44626 }
-#providers [data-role=host][aria-current=page] { color:#067261 }
-#providers [data-role=host] { display:flex; align-items:center; gap:6px }
-#providers [data-role=host]::before { content:"宿主"; font-size:11px; font-weight:500; line-height:16px; padding:0 4px; border-radius:4px; background:#e3e7ef }
-#providers [data-role=host][aria-current=page]::before { background:#dff4ed }
 .claude-round { display:flex }
 .web .ref.blocks { min-width:0; overflow:hidden; text-overflow:ellipsis }
 @container (max-width:560px) {
@@ -125,10 +121,20 @@ body:not(.nav-open) :is(#explorer,#sideGrip), #closeNav { display:none }
 .session { text-decoration:none; font-size:13px; line-height:20px; border-radius:7px; margin-block:1px; padding:8px 8px 8px 23px; color:#495771; position:relative }
 .session svg { color:#8c99af; width:14px; height:14px }
 .session time { font-size:11.5px; color:#7d899f }
+.session:has(.session-meta) { flex-wrap:wrap; row-gap:3px; padding-block:6px }
+.session-meta { flex:0 0 100%; min-width:0; padding-left:clamp(0px,100% - 152px,22px); display:flex; align-items:center; gap:5px; font-weight:400; line-height:16px }
+.session-client { min-width:0; padding:0 5px; border-radius:4px; background:#e8edf6; color:#495d7b; font-size:11px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.session-meta time { margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums; color:#65748d }
+.session[aria-current=page] .session-client { background:#fff9; color:#4943bc }
 .session:hover,.folder:hover { background:#ecf0f8 }
 .session[aria-current=page] { color:#4137bf; background:#e8e9ff; font-weight:600 }
 .session[aria-current=page]:before { content:""; width:3px; height:15px; border-radius:4px; background:#6359dd; position:absolute; left:7px }
 .session[aria-current=page] :is(svg,time) { color:#5b54cd; font-weight:500 }
+#uedDiagnostics { display:flex; flex:none; align-items:center; gap:9px; margin:6px 9px; padding:8px 10px; font-size:13px; font-weight:500;
+	text-decoration:none; color:#53627a; border-radius:7px }
+#uedDiagnostics svg:last-child { margin-left:auto; width:14px; opacity:.75 }
+#uedDiagnostics:hover { background:#ecf0f8; color:var(--ink) }
+#uedDiagnostics[aria-current=page] { color:#086a5c; background:#dff4ed; font-weight:600 }
 #localStatus { border-top:1px solid #e2e6ef; display:flex; align-items:center; gap:7px; height:40px; padding:0 16px; color:#657189; font-size:12px; flex-shrink:0; white-space:nowrap }
 .dot { border-radius:50%; width:7px; height:7px; background:#159674; box-shadow:0 0 0 3px #15967413 }
 .down .dot { background:#c37027; box-shadow:none }
@@ -166,7 +172,6 @@ body:not(.nav-open) :is(#explorer,#sideGrip), #closeNav { display:none }
 	.web .appbar #name { display:block; font-size:12px }
 	#pending { padding:5px 7px; font-size:12px; flex-shrink:0; max-width:144px }
 	#branch { max-width:98px }
-	#providers [data-role=host]::before { display:none }
 	.web .appbar:has(#pending:not([hidden])) #name { display:none }
 	.web .appbar:has(#pending:not([hidden])) #branch:not([hidden]) { max-width:66px }
 }

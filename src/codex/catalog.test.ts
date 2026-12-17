@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { zstdCompressSync } from "node:zlib";
 
 import type { TCodexSession } from "../shared/catalog.js";
 import { sourceStamp } from "../shared/node/source.js";
@@ -46,7 +47,7 @@ function fixture(t: TestContext): string {
 function stub(home: string, id: string, folder = "sessions", suffix = ".jsonl"): string {
 	const path = join(home, folder, "rollout-2026-01-01T00-00-00-" + id + suffix);
 
-	// 写入无法解析的正文，验证目录枚举只需要文件名和元数据
+	// 写入无法解析的正文，验证缺少有效首行仍能保留文件和目录元数据
 	writeFileSync(path, "BROKEN_ROLLOUT");
 	return path;
 }
@@ -146,6 +147,85 @@ function fallback(t: TestContext): void {
 }
 
 /**
+ * 构造客户端来源测试所用的原生元数据首行
+ * @param thread 逻辑线程 ID
+ * @param originator 写入文件的客户端标识
+ */
+function header(thread: string, originator: string): string {
+	return JSON.stringify({ type: "session_meta", payload: { id: thread, originator, source: "vscode" } }) + "\n";
+}
+
+/**
+ * 验证同样标记为 vscode 的目录项能依据发起方区分桌面、插件和适配器
+ * @param t 测试上下文
+ */
+function clients(t: TestContext): void {
+	const home = fixture(t);
+	writeFileSync(stub(home, main), header(main, "codex_vscode"));
+	const db = new DatabaseSync(join(home, "state_5.sqlite"));
+	try {
+		db.exec("CREATE TABLE threads(id,originator,source); CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id)");
+		const insert = db.prepare("INSERT INTO threads VALUES(?,?,'vscode')");
+
+		// 同一逻辑线程的文件与状态库标记不同时，优先采用线程表来源
+		insert.run(main, "Codex Desktop");
+		insert.run(branch, "codex_vscode");
+		insert.run(missing, "@agentclientprotocol/codex-acp");
+		insert.run(guardian, "PRIVATE_ORIGINATOR");
+		insert.run(child, null);
+		db.prepare("INSERT INTO thread_spawn_edges VALUES(?,?)").run(main, child);
+	} finally {
+		db.close();
+	}
+	const { items } = readCatalog(home);
+	assert.equal(lookup(items, main).client, "Codex Desktop");
+	assert.equal(lookup(items, branch).client, "VS Code");
+	assert.equal(lookup(items, missing).client, "Codex ACP");
+	assert.equal(lookup(items, child).client, "Codex Desktop");
+	assert.equal(lookup(items, guardian).client, undefined);
+	assert.doesNotMatch(JSON.stringify(items), /PRIVATE_ORIGINATOR/);
+}
+
+/**
+ * 验证旧状态库缺少来源列时只采样已选中的文件，且不会整份解压或沿用旧标签
+ * @param t 测试上下文
+ */
+function clientSamples(t: TestContext): void {
+	const home = fixture(t);
+	const original = stub(home, main);
+	writeFileSync(original, header(main, "Codex Desktop"));
+
+	// 首选分支使用双 ID 和高压缩比的大量后续内容，首块足够取得逻辑线程来源
+	const selected = stub(home, main + "_" + branch, "archived_sessions", ".jsonl.zst");
+	writeFileSync(selected, zstdCompressSync(header(main, "@agentclientprotocol/codex-acp") + "x".repeat(2_000_000)));
+	assert.equal(lookup(readCatalog(home).items, main).client, undefined);
+	const db = new DatabaseSync(join(home, "state_5.sqlite"));
+	try {
+		db.exec("CREATE TABLE threads(id,rollout_path,source)");
+		db.prepare("INSERT INTO threads VALUES(?,?,'vscode')").run(main, basename(selected, ".zst"));
+	} finally {
+		db.close();
+	}
+
+	// 同时覆盖明文、旧版入口、身份冲突和首行损坏，后续记录不能冒充首行
+	const plain = stub(home, child);
+	writeFileSync(plain, header(child, "codex_cli_rs"));
+	writeFileSync(stub(home, guardian), header(main, "Codex Desktop"));
+	writeFileSync(stub(home, missing), "broken\n" + header(missing, "codex_vscode"));
+	const { items } = readCatalog(home);
+	assert.equal(lookup(items, main).client, "Codex ACP");
+	assert.equal(lookup(items, child).client, "Codex CLI");
+	assert.equal(lookup(items, guardian).client, undefined);
+	assert.equal(lookup(items, missing).client, undefined);
+
+	// 改写首行后应使采样失效，未更改的分支仍可辨认
+	writeFileSync(plain, JSON.stringify({ type: "session_meta", payload: { id: child, source: "exec" } }));
+	const refreshed = readCatalog(home);
+	assert.equal(lookup(refreshed.items, main).client, "Codex ACP");
+	assert.equal(lookup(refreshed.items, child).client, "Codex Exec");
+}
+
+/**
  * 验证会话文件的目录范围限制和文件版本检测
  * @param t 测试上下文
  */
@@ -186,4 +266,6 @@ function restricted(t: TestContext): void {
 
 void test("readCatalog 通过 SQLite 关系和文件名关联压缩分支、子代理及缺失文件", metadata);
 void test("readCatalog 在 DB 降级时容忍残行且不推断重复物理 ID", fallback);
+void test("readCatalog 由线程发起方识别客户端并避免泄漏任意标签", clients);
+void test("readCatalog 在旧库中按已核验首行识别客户端并刷新压缩与明文采样", clientSamples);
 void test("iterateLocalSession 拒绝越界与符号链接并识别 JSONL 追加", restricted);

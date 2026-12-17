@@ -23,6 +23,7 @@ interface IViewed {
 }
 
 const rows = new Map<string, TSessionRow>();
+const nativeLinks = new Map<string, HTMLAnchorElement>();
 const branch = get<HTMLSelectElement>("branch");
 const refreshButton = get<HTMLButtonElement>("refresh");
 const pending = get<HTMLButtonElement>("pending");
@@ -42,14 +43,14 @@ const messages: Record<string, string> = {
 let viewed: IViewed | undefined;
 let loading: AbortController | undefined;
 let checking = false;
-let directoryRequest: Promise<void> | undefined;
+let directoryRequest: Promise<boolean> | undefined;
 let initial = "";
 let fingerprint = "";
 let routed = false;
 let chosen = "";
 
 let provider: TProvider = "codex";
-let directoryUrl = "/api" + providers[provider].path;
+let directoryUrl = "";
 let scope = new AbortController();
 
 /** 将地址栏中的哈希路由解析为当前站点的会话地址，路由如 `#/ued/sessions/claude~demo01` */
@@ -58,21 +59,17 @@ function routePath(): URL {
 	return new URL(location.origin + "/" + location.hash.slice(1).replace(/^\/+/, ""));
 }
 
-/** 为每个内置产品创建会话目录导航链接 */
+/** 为原生智能体创建顶栏入口，各自保留最近访问的会话地址 */
 function setupProviders(): void {
 	for (const [key, info] of Object.entries(providers)) {
+		if (info.role !== "native") continue;
 		const link = el("a", "", info.name);
 		link.href = "#" + info.path;
 		link.dataset.provider = key;
-		link.dataset.role = info.role;
-		link.title = info.role === "host" ? info.name + " · 宿主观察" : info.name + " · 原生回放";
+		link.title = info.name + " · 原生回放";
+		nativeLinks.set(key, link);
 		get("providers").append(link);
 	}
-}
-
-/** 获取当前产品的导航链接 */
-function activeProvider(): HTMLAnchorElement {
-	return get("providers").querySelector<HTMLAnchorElement>('[data-provider="' + provider + '"]')!;
 }
 
 /**
@@ -102,16 +99,16 @@ function explanation(cause: unknown): string {
  * 用状态面板显示加载进度、空目录或错误提示
  * @param title 状态标题
  * @param detail 状态文字
- * @param busy 是否显示加载动画
+ * @param state 当前处于加载、空目录还是错误状态，默认显示错误提示
  */
-function panel(title: string, detail: string, busy = false): void {
+function panel(title: string, detail: string, state: "busy" | "empty" | "error" = "error"): void {
 	// 状态面板显示期间隐藏回放区并禁用原始来源入口
 	panes.hidden = true;
 	status.hidden = false;
 	sources.disabled = true;
 	const box = get("stateContent");
-	const glyph = icon(busy ? LoaderCircle : title === "选择会话" ? Inbox : CircleAlert);
-	if (busy) glyph.classList.add("spin");
+	const glyph = icon(state === "busy" ? LoaderCircle : state === "empty" ? Inbox : CircleAlert);
+	if (state === "busy") glyph.classList.add("spin");
 	box.replaceChildren(glyph, el("h2", "", title), el("p", "", detail));
 }
 
@@ -192,25 +189,46 @@ function branches(row: TSessionRow, selected?: string): void {
 	branch.title = selected || "选择物理分支";
 }
 
-/** 获取当前产品的会话目录并更新侧栏和连接状态 */
-async function readDirectory(): Promise<void> {
+/**
+ * 获取当前产品的会话目录并更新侧栏和连接状态
+ * @returns 是否仍需等待宿主索引补齐来源
+ */
+async function readDirectory(): Promise<boolean> {
 	const { signal } = scope;
-	const result = await request<TDirectory>(directoryUrl, signal);
+
+	// 首次进入 Codex 时先展示原生目录，避免大量窗口日志拖慢列表首屏
+	const preview = provider === "codex" && !fingerprint;
+	let result: TDirectory;
+	try {
+		result = await request<TDirectory>(directoryUrl + (preview ? "?preview=1" : ""), signal);
+	} catch (cause) {
+		// 未启用宿主索引的服务对诊断目录返回 404，原生接口仍可正常使用
+		if (provider !== "ued" || !(cause instanceof Error) || cause.message !== "not-found") throw cause;
+		result = { items: [], degraded: false };
+	}
 
 	// 切换产品后丢弃旧目录响应，目录内容相同时跳过列表重绘
-	if (signal.aborted) return;
+	if (signal.aborted) return false;
 	const key = JSON.stringify(result);
 	if (fingerprint !== key) {
 		fingerprint = key;
 		rows.clear();
+
+		// 窗口按启动目录倒序排列，同次启动的窗口和所有宿主会话保留原来的活动时间顺序
+		if (provider === "ued") {
+			result.items.sort((a, b) => (b.child ? b.cwd : "").localeCompare(a.child ? a.cwd : ""));
+		}
+
+		// 原生目录优先打开启动终端所在的会话，其次选择有首选分支的未归档主会话
 		let first = "";
 		for (const item of result.items) {
 			rows.set(item.id, item);
 			if (!first && !item.child && !item.archived && item.preferred) first = item.id;
 		}
 
-		// 优先打开启动终端所在的会话，其次选择有首选分支的未归档主会话
-		initial = result.current || first || result.items[0]?.id || "";
+		// 诊断目录首项是最新窗口，没有窗口时回退到宿主会话或文件追踪
+		const preferred = provider === "ued" ? result.items[0]?.id : result.current || first;
+		initial = preferred || result.items[0]?.id || "";
 		updateDirectory(result);
 	}
 
@@ -218,6 +236,7 @@ async function readDirectory(): Promise<void> {
 	get("updated").textContent = "更新于 " + clock(Date.now());
 	get("statusText").textContent = "本机只读";
 	get("localStatus").classList.remove("down");
+	return preview && "clientsPending" in result && result.clientsPending === true;
 }
 
 /**
@@ -254,14 +273,14 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 		get("name").textContent = item?.name ?? "";
 		get("stamp").textContent = "";
 		get("nfiles").textContent = "";
-		document.title = "Agent Insights · " + activeProvider().textContent;
+		document.title = "Agent Insights · " + providers[provider].name;
 		panel(host && item?.child ? "正在读取窗口" : "正在读取会话",
-			host ? "正在核对宿主记录与关联来源" : "正在核对分支和原始记录", true);
+			host ? "正在核对宿主记录与关联来源" : "正在核对分支和原始记录", "busy");
 	}
 	try {
 		// 只请求目录已有的分支，尚在索引的宿主记录仅允许按自身 ID 打开
 		if (item) {
-			if (!preserve) mark(item, reveal);
+			if (!preserve || reveal) mark(item, reveal);
 			branches(item, tip);
 			if (!item.branches.length) throw new Error("not-found");
 			if (!tip) throw new Error("choose-branch");
@@ -272,14 +291,14 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 		const response = await request<ILoaded>(directoryUrl + "/" + id + "?branch=" + tip, controller.signal);
 		if (controller.signal.aborted) return;
 
-		// 索引完成后刷新宿主目录，取得链接目标的名称并定位侧栏条目
-		if (!item) {
+		// 直接打开窗口或仅见于日志的会话时，等待详情接口完成索引后补齐标题及同窗会话
+		if (!item || (host && item.child && reveal)) {
+			const missing = !item;
 			await readDirectory();
 			if (controller.signal.aborted) return;
 			item = rows.get(id);
 			if (!item) throw new Error("not-found");
-			activeProvider().hash = location.hash;
-			mark(item, true);
+			if (missing) mark(item, true);
 		}
 
 		// 确认有可回放的轮次后，绑定新快照的原始记录和搜索接口
@@ -294,7 +313,7 @@ async function openSession(id: string, physical: string | null, reveal: boolean,
 
 		// 原地刷新失败时保留旧回放，首次打开失败时改用状态面板说明原因
 		if (preserve) notify(explanation(cause));
-		else if (host && cause instanceof Error && cause.message === "empty") panel("暂无宿主记录", "没有可核对的宿主记录，请刷新目录后重试");
+		else if (host && cause instanceof Error && cause.message === "empty") panel("暂无 UED 诊断记录", "当前条目没有可查看的记录，请刷新目录后重试。", "empty");
 		else panel(cause instanceof Error && cause.message === "empty" ? "暂无执行记录" : "无法打开会话", explanation(cause));
 	} finally {
 		// 旧请求结束时不能清除新请求的加载状态
@@ -321,12 +340,13 @@ async function route(reveal: boolean): Promise<void> {
 	}
 	routed = true;
 	if (!id) {
-		panel("选择会话", providers[provider].empty);
+		panel(provider === "ued" ? "暂无 UED 诊断记录" : "选择会话", providers[provider].empty, "empty");
 		return;
 	}
 
-	// 每个产品入口保留最近访问的有效会话链接
-	if (rows.has(id)) activeProvider().hash = location.hash;
+	// 只更新当前智能体的有效会话地址，诊断入口始终指向目录首页
+	const link = nativeLinks.get(provider);
+	if (link && rows.has(id)) link.hash = location.hash;
 	await openSession(id, url.searchParams.get("branch"), reveal, url.searchParams.get("at") ?? undefined);
 }
 
@@ -335,9 +355,17 @@ async function sync(): Promise<void> {
 	const { signal } = scope;
 
 	// 同时到达的轮询和手动刷新共享一次目录请求
-	if (!directoryRequest) directoryRequest = readDirectory();
+	const first = !directoryRequest;
+	directoryRequest ??= readDirectory();
 	try {
-		await directoryRequest;
+		const clientsPending = await directoryRequest;
+
+		// 只由首个等待者安排后续查询，索引完成时刷新侧栏，保持正在阅读的会话不变
+		if (first && clientsPending) {
+			requestAnimationFrame(() => {
+				if (!signal.aborted) void sync();
+			});
+		}
 	} catch {
 		// 切换产品引起的取消无需报错，连接失败时尽量保留已有目录
 		if (signal.aborted) return;
@@ -362,7 +390,7 @@ async function refresh(): Promise<void> {
 /** 根据地址栏变化切换产品或打开会话 */
 function navigate(): void {
 	const next = providerFor(routePath().pathname);
-	if (next !== provider || !get("providers").querySelector("[aria-current=page]")) {
+	if (!directoryUrl || next !== provider) {
 		// 中断旧目录和会话加载，即使两个产品使用同一 UUID 也要清除旧快照
 		scope.abort();
 		scope = new AbortController();
@@ -381,11 +409,11 @@ function navigate(): void {
 		for (const id of ["name", "stamp", "nfiles", "updated"]) get(id).textContent = "";
 		switchLibrary(provider);
 
-		// 同步导航高亮、页面标题和加载提示
-		const active = activeProvider();
-		for (const link of get("providers").children) link.setAttribute("aria-current", link === active ? "page" : "false");
-		document.title = "Agent Insights · " + active.textContent;
-		panel("正在读取目录", "正在查找本机 " + active.textContent + " 会话", true);
+		// 诊断页由侧栏指示当前位置，两个原生入口均保留可返回的地址
+		for (const [key, link] of nativeLinks) link.setAttribute("aria-current", key === provider ? "page" : "false");
+		const info = providers[provider];
+		document.title = "Agent Insights · " + info.name;
+		panel("正在读取目录", info.role === "host" ? "正在查找窗口日志和宿主记录" : "正在查找本机 " + info.name + " 会话", "busy");
 		void refresh();
 		return;
 	}

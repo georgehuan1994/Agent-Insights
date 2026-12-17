@@ -15,9 +15,9 @@ type TClaudeResult = IClaudeDirectory | ILoaded | TSnapshotResult;
  */
 function claudeRow(item: TClaudeSession): TClaudeRow {
 	// 子代理的组合 ID 用于单独打开回放，父会话 ID 用于展示归属
-	const { id, name, updated, cwd, archived } = item;
+	const { id, name, updated, cwd, archived, client } = item;
 	const relation = item.child ? { child: true, parent: item.parent } as const : { child: false } as const;
-	const row = { id, name, updated, cwd, archived, ...relation };
+	const row = { id, name, updated, cwd, archived, client, ...relation };
 
 	// 同一 ID 出现多个副本时保留目录项，只有唯一文件可以作为首选分支
 	if (item.preferred === undefined) return { ...row, branches: [] };

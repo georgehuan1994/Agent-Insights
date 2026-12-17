@@ -13,7 +13,7 @@ function directories(): void {
 
 	// 已归档的 Codex 子线程可能缺少父线程 ID，也可能有多个候选且无法确定首选分支
 	const fork = "123e4567-e89b-12d3-a456-426614174001";
-	const thread = { ...base, child: true, archived: true, branches: [id, fork] } satisfies TSessionRow<"codex">;
+	const thread = { ...base, child: true, archived: true, branches: [id, fork], client: "Codex Desktop" } satisfies TSessionRow<"codex">;
 	void ({ items: [thread], degraded: false, current: id } satisfies TDirectory<"codex">);
 
 	// @ts-expect-error 主线程没有父线程
@@ -22,10 +22,12 @@ function directories(): void {
 	void ({ ...thread, branches: [{ kind: "file", id, path: "D:\\demo.jsonl" }] } satisfies TSessionRow<"codex">);
 
 	// 构造主会话可打开、子代理文件冲突的目录，核对 Claude Code 仍保留父子关系
-	const main = { ...base, child: false, branches: [id], preferred: id } satisfies TSessionRow<"claude">;
+	const main = { ...base, child: false, branches: [id], preferred: id, client: "Claude CLI" } satisfies TSessionRow<"claude">;
 	const agent = { ...base, id: id + "~demo01", child: true, parent: id, branches: [] } satisfies TSessionRow<"claude">;
 	void ({ items: [main, agent], degraded: false } satisfies TDirectory<"claude">);
 
+	// @ts-expect-error 客户端只能接收规范化的来源名称
+	void ({ ...main, client: "universe-editor" } satisfies TSessionRow<"claude">);
 	// @ts-expect-error 子代理必须指明所属主会话
 	void ({ ...main, child: true } satisfies TSessionRow<"claude">);
 	// @ts-expect-error 文件冲突时不能指定首选分支
@@ -38,6 +40,8 @@ function directories(): void {
 	const window = { ...base, id: key, child: true, cwd: "20260102T030405", branches: [key], preferred: key } satisfies TSessionRow<"ued">;
 	void ({ items: [window], degraded: false } satisfies TDirectory<"ued">);
 
+	// @ts-expect-error 宿主目录没有原生会话的客户端标记
+	void ({ ...window, client: "UED" } satisfies TSessionRow<"ued">);
 	// @ts-expect-error 窗口没有父线程
 	void ({ ...window, parent: id } satisfies TSessionRow<"ued">);
 	// @ts-expect-error 宿主入口必须提供唯一的宿主分支

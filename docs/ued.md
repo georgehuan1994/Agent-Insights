@@ -29,6 +29,23 @@ flowchart LR
 
 一次编辑只需走其中一条路径。把结果转换为协议消息时，适配器可以先报告工具名称，随后送出参数、补丁和完成状态。用户看到的一张编辑卡片，底下可能有六条通知。在另一台设备上重新查看时，还可能再收到一组相似的通知。
 
+### 原生会话与宿主记录
+
+把对话和执行过程写入文件，以便程序退出后仍能读取，称为**持久化**。后端按自己的规则保存的会话记录，称为**原生会话记录**。
+
+在 UED 里选择 Claude Code，编辑器通过 ACP 把任务交给适配器，最终由 Claude Code 保存会话。选择 Codex 时，同样由 Codex 保存自己的线程。**在本地启用持久化时，经由 UED 发起的会话与直接使用同一后端时采用相同的原生格式。** ACP 规定编辑器与适配器怎样传递消息，文件的组织和写入由各自的后端负责。
+
+| 在 UED 中选择的智能体 | 写入原生记录的程序 | 本地默认位置 |
+| --- | --- | --- |
+| Claude Code | 适配器通过 Agent SDK 启动的 Claude Code 命令行程序 | [按工作目录分组](https://code.claude.com/docs/en/agent-sdk/sessions)的 `~/.claude/projects/<项目目录名>/<会话标识>.jsonl` |
+| Codex | 适配器通过 App Server 调用的 Codex | [按日期分组](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/rollout/src/recorder.rs#L1682-L1704)的 `~/.codex/sessions/<年>/<月>/<日>/rollout-*.jsonl` |
+
+这里的 `~` 代表运行后端的用户主目录，`.jsonl` 表示逐行保存 JSON 记录的文件。表中列出的是写入时的常见路径，部分 Codex 文件后来会压缩为 `.jsonl.zst`。Claude Code 与 Codex 各有自己的记录结构。即使使用同一种智能体，启动入口、配置和适配器补充的输入也会影响记录的内容。
+
+以替换 HP 为例。关卡编辑在 UED 中选择 Claude Code，完成替换后关闭窗口。Claude Code 已经把编辑请求和返回写进了项目目录下的原生会话文件。第二天，在相同的数据目录和项目范围内读取 Claude Code 历史，就有可能看到昨天从 UED 发起的对话。两个入口可以读到同一份记录，无需先把 UED 的通信日志转换成 Claude Code 文件。
+
+UED 还在自己的数据目录中保存会话索引、ACP 通信日志和文件变更批次。重新打开历史时，适配器可以按 [ACP 的加载约定](https://agentclientprotocol.com/protocol/v1/session-setup)再次发送这次编辑的结果。一次替换在原生文件、宿主日志和变更批次中都可能留下记录。核对时可以用工具调用标识把它们联系起来，执行次数只计一次。
+
 ### 开发历程
 
 早期的开发记录显示，编辑器逐步获得了启动智能体、保存历史、恢复会话和展示文件差异的能力。下表使用[公开仓库](https://github.com/lovebirdsx/universe-editor/tree/v0.27.0)中提交的作者日期，按北京时间列出。提交日期用来说明开发顺序，面向用户的发行日期另列。
@@ -924,6 +941,18 @@ UED 窗口  ←── ACP ──→  Claude Code 适配器  ←── SDK 消息
 
 窗口日志保留左侧的通信。Claude Code 会话文件保留右侧运行时写入的历史。两份记录之间经过了筛选和转换。例如，适配器可以把一部分输入参数先发给窗口，在参数完整后再发一次更新。Claude Code 可能只在一块 `tool_use` 中保存完整参数。对照两端时，先辨认同一个工具调用，再比较各自保留下来的内容。
 
+### Claude Code 的入口标记
+
+在窗口 W 对应的一份 269 行原生会话文件中，最早带有 `entrypoint` 的记录位于 L3。下面只取这一行的三个顶层字段。
+
+```json
+{"type":"user","entrypoint":"universe-editor","version":"2.1.287"}
+```
+
+`type` 表示记录类别，`entrypoint` 表示写入这条记录时所用的入口，`version` 表示 Claude Code 的版本。UED 0.27.0 随附的[适配器为查询设置环境变量](https://github.com/lovebirdsx/claude-agent-acp/blob/0799dab84d2e45aedc3f9034296039df6f54fa7e/src/acp-agent.ts#L11448-L11457) `CLAUDE_CODE_ENTRYPOINT=universe-editor`，使原生命令行的历史恢复功能也能找到这类会话。宿主或调用方[可以显式覆盖这个默认值](https://github.com/lovebirdsx/claude-agent-acp/blob/0799dab84d2e45aedc3f9034296039df6f54fa7e/src/tests/create-session-options.test.ts#L464-L495)。
+
+一段会话可以在不同客户端之间接续。要考察最初的入口，应先从文件开头寻找属于本会话的记录，再将它与 UED 的新建请求和初始化消息核对。若只在后半段看见 `universe-editor`，可以确认该段带有 UED 标记，较早部分的来源仍需另行查证。
+
 ### 外层会话与内层会话
 
 **外层会话**指窗口借助 ACP 访问的会话，**内层会话**指 Claude Code 正在使用的会话。SDK 在初始化消息中用 `session_id` 标识自己的会话。适配器可以通过扩展通知 `_claude/sdkMessage` 发出经过筛选的 SDK 消息。[发送通知的代码](https://github.com/lovebirdsx/claude-agent-acp/blob/0799dab84d2e45aedc3f9034296039df6f54fa7e/src/acp-agent.ts#L5267-L5275)保留了两个标识。下面取通知的 `params` 字段作节选，两个 UUID 均已替换。
@@ -1027,6 +1056,19 @@ UED 选择 Codex 时，窗口仍使用 ACP。安装目录 `resources/codex-acp/d
 这次核对从 UED 的会话索引取出 27 个不同的 Codex 会话。两个没有路径，另 25 个可以在本机 Codex 会话目录中找到候选文件，其中 24 个已采用 `.zst` 压缩。压缩文件须先解压再读取 JSONL。对每份候选，依次核对记录中的文件名、Codex 线程表的 `rollout_path` 和文件首行的 `session_meta`。在这批文件中，可以用首行 `payload.id` 与 `payload.session_id` 同时检查身份。不同版本和分支文件的字段可能不同，遇到缺失或另有历史指针时要先查清字段含义。
 
 其中 24 份通过核对。有一份虽然文件名和线程表都符合预期，内部两个标识却同时指向另一个线程。按内部标识再找到另一份文件，两份各有 640 行，解压后均为 2,144,164 字节，逐字节相等。这说明两个位置保存了相同内容，无法用它们替预期的会话补写历史。保留「未定位」和「内容身份冲突」两种结果，有助于区分查找失败与找到其他会话副本的情况。
+
+### Codex 的发起方标记
+
+Codex 在[写入会话元数据](https://github.com/openai/codex/blob/93fa3c4db59f6e85703253ce68cd54c8fac4f958/codex-rs/rollout/src/recorder.rs#L962-L983)时分别保存 `originator` 和 `source`。12 月 17 日重新核对上述 24 份文件，首行 `session_meta` 的 `payload` 中出现了两组值。
+
+| `originator` | `source` | 文件数 |
+| --- | --- | ---: |
+| `Codex Desktop` | `vscode` | 22 |
+| `@agentclientprotocol/codex-acp` | `vscode` | 2 |
+
+两组的 `source` 完全相同。要区分桌面应用和 ACP 适配器，需要再看 `originator`。UED 这一版的[初始化参数](https://github.com/lovebirdsx/universe-editor/blob/v0.27.0/apps/editor/src/renderer/services/acp/acpClientService.ts#L219-L238)省略了 `clientInfo`。适配器向 App Server [登记客户端信息](https://github.com/lovebirdsx/codex-acp/blob/cb501b24fa3c2558c72c5408d87de6bae6befa35/src/CodexAcpClient.ts#L174-L189)时，因而使用自己的[软件包名](https://github.com/lovebirdsx/codex-acp/blob/cb501b24fa3c2558c72c5408d87de6bae6befa35/package.json#L2)。
+
+其他编辑器也可能使用同名适配器。要确认具体宿主，可以回到 11 月 19 日那份 81 行的窗口日志。L21 是 UED 发出的 `session/new`，L22 返回了新会话标识。在两份带有适配器标记的文件中，有一份的线程标识与 L22 完全吻合。这为该线程由 UED 发起提供了直接依据。另一种常见操作 `session/list` 可以列出已由 Codex Desktop 创建的线程，仅凭一条列表记录无法确定创建入口。
 
 ### 消息分块
 
