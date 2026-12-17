@@ -1,0 +1,16 @@
+{
+  "name": "@agent-insights/codex",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "main": "index.ts",
+  "agentInsights": {
+    "entry": "index.ts"
+  },
+  "dependencies": {
+    "@agent-insights/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@agent-insights/testing": "workspace:*"
+  }
+}

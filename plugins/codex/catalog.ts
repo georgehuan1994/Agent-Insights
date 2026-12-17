@@ -1,0 +1,204 @@
+import type { EntryPoint, PluginContext, Resource, SessionDescriptor, SourceLine } from "@agent-insights/sdk";
+
+const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+const rollout = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-(" + uuid + ")(?:_(" + uuid + "))?\\.jsonl(?:\\.zst)?$", "i");
+
+/** 由文件名拆分出的线程和物理文件 */
+export interface Segment extends Resource {
+	/** 逻辑线程 ID */
+	thread: string;
+
+	/** 文件名中的第二个 UUID，省略时与线程 ID 相同 */
+	physical: string;
+}
+
+/** 已排除物理身份冲突的索引 */
+export interface Catalog {
+	/** 按物理 ID 索引的日志，空值表示同名冲突 */
+	files: Map<string, Segment | null>;
+
+	/** 各逻辑线程的可用入口 */
+	sessions: Map<string, SessionDescriptor>;
+}
+
+/**
+ * 将可选字段收窄为非空字符串
+ * @param value 原始字段值
+ */
+export function string(value: unknown): string | undefined {
+	return typeof value === "string" && value.length ? value : undefined;
+}
+
+/**
+ * 去除控制符并排除含凭据的标题
+ * @param value 用户名称、自动标题或索引名称
+ */
+function caption(value: unknown): string | undefined {
+	const title = string(value)?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
+	if (!title || /(?:api[_-]?key|password|access_token|authorization|cookie)["']?\s*[:=]|(?:sk|ghp|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{16,}|PRIVATE KEY/i.test(title)) return;
+	return title.length > 100 ? title.slice(0, 99) + "…" : title;
+}
+
+/**
+ * 识别发起客户端，vscode 来源同时被 Desktop、扩展和 ACP 使用
+ * @param originator 首行或状态库中的客户端名称
+ * @param source 来源类别，仅供无发起方时回退
+ */
+function client(originator: unknown, source: unknown): string | undefined {
+	switch (string(originator)?.trim().toLowerCase()) {
+		case "codex desktop": case "codex_desktop": case "codex_work_desktop": return "Codex Desktop";
+		case "codex_cli_rs": case "codex-cli": case "codex-tui": return "Codex CLI";
+		case "codex_vscode": return "VS Code";
+		case "codex_exec": return "Codex Exec";
+		case "codex_sdk_ts": case "codex-app-server-sdk": return "Codex SDK";
+		case "@agentclientprotocol/codex-acp": case "codex-acp": return "Codex ACP";
+		case "universe-editor": return "UED";
+		case undefined: return source === "cli" ? "Codex CLI" : source === "exec" ? "Codex Exec" : undefined;
+		default: return undefined;
+	}
+}
+
+/**
+ * 采样首条元数据，避免把子代理复制的父级信息当作当前线程
+ * @param ctx 插件资源服务
+ * @param file 预览的物理文件
+ */
+async function preview(ctx: PluginContext, file: Segment) {
+	try {
+		const text = await ctx.files.text(file.key, 128 * 1024);
+		const header = JSON.parse(text.split("\n", 1)[0]!);
+		if (header?.type === "session_meta" && header.payload?.id === file.thread) return header.payload;
+	} catch {
+		// 目录允许采样不完整，打开入口时完整校验
+		ctx.signal.throwIfAborted();
+	}
+}
+
+/**
+ * 汇总文件、状态库及可选名称索引，同名入口只允许用户显式选择
+ * @param ctx 来源根为 Codex 主目录的资源服务
+ * @param discover 是否需要为列表采样标题和客户端
+ */
+export async function catalog(ctx: PluginContext, discover: boolean): Promise<Catalog> {
+	const files = new Map<string, Segment | null>();
+	const groups = new Map<string, Segment[]>();
+	for (const pattern of ["sessions/**/*", "archived_sessions/**/*"]) {
+		for await (const file of ctx.files.glob(pattern)) {
+			const match = rollout.exec(file.name);
+			if (!match) continue;
+
+			// 始终使用文件服务枚举的路径，数据库中的绝对路径只用于核对当前入口
+			const thread = match[1]!;
+			const physical = match[2] ?? thread;
+			const segment = { ...file, thread, physical };
+			files.set(physical, files.has(physical) ? null : segment);
+			const list = groups.get(thread) ?? [];
+			list.push(segment);
+			groups.set(thread, list);
+		}
+	}
+
+	// 独立读取三个可选索引，其中任何一个不可用时仍能通过文件发现线程
+	const state = new Map<string, Record<string, any>>();
+	const parents = new Map<string, string>();
+	const names = new Map<string, string>();
+	try {
+		const schema = await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT name FROM pragma_table_info('threads')");
+		const columns = ["id", "name", "title", "cwd", "rollout_path", "archived", "originator", "source",
+			"recency_at_ms", "updated_at_ms", "updated_at"].filter(key => schema.some(row => row.name === key));
+		if (columns.includes("id")) {
+			const rows = await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT " + columns.join(",") + " FROM threads");
+			for (const row of rows) state.set(row.id, row);
+		}
+		for (const row of await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges")) {
+			parents.set(row.child_thread_id, row.parent_thread_id);
+		}
+	} catch {
+		ctx.signal.throwIfAborted();
+	}
+	if (discover) {
+		try {
+			for await (const { value } of ctx.jsonl("session_index.jsonl")) {
+				const name = caption(value?.thread_name);
+				if (name) names.set(value.id, name);
+			}
+		} catch {
+			ctx.signal.throwIfAborted();
+		}
+	}
+
+	// 只在物理身份唯一且库中路径匹配，或文件本身唯一时提供默认入口
+	const sessions = new Map<string, SessionDescriptor>();
+	for (const [id, group] of groups) {
+		const row = state.get(id) ?? {};
+		const current = string(row.rollout_path)?.split(/[\\/]/).pop()?.replace(/\.zst$/i, "");
+		const available = group.filter(file => files.get(file.physical));
+		const preferred = group.length === 1 ? available[0] : available.find(file => file.name.replace(/\.zst$/i, "") === current);
+		const entries: EntryPoint[] = available.map(file => ({ id: file.physical, resource: file.key,
+			title: (file.physical === id ? "原始日志" : "历史分支") + " · " + file.name.slice(8, 27) + " · " + file.physical.slice(-8) }));
+		const meta = discover && preferred && (!row.originator || !row.cwd) ? await preview(ctx, preferred) : undefined;
+		const workspace = string(row.cwd ?? meta?.cwd)?.replace(/^\\\\\?\\/, "");
+		const fallback = workspace?.split(/[\\/]/).pop();
+		sessions.set(id, {
+			id, entries, preferred: preferred?.physical, workspace,
+			title: names.get(id) ?? caption(row.name) ?? caption(row.title) ?? (fallback || "Codex") + " · " + id.slice(-8),
+			updatedAt: row.recency_at_ms ?? row.updated_at_ms ?? (row.updated_at ? row.updated_at * 1000 : Math.max(...group.map(file => file.mtime))),
+			client: client(row.originator ?? meta?.originator, row.source ?? meta?.source),
+			parent: string(meta?.parent_thread_id) ?? parents.get(id),
+			archived: !!row.archived || group.every(file => file.key.startsWith("archived_sessions/")),
+			keys: [{ namespace: "codex.session", scope: "", value: id }],
+			notice: group.length !== available.length ? "物理日志 ID 冲突，已排除重复入口" : !preferred ? "请选择要分析的历史分支" : undefined
+		});
+	}
+	return { files, sessions };
+}
+
+/**
+ * 逆向核验历史前缀，逐段裁去在所选分支上失效的记录
+ * @param ctx 插件资源服务
+ * @param files 完整的物理日志索引
+ * @param segment 要打开的物理日志
+ * @returns 首条记录为所选入口元数据的引用，rows 按历史顺序排列
+ */
+export async function history(ctx: PluginContext, files: Catalog["files"], segment: Segment) {
+	const parts: SourceLine[][] = [];
+	const visited = new Set<string>();
+	let current: Segment | null | undefined = segment;
+	let until: number | undefined;
+	let offset: number | undefined;
+	while (current && !visited.has(current.physical)) {
+		visited.add(current.physical);
+		const rows: SourceLine[] = [];
+		let ordinal: number | undefined;
+		for await (const line of ctx.jsonl(current.key)) {
+			// 只要求继承的前缀完整，旧分支尾部仍可能处于写入状态
+			const value = line.value;
+			if (!rows.length) {
+				if (value?.type !== "session_meta" || value.payload?.id !== current.thread) throw new Error("日志首行与线程身份不符");
+				ordinal = value.ordinal;
+			}
+			if (value?.ordinal !== ordinal || (ordinal !== undefined && (!Number.isSafeInteger(ordinal) || ordinal < 0))) throw new Error("日志序号不连续");
+			rows.push(line);
+			if (ordinal !== undefined) ordinal++;
+			if (until !== undefined && ordinal === until) break;
+		}
+
+		// 序号和解压后的字节偏移必须同时一致，多字节字符不能按字符串长度计数
+		const first = rows[0]?.value;
+		if (!first) throw new Error("日志为空");
+		if (until !== undefined && (ordinal !== until || rows.at(-1)?.endOffset !== offset)) throw new Error("历史前缀的序号或字节边界不匹配");
+		parts.push(rows);
+		const base = first.payload.history_base;
+		if (base == null) {
+			if ((first.ordinal ?? 0) !== 0) throw new Error("日志起始序号缺少对应前缀");
+			return { header: parts[0]![0]!, rows: parts.reverse().flat() };
+		}
+
+		// history_base.thread_id 指向物理 ID，可跨文件、日期和归档目录
+		until = base.end_ordinal_exclusive;
+		offset = base.end_byte_offset;
+		if (!Number.isSafeInteger(until) || !Number.isSafeInteger(offset) || first.ordinal !== until) throw new Error("历史边界无效");
+		current = files.get(base.thread_id);
+	}
+	throw new Error(current ? "历史前缀存在循环" : "历史前缀缺失或有多个候选");
+}

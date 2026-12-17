@@ -1,0 +1,32 @@
+# 参与开发
+
+在源码仓库使用 Node.js 22.23.2 或更高版本和 pnpm。先运行 `pnpm install --frozen-lockfile`。`pnpm dev --demo` 会构建应用并用合成数据启动工作台。
+
+## 模块边界
+
+- `packages/sdk` 声明插件接口。外部插件只依赖公开接口，测试使用 `@agent-insights/testing`。
+- `packages/engine` 管理资源版本、契约校验、快照、关联和 SQLite 查询。插件只提交本地标识，浏览器按入口、快照和对象组合定位。
+- `plugins` 存放四个内置插件。新增格式时先用最小样本描述原生事实，再给出可复验的归属、计量及证据位置。
+- `apps/cli` 负责本机 HTTP 服务、进程管理和插件命令。`apps/workbench` 统一解释展示声明，禁止插件注入脚本或外部资源。
+- `examples/my-agent` 提供可独立运行的 TypeScript 示例。接入流程见[插件开发教材](docs/architecture/plugin-development.md)。
+
+四份产品教材按产品原生格式维护。有关 Agent Insights 本身的设计、协议和贡献说明放在 `docs/architecture` 或本指南。
+
+## 测试
+
+提交前执行以下命令。`pnpm test` 和 `pnpm test:web` 都会构建 `dist`，请按顺序运行。浏览器测试使用本机 Chrome、Chromium 或 Edge，也可通过 `CHROME_PATH` 指定可执行文件。
+
+```sh
+git diff --check
+pnpm check
+pnpm test
+pnpm test:web
+```
+
+`tests/performance.test.ts` 对十万条合成活动测量索引构建时间、文件大小和本机查询 P95。`tests/web.browser.ts` 在真实插件、HTTP 和浏览器链路中单独测量事件选择到详情显示的延迟，以及连续缩放时的动画帧回调频率。后者受无头模式和调度影响，不能代替显卡实际呈现帧率。报告性能变化时附上系统、Node.js 版本、数据规模和测量范围。
+
+新增功能应带有覆盖失败和边界行为的测试。只使用合成日志、标识和路径。不要上传用户会话、私有工具参数、缓存数据库或真实工作台截图。发现敏感字段泄漏时，用虚构值说明受影响的输入、展示位置和检索方式。
+
+## 本地打包
+
+先运行 `pnpm build`，再分别运行 `pnpm pack`、`pnpm --dir packages/sdk pack` 和 `pnpm --dir packages/testing pack`。使用本地压缩包可验证安装后命令、类型声明和示例。许可证和公开发布策略仍需项目维护者确定。

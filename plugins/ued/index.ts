@@ -1,0 +1,205 @@
+import { definePlugin, type EntryPoint, type PluginContext, type SessionDescriptor, type TraceBatch } from "@agent-insights/sdk";
+import { indexes, changes } from "./changes.js";
+import { observe } from "./observe.js";
+import { identifier, protectLine } from "./payload.js";
+import { catalogFrames, type TBackend } from "./protocol.js";
+
+/** 只保存历史记录中用于定位和显示的字段 */
+interface History {
+	/** 相对状态文件 */
+	path: string;
+
+	/** 历史数组下标，从零开始 */
+	index: number;
+
+	/** 外层会话 ID */
+	session: string;
+
+	/** 标准化的后端 */
+	backend: TBackend;
+
+	/** 经过过滤的标题 */
+	title?: string;
+
+	/** 工作目录 */
+	workspace?: string;
+
+	/** 最近使用时间，Unix 毫秒 */
+	updatedAt?: number;
+}
+
+/** 按宿主会话归并的目录信息 */
+interface Host {
+	/** 外层会话 ID */
+	session: string;
+
+	/** 执行后端 */
+	backend: TBackend;
+
+	/** 是否找到了配对的新建响应 */
+	created?: boolean;
+
+	/** 所有已验证的原生会话身份 */
+	native: Set<string>;
+
+	/** 包含当前会话的窗口 */
+	logs: Set<string>;
+
+	/** 全局与工作区内的目录项 */
+	history: History[];
+
+	/** 最近一次日志更新的毫秒时间戳 */
+	last?: number;
+}
+
+/**
+ * 提取可安全展示的历史字段
+ * @param value 历史标题或工作目录
+ */
+function caption(value: unknown): string | undefined {
+	if (typeof value !== "string" || protectLine(JSON.stringify({ value })).masked) return;
+	return value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim() || undefined;
+}
+
+/**
+ * 提取 UED 历史记录，其他配置和首轮完整提示均不进入目录
+ * @param ctx 插件资源服务
+ * @param path 状态文件路径
+ */
+async function history(ctx: PluginContext, path: string): Promise<History[]> {
+	const entries = (await ctx.json(path))?.["acp.sessionHistory"]?.entries;
+	const rows: History[] = [];
+	if (!Array.isArray(entries)) return rows;
+	for (const [index, entry] of entries.entries()) {
+		const backend = entry?.agentId === "claude-code" ? "claude" : entry?.agentId === "codex" ? "codex" : undefined;
+		const session = identifier(entry?.sessionIdOnAgent);
+		if (!backend || !session) continue;
+		const date = Number(entry.lastUsedAt ?? entry.createdAt);
+		rows.push({ path, index, session, backend, workspace: caption(entry.cwd), title: caption(entry.title)?.slice(0, 100),
+			updatedAt: Number.isFinite(date) && Math.abs(date) <= 8.64e15 ? date : undefined });
+	}
+	return rows;
+}
+
+/**
+ * 枚举窗口、宿主会话和文件追踪，每个原生键只由宿主会话对外提供
+ * @param ctx 当前 UED 用户数据目录的资源服务
+ */
+async function* discover(ctx: PluginContext): AsyncGenerator<SessionDescriptor> {
+	const hosts = new Map<string, Host>();
+
+	/**
+	 * 依据后端和完整会话标识取得宿主记录
+	 * @param backend 原生后端
+	 * @param session 外层会话 ID
+	 */
+	function host(backend: TBackend, session: string): Host {
+		const key = backend + "~" + session;
+		const record = hosts.get(key) ?? { backend, session, native: new Set([session]), logs: new Set<string>(), history: [] };
+		hosts.set(key, record);
+		return record;
+	}
+
+	for (const pattern of ["state.json", "workspaces/*.json"]) {
+		for await (const file of ctx.files.glob(pattern)) {
+			try {
+				for (const row of await history(ctx, file.key)) host(row.backend, row.session).history.push(row);
+			} catch {
+				ctx.signal.throwIfAborted();
+			}
+		}
+	}
+
+	// 先保留独立窗口入口，即使日志损坏也能在打开时诊断
+	for await (const file of ctx.files.glob("logs/*/*/acpProtocol.log")) {
+		const match = /^logs\/(\d{8}T\d{6})\/(window-\d+)\//.exec(file.key);
+		if (!match) continue;
+		const id = "window~" + match[1] + "~" + match[2];
+		yield { id, title: match[1] + " · " + match[2], updatedAt: file.mtime, diagnostic: "window", client: "UED",
+			entries: [{ id, resource: file.key }] };
+		try {
+			for (const frame of catalogFrames(await ctx.files.text(file.key))) {
+				if (frame.type === "Gap" || !frame.session) continue;
+				const record = host(frame.backend, frame.session);
+				record.logs.add(file.key);
+				record.last = Math.max(record.last ?? 0, file.mtime);
+				if (frame.inner) record.native.add(frame.inner);
+				if (frame.method === "session/new" && frame.type === "Response" && frame.direction === "receive"
+					&& frame.pair && frame.kind === "result" && frame.data.sessionId === frame.session) record.created = true;
+			}
+		} catch {
+			ctx.signal.throwIfAborted();
+		}
+	}
+
+	const files = await indexes(ctx);
+	for (const [id, record] of hosts) {
+		const { history, session, logs, backend } = record;
+		const first = history.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
+		const keys = Array.from(record.native, value => ({ namespace: backend + ".session", scope: "", value }));
+		const data = { session, logs: [...logs].sort(), states: [...new Set(history.map(row => row.path))],
+			files: files.get(session)?.map(file => file.key) };
+		yield { id, title: first?.title ?? session, workspace: first?.workspace, updatedAt: first?.updatedAt ?? record.last,
+			client: "UED · " + (backend === "claude" ? "Claude Code" : "Codex"), diagnostic: "session", keys,
+			origin: record.created ? "UED" : undefined, originKeys: record.created ? keys.filter(key => key.value === session) : undefined,
+			entries: [{ id, data }] };
+	}
+	for (const [session, items] of files) {
+		const id = "changes~" + session;
+		yield { id, title: "文件追踪 · " + session, diagnostic: "files", client: "UED", updatedAt: Math.max(...items.map(file => file.mtime)),
+			entries: [{ id, data: { session, files: items.map(file => file.key) } }] };
+	}
+}
+
+/**
+ * 打开单独窗口或按外层会话过滤窗口，再关联变更批次
+ * @param ctx 插件资源服务
+ * @param entry 经过发现的入口
+ */
+async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerator<TraceBatch> {
+	const trace: Required<TraceBatch> = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+	const data = entry.data;
+	for (const path of Array.isArray(data?.states) ? data.states : []) {
+		try {
+			for (const row of await history(ctx, path)) {
+				if (row.backend + "~" + row.session !== entry.id) continue;
+				trace.entities.push({ id: path + "#" + row.index, type: "observation", kind: "ued.history", title: row.title ?? row.session,
+					sequence: trace.entities.length, attributes: { ...row }, evidence: [{ path, pointer: "/acp.sessionHistory/entries/" + row.index,
+						projected: true, raw: JSON.stringify(row) }] });
+			}
+		} catch {
+			ctx.signal.throwIfAborted();
+			trace.diagnostics.push({ message: "无法读取会话历史", evidence: [{ path }] });
+		}
+	}
+	for (const path of entry.resource ? [entry.resource] : Array.isArray(data?.logs) ? data.logs : []) {
+		try {
+			observe(trace, path, await ctx.files.text(path), entry.resource ? undefined : entry.id);
+		} catch {
+			ctx.signal.throwIfAborted();
+			trace.diagnostics.push({ message: "无法读取窗口日志", evidence: [{ path }] });
+		}
+	}
+	for (const path of Array.isArray(data?.files) ? data.files : []) {
+		try {
+			await changes(trace, ctx, path, String(data?.session));
+		} catch {
+			ctx.signal.throwIfAborted();
+			trace.diagnostics.push({ message: "无法验证变更索引", evidence: [{ path }] });
+		}
+	}
+	yield trace;
+}
+
+export default definePlugin({
+	id: "ued", name: "UED", version: "1.0.0", apiVersion: 1, diagnostic: true, source: { discover, open },
+	consumes: ["claude.session", "claude.tool", "claude.message", "codex.session", "codex.tool", "codex.message", "codex.item"],
+	contributes: {
+		fields: ["method", "channel", "session", "inner", "toolCallId", "messageId", "origin"].map(id => ({ id, title: id, type: "string", searchable: true })),
+		metrics: [{ id: "context.tokens", title: "宿主上下文", mode: "gauge", unit: "token", aggregation: "last" }],
+		tracks: [{ id: "permission", title: "权限", kind: "permission", type: "event" },
+			{ id: "usage", title: "上下文", type: "counter", metric: "context.tokens" }],
+		columns: [{ id: "method", title: "ACP 方法", field: "method" }],
+		inspectors: [{ id: "acp", title: "宿主关联", type: "properties", fields: ["channel", "session", "inner", "toolCallId", "messageId", "origin"] }],
+	},
+});

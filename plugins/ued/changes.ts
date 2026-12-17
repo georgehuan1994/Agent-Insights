@@ -1,0 +1,160 @@
+import { createHash } from "node:crypto";
+import type { Entity, PluginContext, Resource, TraceBatch } from "@agent-insights/sdk";
+import { fields, identifier, protectLine, type TFields } from "./payload.js";
+
+/**
+ * 计算 UED 会话或文件索引使用的前 128 位摘要
+ * @param key 外层会话 ID 或保留原大小写的路径比较键
+ */
+function digest(key: string): string {
+	return createHash("sha256").update(key).digest("hex").slice(0, 32);
+}
+
+/**
+ * 列举可验证身份的会话变更索引，同一工作区以分片版本优先
+ * @param ctx 只读资源服务
+ */
+export async function indexes(ctx: PluginContext): Promise<Map<string, Resource[]>> {
+	const paths = new Map<string, Resource>();
+	for (const suffix of ["*.json", "*/index.json"]) {
+		for await (const file of ctx.files.glob("session-changes/*/sessions/" + suffix)) {
+			const key = /^(.+\/sessions\/[a-f0-9]{32})(?:\/index)?\.json$/.exec(file.key)?.[1];
+			if (key) paths.set(key, file);
+		}
+	}
+
+	// 清单有助于发现缺失索引，实际存在的索引仍要依据目录摘要核对
+	const declared = new Map<string, string>();
+	for await (const file of ctx.files.glob("session-changes/*/manifest.json")) {
+		try {
+			const manifest = (await ctx.json(file.key))?.manifest;
+			if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.sessions)) continue;
+			for (const row of manifest.sessions) {
+				const session = identifier(row?.sessionId);
+				if (!session) continue;
+				const key = file.key.slice(0, -"manifest.json".length) + "sessions/" + digest(session);
+				declared.set(key, session);
+				if (!paths.has(key)) paths.set(key, file);
+			}
+		} catch {
+			ctx.signal.throwIfAborted();
+		}
+	}
+
+	const bySession = new Map<string, Resource[]>();
+	for (const [key, file] of paths) {
+		try {
+			const session = declared.get(key) ?? identifier((await ctx.json(file.key))?.data?.sessionId);
+			if (!session || !key.endsWith("/" + digest(session))) continue;
+			bySession.set(session, [...bySession.get(session) ?? [], file]);
+		} catch {
+			ctx.signal.throwIfAborted();
+		}
+	}
+	return bySession;
+}
+
+/**
+ * 生成带行号的局部补丁，拒绝把缺失的块渲染为整文件差异
+ * @param hunks UED 文件批次的变更块
+ */
+export function patch(hunks: unknown): string | undefined {
+	if (!Array.isArray(hunks) || !hunks.length) return;
+	const result: string[] = [];
+	for (const block of hunks) {
+		if (!block || !Array.isArray(block.lines) || !block.lines.every((line: unknown) => typeof line === "string")) return;
+		const { oldStart, oldLines, newStart, newLines, lines } = block;
+		if (![oldStart, oldLines, newStart, newLines].every(value => Number.isSafeInteger(value) && value >= 0)) return;
+		result.push("@@ -" + oldStart + "," + oldLines + " +" + newStart + "," + newLines + " @@");
+		for (const line of lines) result.push(line);
+	}
+	return result.join("\n");
+}
+
+/**
+ * 读取单个索引的所有批次，以明确的工具标识关联已经出现的实时声明
+ * @param trace 当前入口，可能已经有窗口观察
+ * @param ctx 资源服务
+ * @param path 索引路径
+ * @param session 外层会话 ID
+ */
+export async function changes(trace: Required<TraceBatch>, ctx: PluginContext, path: string, session: string): Promise<void> {
+	if (path.endsWith("/manifest.json")) {
+		trace.diagnostics.push({ message: "文件变更清单仍有记录，但实际索引已缺失", evidence: [{ path, pointer: "/manifest/sessions" }] });
+		return;
+	}
+	const data = (await ctx.json(path))?.data;
+	const sharded = path.endsWith("/index.json");
+	if (data?.sessionId !== session || data.schemaVersion !== (sharded ? 2 : 3) || !Array.isArray(data.files)) {
+		throw new Error("索引身份或版本不符");
+	}
+
+	// 按原始调用 ID 收集实时展示，历史重放不能作为文件修改的发起方
+	const tools = new Map<string, Entity[]>();
+	for (const entity of trace.entities) {
+		const key = identifier(entity.attributes?.toolCallId);
+		if (entity.kind === "tool" && entity.phase === "live" && key) tools.set(key, [...tools.get(key) ?? [], entity]);
+	}
+	for (const [index, raw] of data.files.entries()) {
+		const file: TFields = fields(raw);
+		if (typeof file.path !== "string" || !file.path) {
+			trace.diagnostics.push({ message: "文件追踪缺少路径", evidence: [{ path, pointer: "/data/files/" + index }] });
+			continue;
+		}
+		const id = path + "#" + index;
+		const { origin, batchCount, baselineSource, created, ignored } = file;
+		const baseline = sharded ? file.baseline === "text" || file.baseline === "null" ? file.baseline : undefined
+			: typeof file.baseline === "string" ? "text" : file.baseline === null ? "null" : undefined;
+		const attrs = { path: file.path, origin, batchCount, baselineSource, baseline, created, ignored };
+		const ref = { path, pointer: "/data/files/" + index, projected: true, raw: JSON.stringify(attrs) };
+		const entity: Entity = { id, type: "observation", kind: "file", title: file.path, sequence: trace.entities.length,
+			attributes: attrs, evidence: [ref] };
+		trace.entities.push(entity);
+		trace.artifacts.push({ id, path: file.path });
+
+		// 路径由合法代次和比较键摘要生成，禁止依据工作区文件路径读取内容
+		let source = path;
+		let batches = file.batches;
+		if (sharded && batchCount !== 0) {
+			try {
+				if (typeof file.key !== "string" || !file.key || typeof file.gen !== "string" || !/^[a-z0-9]{1,32}$/.test(file.gen)) {
+					throw new Error("无效的分片名称");
+				}
+				source = path.slice(0, -"index.json".length) + "files/" + digest(file.key) + "." + file.gen + ".json";
+				const shard = (await ctx.json(source))?.data;
+				if (shard.key !== undefined && shard.key !== file.key || shard.gen !== undefined && shard.gen !== file.gen) {
+					throw new Error("分片已更换");
+				}
+				batches = shard.batches;
+			} catch {
+				ctx.signal.throwIfAborted();
+				trace.diagnostics.push({ entity: id, message: "文件变更分片缺失或身份不符" });
+				continue;
+			}
+		}
+		if (batchCount !== (Array.isArray(batches) ? batches.length : 0)) trace.diagnostics.push({ entity: id, message: "批次计数不符" });
+		if (!Array.isArray(batches)) continue;
+		for (const [batchIndex, batch] of batches.entries()) {
+			const child = id + "/" + batchIndex;
+			const tool = identifier(batch?.toolCallId);
+			const diff = patch(batch?.hunks);
+			const evidence = [{ path: source, pointer: (sharded ? "/data" : ref.pointer) + "/batches/" + batchIndex,
+				projected: true, ...protectLine(JSON.stringify({ toolCallId: tool, patch: diff })) }];
+			const item: Entity = { id: child, type: "observation", kind: "file", title: file.path + " · " + (batchIndex + 1),
+				sequence: trace.entities.length, attributes: { ...attrs, toolCallId: tool }, evidence };
+			trace.entities.push(item);
+			trace.relations.push({ from: id, to: child, kind: "contains", confidence: "confirmed" });
+			trace.revisions.push({ id: child, entity: child, artifact: id, patch: evidence[0]!.masked ? undefined : diff, evidence });
+
+			// 监听到的变更不推定为智能体写入，多个匹配也不任取一个
+			if (!tool || origin !== "agent") continue;
+			const candidates = tools.get(tool) ?? [];
+			if (candidates.length === 1) {
+				item.keys = candidates[0]!.keys;
+				trace.relations.push({ from: candidates[0]!.id, to: child, kind: "writes", confidence: "confirmed" });
+			} else if (candidates.length) {
+				trace.diagnostics.push({ entity: child, message: "文件批次有多个实时工具候选", candidates: candidates.map(tool => tool.id) });
+			}
+		}
+	}
+}

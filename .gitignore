@@ -1,4 +1,6 @@
 node_modules/
+dist/
+*.tgz
 *.tsbuildinfo
 # 原始会话、索引与本机导出
 *.jsonl

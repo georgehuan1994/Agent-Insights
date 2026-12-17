@@ -2,14 +2,13 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
-			"label": "pnpm: dev (Windows)",
+			"label": "Build Agent Insights",
 			"type": "shell",
-			"command": "pnpm.cmd",
+			"command": "pnpm",
 			"args": [
 				"run",
-				"dev"
+				"build"
 			],
-			"isBackground": true,
 			"problemMatcher": []
 		}
 	]

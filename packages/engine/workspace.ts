@@ -1,0 +1,402 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { EntryPoint, SessionDescriptor } from "@agent-insights/sdk";
+import { identity, IndexStore, readings, safe } from "./index-store.js";
+import { changed, editorLocation, type Stamps } from "./resources.js";
+import { run, type Installation, type Manifest, type Report } from "./process.js";
+import type { Catalog, Detail, Overview, PluginInfo, SessionRow, Snapshot } from "./protocol.js";
+
+/** 已启用插件的本次发现结果 */
+interface Source {
+	/** 安装位置及根目录 */
+	config: Installation;
+
+	/** 可公开状态 */
+	info: PluginInfo;
+
+	/** 已核对的能力 */
+	meta?: Manifest;
+
+	/** 插件原始目录 */
+	sessions: SessionDescriptor[];
+}
+/** 浏览器可用的入口对应的私有解析参数 */
+interface Target {
+	/** 来源实例 */
+	source: Source;
+
+	/** 所属逻辑会话 */
+	session: SessionDescriptor;
+
+	/** 原生分支 */
+	entry: EntryPoint;
+
+	/** 跨进程稳定的公开入口标识 */
+	key: string;
+}
+/** 已发布且仍可查询的版本 */
+interface Cached {
+	/** 公开版本 */
+	snap: Snapshot;
+
+	/** 查询连接 */
+	store: IndexStore;
+
+	/** 底层资源版本 */
+	stamps: Stamps;
+
+	/** 临时文件位置 */
+	file: string;
+
+	/** 文件大小 */
+	bytes: number;
+
+	/** 上次访问时刻，毫秒 */
+	used: number;
+
+	/** 目录代次 */
+	generation: number;
+
+	/** 尚未结束的读取请求数 */
+	readers: number;
+
+	/** 每个独立分析器的结果，尚在运行时为 undefined */
+	analyses: Map<string, Report["analysis"]>;
+}
+/** 同一入口共享的构建任务 */
+interface Task {
+	/** 最后一位消费者取消时终止解析 */
+	controller: AbortController;
+
+	/** 原子发布后才兑现的结果 */
+	promise: Promise<Snapshot>;
+
+	/** 仍在等候的请求数 */
+	active: number;
+}
+
+/**
+ * 判断从一端声明的关联键是否受另一端支持
+ * @param a 发起查询的插件
+ * @param b 另一端插件
+ * @param name 命名空间
+ */
+function supports(a: Manifest, b: Manifest, name: string) {
+	return (a.provides?.includes(name) && b.consumes?.includes(name))
+		|| (a.consumes?.includes(name) && b.provides?.includes(name));
+}
+
+/** 管理目录代次、不可变快照及跨来源关联的本机工作区 */
+export class Workspace {
+	/** 仅本次进程使用的索引目录 */
+	private readonly folder = mkdtempSync(join(tmpdir(), "agent-insights-"));
+
+	/** 包含可回看的旧版本 */
+	private readonly cache = new Map<string,Cached>();
+
+	/** 各入口最近发布的版本 */
+	private readonly latest = new Map<string,Cached>();
+
+	/** 正在构建的快照 */
+	private readonly builds = new Map<string,Task>();
+
+	/** 本轮无法打开的关联方，防止不断重试 */
+	private readonly failures = new Set<string>();
+
+	/** 当前可打开的入口 */
+	private readonly targets = new Map<string,Target>();
+
+	/** 按完整发现键查找可能关联的原生或宿主入口 */
+	private readonly peers = new Map<string,Target[]>();
+
+	/** 各插件独立的发现进度 */
+	private sources: Source[] = [];
+
+	/** 当前目录的取消信号 */
+	private controller = new AbortController();
+
+	/** 识别过期发现与构建请求的序号 */
+	private generation = 0;
+
+	/** 可立即读取的目录投影 */
+	private catalog: Catalog = { plugins: [], sessions: [] };
+
+	/**
+	 * 启动并行发现，不让慢插件阻塞其他来源
+	 * @param configs 本机明确启用的插件
+	 */
+	constructor(private readonly configs: Installation[]) {
+		this.refresh();
+	}
+
+	/** 停止旧任务，避免热重载期间过期数据被提交 */
+	private stop() {
+		this.generation++;
+		this.controller.abort();
+		for (const task of this.builds.values()) task.controller.abort();
+		this.builds.clear();
+		this.latest.clear();
+		this.failures.clear();
+	}
+
+	/** 通知所有解析进程结束并清理本次进程的索引 */
+	close() {
+		this.stop();
+		for (const cached of this.cache.values()) cached.store.close();
+		this.cache.clear();
+		rmSync(this.folder, { recursive: true, force: true, maxRetries: 4 });
+	}
+
+	/** 重新读取已启用的模块，保留当前正在阅读的历史快照 */
+	refresh() {
+		this.stop();
+		const { signal } = this.controller = new AbortController();
+		this.sources = this.configs.map((config,i) => {
+			const id = config.id ?? "dev-" + i;
+			return { config, sessions: [], info: { id, name: id, version: "", status: "loading" } };
+		});
+		this.project();
+		for (const source of this.sources) {
+			const start = performance.now();
+			void run(source.config, signal).then(({ meta, sessions, missing }) => {
+				if (signal.aborted) return;
+				const { id, name, version, diagnostic, contributes } = meta;
+				if (this.sources.some(s => s !== source && s.meta?.id === id)) throw new Error("插件标识冲突");
+				source.meta = meta;
+				source.sessions = sessions;
+				source.info = { id, name, version, diagnostic, contributes, status: missing ? "missing" : "ready",
+					count: sessions.length, elapsed: Math.round(performance.now() - start) };
+				this.project();
+			}).catch(() => {
+				if (signal.aborted) return;
+				source.info.status = "error";
+				source.info.message = "目录读取失败，请检查数据根或运行 plugin check";
+				source.sessions = [];
+				this.project();
+			});
+		}
+	}
+
+	/** 构造公开的目录条目和私有入口映射，只有经核对的创建记录可以标注客户端 */
+	private project() {
+		this.targets.clear();
+		this.peers.clear();
+		const sessions: SessionRow[] = [];
+		const origins = new Map<string, Set<string>>();
+		for (const source of this.sources) for (const session of source.sessions) {
+			if (!session.origin) continue;
+			for (const key of session.originKeys ?? session.keys ?? []) {
+				if (!source.meta?.consumes?.includes(key.namespace)) continue;
+				const set = origins.get(identity(key)) ?? new Set<string>();
+				set.add(session.origin);
+				origins.set(identity(key), set);
+			}
+		}
+		for (const source of this.sources) for (const session of source.sessions) {
+			const { entries, keys, preferred, origin, originKeys, ...row } = session;
+			const listed: SessionRow = { ...row, plugin: source.info.id, agent: source.info.name, entries: [] };
+			const verified = new Set(keys?.flatMap(k => source.meta?.provides?.includes(k.namespace) ? [...origins.get(identity(k)) ?? []] : []));
+			if (verified.size === 1) listed.client = [...verified][0];
+			for (const entry of entries) {
+				const key = createHash("sha256").update(JSON.stringify([source.info.id, source.config.root, session.id, entry.id])).digest("base64url");
+				const target = { source, session, entry, key };
+				this.targets.set(key, target);
+				listed.entries.push({ id: key, title: entry.title });
+				if (preferred === entry.id) listed.preferred = key;
+
+				// 优先关联原生来源确认的活动分支，歧义分支保留全部候选
+				if (!preferred || preferred === entry.id) for (const k of keys ?? []) {
+					const list = this.peers.get(identity(k)) ?? [];
+					list.push(target);
+					this.peers.set(identity(k), list);
+				}
+			}
+			sessions.push(listed);
+		}
+		sessions.sort((a,b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+		this.catalog = safe({ sessions, plugins: this.sources.map(s => s.info) });
+	}
+
+	/** 返回只含公开键的目录 */
+	list(): Catalog { return this.catalog; }
+
+	/**
+	 * 获取一个已发布版本，已淘汰版本由 HTTP 层报告为失效
+	 * @param id 快照标识
+	 */
+	get(id: string) {
+		const cached = this.cache.get(id);
+		if (cached) cached.used = Date.now();
+		return cached;
+	}
+
+	/**
+	 * 核验旧快照，不给历史快照注入当前材料
+	 * @param cached 要检查的已发布版本
+	 */
+	stale(cached: Cached) {
+		return cached.generation !== this.generation || this.latest.get(cached.snap.entry) !== cached || changed(cached.stamps);
+	}
+
+	/**
+	 * 按快照、实体和证据下标解析源文件，浏览器不能指定磁盘路径
+	 * @param cached 当前检查的快照
+	 * @param id 选中的实体
+	 * @param index 从 0 开始的证据下标
+	 */
+	editor(cached: Cached, id: string, index: number) {
+		const target = this.targets.get(cached.snap.entry);
+		const evidence = cached.store.entity(id)?.evidence[index];
+		if (!target || !evidence || this.stale(cached)) return;
+		return editorLocation(target.source.config.root,cached.stamps,evidence.path,evidence.line);
+	}
+
+	/**
+	 * 按最近访问时间回收大索引，保留最近使用的快照供页面继续翻阅
+	 * @param current 刚发布的索引
+	 */
+	private prune(current: Cached) {
+		const ordered = [...this.cache.values()].sort((a,b) => a.used - b.used);
+		let bytes = ordered.reduce((n,c) => n + c.bytes, 0);
+		for (const item of ordered) {
+			if (bytes < 512 * 1024 * 1024 && this.cache.size <= 32) break;
+			if (item === current || item.readers > 0 || Date.now() - item.used < 15_000) continue;
+			item.store.close();
+			rmSync(item.file, { force: true });
+			this.cache.delete(item.snap.id);
+			if (this.latest.get(item.snap.entry) === item) this.latest.delete(item.snap.entry);
+			bytes -= item.bytes;
+		}
+	}
+
+	/**
+	 * 在独立进程构建新版本，旧版本的正文始终从旧数据库读取
+	 * @param target 私有解析入口
+	 * @param signal 当前任务的取消信号
+	 */
+	private async build(target: Target, signal: AbortSignal) {
+		const start = performance.now();
+		const id = randomUUID();
+		const file = join(this.folder, id + ".sqlite");
+		const { count, stamps, missing } = await run({ ...target.source.config, entry: target.entry, file }, signal);
+		signal.throwIfAborted();
+		if (missing) throw new Error("数据根已失效");
+		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size };
+		const cached: Cached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
+			generation: this.generation, readers: 0, analyses: new Map() };
+		this.latest.set(target.key, cached);
+		this.cache.set(id, cached);
+		this.failures.delete(target.key);
+		this.prune(cached);
+		return snap;
+	}
+
+	/**
+	 * 首次查询时按快照派发独立分析，故障作为局部诊断返回
+	 * @param cached 读取中的版本
+	 */
+	summary(cached: Cached): Overview {
+		const result = cached.store.summary();
+		const current = () => this.latest.get(cached.snap.entry) === cached && cached.generation === this.generation;
+		if (current()) {
+			result.pending = this.sources.some(s => s.info.status === "loading");
+			for (const { config, meta } of this.sources) {
+				if (!meta?.analyzer || cached.analyses.has(meta.id)) continue;
+				cached.analyses.set(meta.id,undefined);
+				cached.readers++;
+				void run({ ...config, input: cached.file },this.controller.signal).then(report => {
+					if (current()) cached.analyses.set(meta.id,report.analysis ?? {});
+				}).catch(() => {
+					if (current()) cached.analyses.set(meta.id,{ diagnostics: [{ message: meta.id + " 分析失败", severity:"warning" }] });
+				}).finally(() => { cached.readers--; });
+			}
+		}
+		for (const analysis of cached.analyses.values()) {
+			if (!analysis && current()) result.pending = true;
+			if (analysis?.measurements) result.measurements = result.measurements.concat(readings(analysis.measurements));
+			if (analysis?.diagnostics) result.diagnostics = result.diagnostics.concat(analysis.diagnostics);
+		}
+		return result;
+	}
+
+	/**
+	 * 复用未变化的索引及同入口构建任务
+	 * @param key 服务签发的入口键
+	 * @param signal 当前阅读请求的生命周期
+	 */
+	async open(key: string, signal?: AbortSignal) {
+		const target = this.targets.get(key);
+		if (!target) throw new Error("入口无效");
+		const cached = this.latest.get(key);
+		if (cached && !this.stale(cached)) {
+			cached.used = Date.now();
+			return cached.snap;
+		}
+		let task = this.builds.get(key);
+		if (!task || task.controller.signal.aborted) {
+			const controller = new AbortController();
+			const promise = this.build(target, controller.signal).finally(() => {
+				if (this.builds.get(key)?.controller === controller) this.builds.delete(key);
+			});
+			this.builds.set(key, task = { controller, promise, active: 0 });
+		}
+		const shared = task;
+		shared.active++;
+		const release = () => { if (--shared.active === 0) shared.controller.abort(); };
+		signal?.addEventListener("abort", release, { once: true });
+		try {
+			return await shared.promise;
+		} finally {
+			signal?.removeEventListener("abort", release);
+		}
+	}
+
+	/**
+	 * 在当前版本核对跨来源关系，关联方尚未解析时先返回本地详情
+	 * @param cached 选中对象所在的版本
+	 * @param id 对象标识
+	 * @param before 是否检查执行前的状态
+	 */
+	inspect(cached: Cached, id: string, before: boolean): Detail | undefined {
+		const entity = cached.store.entity(id);
+		if (!entity) return;
+		const result: Detail = { entity, state: cached.store.state(entity,before), related: [], pending: false };
+		const local = this.targets.get(cached.snap.entry);
+		const keys = cached.store.keys(id);
+		if (!keys.length) return result;
+		if (!local || this.stale(cached)) return { ...result, notice: "已保留原快照，请刷新后核对关联" };
+		result.pending = this.sources.some(s => s.info.status === "loading");
+		const candidates = new Set((local.session.keys ?? []).flatMap(k => this.peers.get(identity(k)) ?? []));
+		let executions = 0;
+		for (const peer of candidates) {
+			if (peer.source === local.source) continue;
+			const usable = keys.filter(k => supports(local.source.meta!,peer.source.meta!,JSON.parse(k)[0]));
+			if (!usable.length) continue;
+			if (this.failures.has(peer.key)) {
+				result.notice = "部分关联来源读取失败，可刷新目录重试";
+				continue;
+			}
+			const other = this.latest.get(peer.key);
+			if (!other || this.stale(other)) {
+				result.pending = true;
+				const generation = this.generation;
+				if (!this.builds.has(peer.key)) void this.open(peer.key).catch(() => {
+					if (generation === this.generation) this.failures.add(peer.key);
+				});
+				continue;
+			}
+			for (const match of other.store.matches(usable)) {
+				const item = other.store.entity(match)!;
+				if (item.type !== "observation") executions++;
+				result.related.push({ entry: peer.key, snapshot: other.snap.id, entity: item, agent: peer.source.info.name, confidence: "confirmed" });
+			}
+		}
+		// 多次展示可以指向同一执行，多个原生执行则只能作为候选
+		if (executions > 1 || entity.type !== "observation" && cached.store.matches(keys).length > 1) {
+			for (const row of result.related) row.confidence = "ambiguous";
+		}
+		return result;
+	}
+}
