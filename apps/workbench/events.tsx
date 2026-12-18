@@ -38,6 +38,9 @@ interface OutlineItem {
 
 	/** 最后一个直接可见子项的下标，从 0 开始，叶节点和收起的分支省略 */
 	lastChild?: number;
+
+	/** 当前展开子树之后的第一个下标，可等于列表长度，叶节点和收起的分支省略 */
+	end?: number;
 }
 
 /**
@@ -125,7 +128,46 @@ export function outline(data:Loaded,items:Row[],folded:Set<string>,flat:boolean,
 			for (let i=nested.length-1;i>=0;i--) stack.push([nested[i]!,index]);
 		}
 	}
+
+	// 最后一个直接子项也可能带有后代，逆序继承其终点，让吸顶范围覆盖完整子树
+	for (let i=result.length-1;i>=0;i--) {
+		const item=result[i]!;
+		if (item.lastChild!==undefined) item.end=result[item.lastChild]!.end ?? item.lastChild+1;
+	}
 	return result;
+}
+
+/**
+ * 计算表头下方从外到内的吸顶分支，仅检查顶部几行及其父项
+ * @param items 当前筛选和展开后的树形投影
+ * @param offset 列表纵向滚动距离，单位为像素
+ * @param capacity 视口允许固定的最大行数，平铺或对话视图为 0
+ * @returns 从外层到内层的行下标，列表顶部或没有展开的祖先时为空
+ */
+function stickyPath(items:OutlineItem[],offset:number,capacity:number) {
+	const path:number[]=[];
+	if (offset<=0 || !capacity) return path;
+
+	// 每固定一层，下一层的判定位置就下移一行，遇到同级叶节点或上层的新分支时停止
+	const first=Math.floor(offset/ROW_HEIGHT);
+	let count=0;
+	while (count<capacity) {
+		const item=items[first+count];
+		if (!item || item.level<count || item.level===count && item.end===undefined) break;
+		count++;
+	}
+	if (!count) return path;
+
+	// 从最后一个位置回溯，深度超出可用空间时优先保留离正文最近的父项
+	const last=first+count-1;
+	let index=items[last]!.end===undefined ? items[last]!.parent : last;
+	while (index!==undefined && path.length<capacity) {
+		path.push(index);
+		index=items[index]!.parent;
+	}
+
+	// 多层分支同时结束时，内层先被顶出，外层不应提前换成它的子项
+	return path.reverse().slice(0,count);
 }
 
 /**
@@ -203,8 +245,15 @@ function useEventTable(rows: Row[], extensions: IView["extensions"]) {
  * @param key 可见列键，如 `$stage`
  */
 function cell(row:Row,key:string) {
-	if (key==="start") return time(row);
-	if (key==="duration") return duration(elapsed(row));
+	// 单个模型轮次时间戳只能定位记录，工具提议显示关联执行的实际计时
+	if (key==="start" || key==="duration") {
+		const text=key==="start" ? time(row) : duration(elapsed(row));
+		if (row.kind==="model" && typeof row.attributes?.roundTimestamp==="number") {
+			return <span title="模型轮次记录时刻，来源未提供耗时">{text}</span>;
+		}
+		if (row.attributes?.timingSource==="toolInvocationSerialized") return <span title="计时来自关联的 VS Code 工具调用">{text}</span>;
+		return text;
+	}
 	if (key==="outcome") return <Status value={row.outcome}/>;
 	return String(value(row,key) ?? "—");
 }
@@ -268,7 +317,7 @@ function Message({row,current,snapshot}: {
  * 虚拟化展示事件树和对话，将焦点留在滚动容器，避免选中的行卸载后无法继续按键导航
  * @param props 快照、命中结果、可见列及窄屏策略
  */
-function Grid({data,rows,hits,table}: {
+function Grid({data,rows,hits,table,selectEvent}: {
 	/** 快照及其索引 */
 	data: Loaded;
 
@@ -280,6 +329,9 @@ function Grid({data,rows,hits,table}: {
 
 	/** 管理可见列和排序状态的表格 */
 	table: ReturnType<typeof useEventTable>;
+
+	/** 点击事件时同步详情和时间轴视窗 */
+	selectEvent: (id:string)=>void;
 }) {
 	const at = useApp(s=>s.at);
 	const chat = at.view==="对话";
@@ -300,12 +352,37 @@ function Grid({data,rows,hits,table}: {
 	const current = useMemo(()=>items.findIndex(item=>item.row.id===at.selected),[items,at.selected]);
 	const virtual = list.getVirtualItems();
 
+	// 吸顶最多占三分之一视口和五行，避免深层调用挤掉可浏览的事件
+	const capacity = chat || at.flat ? 0 : Math.min(5,Math.floor((list.scrollRect?.height ?? 0)/(3*ROW_HEIGHT)));
+	const sticky = stickyPath(items,list.scrollOffset ?? 0,capacity);
+
+	// 仅补回虚拟范围之外的祖先，范围内的行在原位置吸顶，保留唯一的实体标识和键盘焦点
+	const first = virtual[0]?.index ?? 0;
+	const mounted = sticky.length ? [
+		...sticky.filter(index=>index<first).map(index=>({index,key:getKey(index),start:index*ROW_HEIGHT})),
+		...virtual
+	] : virtual;
+
+	/**
+	 * 计算目标行刚好露在吸顶祖先下方时的纵向滚动距离
+	 * @param index 目标在当前树形投影中的下标
+	 * @returns 距离列表顶部的像素数
+	 */
+	function branchOffset(index:number) {
+		return Math.max(0,index-Math.min(items[index]!.level,capacity))*ROW_HEIGHT;
+	}
+
 	// 前进或后退优先恢复原阅读位置，普通选择则让目标出现在可见区域
 	useLayoutEffect(()=>{
 		const pos = restored("scroll");
 		if (pos!==undefined) list.scrollToOffset(pos);
-		else if (current>=0) list.scrollToIndex(current,{align:"auto"});
-		else list.scrollToOffset(0);
+		else if (current<0) list.scrollToOffset(0);
+		else {
+			// 向上浏览时给目标的祖先预留空间，向下仍由虚拟列表按下边缘定位
+			const top=branchOffset(current);
+			if (capacity && top<(list.scrollOffset ?? 0)) list.scrollToOffset(top);
+			else list.scrollToIndex(current,{align:"auto"});
+		}
 	},[current,at.selected,at.view,list]);
 
 	/**
@@ -319,8 +396,13 @@ function Grid({data,rows,hits,table}: {
 			setHovered(-1);
 			return;
 		}
+
+		// 子树末尾会把吸顶行逐步顶出，已露出的下一分支按原始滚动坐标命中
 		const offset = y-el.getBoundingClientRect().top;
-		setHovered(offset<0 || offset>=el.clientHeight ? -1 : Math.floor((offset+el.scrollTop)/ROW_HEIGHT));
+		const natural = Math.floor((offset+el.scrollTop)/ROW_HEIGHT);
+		const owner = sticky[Math.floor(offset/ROW_HEIGHT)];
+		if (offset<0 || offset>=el.clientHeight) setHovered(-1);
+		else setHovered(owner!==undefined && natural<items[owner]!.end! ? owner : natural);
 	}
 
 	/**
@@ -332,6 +414,8 @@ function Grid({data,rows,hits,table}: {
 		const folded = new Set(at.folded);
 		if (closed) folded.delete(row.id);
 		else {
+			// 收起后这一行不再吸顶，先回到原分支位置使折叠按钮仍可操作
+			if (sticky.includes(index)) list.scrollToOffset(branchOffset(index));
 			folded.add(row.id);
 			for (let p=items[current]?.parent;p!==undefined;p=items[p]!.parent) {
 				if (p===index) return select(row.id,false,{folded});
@@ -394,7 +478,7 @@ function Grid({data,rows,hits,table}: {
 			</div>
 		</div>}
 		<div id="events" ref={scroller} tabIndex={0} role={chat?"list":"tree"} aria-label={chat?"对话内容":"事件列表"}
-			aria-activedescendant={!chat && virtual.some(v=>v.index===current) ? id+current : undefined}
+			aria-activedescendant={!chat && mounted.some(v=>v.index===current) ? id+current : undefined}
 			className="scroll event-list" onKeyDown={navigate}
 			onPointerMove={e=>{if (!chat && !at.flat && e.pointerType!=="touch") point(e.clientY);}}
 			onPointerLeave={()=>point(null)}
@@ -405,16 +489,25 @@ function Grid({data,rows,hits,table}: {
 			{!items.length && <p className="empty">{data.rows.length?"没有匹配的活动":"该会话没有活动记录"}</p>}
 			<div style={{height:list.getTotalSize(),position:"relative",minWidth}}>
 				{!chat && !at.flat && branchGuide(items,target,limit)}
-				{virtual.map(v=>{
+				{mounted.map(v=>{
 					const {row,level,children,closed} = items[v.index]!;
 					const [title,icon] = groups[group(row)]!;
 					const selected = row.id===at.selected;
 					const style = {transform:"translateY("+v.start+"px)"};
-					return chat ? <div key={v.key} ref={list.measureElement} data-index={v.index} style={style} className="virtual" role="listitem">
+					if (chat) return <div key={v.key} ref={list.measureElement} data-index={v.index} style={style} className="virtual" role="listitem">
 						<Message row={row} current={selected} snapshot={data.snap.id}/>
-					</div> : <div key={v.key} id={id+v.index} className={"virtual event"+(hits.has(row.id)?"":" context")} style={{...style,...template}}
+					</div>;
+
+					// 吸顶行沿用普通行的列、选择和折叠操作，只改变定位方式
+					const slot=sticky.indexOf(v.index);
+					const position=slot<0 ? style : {top:slot*ROW_HEIGHT};
+					const event=<div key={v.key} id={id+v.index} className={"event "+(slot<0?"virtual":"sticky")+(hits.has(row.id)?"":" context")} style={{...position,...template}}
 						role="treeitem" aria-selected={selected} aria-level={level+1} aria-expanded={children ? !closed : undefined} data-entity={row.id}
-						onClick={()=>{scroller.current?.focus({preventScroll:true}); select(row.id);}}
+						onClick={()=>{
+							scroller.current?.focus({preventScroll:true});
+							if (slot>=0 && selected) list.scrollToOffset(branchOffset(v.index));
+							selectEvent(row.id);
+						}}
 						onDoubleClick={()=>children ? fold(v.index) : inspect()}>
 						<div className="event-name" title={title+" · "+row.title} style={{marginLeft:Math.min(level,limit)*indent}}>
 							{children ? <button className="fold" tabIndex={-1} aria-label={closed?"展开":"折叠"} onClick={e=>{
@@ -429,6 +522,13 @@ function Grid({data,rows,hits,table}: {
 							{cell(row,c.id)}
 						</span>)}
 					</div>;
+					if (slot<0) return event;
+
+					// 由浏览器在子树范围内逐像素吸顶，外层优先遮住正在退出的内层
+					const end=items[v.index]!.end!;
+					return <div key={v.key} className={slot===sticky.length-1?"event-scope last":"event-scope"} style={{
+						top:v.start,height:(end-v.index)*ROW_HEIGHT,zIndex:2+sticky.length-slot
+					}}>{event}</div>;
 				})}
 			</div>
 		</div>
@@ -439,7 +539,10 @@ function Grid({data,rows,hits,table}: {
  * 在活动查询和区间的交集上独立切换异常筛选，四个视图共用同一组命中
  * @param props 工作台索引、当前时钟及来源扩展
  */
-export function Browser(props: Omit<IView,"rows">) {
+export function Browser(props: Omit<IView,"rows"> & {
+	/** 选中活动并按原有缩放定位到对应轨道 */
+	selectEvent: (id:string)=>void;
+}) {
 	const {data,axis,extensions} = props;
 	const at = useApp(s=>s.at);
 	const {matches,searching} = useMatches(data.snap.id,at.query);
@@ -523,7 +626,7 @@ export function Browser(props: Omit<IView,"rows">) {
 				<IconButton label="下一项异常" icon={CaretDown} disabled={!bad.length || searching} onClick={()=>exception(false)}/>
 			</div>
 			{at.view==="文件" ? <Files rows={rows} {...props}/> : at.view==="统计" ? <Stats rows={rows} {...props}/> :
-				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table}/>}
+				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent}/>}
 		</>}>
 			{outside && <small className="outside" title="所选活动不在当前筛选范围内，不计入匹配数">筛选外</small>}
 			{at.view==="事件" && <>

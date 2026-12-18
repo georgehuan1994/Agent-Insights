@@ -180,6 +180,7 @@ export function Files({data,rows}: IView) {
  */
 export function measure(rows: Row[], axis: Axis, range?: Interval) {
 	const spans: Interval[] = [];
+	let included:Set<string>|undefined;
 	let start=Infinity, end=-Infinity, known=0, total=0, timed=0;
 	for (const row of rows) {
 		const point = axis.points.get(row.id);
@@ -192,6 +193,13 @@ export function measure(rows: Row[], axis: Axis, range?: Interval) {
 		start=Math.min(start,lo); end=Math.max(end,hi); timed++;
 		if (value===undefined) continue;
 		known++;
+
+		// 工具提议和执行卡片同时命中时只累计一次，单独筛选提议时仍能查看其执行耗时
+		const source=axis.timingSources.get(row.id);
+		if (source) {
+			included??=new Set(rows.map(item=>item.id));
+			if (included.has(source)) continue;
+		}
 		total+=range ? hi-lo : value;
 		if (b>a) spans.push([lo,hi]);
 	}

@@ -212,6 +212,16 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		}
 	}
 
+	/**
+	 * 判断活动缩小到不足一个像素时是否仍要单独绘制
+	 * @param index 当前火焰图投影中的活动下标，从 0 开始
+	 */
+	function forceDecoration(index: number) {
+		// 超长轨道由上游按像素合并，避免每帧逐项补绘十万根刻线，异常始终单独标出
+		const entry = entries[index]!;
+		return failed(entry) || lanes[entryLevels[index]!]!.length <= 2048 && (entry.value !== undefined || entry.start === entry.end);
+	}
+
 	/** 按文档内的纵坐标定位轨道，仅在跨轨道时更新底色，不触发图表重绘 */
 	function highlightRow() {
 		// 上方固定标尺和最后一层下方的空白都不属于任何轨道
@@ -278,16 +288,19 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		// DevTools 在右边界外多推算一个刻度，该标签只有部分可见时略去
 		formatValue: (value: number) => value + data.full[0] <= view[1] ? format(value) : "",
 		entryTitle: (index: number) => overflow.has(index) ? overflow.get(index)!.length + " 项活动" : entries[index]!.title,
-		entryColor: color,
+
+		// 自绘点比上游的默认柱矮，透明底色避免上下露出细线，合并绘制的点仍需保留底色
+		entryColor: (index: number) => {
+			const entry = entries[index]!;
+			return entry.start === entry.end && forceDecoration(index) ? "transparent" : color(index);
+		},
 		entryFont: () => null,
 		textColor: () => state.light ? "#242424" : "#f3f3f3",
 		canJumpToEntry: () => false,
-		forceDecoration: (index: number) => {
-			// 密集的点与计量样本交给上游按像素合并，避免每帧逐项补绘十万根刻线
-			const entry = entries[index]!;
-			return failed(entry) || lanes[entryLevels[index]!]!.length <= 2048 && (entry.value !== undefined || entry.start === entry.end);
-		},
+		forceDecoration,
 		decorateEntry: (index: number, ctx: CanvasRenderingContext2D, _title: string, x: number, y: number, width: number, height: number) => {
+			// 上游可能将左侧刚移出视窗的活动也送来绘制，此时横坐标已被裁到零
+			if (x === 0 && entryStartTimes[index]! + entryTotalTimes[index]! <= chart.chartViewport.windowLeftTime()) return true;
 			const entry = entries[index]!;
 			if (entry.value !== undefined) {
 				const bar = Math.max(1, Math.round((height - 1) * entry.value / peaks[entryLevels[index]!]!));
@@ -299,8 +312,15 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			// 点事件不伪造耗时，以窄刻线标出实际位置，最右侧事件向内对齐
 			if (entry.end === entry.start) {
 				const size = data.sequence ? 6 : 4;
+				const left = Math.max(0, Math.min(x - size / 2, chart.canvas.clientWidth - size));
+
+				// 非整数缩放时按滚动后的物理像素对齐上下边缘，避免重叠刻线反复叠加半透明像素
+				const ratio = window.devicePixelRatio;
+				const scroll = chart.getScrollOffset();
+				const top = Math.round((y + 2 - scroll) * ratio);
+				const bottom = Math.round((y + height - 3 - scroll) * ratio);
 				ctx.fillStyle = failed(entry) ? (state.light ? "#b42318" : "#ff8e88") : color(index);
-				ctx.fillRect(Math.max(0,Math.min(x - size / 2,chart.canvas.clientWidth - size)), y + 2, size, height - 5);
+				ctx.fillRect(left, top / ratio + scroll, size, (bottom - top) / ratio);
 				return true;
 			}
 
@@ -368,6 +388,8 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	// 数据选择和视窗独立，程序恢复历史位置时不回传组件自动定位产生的滚动
 	chart.setBarHeight(rowHeight);
 	chart.markAsRoot();
+	// 上游画布聚焦时会添加上下边框，键盘导航只保留选中活动的轮廓，避免画布随焦点移动
+	chart.canvas.style.border = "none";
 	chart.show(host);
 	chart.addEventListener("LatestDrawDimensions", decorateView);
 	chart.addEventListener("EntryHovered", ({data}: ChartEvent) => callbacks.hover(entries[data]?.title ?? ""));
@@ -421,8 +443,11 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 
 	const controller = {
 		setState: (next: FlameState, rebuild = false) => {
+			// 重复点击同一事件也能再次定位，手动平移和缩放则不抢回视窗
+			const locate = !!next.locate && next.locate !== state.locate;
+
 			// 原生平移与缩放已更新图表，只保留回传的视窗供后续折叠时恢复
-			if (!rebuild && next.window === view && next.selected === state.selected && next.light === colorMode &&
+			if (!rebuild && !locate && next.window === view && next.selected === state.selected && next.light === colorMode &&
 				next.marks === state.marks && next.range === state.range) {
 				state = next;
 				return;
@@ -430,7 +455,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 
 			// 列表定位到折叠层时展开对应轨道，切换主题或视窗时保留用户的折叠选择
 			const key = hidden.get(next.selected);
-			if (rebuild || (key && next.selected !== state.selected && folded.delete(key))) {
+			if (rebuild || (key && (locate || next.selected !== state.selected) && folded.delete(key))) {
 				({ entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden } = project(data,folded,toggle));
 				chartData = FlameChart.FlameChartTimelineData.create({ entryLevels, entryStartTimes, entryTotalTimes, groups: [] });
 				colorMode = undefined;
@@ -448,6 +473,13 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			chart.setWindowTimes(view[0], view[1]);
 			selected = byId.get(state.selected) ?? -1;
 			chart.setSelectedEntry(selected);
+
+			// 顶部标尺会覆盖画布的前几行，预留其高度后让离屏轨道滚入可视区
+			if (locate && selected >= 0) {
+				const level = entryLevels[selected]!;
+				const ruler = chart.levelToOffset(0);
+				chart.chartViewport.setScrollOffset(chart.levelToOffset(level)-ruler, chart.levelHeight(level)+ruler);
+			}
 			if (!state.range && !dragging) chart.chartViewport.hideRangeSelection();
 			decorateView();
 			syncing = false;
@@ -455,7 +487,9 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		dispose: () => {
 			events.abort();
 			resize.disconnect();
-			chart.detach();
+
+			// 子页单独重载后旧文档可能已失去窗口，此时 DevTools 无法再通过窗口取消重绘
+			if (host.ownerDocument.defaultView) chart.detach();
 			labels.replaceChildren();
 			labels.style.removeProperty("--scroll");
 			overlays.replaceChildren();

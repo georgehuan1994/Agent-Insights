@@ -28,8 +28,14 @@
 	padding:6px;
 	border-bottom:1px solid var(--line);
 }
-.filter-box .row {
-	gap:3px;
+
+/* 搜索框和快捷筛选共用第一列，右侧漏斗单独占列，诊断模式仍使用整行 */
+.filter-box:has(>.agent-filters) {
+	grid-template-columns:minmax(0,1fr) auto;
+	column-gap:3px;
+}
+.filter-box>.row {
+	display:contents;
 }
 
 /* 快捷筛选和会话徽标按插件标识共用产品色 */
@@ -43,6 +49,7 @@
 	--ink:light-dark(#5e41a1,#c3abff);
 }
 .agent-filters {
+	grid-column:1;
 	display:grid;
 	grid-template-columns:repeat(3,minmax(0,1fr));
 	gap:4px;
@@ -69,11 +76,14 @@
 	border-color:var(--ink);
 	font-weight:600;
 }
-@container library (max-width:220px) {
+@container library (max-width:245px) {
+	.agent-filters {
+		gap:2px;
+	}
 	.agent-filters button {
-		gap:3px;
-		padding:0 1px;
-		font-size:11px;
+		gap:2px;
+		padding:0;
+		font-size:clamp(10px,5cqi,11px);
 	}
 	.agent-filters svg {
 		width:12px;
@@ -81,6 +91,7 @@
 	}
 }
 .filter-summary {
+	grid-column:1/-1;
 	justify-self:start;
 	color:var(--accent);
 }
@@ -294,6 +305,27 @@
 .event-list {
 	--tree-inset:6px;
 	--fold-width:16px;
+}
+
+/* 子树边界只约束纵向吸顶，横向随列滚动，空白区域仍由下方的事件接收点击 */
+.event-scope {
+	position:absolute;
+	width:100%;
+	pointer-events:none;
+}
+.event.sticky {
+	position:sticky;
+	pointer-events:auto;
+	background:var(--header);
+}
+.event-scope.last .sticky::after {
+	content:"";
+	position:absolute;
+	inset:auto 0 0;
+	height:1px;
+	background:var(--edge);
+	box-shadow:0 2px 5px 1px #0003;
+	pointer-events:none;
 }
 .event-name {
 	display:flex;

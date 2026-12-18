@@ -68,6 +68,15 @@ function toolName(value: unknown): string {
 }
 
 /**
+ * 读取工作台记录的 Unix 毫秒时间戳，忽略负数、非数字和超出日期范围的值
+ * @param value 卡片或模型轮次中的时间字段
+ */
+function timestamp(value: unknown): number | undefined {
+	const ms = count(value);
+	return ms !== undefined && Number.isFinite(new Date(ms).getTime()) ? ms : undefined;
+}
+
+/**
  * 提取工具卡片、终端和子代理结果，不将 isComplete 误作调用成功
  * @param entity 卡片对应的展示观察
  * @param part 最终响应片段
@@ -84,6 +93,11 @@ function card(entity: Entity, part: RecordData): void {
 	// 优先展示实际命令或委派说明，普通卡片沿用工作台的调用提示
 	entity.kind = terminal ? "command" : delegate ? "agent" : "tool";
 	entity.title = command ?? markdown(data.description) ?? markdown(part.invocationMessage) ?? markdown(part.toolId) ?? "工具卡片";
+
+	// 只保留卡片明确报告的时点，结束时间倒退时仍可定位开始时间
+	entity.start = timestamp(part.startedAt);
+	const end = timestamp(part.completedAt);
+	if (end !== undefined && (entity.start === undefined || end >= entity.start)) entity.end = end;
 
 	// 拒绝和取消优先于工具结果，缺少结果时只区分执行中与未知
 	entity.outcome = confirmed === 0 || part.isConfirmed === false ? "denied" : confirmed === 5 ? "cancelled"
@@ -154,7 +168,9 @@ function response(trace: Trace, log: Replay, request: RecordData, row: number, t
 		}
 
 		// 只保存展示所需的字段，思考片段保留位置并标记遮盖
-		entity.evidence = log.evidence(["requests", row, "response", position], { ...entity.attributes, text: entity.text });
+		entity.evidence = log.evidence(["requests", row, "response", position], {
+			...entity.attributes, text: entity.text, startedAt: entity.start, completedAt: entity.end,
+		});
 		if (category === "thinking") entity.evidence[0]!.masked = true;
 		trace.entities.push(entity);
 		parts.push(entity);
@@ -203,9 +219,12 @@ function models(trace: Trace, log: Replay, metadata: RecordData, row: number, tu
 		if (round !== record(round)) continue;
 		const ref = [...root, "toolCallRounds", position];
 		const id = turn.id + "/model/" + position + "/" + fingerprint([round.id, round.modelId]);
-		const attrs = { roundId: round.id, model: round.modelId ?? turn.attributes?.model, output: markdown(round.response) };
+
+		// 轮次只记录一个时点，后续工具调用或下一轮的时间无法证明本轮耗时
+		const roundTimestamp = timestamp(round.timestamp);
+		const attrs = { roundId: round.id, model: round.modelId ?? turn.attributes?.model, output: markdown(round.response), roundTimestamp };
 		const entity: Entity = { id, type: "span", kind: "model", title: "模型轮次 " + (position + 1), actor: turn.actor,
-			sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, attrs) };
+			start: roundTimestamp, sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, attrs) };
 		trace.entities.push(entity);
 		index(rounds, round.id, entity);
 		trace.relations.push({ from: turn.id, to: id, kind: "contains", confidence: "confirmed" });
@@ -242,6 +261,21 @@ function models(trace: Trace, log: Replay, metadata: RecordData, row: number, tu
 				target.attributes!.input ??= proposal.attributes?.input;
 				target.attributes!.output ??= proposal.attributes?.output;
 				target.attributes!.path ??= proposal.attributes?.path;
+
+				// 提议没有独立计时，标明复用的卡片，供时间轴和统计识别同一次工具执行
+				if (target.start !== undefined || target.end !== undefined) {
+					proposal.start = target.start;
+					proposal.end = target.end;
+					proposal.attributes!.timingSource = "toolInvocationSerialized";
+					proposal.attributes!.timingEntity = target.id;
+
+					// 开始与完成可能分两次写入，分别定位最终字段，避免复制整张卡片的输出
+					const path = ["requests", row, "response", target.attributes!.responseIndex as number];
+					for (const [field, time] of [["startedAt", target.start], ["completedAt", target.end]] as const) {
+						if (time === undefined) continue;
+						proposal.evidence.push({ ...log.evidence([...path, field], time)[0]!, label: "工具卡片计时 · " + field });
+					}
+				}
 			} else {
 				trace.diagnostics.push({ entity: proposal.id, message: candidates.length ? "候选卡片不唯一或记录冲突" : "未找到对应工具卡片",
 					candidates: candidates.map(item => item.id) });

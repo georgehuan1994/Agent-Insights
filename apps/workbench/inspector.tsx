@@ -301,6 +301,16 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 	const extra = entity.attributes ?? {};
 	const blocks = extensions?.inspectors ?? [];
 	const handled = new Set(blocks.flatMap(b => b.fields));
+	const roundTime=entity.kind==="model" && typeof extra.roundTimestamp==="number";
+	const fromCard=extra.timingSource==="toolInvocationSerialized";
+
+	// 模型轮次只有记录时点，工具提议的起止来自已匹配的执行卡片
+	if (roundTime) handled.add("roundTimestamp");
+	if (fromCard) {
+		handled.add("timingSource");
+		handled.add("timingEntity");
+	}
+
 	const versions = data.info.revisions.filter(v => v.entity===entity.id);
 	const actor = data.info.actors.find(a => a.id===entity.actor);
 	const key = group(entity);
@@ -324,7 +334,9 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 				<dt>类型</dt><dd>{entity.kind} · {entity.type}</dd>
 				{entity.phase && <><dt>阶段</dt><dd>{entity.phase}</dd></>}
 				{entity.actor && <><dt>执行者</dt><dd>{actor?.name ?? entity.actor}</dd></>}
-				<dt>开始</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd>
+				<dt>{roundTime?"记录时间":"开始"}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd>
+				{roundTime && <><dt>耗时</dt><dd>只记录了轮次时刻，未提供耗时</dd></>}
+				{fromCard && <><dt>计时来源</dt><dd>关联的 VS Code 工具调用</dd></>}
 				{compact.map(([k,value])=>{
 					const exit=(k==="exitCode" || k==="exit_code") && /^-?\d+$/.test(String(value));
 					return <div className="pair" key={k}><dt title={k}>{metadata.get(k)}</dt>

@@ -54,6 +54,9 @@ export interface FlameState {
 	/** 当前活动标识，空字符串表示没有选择 */
 	selected: string;
 
+	/** 列表点击产生的定位序号，仅在变化时滚动到对应轨道 */
+	locate?: number;
+
 	/** 分析区间，缺省时不框选 */
 	range?: FlameInterval;
 

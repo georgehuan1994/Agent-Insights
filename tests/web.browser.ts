@@ -189,6 +189,13 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await page.locator("#events").press("Home");
 	await checkGuide("checkout","done");
 
+	// 键盘仍可在列表和画布间转移焦点，容器外框不应遮挡内容或改变绘图区高度
+	assert.equal(await page.locator("#events:focus-visible").evaluate(el=>getComputedStyle(el).outlineStyle),"none");
+	const height=await canvas.evaluate(el=>el.clientHeight);
+	await canvas.focus();
+	assert.ok(await canvas.evaluate(el=>el.matches(":focus-visible")));
+	assert.equal(await canvas.evaluate(el=>el.clientHeight),height);
+
 	// 折叠根节点后没有可标出的父组
 	await entity("checkout").getByRole("button",{name:"折叠"}).click();
 	await entity("ask").waitFor({state:"detached"});
@@ -256,6 +263,12 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await detail.getByText(/No errors/).first().waitFor();
 	assert.equal(await track.getAttribute("aria-expanded"),"true");
 	assert.equal((await row.boundingBox())!.height,grid.height);
+
+	// 用户再次收起当前轨道后，重复点击已选中的活动也应重新定位
+	await track.click();
+	assert.equal(await track.getAttribute("aria-expanded"),"false");
+	await page.locator("#events").getByText("pnpm lint",{exact:true}).click();
+	await frame.getByRole("button",{name:"测试命令",expanded:true}).waitFor();
 
 	// 首次失败占用完整时长的 13% 至 29%，按标题中心定位画布中的第一层
 	const failure = {x:box.width*.2,y:label.y-box.y+label.height/2};
@@ -590,6 +603,8 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	t.after(()=>browser.close());
 	const page = await browser.newPage({viewport:{width:1366,height:768}});
 	page.setDefaultTimeout(10_000);
+	const errors:string[] = [];
+	page.on("pageerror",error=>errors.push(error.message));
 	const library = page.locator(".library");
 	const rows = library.locator(".session");
 	const quick = library.locator(".agent-filters button");
@@ -606,6 +621,14 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	assert.deepEqual((await rows.locator(".client-badge").allTextContents()).sort(),["UED","VS Code"]);
 	assert.deepEqual(await quick.allTextContents(),["Codex","Claude","Copilot"]);
 
+	/** 核对桌面和抽屉里的快捷按钮组与搜索框两侧对齐，不占用右侧漏斗的宽度 */
+	async function checkFilterWidth() {
+		const input = (await library.locator(".filter-box .input").boundingBox())!;
+		const buttons = (await library.locator(".agent-filters").boundingBox())!;
+		assert.deepEqual([buttons.x,buttons.width],[input.x,input.width]);
+	}
+	await checkFilterWidth();
+
 	/**
 	 * 按插件标识对齐按钮和徽标，避免会话更新时间影响图标和产品色的比对
 	 * @param items 三个产品的快捷按钮或会话徽标
@@ -619,6 +642,21 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	assert.equal(new Set(badges.map(item=>item.icon)).size,3);
 	assert.equal(new Set(badges.map(item=>item.color)).size,3);
 	assert.deepEqual(await products(quick),badges);
+
+	// 放大多条活动的时间轴，切换会话会重置视窗，旧图表此时仍有待取消的重绘帧
+	const canvas = page.frameLocator('iframe[title="执行轨道"]').locator("canvas").first();
+	await rows.filter({hasText:"Claude Code"}).locator(".session-action").click();
+	await page.locator("#events").getByText("Read",{exact:true}).waitFor();
+	await canvas.waitFor();
+	await page.getByRole("button",{name:"放大",exact:true}).click();
+	await rows.filter({hasText:"GitHub Copilot"}).locator(".session-action").click();
+
+	// 旧时间轴销毁异常会卸载整个工作台，目录、目标事件、详情和新画布都应可用
+	assert.deepEqual(errors,[]);
+	await page.locator("#events").getByText("会话开始",{exact:true}).waitFor();
+	await page.locator("#detail h2").filter({hasText:/^会话开始$/}).waitFor();
+	await canvas.waitFor();
+	assert.ok(await library.isVisible());
 
 	// 从快捷键重新打开目录后，切换会话仍保留列表和搜索词
 	await library.getByRole("button",{name:"关闭会话浏览器"}).click();
@@ -672,18 +710,107 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await library.waitFor({state:"detached"});
 	await page.getByRole("button",{name:"会话浏览器",exact:true}).click();
 	await quick.filter({hasText:"Codex"}).click();
+	await checkFilterWidth();
 	await rows.locator(".session-action").click();
 	await page.locator('#events [data-entity="'+codex+'"]').waitFor();
 	await page.locator(".drawer").waitFor({state:"detached"});
 	await page.setViewportSize({width:901,height:844});
 	await library.locator('.session-action[aria-current=true]').waitFor();
+	assert.deepEqual(errors,[]);
+});
+
+test("从 Copilot 事件定位火焰图时保留缩放，工具卡片和模型提议只累计一次耗时", {timeout:45_000}, async t=>{
+	assert.ok(executablePath);
+	const root=mkdtempSync(join(tmpdir(),"insights-timing-"));
+	const chat=join(root,"Code","User","workspaceStorage","sample","chatSessions");
+	mkdirSync(chat,{recursive:true});
+
+	// 轮次在全局的 60%，工具在 70%，连续放大三次后只有轮次位于视窗内
+	const start=Date.UTC(2026,0,2,3,4,5);
+	const card={kind:"toolInvocationSerialized",toolId:"copilot_readFile",toolCallId:"read",
+		invocationMessage:"读取配置",startedAt:start+7000,completedAt:start+7063};
+	const round={id:"r1",timestamp:start+6000,toolCalls:[{id:"read__vscode-7",name:"read_file",arguments:"{}"}]};
+
+	// 相邻轮次只有记录时刻，密集排列后应形成上下边缘平整的短刻线
+	const points=Array.from({length:7},(_,i)=>({id:"r"+(i+2),timestamp:start+6020+i*20}));
+	const request={timestamp:start,elapsedMs:10000,message:{text:"检查配置"},response:[card],
+		result:{metadata:{toolCallRounds:[round,...points]}}};
+	writeFileSync(join(chat,"demo.json"),JSON.stringify({version:3,sessionId:"demo",requests:[request]}));
+	const url=await startWorkbench(t,root);
+	const browser=await chromium.launch({executablePath,headless:true});
+	t.after(()=>browser.close());
+	const page=await browser.newPage({viewport:{width:1440,height:880},deviceScaleFactor:1.375});
+	page.setDefaultTimeout(10_000);
+	const errors:string[]=[];
+	page.on("pageerror",e=>errors.push(e.message));
+	await page.goto(url);
+	const frame=page.frameLocator('iframe[title="执行轨道"]');
+	const canvas=frame.locator("canvas").first();
+	await canvas.waitFor();
+	const model=page.getByRole("treeitem").filter({hasText:"模型轮次 1"});
+	const proposal=page.getByRole("treeitem").filter({hasText:"read_file"});
+	const current=frame.locator("#overlays .current");
+	const mark=frame.locator("#overlays .mark");
+	const zoom=page.getByRole("button",{name:"放大",exact:true});
+
+	// 模型没有独立耗时，工具提议有可追溯的卡片计时
+	await model.click();
+	await page.locator("#detail").getByText("记录时间",{exact:true}).waitFor();
+	assert.equal(await model.locator('[data-column="duration"]').innerText(),"—");
+	assert.equal(await proposal.locator('[data-column="duration"]').innerText(),"63 ms");
+	assert.equal(await proposal.locator('[data-column="start"]').innerText(),
+		await page.getByRole("treeitem").filter({hasText:"读取配置"}).locator('[data-column="start"]').innerText());
+
+	// 只采样 60% 附近的密集轮次，避开相邻轨道 70% 处的工具柱，以行间空隙扣除竖直网格线
+	const track=await frame.locator("aside").getByText("模型",{exact:true}).boundingBox();
+	const top=track!.y-(await canvas.boundingBox())!.y;
+	const [upper,middle,lower,gap]=await canvas.evaluate((element,[y,h])=>{
+		const node=element as HTMLCanvasElement;
+		const ctx=node.getContext("2d")!;
+		const first=Math.round(y*devicePixelRatio);
+		const end=Math.round((y+h)*devicePixelRatio);
+		return [first+1,Math.floor((first+end)/2),end-3,end-1].map(row=>{
+			const pixels=ctx.getImageData(Math.floor(node.width*.55),row,Math.ceil(node.width*.1),1).data;
+			return pixels.filter((alpha,index)=>index%4===3 && alpha>0).length;
+		});
+	},[top,track!.height] as const);
+	assert.ok(middle!>gap!);
+	assert.equal(upper,gap);
+	assert.equal(lower,gap);
+	await page.getByRole("button",{name:"标记当前活动",exact:true}).click();
+	for(let i=0;i<3;i++) await zoom.click();
+
+	// 标记与定位线相距一秒，比较平移前后这一秒在可见窗口中的占比
+	const before=await mark.evaluate(el=>parseFloat((el as HTMLElement).style.left));
+	assert.ok(before>80 && before<90);
+	await proposal.click();
+	await page.locator("#detail").getByText("关联的 VS Code 工具调用").waitFor();
+	const position=await current.evaluate(el=>parseFloat((el as HTMLElement).style.left));
+	const after=await mark.evaluate(el=>parseFloat((el as HTMLElement).style.left));
+	assert.ok(position>47 && position<50);
+	assert.ok(Math.abs((position-after)-(before-50))<0.01);
+
+	// 手动移开后再次点击相同事件，仍能恢复定位并展开概览
+	await page.getByRole("button",{name:"返回全局"}).click();
+	for(let i=0;i<3;i++) await zoom.click();
+	await current.waitFor({state:"detached"});
+	await page.getByRole("button",{name:"收起时间轴"}).click();
+	await proposal.click();
+	await page.getByRole("button",{name:"收起时间轴"}).waitFor();
+	assert.equal(await current.evaluate(el=>parseFloat((el as HTMLElement).style.left)),position);
+
+	// 累计值包含请求的十秒和工具的 63 毫秒，不会因模型提议再加 63 毫秒
+	await page.getByRole("tab",{name:"统计",exact:true}).click();
+	assert.equal(await page.locator(".numbers>div").filter({hasText:"累计耗时"}).locator("b").innerText(),"10.06 s");
+	assert.deepEqual(errors,[]);
 });
 
 test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeout:90_000 }, async t => {
 	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(),"insights-browser-"));
 	writeFileSync(join(root,"package.json"),JSON.stringify({ name:"scale-test", main:"index.ts" }));
-	// 首批记录中嵌套一个跨越多屏的分支，保持原顺序以便同时测量分页和虚拟滚动
+
+	// e100 和 e200 用于跨屏切换分支，e900 的最后一个子项也是根分支的终点
 	writeFileSync(join(root,"index.ts"),`export default {
 		id:"scale-test",name:"大规模样本",apiVersion:1,version:"1.0.0",source:{
 			async *discover(){yield {id:"scale",title:"十万条合成记录",entries:[{id:"large"}]};},
@@ -696,7 +823,7 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 							sequence:i,start:1000000+i*8,duration:43,outcome:i===1?"denied":i%97===0?"failed":"success",evidence:[]});
 					}
 					const relations=batch===0?entities.slice(1).map((e,i)=>({
-						from:i>=100&&i<199?"e100":"e0",to:e.id,kind:"contains",confidence:"confirmed"
+						from:i>=100&&i<199?"e100":i>=200&&i<299?"e200":i>=900?"e900":"e0",to:e.id,kind:"contains",confidence:"confirmed"
 					})):[];
 					yield {entities,relations};
 				}
@@ -732,23 +859,84 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	assert.equal(pages,50);
 	assert.ok(await page.getByRole("treeitem").count()<80);
 
-	// 指针停在同一位置，滚动后应从根分支切到子分支，移出后恢复屏幕外的选中根项
+	// 指针停在同一位置，滚动后应从根分支切到子分支，移出后恢复选中根项的参考线
 	const list = page.locator("#events");
 	const line = list.locator(".tree-guide");
 	const first = list.locator('[data-entity="e0"]');
+	const sticky = list.locator('[role="treeitem"].sticky');
 	const height = (await first.boundingBox())!.height;
+	assert.equal(await sticky.count(),0);
 	await list.locator('[data-entity="e2"]').hover();
 	const rootLine = (await line.boundingBox())!;
 	await list.evaluate((el,h)=>{el.scrollTop=100*h;},height);
-	await first.waitFor({state:"detached"});
+	await first.and(sticky).waitFor();
 	await list.locator('[data-entity="e102"]').waitFor();
 	const nestedLine = (await line.boundingBox())!;
 	assert.equal(nestedLine.x-rootLine.x,24);
 	assert.equal(nestedLine.height,99*height-9);
 	await page.mouse.move(0,0);
 	assert.equal((await line.boundingBox())!.height,rootLine.height);
+
+	// 滚到各分支中段，祖父和父项应依次占据前两行，原实体不能额外渲染副本
+	const top = (await list.boundingBox())!.y;
+	for (const parent of [100,200]) {
+		await list.evaluate((el,y)=>{el.scrollTop=y;},(parent+50)*height);
+		await list.locator('[data-entity="e'+(parent+54)+'"]').waitFor();
+		for (const [level,index] of [0,parent].entries()) {
+			const row = list.locator('[data-entity="e'+index+'"]');
+			await row.and(sticky).waitFor();
+			assert.equal(await row.count(),1);
+			assert.equal((await row.boundingBox())!.y,top+level*height);
+		}
+		assert.equal(await sticky.count(),2);
+	}
+
+	// 点击吸顶父项仍可查看对应详情，后退还原滚动位置和之前的选中项
+	await list.locator('.sticky[data-entity="e200"]').click();
+	await page.locator("#detail h2").filter({hasText:/^检查 200$/}).waitFor();
+	await page.goBack();
+	await page.locator("#detail h2").filter({hasText:/^检查 0$/}).waitFor();
+	await page.waitForFunction(y=>document.getElementById("events")!.scrollTop===y,250*height);
+	await first.and(sticky).waitFor();
+	assert.equal(await first.getAttribute("aria-selected"),"true");
+
+	// 键盘上移到吸顶区域内原本被遮住的子项时，目标应完整露在父项下方
+	await list.locator('[data-entity="e252"]').click();
+	await list.press("ArrowUp");
+	const previous = list.locator('[data-entity="e251"][aria-selected="true"]');
+	await previous.waitFor();
+	assert.equal((await previous.boundingBox())!.y,top+2*height);
+
+	// 从吸顶行收起当前分支后，选择留在原父项，仍可在同一位置展开
+	const branch = list.locator('[data-entity="e200"]');
+	await branch.getByRole("button",{name:"折叠"}).click();
+	await branch.getByRole("button",{name:"展开"}).waitFor();
+	assert.equal(await branch.getAttribute("aria-selected"),"true");
+	assert.equal((await branch.boundingBox())!.y,top+height);
+	await branch.getByRole("button",{name:"展开"}).click();
+
+	// 父项与祖父项同时到达子树末尾，父项应先被下一棵树推走，祖父项最后离开
+	await list.evaluate((el,y)=>{el.scrollTop=y;},998.5*height);
+	const lastParent = list.locator('.sticky[data-entity="e900"]');
+	await lastParent.waitFor();
+	assert.equal((await lastParent.boundingBox())!.y,top+height/2);
+	await list.evaluate((el,y)=>{el.scrollTop=y;},999*height);
+	await lastParent.waitFor({state:"detached"});
+	assert.equal(await sticky.count(),1);
+	assert.equal(await sticky.getAttribute("data-entity"),"e0");
+	await list.evaluate((el,y)=>{el.scrollTop=y;},1000*height);
+	await sticky.waitFor({state:"detached"});
+
+	// 平铺模式在相同位置不固定祖先，返回树顶时根项也应是普通行
+	await page.getByRole("button",{name:"切换到平铺视图"}).click();
+	await list.evaluate((el,h)=>{el.scrollTop=250*h;},height);
+	await list.locator('[data-entity="e254"]').waitFor();
+	assert.equal(await sticky.count(),0);
 	await list.evaluate(el=>{el.scrollTop=0;});
 	await first.waitFor();
+	await page.getByRole("button",{name:"切换到层级视图"}).click();
+	await first.getByRole("button",{name:"折叠"}).waitFor();
+	assert.equal(await sticky.count(),0);
 
 	// 连续改变可见区间，测量动画帧间隔，选中延迟单独计到检查器实际显示
 	const chart = page.frameLocator('iframe[title="执行轨道"]').locator("canvas").first();

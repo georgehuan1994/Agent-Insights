@@ -109,6 +109,91 @@ test("模型工具别名与工作台卡片按名称和调用标识匹配，内�
 	assert.deepEqual(trace.diagnostics, []);
 });
 
+test("模型轮次只定位记录时点，读取提议沿用唯一卡片的计时及分次写入证据", async t => {
+	const { root, chat } = workspace(t);
+
+	// 整轮请求的起止和耗时都与工具不同，响应卡片的完成时间由后续操作单独写入
+	const call = { id: "read__vscode-7", name: "read_file", arguments: '{"filePath":"price.ts"}' };
+	const metadata = {
+		toolCallRounds: [{ id: "round-1", timestamp: 11000, toolCalls: [call] }, { id: "round-2", timestamp: 17000 }],
+		toolCallResults: { [call.id]: { content: [{ value: "return price;" }] } },
+	};
+	const card = { kind: "toolInvocationSerialized", toolId: "copilot_readFile", toolCallId: "read", startedAt: 12000 };
+	const request = { timestamp: 10000, elapsedMs: 8500, modelState: { completedAt: 19000 }, response: [card], result: { metadata } };
+	writeFileSync(join(chat, "demo.jsonl"), lines([
+		initial, { kind: 2, k: ["requests"], v: [request] },
+		{ kind: 1, k: [...response, 0, "completedAt"], v: 12345 },
+	]));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const rounds = trace.entities.filter(item => item.kind === "model");
+	assert.deepEqual(rounds.map(item => [item.attributes?.roundTimestamp, item.start, item.end, item.duration]), [
+		[11000, 11000, undefined, undefined], [17000, 17000, undefined, undefined],
+	]);
+
+	// 复用的区间只记录两个端点，提议原有输入和返回证据仍排在卡片计时前面
+	const tool = trace.entities.find(item => item.kind === "tool")!;
+	const proposal = trace.entities.find(item => item.kind === "copilot.toolCall")!;
+	assert.deepEqual([tool.start, tool.end, tool.duration], [12000, 12345, undefined]);
+	assert.deepEqual([proposal.start, proposal.end, proposal.duration], [tool.start, tool.end, undefined]);
+	assert.equal(proposal.attributes?.timingSource, "toolInvocationSerialized");
+	assert.equal(proposal.attributes?.timingEntity, tool.id);
+	assert.equal(proposal.attributes?.output, "return price;");
+	assert.deepEqual(proposal.evidence.map(ref => [ref.line, ref.pointer]), [
+		[2, "/v/0/result/metadata/toolCallRounds/0/toolCalls/0"],
+		[2, "/v/0/result/metadata/toolCallResults/read__vscode-7"],
+		[2, "/v/0/response/0/startedAt"], [3, "/v"],
+	]);
+	assert.deepEqual(trace.measurements, []);
+	assert.deepEqual(trace.diagnostics, []);
+});
+
+test("卡片缺失或时间无效时不借用请求时长，开始和完成同一毫秒仍有效", async t => {
+	const { root, chat } = workspace(t);
+
+	// 保留可信的单侧时点，倒序的完成时间和超过日期范围的数值不能进入时间轴
+	const times = [{}, { startedAt: 15 }, { completedAt: 25 }, { startedAt: 40, completedAt: 30 },
+		{ startedAt: "50", completedAt: -1 }, { startedAt: 1e99, completedAt: null }, { startedAt: 60, completedAt: 60 }];
+	const cards = times.map((time, i) => ({ kind: "toolInvocationSerialized", toolId: "copilot_readFile", toolCallId: "r" + i, ...time }));
+	const toolCalls = cards.map(item => ({ id: item.toolCallId, name: "read_file" }));
+	const metadata = { toolCallRounds: [{ id: "round-1", timestamp: -1, toolCalls }, { id: "round-2", timestamp: "70" }] };
+	const request = { timestamp: 10, elapsedMs: 120, response: cards, result: { metadata, timings: { totalElapsed: 110 } } };
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const expected = [[undefined, undefined], [15, undefined], [undefined, 25], [40, undefined],
+		[undefined, undefined], [undefined, undefined], [60, 60]];
+	for (const kind of ["tool", "copilot.toolCall"]) {
+		assert.deepEqual(trace.entities.filter(item => item.kind === kind).map(item => [item.start, item.end]), expected);
+	}
+	assert.ok(trace.entities.filter(item => item.kind === "model").every(item => item.start === undefined && item.attributes?.roundTimestamp === undefined));
+	assert.ok(trace.entities.filter(item => item.kind === "copilot.toolCall" && item.start === undefined && item.end === undefined)
+		.every(item => !item.attributes?.timingSource && !item.attributes?.timingEntity && item.evidence.length === 1));
+});
+
+test("卡片和提议有歧义、命令冲突或跨请求复用标识时不共享计时", async t => {
+	const { root, chat } = workspace(t);
+
+	// 分别模拟多卡片、多提议、工具名不同、终端命令不同和另一请求缺少卡片
+	const card = { kind: "toolInvocationSerialized", toolId: "copilot_readFile", toolCallId: "a", startedAt: 100, completedAt: 200 };
+	const cards = [card, card, { ...card, toolCallId: "b" }, { ...card, toolCallId: "c" },
+		{ ...card, toolCallId: "d", toolId: "run_in_terminal", toolSpecificData: { commandLine: { original: "npm test" } } },
+		{ ...card, toolCallId: "e" }];
+	const toolCalls = [
+		{ id: "a", name: "read_file" }, { id: "b__vscode-1", name: "read_file" }, { id: "b__vscode-2", name: "read_file" },
+		{ id: "c", name: "list_dir" }, { id: "d", name: "run_in_terminal", arguments: { command: "npm run lint" } },
+	];
+	const requests = [
+		{ response: cards, result: { metadata: { toolCallRounds: [{ toolCalls }] } } },
+		{ result: { metadata: { toolCallRounds: [{ toolCalls: [{ id: "e", name: "read_file" }] }] } } },
+	];
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
+	assert.equal(proposals.length, 6);
+	assert.ok(proposals.every(item => item.start === undefined && item.end === undefined && item.evidence.length === 1
+		&& !item.attributes?.timingSource && !item.attributes?.timingEntity));
+	assert.ok(!trace.relations.some(item => item.kind === "observes"));
+});
+
 test("操作重放按最终数组计数，910 个响应片段、463 张卡片和 169 项模型提议独立保留", async t => {
 	const { root, chat } = workspace(t);
 

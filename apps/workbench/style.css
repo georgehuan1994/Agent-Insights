@@ -57,6 +57,8 @@ html, body, #root { margin: 0; height: 100%; overflow: hidden; }
 
 /* 基础排版和控件 */
 :focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+/* 键盘浏览时由选中行和具体控件提示当前位置，容器不再绘制整圈外框 */
+:is(.scroll, .tab-body, .flame-wrap iframe):focus-visible { outline: none; }
 ::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
 [hidden] { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

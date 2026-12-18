@@ -4,9 +4,9 @@ import { createRoot } from "react-dom/client";
 import { Dialog as Sheet, DropdownMenu, Toolbar, Tooltip } from "radix-ui";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { ArrowLeft, ArrowRight, Alert, Info, Moon, IconContext, iconDefaults, Sidebar, Refresh, Search, Settings, Sun, Warning, X } from "./icons.ts";
-import { boot, load, move, open, update, useApp, useSummary, views, type Loaded } from "./model.ts";
+import { boot, load, move, open, select, update, useApp, useSummary, views, type Loaded } from "./model.ts";
 import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "./display.tsx";
-import { Timeline, axisFor } from "./timeline.tsx";
+import { Timeline, axisFor, eventWindow } from "./timeline.tsx";
 import { Inspector } from "./inspector.tsx";
 import { Browser } from "./events.tsx";
 import { Commands, Library, Plugins } from "./library.tsx";
@@ -81,11 +81,30 @@ function Analysis({data,layout,patch,extensions,shortcut,chart}:{
 	chart:ReturnType<typeof usePanelRef>;
 }) {
 	const clock=useApp(s=>s.at.clock);
+	const [locate,setLocate]=useState(0);
 	useSummary(data.snap.id,data.info.pending);
 	const axis=useMemo(()=>axisFor(data,clock),[data,clock]);
 
 	// 768 像素高的桌面约能展示十层轨道，小窗口仍为事件表保留足够高度
 	const height=layout.height||overviewHeight;
+
+	/**
+	 * 点击事件时同步时间轴，在原视窗被历史记录保存后按当前倍率平移
+	 * @param id 事件树或平铺列表中的活动标识
+	 */
+	function selectEvent(id:string) {
+		// 当前时钟没有该事件的坐标时仍展示详情，保留原有时钟和分析区间
+		const point=axis.points.get(id);
+		if (!point) return select(id);
+		select(id,false,{window:eventWindow(axis,point)});
+		setLocate(n=>n+1);
+
+		// 自动展开折叠的概览，键盘焦点继续留在事件列表
+		if (layout.collapsed) {
+			chart.current?.resize(height);
+			patch({collapsed:false});
+		}
+	}
 
 	// 只有用户拖动或使用键盘调整时才保存高度，普通窗口缩放不覆盖首选值
 	return <main>
@@ -96,7 +115,7 @@ function Analysis({data,layout,patch,extensions,shortcut,chart}:{
 		}}>
 			<Panel id="overview" panelRef={chart} minSize={106} maxSize="60%" defaultSize={layout.collapsed?32:height}
 				collapsible collapsedSize={32} groupResizeBehavior={layout.height?"preserve-pixel-size":"preserve-relative-size"}>
-				<Timeline data={data} axis={axis} extensions={extensions} light={layout.light} shortcut={shortcut}
+				<Timeline data={data} axis={axis} extensions={extensions} light={layout.light} shortcut={shortcut} locate={locate}
 					collapsed={layout.collapsed} toggle={()=>{
 						if(layout.collapsed) chart.current?.resize(height);
 						else chart.current?.collapse();
@@ -106,7 +125,7 @@ function Analysis({data,layout,patch,extensions,shortcut,chart}:{
 			<Separator className="divider" aria-label="调整时间轴高度" onDoubleClick={()=>{
 				patch({height:0,collapsed:false});chart.current?.resize(overviewHeight);
 			}}/>
-			<Panel id="results" minSize="35%"><Browser data={data} axis={axis} extensions={extensions}/></Panel>
+			<Panel id="results" minSize="35%"><Browser data={data} axis={axis} extensions={extensions} selectEvent={selectEvent}/></Panel>
 		</Group>
 	</main>;
 }

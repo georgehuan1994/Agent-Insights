@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Select, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Minus, Plus, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
 import type { Contributions } from "@agent-insights/sdk";
@@ -16,6 +16,9 @@ export interface Axis {
 
 	/** 当前所有可比较的坐标 */
 	points: Map<string, Interval>;
+
+	/** 共用计时的记录及其来源，顺序轴上的记录各自占位 */
+	timingSources: Map<string,string>;
 
 	/** 可缩放的完整区间 */
 	full: Interval;
@@ -38,6 +41,7 @@ export function axisFor(data: Loaded, clock?: string): Axis {
 	clocks.push("sequence");
 	const name = clock && clocks.includes(clock) ? clock : preferred;
 	const points = new Map<string, Interval>();
+	const timingSources = new Map<string,string>();
 	let lo = Infinity, hi = -Infinity;
 	for (const [i,row] of data.rows.entries()) {
 		if (name !== "sequence" && (row.start === undefined || (row.clock ?? "unix") !== name)) continue;
@@ -46,8 +50,15 @@ export function axisFor(data: Loaded, clock?: string): Axis {
 		lo = Math.min(lo, start);
 		hi = Math.max(hi, end);
 		points.set(row.id, [start,end]);
+
+		// 同一工具的模型提议与实际执行卡片共享时间，仅在两端坐标一致时共用一条图形
+		const source=row.attributes?.timingEntity;
+		if (name!=="sequence" && row.attributes?.timingSource==="toolInvocationSerialized" && typeof source==="string" && source!==row.id) {
+			const owner=data.byId.get(source);
+			if (owner && owner.start===row.start && owner.end===row.end && owner.clock===row.clock) timingSources.set(row.id,source);
+		}
 	}
-	return { name, clocks, points, full: points.size ? [lo,Math.max(hi,lo+1)] : [0,1] };
+	return { name, clocks, points, timingSources, full: points.size ? [lo,Math.max(hi,lo+1)] : [0,1] };
 }
 
 /**
@@ -85,6 +96,7 @@ function tracks(data:Loaded,axis:Axis,extensions?:Contributions) {
 		byKind.set(t.kind,items);
 	}
 	for(const row of data.rows) {
+		if(axis.timingSources.has(row.id)) continue;
 		const matches=byKind.get(row.kind);
 		if(matches){
 			for(const t of matches) append("ext."+t.id,t.title,row.id);
@@ -116,6 +128,26 @@ function clamp(from: number,width: number,full: Interval): Interval {
 	return [start,start+size];
 }
 
+/**
+ * 保持当前缩放并将事件移到视窗内，长事件优先露出起点和前文
+ * @param axis 当前时钟的完整区间和活动坐标
+ * @param point 目标事件的起止位置
+ * @returns 平移后的可见范围，未缩放时沿用全局视图
+ */
+export function eventWindow(axis:Axis,point:Interval):Interval|undefined {
+	const view=useViewport.getState();
+	if (!view) return;
+	const width=view[1]-view[0];
+	const [lo,hi]=axis.full;
+	if (width>=hi-lo) return;
+
+	// 短事件居中，超过视窗宽度的事件在左侧预留一成空间，靠近两端时贴边
+	const duration=point[1]-point[0];
+	const before=duration>width ? width/10 : (width-duration)/2;
+	const start=Math.max(lo,Math.min(hi-width,point[0]-before));
+	return [start,start+width];
+}
+
 /** 由工作台负责布局、选择和筛选的执行概览 */
 interface ITimeline {
 	/** 本次执行的完整数据 */
@@ -133,6 +165,9 @@ interface ITimeline {
 	/** 是否只保留时间轴工具栏 */
 	collapsed: boolean;
 
+	/** 事件列表的显式定位次数，同一事件再次点击时也会递增 */
+	locate: number;
+
 	/** 切换时间轴展开状态 */
 	toggle: ()=>void;
 
@@ -144,7 +179,7 @@ interface ITimeline {
  * 使用本机 DevTools 火焰图提供时间刻度、命中、缩放和区间框选
  * @param props 当前数据和工作台状态
  */
-export function Timeline({data,axis,extensions,light,collapsed,toggle,shortcut}:ITimeline) {
+export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,shortcut}:ITimeline) {
 	const selected=useApp(s=>s.at.selected);
 	const range=useApp(s=>s.at.range);
 	const [api,setApi]=useState<FlameApi>();
@@ -188,18 +223,25 @@ export function Timeline({data,axis,extensions,light,collapsed,toggle,shortcut}:
 			hover:setHover,
 		});
 	},[api,source,sequence]);
-	useEffect(()=>()=>api?.dispose(),[api]);
+
 	useLayoutEffect(()=>{
 		if(!api) return;
+
+		// 在时间轴共用卡片坐标时，列表选择、详情与书签仍保留各自的原始标识
+		const target=axis.timingSources.get(selected) ?? selected;
+		const markers=marks.map(id=>axis.timingSources.get(id) ?? id);
 
 		/**
 		 * 直接同步视窗，连续滚轮操作无需每帧重新渲染整组工具栏和选项
 		 * @param viewport 可见区间，省略时显示全局
 		 */
-		const sync=(viewport?:Interval)=>api.setState({light,selected,window:viewport,range,marks});
+		const sync=(viewport?:Interval)=>api.setState({light,selected:target,window:viewport,range,marks:markers,locate});
 		sync(useViewport.getState());
 		return useViewport.subscribe(sync);
-	},[api,source,light,selected,range,marks]);
+	},[api,source,light,selected,range,marks,axis,locate]);
+
+	// 切换会话会重置缩放并触发重绘，必须在 React 移除 iframe 前让 DevTools 通过原窗口取消动画帧
+	useLayoutEffect(()=>()=>api?.dispose(),[api]);
 
 	const point=axis.points.get(selected);
 
@@ -289,7 +331,9 @@ export function Timeline({data,axis,extensions,light,collapsed,toggle,shortcut}:
 			}}/>
 			{(error || !source.tracks.length) && <div className="empty">{error?"时间轴加载失败，仍可在下方浏览活动":all.length?"请在管理轨道中显示轨道":"当前时钟没有活动"}</div>}
 		</div>
-		<div className="chart-hint truncate">{hover || (axis.points.size.toLocaleString()+" 项 · 拖动平移 · Shift + 拖动框选 · 滚轮缩放")}</div>
+		<div className="chart-hint truncate">{hover || (selected && !point && !sequence
+			? "所选活动在当前时钟下没有时间坐标，可切换到顺序轴定位"
+			: axis.points.size.toLocaleString()+" 项 · 拖动平移 · Shift + 拖动框选 · 滚轮缩放")}</div>
 		{cluster.length>0 && <Dialog title={"选择活动 · "+cluster.length+" 项"} onClose={()=>setCluster([])}>
 			<div className="scroll">{cluster.slice(0,limit).map(id=>{
 				const row=data.byId.get(id);
