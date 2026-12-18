@@ -1,11 +1,15 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Command } from "cmdk";
-import { ArrowRight, CaretDown, CaretRight, Filter, GitBranch, Pin, Unpin, Refresh, Search, Star, Diagnostics, X } from "./icons.ts";
+import { ArrowRight, CaretDown, CaretRight, Filter, Folder, GitBranch, Refresh, Search, Star, Diagnostics, X } from "./icons.ts";
+import { AgentLogo } from "./agent-logos.tsx";
 import type { SessionRow } from "../../packages/engine/protocol.ts";
 import { Dialog, duration, IconButton, modifier, Popup, pref, save, Summary } from "./display.tsx";
 import { discover, load, move, open, preferred, select, update, useApp, views } from "./model.ts";
 import "./explorer.css";
+
+/** 按展示顺序关联内置来源的插件 ID 和快捷筛选名称 */
+const quickAgents = [["codex","Codex"],["claude","Claude"],["copilot","Copilot"]] as const;
 
 /**
  * 按日期显示会话最近活跃时间
@@ -32,23 +36,21 @@ interface Group {
 
 /**
  * 按客户端、项目和来源筛选原生会话或宿主诊断入口
- * @param props 目录停靠状态与操作
+ * @param props 会话列表的关闭操作
  */
-export function Library({pinned,onPin,onClose}: {
-	/** 是否将会话浏览器固定到工作台 */
-	pinned:boolean;
-
-	/** 在固定显示和临时展开之间切换 */
-	onPin:()=>void;
-
+export function Library({onClose}: {
 	/** 关闭会话浏览器 */
 	onClose:()=>void;
 }) {
 	const catalog = useApp(s=>s.catalog);
 	const entry = useApp(s=>s.at.entry);
 
-	// 临时目录在成功打开会话后会卸载，再次进入宿主诊断时保留当前入口的类别
-	const [initial] = useState(()=>catalog.sessions.find(s=>s.diagnostic && s.entries.some(e=>e.id===entry)));
+	// 从关联或链接打开 UED 记录后仍展示普通会话，只恢复有独立入口的诊断分类
+	const diagnostic = catalog.plugins.filter(p=>p.diagnostic && p.id!=="ued");
+	const [initial] = useState(()=>catalog.sessions.find(s=>s.diagnostic && diagnostic.some(p=>p.id===s.plugin) && s.entries.some(e=>e.id===entry)));
+
+	// 快捷按钮与更多筛选共用插件 ID，其他插件仍可通过下拉菜单选择
+	const agents = catalog.plugins.filter(p=>!p.diagnostic);
 	const [text,setText] = useState("");
 	const [plugin,setPlugin] = useState("");
 	const [client,setClient] = useState("");
@@ -60,8 +62,8 @@ export function Library({pinned,onPin,onClose}: {
 	const [favorites,setFavorites] = useState(()=>pref<string[]>("stars",[]));
 	const [collapsed,setCollapsed] = useState(new Set<string>());
 	const scroller = useRef<HTMLDivElement>(null);
-	const diagnostic = catalog.plugins.filter(p=>p.diagnostic);
 	const filterCount = [kind,client,workspace,period,plugin].filter(Boolean).length;
+	const quickSelected = quickAgents.some(([id])=>id===plugin);
 
 	/**
 	 * 重置来源相关的条件，切换诊断模式时同时清空搜索文本
@@ -115,17 +117,21 @@ export function Library({pinned,onPin,onClose}: {
 	},[items]);
 	const virtual = useVirtualizer({
 		count:items.length,getScrollElement:()=>scroller.current,getItemKey:getKey,
-		estimateSize:index=>"items" in items[index]! ? 24 : 44,overscan:8
+		estimateSize:index=>"items" in items[index]! ? 30 : 50,overscan:8
 	});
 
 	// 修改筛选后从第一项开始，避免沿用上一次搜索留下的滚动位置
 	useLayoutEffect(()=>{virtual.scrollToOffset(0);},[text,kind,client,workspace,period,plugin,host,virtual]);
 
-	// 首次展开目录或从命令面板切换会话时，定位当前入口，不打断后续手动滚动
+	// 刷新时链接中的入口可能早于目录到达，等目录包含该会话后再定位，后续加载其他来源时不打断手动滚动
+	const revealed = useRef("");
 	useLayoutEffect(()=>{
+		if (!entry || entry===revealed.current) return;
 		const index = items.findIndex(row=>!("items" in row) && row.entries.some(e=>e.id===entry));
-		if (index>=0) virtual.scrollToIndex(index,{align:"auto"});
-	},[entry,virtual]);
+		if (index<0) return;
+		revealed.current=entry;
+		virtual.scrollToIndex(index,{align:"auto"});
+	},[entry,catalog,virtual]);
 
 	/**
 	 * 提取常规会话中存在的候选值
@@ -180,7 +186,6 @@ export function Library({pinned,onPin,onClose}: {
 		<div className="bar library-head">
 			<b>{host?"宿主诊断":"会话"}</b><small>{count.toLocaleString()}</small><i/>
 			<IconButton label="重新扫描目录" icon={Refresh} onClick={()=>void discover(true)}/>
-			<IconButton className="pin-library" label={pinned?"取消固定会话浏览器":"固定会话浏览器"} icon={pinned?Unpin:Pin} onClick={onPin}/>
 			<IconButton label="关闭会话浏览器" icon={X} onClick={onClose}/>
 		</div>
 		<div className="filter-box">
@@ -214,7 +219,7 @@ export function Library({pinned,onPin,onClose}: {
 					<div className="session-filters">
 						<label>Agent<select aria-label="Agent" value={plugin} onChange={e=>setPlugin(e.target.value)}>
 							<option value="">全部 Agent</option>
-							{catalog.plugins.filter(p=>!p.diagnostic).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+							{agents.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
 						</select></label>
 						<label>客户端<select aria-label="客户端" value={client} onChange={e=>setClient(e.target.value)}>
 							<option value="">全部客户端</option>{distinct("client").map(c=><option key={c}>{c}</option>)}
@@ -235,7 +240,14 @@ export function Library({pinned,onPin,onClose}: {
 			</div>
 			{host ? <select aria-label="诊断类别" value={kind} onChange={e=>setKind(e.target.value)}>
 				<option value="window">窗口日志</option><option value="session">宿主会话</option><option value="files">文件追踪</option>
-			</select> : filterCount>0 && <button className="filter-summary" onClick={()=>resetFilters()} title="清除会话筛选">
+			</select> : <div className="agent-filters" role="group" aria-label="按 Agent 筛选">
+				{quickAgents.map(([id,label])=><button key={id} data-plugin={id} aria-pressed={plugin===id}
+					disabled={!agents.some(p=>p.id===id)} onClick={()=>setPlugin(plugin===id?"":id)}>
+					<AgentLogo plugin={id}/>{label}
+				</button>)}
+			</div>}
+			{/* 只有快捷按钮已标明的条件时，省去重复摘要，避免会话列表上下跳动 */}
+			{!host && filterCount>(quickSelected?1:0) && <button className="filter-summary" onClick={()=>resetFilters()} title="清除会话筛选">
 				已应用 {filterCount} 项筛选 <X/>
 			</button>}
 		</div>
@@ -250,7 +262,9 @@ export function Library({pinned,onPin,onClose}: {
 						const name = row.title.split(/[\\/]/).filter(Boolean).at(-1) ?? row.title;
 						return <div key={v.key} data-index={v.index} ref={virtual.measureElement} style={style} className="virtual">
 							<button className="session-action folder" title={row.title} aria-expanded={!closed} onClick={()=>toggleGroup(row.key)}>
-								{closed?<CaretRight/>:<CaretDown/>}<span className="truncate">{name}</span><i/><small>{row.items.length}</small>
+								{closed?<CaretRight/>:<CaretDown/>}
+								{row.key==="stars"?<Star weight="fill"/>:<Folder weight="duotone"/>}
+								<span className="truncate">{name}</span><i/><small>{row.items.length}</small>
 							</button>
 						</div>;
 					}
@@ -260,8 +274,11 @@ export function Library({pinned,onPin,onClose}: {
 						<button className="session-action" data-entry={target} aria-current={row.entries.some(e=>e.id===entry)}
 							title={row.notice || row.title} onClick={()=>target ? open(target) : update({notice:row.notice ?? "此记录没有可用的入口"})}>
 							<span className="row"><span className="truncate">{row.title}</span><i/><small>{stamp(row.updatedAt)}</small></span>
-							<span className="row">
-								<small className="truncate">{[row.agent,row.client].filter(Boolean).join(" · ")}</small>
+							<span className="row session-meta">
+								<span className="badge agent-badge" data-plugin={row.plugin} title={row.agent}>
+									<AgentLogo plugin={row.plugin}/><span className="truncate">{row.agent}</span>
+								</span>
+								{row.client && <span className="badge client-badge truncate" title={row.client}>{row.client}</span>}
 								{row.entries.length>1 && <GitBranch/>}{!target && <small className="warn">不可用</small>}
 							</span>
 						</button>

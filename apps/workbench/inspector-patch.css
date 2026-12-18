@@ -1,0 +1,37 @@
+/* 补丁与文件面板共用主题色，检查器中为窄列保留独立的行号和差异标记 */
+.inspector-patch-file { border-bottom:1px solid var(--line) }
+.inspector-patch-file > summary { padding:5px 9px; gap:7px; background:var(--panel) }
+.inspector-patch-file > summary:hover { background:var(--hover) }
+.inspector-patch-file .patch-name { color:var(--bright); font-weight:600 }
+.inspector-patch-file .patch-folder { flex:1; font-size:11px }
+.inspector-patch-file .tag { font-size:11px }
+.inspector-patch-file > summary .mono { flex:none }
+.inspector-patch-move { padding:4px 10px; color:var(--muted); overflow-wrap:anywhere }
+.inspector-patch-line td {
+	border:0;
+	padding:0 6px 0 0;
+	height:19px;
+	line-height:19px;
+	white-space:pre-wrap;
+	overflow-wrap:anywhere;
+	tab-size:4;
+}
+.inspector-patch-line .number,
+.inspector-patch-line .mark {
+	width:1%;
+	padding:0 4px;
+	white-space:nowrap;
+	text-align:right;
+	color:var(--muted);
+}
+.inspector-patch-line .number { background:color-mix(in srgb,var(--muted) 8%,transparent); user-select:none; font-size:11px }
+.inspector-patch-line .mark { padding-inline:5px; text-align:center }
+.inspector-patch-line.hunk td {
+	padding:1px 8px;
+	color:color-mix(in srgb,var(--accent) 40%,var(--text));
+	background:color-mix(in srgb,var(--accent) 8%,var(--bg));
+}
+.inspector-patch-line.added { background:color-mix(in srgb,var(--positive) 14%,var(--bg)) }
+.inspector-patch-line.removed { background:color-mix(in srgb,var(--danger) 14%,var(--bg)) }
+.inspector-patch-file > summary .added,.inspector-patch-line.added .mark { color:var(--positive) }
+.inspector-patch-file > summary .removed,.inspector-patch-line.removed .mark { color:var(--danger) }

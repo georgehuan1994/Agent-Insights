@@ -19,7 +19,9 @@ import { BookmarkIcon } from "@phosphor-icons/react/Bookmark";
 
 export type { Icon };
 export { IconContext } from "@phosphor-icons/react/dist/lib/context";
-export { StarIcon as Star, BookmarkIcon as Bookmark, XCircleIcon as CopyFailed };
+export { StarIcon as Star, BookmarkIcon as Bookmark, XCircleIcon as CopyFailed, RobotIcon as Robot, TerminalIcon as Terminal };
+export { BracketsCurlyIcon as BracketsCurly } from "@phosphor-icons/react/BracketsCurly";
+export { TextAlignLeftIcon as TextOutput } from "@phosphor-icons/react/TextAlignLeft";
 
 // 界面命令与会话目录
 export { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/MagnifyingGlass";
@@ -34,7 +36,7 @@ export { XIcon as X } from "@phosphor-icons/react/X";
 export { MoonIcon as Moon } from "@phosphor-icons/react/Moon";
 export { SunIcon as Sun } from "@phosphor-icons/react/Sun";
 export { PushPinIcon as Pin } from "@phosphor-icons/react/PushPin";
-export { PushPinSlashIcon as Unpin } from "@phosphor-icons/react/PushPinSlash";
+export { FolderIcon as Folder } from "@phosphor-icons/react/Folder";
 export { GitBranchIcon as GitBranch } from "@phosphor-icons/react/GitBranch";
 export { StethoscopeIcon as Diagnostics } from "@phosphor-icons/react/Stethoscope";
 

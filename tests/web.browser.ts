@@ -1,11 +1,11 @@
 import { strict as assert } from "node:assert";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { chromium, type Locator } from "playwright-core";
 
 // 支持 CI 显式指定浏览器，也可使用系统安装的 Chrome 或 Edge
@@ -17,19 +17,38 @@ const executablePath = [
 	"/usr/bin/chromium", "/usr/bin/google-chrome", chromium.executablePath(),
 ].find(file => file && existsSync(file));
 
-test("演示工作台从一次失败定位证据、比较复测并查看文件版本", { timeout: 60_000 }, async t => {
-	assert.ok(executablePath, "请通过 CHROME_PATH 指定 Chromium 浏览器");
-	const child = fork("dist/cli.mjs", ["--demo","--port","0","--no-open"], { silent: true, execArgv: [] });
+/**
+ * 启动打包后的工作台，返回本次测试的回环地址
+ * @param t 负责在测试结束后关闭子进程的上下文
+ * @param root 内置插件的合成目录根，省略时只加载演示插件
+ */
+async function startWorkbench(t:TestContext,root?:string) {
+	// 内置来源、VS Code 附加目录和外部插件清单均与本机配置隔离
+	const env = root ? {
+		...process.env, AGENT_INSIGHTS_HOME:join(root,"insights"), VSCODE_USER_HOME:join(root,"Code","User"),
+		CODEX_HOME:join(root,"codex"), CLAUDE_CONFIG_DIR:join(root,"claude"),
+		COPILOT_HOME:join(root,"copilot"), UED_HOME:join(root,"ued")
+	} : process.env;
+	const args = ["--port","0","--no-open"];
+	if (!root) args.unshift("--demo");
+	const child = fork("dist/cli.mjs", args, { env, silent:true, execArgv:[] });
 	t.after(async () => {
 		if (child.connected) {
 			const stopped = once(child,"exit");
 			child.disconnect();
 			await stopped;
 		}
+		if (root) rmSync(root,{recursive:true,force:true,maxRetries:3});
 	});
 	const [output] = await once(child.stdout!,"data");
 	const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(String(output))?.[0];
 	assert.ok(url);
+	return url;
+}
+
+test("演示工作台从一次失败定位证据、比较复测并查看文件版本", { timeout: 60_000 }, async t => {
+	assert.ok(executablePath, "请通过 CHROME_PATH 指定 Chromium 浏览器");
+	const url = await startWorkbench(t);
 
 	// 保护本机接口，未经工作台约定的调用不得读取目录
 	const endpoint = url + "api/catalog";
@@ -134,7 +153,8 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	const canvas = frame.locator("canvas").first();
 	await canvas.waitFor();
 	assert.equal(await page.evaluate(()=>Object.hasOwn(Node.prototype,"traverseNextTextNode")), false);
-	assert.equal(await page.locator(".library").count(),0);
+	await page.locator(".library .session-action[aria-current=true]").waitFor();
+	assert.equal(await page.getByRole("button",{name:/固定会话浏览器/}).count(),0);
 	if (process.env.INSIGHTS_SCREENSHOT) await page.screenshot({ path: process.env.INSIGHTS_SCREENSHOT });
 
 	// 三个叶节点分别是用户消息、权限申请和读取工具，首个图标不会误取父节点的折叠箭头
@@ -376,18 +396,27 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await page.locator('[role="dialog"]').waitFor({state:"detached"});
 	await button("切换主题").click();
 	await page.locator(".shell.light").waitFor();
+
+	// 旧版保存的未固定状态不能覆盖默认展开，主题等其他偏好仍应生效
+	await button("关闭会话浏览器").click();
+	await page.locator(".library").waitFor({state:"detached"});
+	await page.evaluate(()=>{
+		const layout = JSON.parse(localStorage.getItem("ai.layout")!);
+		localStorage.setItem("ai.layout",JSON.stringify({...layout,pinned:false}));
+	});
 	await page.reload();
 	await page.locator(".shell.light").waitFor();
 	await page.getByText("区间并集",{exact:true}).waitFor();
+	await page.locator(".library").waitFor();
 
-	// 固定、重新打开和临时隐藏目录都应保留检查器及中心视图
+	// 手动关闭后可从快捷键回到搜索框，折叠项目不影响会话计数和当前视图
+	await button("关闭会话浏览器").click();
 	await page.keyboard.press("Control+p");
-	await button("固定会话浏览器").click();
-	await page.reload();
-	await button("取消固定会话浏览器").waitFor();
+	await page.locator("#findSession:focus").waitFor();
 	await tab("事件").click();
 	await page.locator(".folder").first().click();
 	assert.equal(await page.locator(".session").count(),0);
+	assert.equal(await page.locator(".library-head small").textContent(),"1");
 	await page.locator(".folder").first().click();
 	await page.locator(".session").first().waitFor();
 	await page.locator(".session").first().hover();
@@ -400,6 +429,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await button("工作台设置").click();
 	await page.getByRole("menuitem",{name:"重置布局"}).click();
 	await page.waitForFunction(()=>document.querySelector("#overview")!.clientHeight>200);
+	await page.locator(".library").waitFor();
 	await page.locator(".shell.light").waitFor();
 	await page.getByRole("combobox",{name:"时钟域"}).click();
 	await page.getByRole("option",{name:"顺序轴"}).click();
@@ -439,6 +469,214 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await page.goto(url+"#"+hash);
 	await page.getByText(/定位失效，原对象已变化或不存在/).waitFor();
 	assert.deepEqual(errors, []);
+});
+
+test("检查器高亮命令、输出与补丁，查看和复制原文时保留完整内容", {timeout:30_000}, async t=>{
+	assert.ok(executablePath);
+	const url = await startWorkbench(t);
+	const browser = await chromium.launch({executablePath,headless:true});
+	t.after(()=>browser.close());
+	const page = await browser.newPage();
+	page.setDefaultTimeout(6000);
+
+	// 同一活动同时携带按 Windows 路径分组的执行结果和工具提交的原始补丁
+	const literal = '<img data-sample="literal">';
+	const changes = {
+		"D:\\demo\\a.ts":{type:"update",unified_diff:"@@ -1 +1 @@\n-oldValue\n+newValue\n"},
+		"D:\\demo\\b.ts":{type:"add",content:"export const count = 2;\n"}
+	};
+	const input = "*** Begin Patch\n*** Update File: src/input.ts\n@@\n-beforeInput\n+afterInput\n*** End Patch";
+	await page.route(request=>request.pathname==="/api/inspect",async route=>{
+		const response = await route.fetch();
+		const json = await response.json();
+		json.entity.attributes = {
+			command:'git diff -- "D:\\demo\\a.ts"', output:"\u001b[36m  D:\\demo\\a.ts:7:1\u001b[0m ERROR: "+literal+"\n\u001b[33m注意\u001b[0m",
+			arguments:{cmd:"Get-Content -LiteralPath $env:LOG_FILE",workdir:"D:\\demo"},
+			metadata:{count:2,enabled:true}, exitCode:1, changes, input
+		};
+		await route.fulfill({response,json});
+	});
+	await page.goto(url);
+	const detail = page.locator("#detail");
+
+	// 高亮应实际改变词元颜色，日志里的 HTML 仍按字面显示
+	for (const kind of ["command","output","json"]) {
+		const block = detail.locator('.inspector-code[data-kind="'+kind+'"]').first();
+		await block.locator("span").first().waitFor();
+		assert.ok(await block.evaluate(node=>Array.from(node.querySelectorAll("span")).some(span=>
+			getComputedStyle(span).color!==getComputedStyle(node).color)),kind);
+	}
+
+	// 路径末尾的终端重置码不能泄漏到文本中，也不能覆盖下一段错误提示的颜色
+	assert.equal(await detail.locator('.inspector-code[data-kind="output"]').first().textContent(),"  D:\\demo\\a.ts:7:1 ERROR: "+literal+"\n注意");
+	assert.equal(await detail.locator(".inspector-code .tok-bad").textContent(),"ERROR");
+	assert.equal(await detail.locator("img[data-sample]").count(),0);
+	assert.equal(await detail.locator(".inspector-code .tok-warn").textContent(),"注意");
+	assert.equal(await detail.locator(".inspector-code .tok-variable").textContent(),"$env:LOG_FILE");
+	assert.equal(await detail.locator(".field-value .tok-bad").textContent(),"1");
+
+	// 两种格式分别按文件展示，增删行应归属于各自的文件
+	const files = detail.locator(".inspector-patch details.inspector-patch-file");
+	await files.nth(2).waitFor();
+	assert.equal(await files.count(),3);
+	const update = files.filter({hasText:"a.ts"});
+	assert.match(await update.locator(".inspector-patch-line.removed").textContent() ?? "",/oldValue/);
+	assert.match(await update.locator(".inspector-patch-line.added").textContent() ?? "",/newValue/);
+	assert.match(await files.filter({hasText:"b.ts"}).textContent() ?? "",/export const count/);
+	assert.equal(await files.filter({hasText:"b.ts"}).locator(".tok-keyword").first().textContent(),"export");
+	assert.match(await files.filter({hasText:"input.ts"}).locator(".inspector-patch-line.added").textContent() ?? "",/afterInput/);
+	assert.equal(await update.locator(".inspector-patch-line.added .number").last().textContent(),"1");
+	await update.locator("summary").click();
+	assert.equal(await update.locator("table").isVisible(),false);
+	assert.equal(await files.filter({hasText:"b.ts"}).locator("table").isVisible(),true);
+
+	// 只在测试页接管写入，验证格式化视图复制的内容和原文一致，避免覆盖本机剪贴板
+	const original = JSON.stringify(changes,null,2);
+	await page.evaluate(()=>{
+		navigator.clipboard.writeText = async text=>sessionStorage.setItem("copy",text);
+	});
+	await detail.getByRole("button",{name:"复制changes",exact:true}).click();
+	assert.equal(await page.evaluate(()=>sessionStorage.getItem("copy")),original);
+	await detail.getByRole("button",{name:"查看changes原文",exact:true}).click();
+	assert.equal(await detail.locator("pre.raw-value").filter({hasText:"unified_diff"}).textContent(),original);
+});
+
+test("会话目录按产品筛选，切换会话和查看宿主关联时保留桌面列表", {timeout:45_000}, async t=>{
+	assert.ok(executablePath);
+	const root = mkdtempSync(join(tmpdir(),"insights-library-"));
+	const cwd = "D:\\demo";
+	const codex = "019b6000-1111-7000-8000-000000000001";
+	const sessionId = "123e4567-e89b-42d3-a456-426614174000";
+	const copilot = "123e4567-e89b-42d3-a456-426614174001";
+
+	/**
+	 * 按各插件实际扫描的目录结构写入合成日志
+	 * @param path 相对于合成目录根的日志路径
+	 * @param rows 按发生顺序排列的 JSON 记录或宿主协议行
+	 */
+	function write(path:string,rows:unknown[]) {
+		const file = join(root,path);
+		mkdirSync(dirname(file),{recursive:true});
+		writeFileSync(file,rows.map(row=>typeof row==="string"?row:JSON.stringify(row)).join("\n")+"\n");
+	}
+
+	// 同一项目中保留三种来源，Codex 未报告客户端，Copilot 明确由 VS Code 迁移
+	write("codex/sessions/2026/01/02/rollout-2026-01-02T03-04-05-"+codex+".jsonl",[
+		{ordinal:0,type:"session_meta",payload:{id:codex,cwd}}
+	]);
+	write("copilot/session-state/"+copilot+"/events.jsonl",[
+		{id:"start",type:"session.start",timestamp:"2026-01-02T03:04:05Z",
+			data:{sessionId:copilot,producer:"vscode-copilot-migration",context:{cwd}}}
+	]);
+
+	// 用 UED 创建记录核验 Claude 会话的客户端，用相同工具标识关联两侧的读取操作
+	write("claude/projects/D--demo/"+sessionId+".jsonl",[
+		{sessionId,type:"user",uuid:"user",cwd,message:{content:"检查配置"}},
+		{sessionId,type:"assistant",uuid:"answer",message:{id:"msg",content:[{type:"tool_use",id:"read",name:"Read",input:{}}]}}
+	]);
+	const header = "[10:01:01] [info] [renderer:1] [claude-code#test] ";
+	const session = JSON.stringify({sessionId});
+	write("ued/logs/20260102T100101/window-1/acpProtocol.log",[
+		header+"→ Request 'session/new' (1) params={}",
+		header+"← Response 'session/new' (1) result="+session,
+		header+"→ Request 'session/prompt' (2) params="+session,
+		header+"← Notification 'session/update' params="+JSON.stringify({sessionId,
+			update:{sessionUpdate:"tool_call",toolCallId:"read",status:"completed",title:"宿主读取配置"}}),
+		header+"← Response 'session/prompt' (2) result="+JSON.stringify({stopReason:"end_turn"})
+	]);
+
+	const url = await startWorkbench(t,root);
+	const browser = await chromium.launch({executablePath,headless:true});
+	t.after(()=>browser.close());
+	const page = await browser.newPage({viewport:{width:1366,height:768}});
+	page.setDefaultTimeout(10_000);
+	const library = page.locator(".library");
+	const rows = library.locator(".session");
+	const quick = library.locator(".agent-filters button");
+	const selected = library.locator(".agent-filters button[aria-pressed=true]");
+	const search = library.getByRole("searchbox");
+	await page.goto(url);
+
+	// 等全部来源完成发现，核对项目只统计原生会话
+	await rows.nth(2).waitFor();
+	await rows.locator(".client-badge").filter({hasText:"UED"}).waitFor();
+	assert.equal(await library.locator(".folder small").textContent(),"3");
+	assert.equal(await library.getByRole("button",{name:"UED 诊断"}).count(),0);
+	assert.deepEqual((await rows.locator(".agent-badge").allTextContents()).sort(),["Claude Code","Codex","GitHub Copilot"]);
+	assert.deepEqual((await rows.locator(".client-badge").allTextContents()).sort(),["UED","VS Code"]);
+	assert.deepEqual(await quick.allTextContents(),["Codex","Claude","Copilot"]);
+
+	/**
+	 * 按插件标识对齐按钮和徽标，避免会话更新时间影响图标和产品色的比对
+	 * @param items 三个产品的快捷按钮或会话徽标
+	 */
+	const products = (items:Locator)=>items.evaluateAll(nodes=>nodes.map(node=>({
+		id:node.getAttribute("data-plugin")!, icon:node.querySelector("svg")!.innerHTML, color:getComputedStyle(node).color
+	})).sort((a,b)=>a.id.localeCompare(b.id)));
+
+	// 默认状态下每个产品都有独立的图标和颜色，按钮与对应徽标保持一致
+	const badges = await products(rows.locator(".agent-badge"));
+	assert.equal(new Set(badges.map(item=>item.icon)).size,3);
+	assert.equal(new Set(badges.map(item=>item.color)).size,3);
+	assert.deepEqual(await products(quick),badges);
+
+	// 从快捷键重新打开目录后，切换会话仍保留列表和搜索词
+	await library.getByRole("button",{name:"关闭会话浏览器"}).click();
+	await page.keyboard.press("Control+p");
+	await search.fill("demo");
+	await quick.filter({hasText:"Codex"}).click();
+	await rows.locator(".session-action").click();
+	await page.locator('#events [data-entity="'+codex+'"]').waitFor();
+	assert.equal(await rows.locator(".client-badge").count(),0);
+
+	// 快捷按钮与下拉菜单双向同步，选中按钮不再通过内阴影绘制底部高亮线
+	const more = library.getByRole("button",{name:"更多筛选"});
+	await more.click();
+	const agent = page.getByRole("combobox",{name:"Agent",exact:true});
+	assert.equal(await agent.inputValue(),"codex");
+	await agent.selectOption("claude");
+	await page.getByRole("combobox",{name:"客户端"}).selectOption("UED");
+	await page.keyboard.press("Escape");
+	await more.and(page.locator(":focus")).waitFor();
+	assert.deepEqual(await selected.allTextContents(),["Claude"]);
+	assert.equal(await selected.evaluate(node=>getComputedStyle(node).boxShadow),"none");
+
+	// 改选 Copilot 仍受客户端限制，再次点击只清除产品条件
+	const copilotButton = quick.filter({hasText:"Copilot"});
+	await copilotButton.click();
+	await library.getByText("没有匹配的会话").waitFor();
+	await copilotButton.click();
+	assert.equal(await selected.count(),0);
+	assert.deepEqual(await rows.locator(".agent-badge").allTextContents(),["Claude Code"]);
+	assert.equal(await search.inputValue(),"demo");
+
+	// 从搜索框切换到 Claude，沿关联跳入宿主后，目录仍展示原生会话
+	await search.click();
+	await search.press("Enter");
+	await rows.locator('.session-action[aria-current=true]').waitFor();
+	await page.locator("#events").getByText("Read",{exact:true}).click();
+	await page.getByRole("tab",{name:"关联"}).click();
+	await page.locator("#detail .relation").filter({hasText:"宿主读取配置"}).click();
+	await page.locator("#events").getByText("宿主读取配置").waitFor();
+	assert.equal(await search.inputValue(),"demo");
+	assert.deepEqual(await rows.locator(".agent-badge").allTextContents(),["Claude Code"]);
+
+	// 重新挂载时不能根据当前 UED 记录进入已移除的分类浏览
+	await library.getByRole("button",{name:"关闭会话浏览器"}).click();
+	await page.keyboard.press("Control+p");
+	await rows.nth(2).waitFor();
+	assert.equal(await library.getByRole("combobox",{name:"诊断类别"}).count(),0);
+
+	// 窄屏主动打开会话抽屉，成功切换后让出分析区，返回桌面后恢复展开
+	await page.setViewportSize({width:390,height:844});
+	await library.waitFor({state:"detached"});
+	await page.getByRole("button",{name:"会话浏览器",exact:true}).click();
+	await quick.filter({hasText:"Codex"}).click();
+	await rows.locator(".session-action").click();
+	await page.locator('#events [data-entity="'+codex+'"]').waitFor();
+	await page.locator(".drawer").waitFor({state:"detached"});
+	await page.setViewportSize({width:901,height:844});
+	await library.locator('.session-action[aria-current=true]').waitFor();
 });
 
 test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeout:90_000 }, async t => {

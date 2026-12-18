@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff";
 import { Collapsible, ToggleGroup } from "radix-ui";
-import { ArrowRight, CaretLeft, CaretRight, ExternalLink, fileIcon, Compare as CompareIcon, Maximize, Restore, Pin, X, groups } from "./icons.ts";
+import { ArrowRight, BracketsCurly, CaretLeft, CaretRight, ExternalLink, fileIcon, Compare as CompareIcon, Maximize, Restore, Pin, Terminal, TextOutput, X, groups } from "./icons.ts";
+import { InspectorCode, previewValue } from "./inspector-code.tsx";
+import { InspectorPatch } from "./inspector-patch.tsx";
 import type { Contributions, Entity, EvidenceRef, Inspector as Component, Measurement } from "@agent-insights/sdk";
 import type { Detail, Related, Snapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
@@ -10,6 +12,13 @@ import "./detail.css";
 
 // 仅在查看补丁时加载差异表和配套样式，避免阻塞会话首屏
 const DiffView = lazy(() => import("./patch.tsx"));
+
+/** 预览图标与文本标签共同区分不同类型的工具内容 */
+const previewIcons = {command:Terminal,output:TextOutput,json:BracketsCurly,patch:CompareIcon};
+
+// 命令、补丁和输出优先展开，简短的定位信息与退出状态归入活动属性
+const primary = ["command","cmd","changes","patch","input","arguments","output","stdout","stderr","aggregated_output"];
+const metadata = new Map([["exitCode","退出码"],["exit_code","退出码"],["cwd","工作目录"],["path","文件路径"]]);
 
 /**
  * 获取选中对象信息，异步核对其他来源时保持原阅读位置
@@ -61,9 +70,26 @@ function Block({name,value,type,collapsed=false}: {
 	/** 是否默认收起低频属性 */
 	collapsed?: boolean;
 }) {
-	const content = format(value);
-	return <details open={!collapsed} className="block"><Summary><span className="truncate" title={name}>{name}</span><i /><CopyButton label={"复制"+name} text={content} /></Summary>
-		{type === "markdown" ? <Markdown text={content}/> :
+	const [raw,setRaw]=useState(false);
+	const content=useMemo(()=>format(value),[value]);
+
+	// 插件专属的 Markdown、表格和完整差异仍使用既有组件，预览不会改变复制内容
+	const preview=useMemo(()=>type==="markdown" || type==="table" || type==="diff" ? undefined :
+		previewValue(name,value,type),[name,value,type]);
+	const Icon=preview && previewIcons[preview.kind];
+	return <details open={!collapsed} className="block" data-preview={preview?.kind}>
+		<Summary>
+			{Icon && <Icon className="preview-icon"/>}
+			<span className="truncate" title={name}>{name}</span><i/>
+			{preview && <button className="preview-toggle" aria-label={"查看"+name+(raw?"预览":"原文")}
+				onClick={e=>{e.preventDefault();setRaw(!raw);}}>{raw?"预览":"原文"}</button>}
+			<CopyButton label={"复制"+name} text={content}/>
+		</Summary>
+		{preview ? raw ? <pre className="raw-value">{content}</pre> : <>
+			{preview.kind==="patch" ? <InspectorPatch value={preview.value}/> :
+				<InspectorCode text={preview.value===value?content:format(preview.value)} kind={preview.kind}/>}
+			{preview.extra && <InspectorCode text={format(preview.extra)} kind="json"/>}
+		</> : type === "markdown" ? <Markdown text={content}/> :
 			type === "diff" ? <Patch text={content}/> :
 			type === "table" && Array.isArray(value) ? <div className="table-wrap"><table><tbody>{value.map((row,i) =>
 				<tr key={i}>{Object.entries(typeof row === "object" && row !== null ? row : {value:row}).map(([k,v]) =>
@@ -156,7 +182,7 @@ export function Evidence({refData,records,record=0,openSource}: {
 			<i/>{formatted && <button aria-pressed={pretty} onClick={() => setPretty(!pretty)}>格式化</button>}
 			{refData.raw !== undefined && <CopyButton text={content} label="复制证据正文"/>}
 		</div>}
-		<pre>{content}</pre></section>;
+		{pretty && formatted?<InspectorCode kind="json" text={content}/>:<pre>{content}</pre>}</section>;
 }
 
 /**
@@ -278,9 +304,20 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 	const versions = data.info.revisions.filter(v => v.entity===entity.id);
 	const actor = data.info.actors.find(a => a.id===entity.actor);
 	const key = group(entity);
+	const terminal=key==="command" || key==="tool";
+
+	// 将实际命令、输入和输出放在通用属性前，保留插件声明的字段分组及重复参数的原文
+	const fields=Object.entries(extra).filter(([k])=>!handled.has(k) && !primary.includes(k));
+	const compact=fields.filter(([k,v])=>metadata.has(k) && (typeof v==="string" || typeof v==="number"));
 	return <>
-		{entity.text!==undefined && <Block name={key==="command" || key==="tool" ? "执行结果" : "正文"} value={entity.text} type={key==="message" ? "markdown" : "code"}/>}
 		{versions.length>0 && <button className="stretch" onClick={() => {move({view:"文件",reveal:true},true);update({drawer:undefined});}}>{fileIcon}{versions.length} 个文件版本<i/><ArrowRight/></button>}
+		{primary.filter(k=>!handled.has(k) && Object.hasOwn(extra,k)).map(k=>{
+			const value=extra[k];
+			const duplicate=(k==="input" || k==="arguments") && typeof extra.command==="string" &&
+				(value===extra.command || value && typeof value==="object" && "command" in value && value.command===extra.command);
+			return <Block key={k} name={k} value={value} collapsed={!!duplicate}/>;
+		})}
+		{entity.text!==undefined && <Block name={terminal ? "执行结果" : "正文"} value={entity.text} type={key==="message" ? "markdown" : terminal ? "terminal" : "code"}/>}
 		<details open>
 			<Summary>活动属性</Summary>
 			<dl>
@@ -288,6 +325,15 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 				{entity.phase && <><dt>阶段</dt><dd>{entity.phase}</dd></>}
 				{entity.actor && <><dt>执行者</dt><dd>{actor?.name ?? entity.actor}</dd></>}
 				<dt>开始</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd>
+				{compact.map(([k,value])=>{
+					const exit=(k==="exitCode" || k==="exit_code") && /^-?\d+$/.test(String(value));
+					return <div className="pair" key={k}><dt title={k}>{metadata.get(k)}</dt>
+						<dd className="field-value mono">
+							<span className={exit?Number(value)===0?"tok-ok":"tok-bad":undefined}>{String(value)}</span>
+							<CopyButton text={String(value)} label={"复制"+k}/>
+						</dd>
+					</div>;
+				})}
 				{metrics.map((m,i) => <div className="pair" key={i}><dt>{m.metric}</dt><dd className="mono">{m.value.toLocaleString()} {m.unit} · {m.mode}</dd></div>)}
 			</dl>
 		</details>
@@ -301,7 +347,7 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 			</details>;
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
-		{Object.entries(extra).filter(([k]) => !handled.has(k)).map(([k,v]) => <Block key={k} name={k} value={v}/>)}
+		{fields.filter(field=>!compact.includes(field)).map(([k,v]) => <Block key={k} name={k} value={v}/>)}
 		<Block name="对象标识" value={entity.id} collapsed/>
 	</>;
 }

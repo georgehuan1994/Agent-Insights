@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Dialog as Sheet, DropdownMenu, Toolbar, Tooltip } from "radix-ui";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
@@ -11,7 +12,7 @@ import { Browser } from "./events.tsx";
 import { Commands, Library, Plugins } from "./library.tsx";
 import type { Contributions } from "@agent-insights/sdk";
 
-const standard = {left:240,right:360,height:0,pinned:false,inspect:true,light:false,collapsed:false};
+const standard = {left:240,right:360,height:0,inspect:true,light:false,collapsed:false};
 /** 按像素保存手动调整的尺寸，时间轴高度为零时使用默认比例 */
 type Layout = typeof standard;
 const overviewHeight = "34%";
@@ -110,12 +111,19 @@ function Analysis({data,layout,patch,extensions,shortcut,chart}:{
 	</main>;
 }
 
-/** 组装工作台，将桌面布局偏好与窄屏的临时抽屉分开 */
+/** 组装工作台，分别管理桌面会话目录和窄屏抽屉 */
 function App() {
 	const {at,catalog,busy,stale,error,data,drawer,modal,notice}=useApp();
-	const [layout,setLayout]=useState(()=>({...standard,...pref("layout",standard)}));
+	const [layout,setLayout]=useState(()=>{
+		// 沿用已有尺寸和主题等偏好，移除旧版目录的固定标记
+		const saved={...standard,...pref("layout",standard)};
+		if("pinned" in saved) delete saved.pinned;
+		return saved;
+	});
 	const [large,setLarge]=useState(false);
-	const [dismissed,setDismissed]=useState(false);
+
+	// 桌面目录每次打开页面都展开，切换会话和跨越宽度断点时保留本页的手动选择
+	const [desktopNav,setDesktopNav]=useState(true);
 	const narrow=useSyncExternalStore(watchWidth,()=>compact.matches);
 	const left=usePanelRef(),right=usePanelRef(),chart=usePanelRef();
 
@@ -126,7 +134,7 @@ function App() {
 	const patch=(value:Partial<Layout>)=>setLayout(old=>({...old,...value}));
 	const current=catalog.sessions.find(s=>s.entries.some(e=>e.id===at.entry));
 	const extensions=catalog.plugins.find(p=>p.id===current?.plugin)?.contributes;
-	const nav=narrow?drawer==="nav":layout.pinned || drawer==="nav" || (!data && !dismissed);
+	const nav=narrow?drawer==="nav":desktopNav;
 	const inspect=narrow?drawer==="inspect":layout.inspect && !!data;
 
 	/** 切换工作台和时间轴的明暗主题 */
@@ -135,7 +143,7 @@ function App() {
 	/** 恢复面板的默认尺寸和显示状态，保留当前主题 */
 	const reset=()=>{
 		setLayout({...standard,light:layout.light});
-		setDismissed(false);
+		setDesktopNav(true);
 		setLarge(false);
 		update({drawer:undefined});
 
@@ -147,11 +155,10 @@ function App() {
 		});
 	};
 
-	/** 关闭临时目录或解除桌面固定状态 */
+	/** 仅收起当前布局的会话目录 */
 	const closeNav=()=>{
-		if(!narrow && layout.pinned) patch({pinned:false});
-		if(!data) setDismissed(true);
-		update({drawer:undefined});
+		if(narrow) update({drawer:undefined});
+		else setDesktopNav(false);
 	};
 
 	/** 退出最大化并关闭当前检查器 */
@@ -163,9 +170,13 @@ function App() {
 
 	/** 展开会话目录，在搜索框挂载后移动焦点 */
 	const focusLibrary=()=>{
-		setLarge(false);
-		update({drawer:"nav"});
-		requestAnimationFrame(()=>document.getElementById("findSession")?.focus());
+		// 快捷键可能在目录尚未挂载时触发，同步展开后再聚焦，避免延迟回调抢走后续操作的焦点
+		flushSync(()=>{
+			setLarge(false);
+			if(narrow) update({drawer:"nav"});
+			else setDesktopNav(true);
+		});
+		document.getElementById("findSession")?.focus();
 	};
 
 	/** 退出覆盖分析区的面板，确保筛选框可见后再接收键盘输入 */
@@ -225,10 +236,7 @@ function App() {
 		{(stale||error) && at.entry && <button disabled={busy} onClick={()=>void load(at.entry)}><Refresh/>重新读取</button>}
 		<IconButton label="关闭提示" icon={X} onClick={()=>update({notice:undefined,error:undefined,stale:false})}/>
 	</div>;
-	const library=<Library pinned={layout.pinned} onPin={()=>{
-		patch({pinned:!layout.pinned});
-		update({drawer:layout.pinned?"nav":undefined});
-	}} onClose={closeNav}/>;
+	const library=<Library onClose={closeNav}/>;
 	const inspector=data && <Inspector data={data} extensions={extensions} large={large} toggle={()=>setLarge(!large)} onClose={closeInspector}/>;
 	const diagnostics=data?.info.diagnostics ?? [];
 	const failures=useMemo(()=>data?.rows.reduce((n,r)=>n+Number(r.outcome==="failed" || r.outcome==="denied"),0)??0,[data?.rows]);
