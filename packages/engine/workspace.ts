@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EntryPoint, SessionDescriptor } from "@agent-insights/sdk";
+import { validateSessions } from "./contract.js";
 import { identity, IndexStore, readings, safe } from "./index-store.js";
 import { changed, editorLocation, type Stamps } from "./resources.js";
 import { run, type Installation, type Manifest, type Report } from "./process.js";
@@ -19,13 +20,16 @@ interface Source {
 	/** 已核对的能力 */
 	meta?: Manifest;
 
-	/** 插件原始目录 */
-	sessions: SessionDescriptor[];
+	/** 原始会话及发现它的数据根，绝对路径仅供宿主定位 */
+	sessions: Map<SessionDescriptor, string>;
 }
 /** 浏览器可用的入口对应的私有解析参数 */
 interface Target {
 	/** 来源实例 */
 	source: Source;
+
+	/** 该入口的只读数据根，解析和打开证据时使用同一目录 */
+	root: string;
 
 	/** 所属逻辑会话 */
 	session: SessionDescriptor;
@@ -155,25 +159,41 @@ export class Workspace {
 		const { signal } = this.controller = new AbortController();
 		this.sources = this.configs.map((config,i) => {
 			const id = config.id ?? "dev-" + i;
-			return { config, sessions: [], info: { id, name: id, version: "", status: "loading" } };
+			return { config, sessions: new Map(), info: { id, name: id, version: "", status: "loading" } };
 		});
 		this.project();
 		for (const source of this.sources) {
 			const start = performance.now();
-			void run(source.config, signal).then(({ meta, sessions, missing }) => {
+
+			// 各数据根使用独立的只读服务，同一路径只扫描一次
+			const { additionalRoots = [], ...config } = source.config;
+			const roots = new Set([config.root, ...additionalRoots]);
+			const jobs = Array.from(roots, async root => ({ root, report: await run({ ...config, root }, signal) }));
+			void Promise.allSettled(jobs).then(results => {
 				if (signal.aborted) return;
+				const available = results.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
+				const partial = available.length !== results.length;
+				const missing = available.every(item => item.report.missing);
+				if (partial && missing) throw new Error("数据根读取失败");
+
+				// 按插件合并目录，跨根重名的会话仍须由插件提供可区分的标识
+				const { meta } = available[0]!.report;
 				const { id, name, version, diagnostic, contributes } = meta;
 				if (this.sources.some(s => s !== source && s.meta?.id === id)) throw new Error("插件标识冲突");
+				for (const { root, report } of available) {
+					for (const session of report.sessions) source.sessions.set(session, root);
+				}
+				if (available.length > 1) validateSessions([...source.sessions.keys()]);
 				source.meta = meta;
-				source.sessions = sessions;
 				source.info = { id, name, version, diagnostic, contributes, status: missing ? "missing" : "ready",
-					count: sessions.length, elapsed: Math.round(performance.now() - start) };
+					message: partial ? "部分数据根读取失败" : undefined,
+					count: source.sessions.size, elapsed: Math.round(performance.now() - start) };
 				this.project();
 			}).catch(() => {
 				if (signal.aborted) return;
 				source.info.status = "error";
 				source.info.message = "目录读取失败，请检查数据根或运行 plugin check";
-				source.sessions = [];
+				source.sessions.clear();
 				this.project();
 			});
 		}
@@ -185,7 +205,7 @@ export class Workspace {
 		this.peers.clear();
 		const sessions: SessionRow[] = [];
 		const origins = new Map<string, Set<string>>();
-		for (const source of this.sources) for (const session of source.sessions) {
+		for (const source of this.sources) for (const session of source.sessions.keys()) {
 			if (!session.origin) continue;
 			for (const key of session.originKeys ?? session.keys ?? []) {
 				if (!source.meta?.consumes?.includes(key.namespace)) continue;
@@ -194,14 +214,14 @@ export class Workspace {
 				origins.set(identity(key), set);
 			}
 		}
-		for (const source of this.sources) for (const session of source.sessions) {
+		for (const source of this.sources) for (const [session, root] of source.sessions) {
 			const { entries, keys, preferred, origin, originKeys, ...row } = session;
 			const listed: SessionRow = { ...row, plugin: source.info.id, agent: source.info.name, entries: [] };
 			const verified = new Set(keys?.flatMap(k => source.meta?.provides?.includes(k.namespace) ? [...origins.get(identity(k)) ?? []] : []));
 			if (verified.size === 1) listed.client = [...verified][0];
 			for (const entry of entries) {
-				const key = createHash("sha256").update(JSON.stringify([source.info.id, source.config.root, session.id, entry.id])).digest("base64url");
-				const target = { source, session, entry, key };
+				const key = createHash("sha256").update(JSON.stringify([source.info.id, root, session.id, entry.id])).digest("base64url");
+				const target = { source, root, session, entry, key };
 				this.targets.set(key, target);
 				listed.entries.push({ id: key, title: entry.title });
 				if (preferred === entry.id) listed.preferred = key;
@@ -250,7 +270,7 @@ export class Workspace {
 		const target = this.targets.get(cached.snap.entry);
 		const evidence = cached.store.entity(id)?.evidence[index];
 		if (!target || !evidence || this.stale(cached)) return;
-		return editorLocation(target.source.config.root,cached.stamps,evidence.path,evidence.line);
+		return editorLocation(target.root,cached.stamps,evidence.path,evidence.line);
 	}
 
 	/**
@@ -280,7 +300,7 @@ export class Workspace {
 		const start = performance.now();
 		const id = randomUUID();
 		const file = join(this.folder, id + ".sqlite");
-		const { count, stamps, missing } = await run({ ...target.source.config, entry: target.entry, file }, signal);
+		const { count, stamps, missing } = await run({ ...target.source.config, root: target.root, entry: target.entry, file }, signal);
 		signal.throwIfAborted();
 		if (missing) throw new Error("数据根已失效");
 		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size };

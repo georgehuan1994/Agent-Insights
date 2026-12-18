@@ -1,19 +1,11 @@
-import { definePlugin, type PluginContext, type SessionDescriptor } from "@agent-insights/sdk";
-import { open, string } from "./events.js";
+import { definePlugin, type EntryPoint, type PluginContext, type SessionDescriptor } from "@agent-insights/sdk";
+import { caption } from "./caption.js";
+import { open as openSdk, string } from "./events.js";
+import { discoverLocal, openLocal } from "./local.js";
 
 /**
- * 清理目录预览中的控制符，拒绝把带凭据的提问用作标题
- * @param value 用户提问或显式会话标题
- */
-function caption(value: unknown) {
-	const title = string(value)?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
-	if (!title || /(?:api[_-]?key|password|access_token|authorization|cookie)["']?\s*[:=]|(?:sk|ghp|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{16,}|PRIVATE KEY/i.test(title)) return;
-	return title.length > 100 ? title.slice(0, 99) + "…" : title;
-}
-
-/**
- * 按 SDK 的实际会话目录列出日志，VS Code 和命令行续用同一份记录时只出现一次
- * @param ctx Copilot 配置根目录的只读服务
+ * 按原始文件发现 SDK 与 VS Code 本地会话，同一份 SDK 日志只列一次
+ * @param ctx 当前数据根的只读服务
  */
 async function* discover(ctx: PluginContext): AsyncGenerator<SessionDescriptor> {
 	for await (const file of ctx.files.glob("session-state/*/events.jsonl")) {
@@ -48,20 +40,37 @@ async function* discover(ctx: PluginContext): AsyncGenerator<SessionDescriptor> 
 		yield { id, title: title ?? prompt ?? id, workspace, client, updatedAt: file.mtime,
 			entries: verified ? [{ id, resource: file.key }] : [], notice: verified ? undefined : notice ?? "无法核验 Copilot 事件日志头" };
 	}
+
+	// 工作台本地聊天使用快照操作日志，不能按 SDK 事件解读
+	yield* discoverLocal(ctx);
+}
+
+/**
+ * 按发现时登记的资源路径选择回放格式
+ * @param ctx 会话所在数据根的只读服务
+ * @param entry 已核对的会话入口
+ */
+function open(ctx: PluginContext, entry: EntryPoint) {
+	return entry.resource?.startsWith("session-state/") ? openSdk(ctx, entry) : openLocal(ctx, entry);
 }
 
 export default definePlugin({
 	id: "copilot", name: "GitHub Copilot", apiVersion: 1, version: "1.0.0", source: { discover, open },
 	contributes: {
-		fields: ["toolName", "toolCallId", "model", "turnId", "requestId", "eventId", "agentId", "producer"]
+		fields: ["toolName", "toolCallId", "model", "turnId", "requestId", "eventId", "agentId", "producer",
+			"toolId", "roundId", "responseKind", "subAgentInvocationId", "mode"]
 			.map(id => ({ id, title: id, type: "string", searchable: true })),
 		columns: [{ id: "tool", title: "工具", field: "toolName" }],
-		inspectors: [{ id: "source", title: "Copilot SDK", type: "properties", fields: ["eventId", "turnId", "toolCallId", "requestId", "agentId"] }],
+		inspectors: [
+			{ id: "source", title: "Copilot 标识", type: "properties", fields: ["eventId", "turnId", "toolCallId", "requestId", "agentId"] },
+			{ id: "local", title: "VS Code 工作台", type: "properties", fields: ["toolId", "responseKind", "roundId", "subAgentInvocationId"] },
+		],
 		metrics: [
 			{ id: "tokens.input", title: "输入", unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "tokens.output", title: "输出", unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "tokens.cached", title: "缓存读取", unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "copilot.contextOutput", title: "上下文输出", unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "copilot.lastOutput", title: "末次输出", unit: "token", mode: "gauge", aggregation: "last" },
 		],
 		tracks: [{ id: "output", title: "输出 Token", type: "counter", metric: "tokens.output" },
 			{ id: "context", title: "上下文输出", type: "counter", metric: "copilot.contextOutput" }],

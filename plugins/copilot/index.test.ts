@@ -173,7 +173,7 @@ test("同一执行者并发重用调用标识时拒绝猜测归属，取消状�
 	assert.equal(trace.diagnostics.length, 2);
 });
 
-test("只发现 SDK 事件文件，拒绝身份冲突并在打开时重新检查", async t => {
+test("忽略空白聊天与无正文的 SDK 目录，拒绝身份冲突并在打开时重新检查", async t => {
 	const root = workspace(t);
 	const legacy = join(root, "workspaceStorage", "demo", "chatSessions");
 	mkdirSync(legacy, { recursive: true });

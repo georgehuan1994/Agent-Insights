@@ -1,0 +1,165 @@
+import { fileURLToPath } from "node:url";
+import type { EntryPoint, PluginContext, Resource, SessionDescriptor, TraceBatch } from "@agent-insights/sdk";
+import { caption } from "./caption.js";
+import { conversation, type Trace } from "./conversation.js";
+import { edits, resource } from "./edits.js";
+import { count, list, record, Replay, type RecordData } from "./replay.js";
+
+/** 同一 VS Code 工作区或空窗口下的本地会话文件 */
+interface Workspace {
+	/** 按会话 ID 选定的正文，同名操作日志优先于旧快照 */
+	files: Map<string, Resource>;
+
+	/** 按会话 ID 查找编辑状态，如 `workspaceStorage/demo/chatEditingSessions/chat-1/state.json` */
+	edits: Map<string, string>;
+}
+
+/**
+ * 读取项目目录或多根工作区配置文件的位置，保留远程工作区 URI
+ * @param ctx VS Code 用户目录的只读服务
+ * @param scope 窗口的相对存储路径，如 `workspaceStorage/demo`
+ */
+async function workspaceName(ctx: PluginContext, scope: string): Promise<string> {
+	if (scope === "globalStorage") return "空窗口";
+	try {
+		const data = await ctx.json(scope + "/workspace.json");
+		const location = data?.folder ?? data?.workspace;
+		if (typeof location === "string" && location.startsWith("file:///")) return fileURLToPath(location);
+		return resource(location) ?? scope;
+	} catch {
+		ctx.signal.throwIfAborted();
+		return scope;
+	}
+}
+
+/**
+ * 只读查询工作台的会话索引，兼容 SQLite 文本和字节字段
+ * @param ctx VS Code 用户目录的只读服务
+ * @param path 当前窗口的数据库，如 `workspaceStorage/demo/state.vscdb`
+ * @returns 按会话标识索引的元数据，缺失或损坏时由文件预览补充
+ */
+async function readIndex(ctx: PluginContext, path: string): Promise<RecordData> {
+	try {
+		const [row] = await ctx.sqlite.openReadonly(path, "SELECT value FROM ItemTable WHERE key = ?", ["chat.ChatSessionStore.index"]);
+		if (!row) return {};
+		const value = row.value;
+		const index = JSON.parse(typeof value === "string" ? value : Buffer.from(value).toString("utf8"));
+		if (index?.version === 1) return record(index.entries);
+	} catch {
+		ctx.signal.throwIfAborted();
+	}
+	return {};
+}
+
+/**
+ * 从会话正文枚举 VS Code 本地聊天，排除空白草稿和其他提供方的索引占位
+ * @param ctx 当前数据根的只读服务
+ */
+export async function* discoverLocal(ctx: PluginContext): AsyncGenerator<SessionDescriptor> {
+	const spaces = new Map<string, Workspace>();
+	for (const root of ["workspaceStorage/*", "globalStorage"]) {
+		const folder = root === "globalStorage" ? "emptyWindowChatSessions" : "chatSessions";
+		for await (const file of ctx.files.glob(root + "/" + folder + "/*.json*")) {
+			if (!/^.+\.jsonl?$/.test(file.name)) continue;
+			const scope = file.key.split("/").slice(0, -2).join("/");
+			const space: Workspace = spaces.get(scope) ?? { files: new Map(), edits: new Map() };
+			spaces.set(scope, space);
+
+			// 同名 JSON 是旧快照，不能与已经包含初始对象的 JSONL 拼接
+			const key = file.name.replace(/\.jsonl?$/, "");
+			if (!space.files.has(key) || file.name.endsWith(".jsonl")) space.files.set(key, file);
+		}
+
+		// 编辑记录仅补充同一窗口的正文，不能独立证明聊天存在
+		for await (const file of ctx.files.glob(root + "/chatEditingSessions/*/state.json")) {
+			const parts = file.key.split("/");
+			spaces.get(parts.slice(0, -3).join("/"))?.edits.set(parts.at(-2)!, file.key);
+		}
+	}
+
+	for (const [scope, space] of spaces) {
+		const workspace = await workspaceName(ctx, scope);
+		const database = scope + "/state.vscdb";
+		const rows = await readIndex(ctx, database);
+		for (const [session, file] of space.files) {
+			const row = Object.hasOwn(rows, session) ? record(rows[session]) : undefined;
+			if (row?.isExternal === true) continue;
+
+			// 初始对象中的 requests 往往为空，必须先重放后续追加，截断的前缀不能证明是空会话
+			const limit = 128 * 1024;
+			let preview: Replay;
+			try {
+				preview = new Replay(file.key, await ctx.files.text(file.key, limit));
+			} catch {
+				ctx.signal.throwIfAborted();
+				continue;
+			}
+			const state = preview.state;
+			const requests = list(state?.requests);
+			const complete = file.size <= limit && !preview.issue;
+
+			// 索引可能仍把刚发送首条请求的聊天标为空白，正文已有请求时以正文为准
+			if (!requests.length && (row?.isEmpty === true || complete && Array.isArray(state?.requests))) continue;
+			if (complete && requests.length && requests.every(item => typeof item?.agent?.id === "string"
+				&& !/^github\.copilot(?:\.|$)/i.test(item.agent.id))) continue;
+
+			// 文件名只在窗口内唯一，索引或正文身份冲突时禁止关联编辑记录
+			const id = scope + "/" + session;
+			const notice = row?.sessionId && row.sessionId !== session ? "索引键与会话标识不一致"
+				: state?.sessionId && state.sessionId !== session ? "正文会话标识与文件名不符" : undefined;
+
+			// 沿用工作台标题和最近消息时间，缺失时只用可展示的正文和已知的时间戳
+			const first = requests.find(item => item && !item.isSystemInitiated)?.message;
+			const indexedTitle = caption(row?.title);
+			const title = indexedTitle ?? caption(state?.customTitle) ?? caption(first?.text ?? first) ?? session;
+			const updatedAt = count(row?.lastMessageDate) ?? count(row?.timing?.lastRequestStarted)
+				?? (complete ? count(requests.at(-1)?.timestamp) : undefined) ?? file.mtime;
+			const index = row && { sessionId: session, title: indexedTitle, timing: row.timing,
+				lastMessageDate: row.lastMessageDate, hasPendingEdits: row.hasPendingEdits, lastResponseState: row.lastResponseState };
+			yield { id, title, workspace, client: "VS Code", updatedAt, notice,
+				entries: notice ? [] : [{ id, resource: file.key, data: { session, index, database, edit: space.edits.get(session) } }] };
+		}
+	}
+}
+
+/**
+ * 重放已选工作台会话，核对正文身份后再关联同一窗口的编辑状态
+ * @param ctx 会话所在的 VS Code 用户目录服务
+ * @param entry 目录发现时登记的工作台入口
+ */
+export async function* openLocal(ctx: PluginContext, entry: EntryPoint): AsyncGenerator<TraceBatch> {
+	const path = await ctx.files.resolve(entry);
+	const { session, index, database, edit } = record(entry.data);
+	const log = new Replay(path, await ctx.files.text(path));
+	const trace: Trace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+	if (log.issue) trace.diagnostics.push(log.issue);
+	if (log.state?.sessionId && log.state.sessionId !== session) {
+		trace.diagnostics.push({ message: "正文会话标识与文件名不符，已停止关联", severity: "error", evidence: log.evidence(["sessionId"]) });
+		yield trace;
+		return;
+	}
+	if (!Array.isArray(log.state?.requests)) {
+		trace.diagnostics.push({ message: "工作台快照缺少请求列表", evidence: [{ path }] });
+		yield trace;
+		return;
+	}
+
+	// 保留用于发现该会话的索引投影，响应、工具与用量均以重放后的请求为准
+	if (index) {
+		trace.entities.push({ id: "index", type: "observation", kind: "copilot.index", title: "工作台索引", attributes: index, sequence: 0,
+			evidence: [{ path: database, pointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] });
+	}
+	if (log.state?.version !== 3) trace.diagnostics.push({ message: "工作台快照版本与已验证格式不同，仅解释已知字段" });
+	conversation(trace, log);
+
+	// 编辑状态损坏时仍保留对话和工具证据
+	if (edit) {
+		try {
+			await edits(trace, ctx, edit);
+		} catch {
+			ctx.signal.throwIfAborted();
+			trace.diagnostics.push({ message: "无法还原编辑状态", evidence: [{ path: edit }] });
+		}
+	}
+	yield trace;
+}

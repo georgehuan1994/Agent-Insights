@@ -71,7 +71,7 @@ Agent Insights 是一款开源的 **AI Agent 执行分析与调试工具**，面
 
 各层之间通过明确的接口协作。
 
-插件负责解读 Codex 的 Rollout、Claude 的消息块、Copilot SDK 的事件日志和 ACP 协议的具体方法。工作台和分析引擎通过统一接口使用解析结果。
+插件负责解读 Codex 的 Rollout、Claude 的消息块、Copilot SDK 的事件日志、VS Code 本地聊天快照和 ACP 协议的具体方法。工作台和分析引擎通过统一接口使用解析结果。
 
 ---
 
@@ -1089,10 +1089,10 @@ SQLite 保存可重建的分析索引、对象身份、必要摘要和关系信�
 |---|---|
 | Codex | 线程、执行入口、历史边界、工具调用、执行事件、分叉、子代理、压缩和用量 |
 | Claude Code | 会话、内容块、并行工具、乱序返回、子代理、文件历史、上下文压缩和用量 |
-| [GitHub Copilot](../copilot.md) | SDK 会话身份、对话轮次、工具调用、权限请求、文件路径及原始事件证据 |
+| [GitHub Copilot](../copilot.md) | SDK 事件与工作台本地会话、对话轮次、工具调用、权限请求、文件编辑及原始证据 |
 | UED | 宿主会话、窗口日志、ACP、权限、历史重放、文件追踪和跨插件关联 |
 
-VS Code 的 Copilot 和 Copilot CLI 共用 `copilot` 插件。插件在 `COPILOT_HOME`（默认 `~/.copilot`）下查找 `session-state/*/events.jsonl`，每份日志对应一个 SDK 会话。远程宿主的记录只有在数据根下可访问时才能打开。插件不读取旧版 VS Code `Local` 聊天存储。
+VS Code 的 Copilot 和 Copilot CLI 共用 `copilot` 插件。宿主分别在 `COPILOT_HOME`（默认 `~/.copilot`）和 `VSCODE_USER_HOME`（默认 `Code/User`）下执行发现，在同一个插件目录展示 SDK 日志和 VS Code 本地聊天。会话入口、快照和证据定位始终绑定到发现该会话的数据根。工作台会话标识包含窗口存储路径，避免相同文件名跨工作区串联。
 
 UED 保留独立诊断，同时为 Codex 与 Claude Code 提供可验证的关联记录。
 
@@ -1126,7 +1126,8 @@ UED 保留独立诊断，同时为 Codex 与 Claude Code 提供可验证的关�
 | Claude 同行四个工具 | 每个返回准确定位对应内容块 |
 | Claude 六份相同用量 | 727 Token 仅计一次 |
 | Claude 多次用量更新 | 保留变化过程及最终可信读数 |
-| Copilot 会话身份 | 首条事件须为 `session.start`，且 `data.sessionId` 与会话目录名一致。核验失败时标明原因并禁用入口 |
+| Copilot SDK 会话身份 | 首条事件须为 `session.start`，且 `data.sessionId` 与会话目录名一致。核验失败时标明原因并禁用入口 |
+| Copilot 本地聊天 | 仅凭 VS Code 工作台记录即可打开会话。重放数组替换后只计最终卡片，编辑记录限定在同一窗口和会话 |
 | Copilot 重复轮次标识 | 两轮对话使用相同的 `turnId` 时，各自的消息和调用仍归入对应轮次 |
 | Copilot 工具执行 | 按 `toolCallId` 配对开始与完成事件，每次调用只计一次，保留两条记录的行号 |
 | Copilot 权限请求 | 关联 `permission.requested` 和 `permission.completed`，保留请求与决定的证据 |
@@ -1157,7 +1158,7 @@ UED 保留独立诊断，同时为 Codex 与 Claude Code 提供可验证的关�
 - 第三方插件显式安装及启用，禁止自动执行来源目录中的代码。
 - 使用独立合成样本进行测试和演示。
 - 提供 SDK 参考、插件开发教材、示例工程和贡献指南。
-- 分别维护各插件的解析教材、架构及开发文档。保留[旧版 VS Code Local 教材](../vscode-copilot.md)供查阅历史格式。
+- 分别维护各插件的解析教材、架构及开发文档，包括 [VS Code 本地聊天](../vscode-copilot.md)的快照和编辑记录。
 - 首版发布前确定开源许可证和发行策略。
 
 ### 5.9 设计边界

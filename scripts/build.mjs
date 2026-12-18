@@ -20,7 +20,7 @@ await Promise.all([
 	})),
 ]);
 
-// 发布包包含整个 dist，增量构建时移除已停用的 Local 解析器产物
+// 本地聊天已并入 copilot，增量构建时清除旧版独立插件产物
 rmSync("dist/plugins/vscode-copilot.mjs", { force: true });
 chmodSync("dist/cli.mjs",0o755);
 mkdirSync("dist/example", { recursive: true });

@@ -10,6 +10,9 @@ export interface Installation {
 	/** 读取数据的根目录 */
 	root: string;
 
+	/** 同一插件独立发现的其他数据根，如 VS Code 的 `Code/User` 目录 */
+	additionalRoots?: string[];
+
 	/** 注册时固定的插件标识 */
 	id?: string;
 }

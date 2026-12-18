@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -14,6 +14,8 @@ const other = "123e4567-e89b-42d3-a456-426614174001";
 const codex = "019b6000-1111-7000-8000-000000000001";
 const desktop = "019b6000-1111-7000-8000-000000000002";
 const copilot = "123e4567-e89b-42d3-a456-426614174002";
+const local = "workspaceStorage/bookshop/demo";
+const localFile = "workspaceStorage/bookshop/chatSessions/demo.jsonl";
 const tool = "call_shared";
 
 /**
@@ -27,6 +29,7 @@ function fixtures(root: string, generation: string) {
 		CLAUDE_CONFIG_DIR: join(root, "claude"),
 		UED_HOME: join(root, "ued"),
 		COPILOT_HOME: join(root, "copilot"),
+		VSCODE_USER_HOME: join(root, "Code", "User"),
 		AGENT_INSIGHTS_HOME: join(root, "insights"),
 	};
 
@@ -76,6 +79,15 @@ function fixtures(root: string, generation: string) {
 		...row, id: prefix + (index + 1), parentId: index ? prefix + index : null,
 		timestamp: new Date(Date.parse(startTime) + index * 1000).toISOString(),
 	})));
+
+	// VS Code 本地聊天单独保存请求和工具卡片，同号调用应定位到工作台日志的第 3 行
+	write(join(env.VSCODE_USER_HOME, "workspaceStorage", "bookshop", "workspace.json"), [{ folder: "file:///d%3A/bookshop" }]);
+	write(join(env.VSCODE_USER_HOME, localFile), [
+		{ kind: 0, v: { version: 3, sessionId: "demo", customTitle: "书店运费检查", requests: [] } },
+		{ kind: 2, k: ["requests"], v: [{ requestId: "book", timestamp: Date.parse(startTime), agent: { id: "github.copilot.editsAgent" },
+			message: { text: "读取运费配置" }, response: [] }] },
+		{ kind: 2, k: ["requests", 0, "response"], v: [{ kind: "toolInvocationSerialized", toolId: "copilot_readFile", toolCallId: tool }] },
+	]);
 
 	// 三个窗口分别看到一次实时声明和两次历史重放，另外两个窗口复用同号调用
 	for (const [index, sessionId] of [primary, primary, primary, other, codex].entries()) {
@@ -180,13 +192,18 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 		throw new Error("关联等待超时");
 	}
 
-	const sessions = await catalog();
+	let sessions = await catalog();
 	assert.equal(sessions.find(item => item.id === "D--demo/" + primary)?.client, "UED");
 	assert.notEqual(sessions.find(item => item.id === "D--demo/" + other)?.client, "UED");
 	assert.equal(sessions.find(item => item.id === codex)?.client, "UED");
 	assert.equal(sessions.find(item => item.id === desktop)?.client, "Codex Desktop");
-	assert.deepEqual(sessions.filter(item => item.plugin === "copilot").map(item => item.id), [copilot]);
 	assert.equal(sessions.filter(item => item.diagnostic === "window").length, 5);
+
+	// 按 VS Code 客户端筛选时，两种存储格式都应归入同一个 Copilot 插件
+	const chats = sessions.filter(item => item.plugin === "copilot");
+	assert.deepEqual(chats.map(item => item.id).sort(), [copilot, local]);
+	assert.ok(chats.every(item => item.agent === "GitHub Copilot" && item.client === "VS Code"));
+	assert.equal(chats.find(item => item.id === local)?.title, "书店运费检查");
 
 	/**
 	 * 按目录入口打开并定位唯一的工具对象
@@ -233,10 +250,27 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	const path = "session-state/" + copilot + "/events.jsonl";
 	assert.deepEqual(call.entity.evidence.map(ref => [ref.path, ref.line]), [[path, 4], [path, 5]]);
 
-	// 替换会话材料并刷新目录，旧对象仍可检查但不得读到新版本的展示
-	fixtures(root, "new-version");
+	// 本地工具卡片只记录展示状态，编辑器链接必须指向 VS Code 用户目录下的原始操作
+	const chat = await open(local);
+	const card = await detail(chat.snapshot, chat.entity);
+	assert.equal(card.entity.type, "observation");
+	assert.equal(card.related.length, 0);
+	assert.deepEqual(card.entity.evidence.map(ref => [ref.path.endsWith(localFile), ref.line]), [[true, 3]]);
+	const { uri } = await api<{
+		/** 可直接打开本地证据行的 VS Code 链接 */
+		uri: string;
+	}>("editor", { snapshot: chat.snapshot, entity: chat.entity, index: "0" });
+	assert.ok(uri.endsWith("/Code/User/" + localFile + ":3:1"), uri);
+
+	// 只保留 VS Code 的本地聊天，SDK 目录缺失时仍应能重新发现并打开该会话
+	const env = fixtures(root, "new-version");
+	renameSync(env.COPILOT_HOME, join(root, "offline"));
 	await api("catalog", { refresh: "1" });
-	await catalog();
+	sessions = await catalog();
+	assert.deepEqual(sessions.filter(item => item.plugin === "copilot").map(item => item.id), [local]);
+	assert.equal((await open(local)).items.filter(item => item.kind === "message.user").length, 1);
+
+	// 替换会话材料并刷新目录后，旧对象仍可检查但不得读到新版本的展示
 	assert.deepEqual(await api("changes", { snapshot: first.snapshot }), { changed: true });
 	const renewed = await open("D--demo/" + primary);
 	assert.notEqual(renewed.snapshot, first.snapshot);

@@ -1,6 +1,6 @@
 # VS Code Copilot 会话数据与解析
 
-> 本文保留旧版 VS Code `Local` 聊天的格式研究。当前工作台已移除该解析入口。新版 VS Code 的 Copilot 与 Copilot CLI 请参阅 [Copilot SDK 会话解析](copilot.md)。
+> 本文介绍 VS Code `Local` 聊天的文件格式。Agent Insights 通过内置的 `copilot` 插件读取这些文件。数据根配置和 Copilot CLI 共用的 SDK 日志请参阅 [GitHub Copilot 会话解析](copilot.md)。
 
 ## 第一章　GitHub Copilot 概述
 

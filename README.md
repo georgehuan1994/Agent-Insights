@@ -28,12 +28,13 @@ pnpm dev
 | --- | --- | --- |
 | [Codex](docs/codex.md) | `~/.codex` | `CODEX_HOME` |
 | [Claude Code](docs/claude-code.md) | `~/.claude` | `CLAUDE_CONFIG_DIR` |
-| [GitHub Copilot](docs/copilot.md) | `~/.copilot` | `COPILOT_HOME` |
+| [GitHub Copilot SDK](docs/copilot.md) | `~/.copilot` | `COPILOT_HOME` |
+| [GitHub Copilot 本地聊天](docs/vscode-copilot.md) | `Code/User` | `VSCODE_USER_HOME` |
 | [Universe Editor](docs/ued.md) | `Universe Editor` | `UED_HOME` |
 
-表中产品名链接到各自的会话解析教材。Universe Editor 的默认目录位于 Windows 的 `%APPDATA%`、macOS 的 `~/Library/Application Support` 或 Linux 的 `$XDG_CONFIG_HOME`（默认 `~/.config`）下。
+表中产品名链接到各自的会话解析教材。`Code/User` 和 `Universe Editor` 的默认目录位于 Windows 的 `%APPDATA%`、macOS 的 `~/Library/Application Support` 或 Linux 的 `$XDG_CONFIG_HOME`（默认 `~/.config`）下。
 
-VS Code 的 Copilot 和 Copilot CLI 共用一个解析器。工作台从 `session-state/<会话 ID>/events.jsonl` 读取本机可访问的 SDK 日志。两个客户端续用同一份日志时，目录只列出一次。若日志存放在其他位置，请将 `COPILOT_HOME` 指向包含 `session-state` 的目录。旧版 VS Code `Local` 聊天不再支持。
+在会话筛选中选择「GitHub Copilot」可查看两种来源。VS Code 和 Copilot CLI 续用同一份 `session-state/<会话 ID>/events.jsonl` 时，目录只列出一次。VS Code 的「本地」聊天从工作区的 `chatSessions` 或空窗口的 `emptyWindowChatSessions` 读取，无需安装 CLI。使用自定义目录时，可分别指定两个数据根。
 
 UED 通过 ACP 使用 Codex 或 Claude Code。原生会话列表标注已核实的创建来源，检查器的「关联」可查看宿主观察，侧栏的「UED 诊断」提供窗口日志、宿主会话和文件追踪。
 
