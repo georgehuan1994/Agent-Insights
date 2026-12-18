@@ -28,10 +28,12 @@ pnpm dev
 | --- | --- | --- |
 | [Codex](docs/codex.md) | `~/.codex` | `CODEX_HOME` |
 | [Claude Code](docs/claude-code.md) | `~/.claude` | `CLAUDE_CONFIG_DIR` |
-| [VS Code Copilot](docs/vscode-copilot.md) | `Code/User` | `VSCODE_USER_HOME` |
+| [GitHub Copilot](docs/copilot.md) | `~/.copilot` | `COPILOT_HOME` |
 | [Universe Editor](docs/ued.md) | `Universe Editor` | `UED_HOME` |
 
-表中产品名链接到各自的会话解析教材。后两项默认位于 Windows 的 `%APPDATA%`、macOS 的 `~/Library/Application Support` 或 Linux 的 `$XDG_CONFIG_HOME`（默认 `~/.config`）下。Copilot 解析 VS Code 工作台本地会话和编辑记录，单独标明 CLI、Agent Host 和云端入口。
+表中产品名链接到各自的会话解析教材。Universe Editor 的默认目录位于 Windows 的 `%APPDATA%`、macOS 的 `~/Library/Application Support` 或 Linux 的 `$XDG_CONFIG_HOME`（默认 `~/.config`）下。
+
+VS Code 的 Copilot 和 Copilot CLI 共用一个解析器。工作台从 `session-state/<会话 ID>/events.jsonl` 读取本机可访问的 SDK 日志。两个客户端续用同一份日志时，目录只列出一次。若日志存放在其他位置，请将 `COPILOT_HOME` 指向包含 `session-state` 的目录。旧版 VS Code `Local` 聊天不再支持。
 
 UED 通过 ACP 使用 Codex 或 Claude Code。原生会话列表标注已核实的创建来源，检查器的「关联」可查看宿主观察，侧栏的「UED 诊断」提供窗口日志、宿主会话和文件追踪。
 

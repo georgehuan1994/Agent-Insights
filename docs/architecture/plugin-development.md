@@ -69,7 +69,7 @@ node dist/cli.mjs plugin dev ./cart-agent --port 0
 
 `agentInsights.entry` 指向包内入口文件。省略时依次查找 `main` 和 `index.ts`。`agentInsights.id` 省略时，命令行使用去掉 npm 作用域的包名。例如，`@example/cart-agent` 对应 `cart-agent`。插件默认导出的 `id` 必须与安装标识相同。
 
-命令行接受以小写英文字母开头、由小写字母、数字、点和连字符组成的标识。长度不超过 100 个字符，末尾不能是点。`codex`、`claude`、`vscode-copilot` 和 `ued` 留给内置插件。发布后的标识参与入口定位，升级版本时应保持稳定。
+命令行接受以小写英文字母开头、由小写字母、数字、点和连字符组成的标识。长度不超过 100 个字符，末尾不能是点。`codex`、`claude`、`copilot` 和 `ued` 留给内置插件。发布后的标识参与入口定位，升级版本时应保持稳定。
 
 ### 最小数据源
 
@@ -173,6 +173,8 @@ yield {
 ### 读取服务
 
 `PluginContext` 是宿主传给两个入口函数的上下文。数据根目录由运行配置提供。开发和检查默认使用插件下的 `fixtures`。开发者也可以执行 `node dist/cli.mjs plugin check ./cart-agent --root ./cart-agent/fixtures`，显式选择同一目录。
+
+以内置的 [`copilot` 插件](../copilot.md)为例，应用启动时将 `COPILOT_HOME` 或默认的 `~/.copilot` 作为数据根。插件通过 `ctx.files.glob("session-state/*/events.jsonl")` 枚举日志。只有首条事件为 `session.start` 且 `data.sessionId` 与目录名一致时，插件才提供打开入口。集成测试启动应用前，将 `COPILOT_HOME` 指向包含合成日志的临时目录，避免读取真实会话。
 
 | 服务 | 结果 |
 | --- | --- |

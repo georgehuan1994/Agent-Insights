@@ -240,10 +240,18 @@ interface IPopup {
  * @param props 触发器和选项内容
  */
 export function Popup({label,icon,open,onOpenChange,children}:IPopup) {
+	const restoring = useRef(false);
 	return <Popover.Root open={open} onOpenChange={onOpenChange}>
-		<Popover.Trigger asChild><IconButton label={label} icon={icon}/></Popover.Trigger>
+		<Popover.Trigger asChild><IconButton label={label} icon={icon} onFocus={event=>{
+			if (restoring.current) event.preventDefault();
+		}}/></Popover.Trigger>
 		<Popover.Portal container={portal()}>
-			<Popover.Content aria-label={label} className="popup" sideOffset={4} collisionPadding={8} align="end">{children}</Popover.Content>
+			<Popover.Content aria-label={label} className="popup" sideOffset={4} collisionPadding={8} align="end"
+				onCloseAutoFocus={()=>{
+					// Radix 同步归还焦点时避免重开提示框，以免它截获关闭外层面板的下一次 Esc
+					restoring.current = true;
+					queueMicrotask(()=>{restoring.current = false;});
+				}}>{children}</Popover.Content>
 		</Popover.Portal>
 	</Popover.Root>;
 }

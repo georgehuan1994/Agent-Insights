@@ -11,10 +11,34 @@ import { Files, Stats, type IView } from "./views.tsx";
 import "./explorer.css";
 
 const standard = [
-	["title","名称",126], ["start","开始",112], ["duration","耗时",78], ["outcome","状态",64],
+	["title","名称",160], ["start","开始",112], ["duration","耗时",78], ["outcome","状态",64],
 	["actor","执行者",104], ["kind","类型",94], ["sequence","序号",64]
 ] as const;
 const defaults = ["start","duration","outcome"];
+
+// 每级给折叠按钮和上级图标轴之间留出 8px，避免三角紧贴竖线
+const indent = 24;
+
+/** 一项活动在当前展开、筛选和排序结果中的位置 */
+interface OutlineItem {
+	/** 原始活动摘要 */
+	row: Row;
+
+	/** 实际深度，从根节点的 0 开始，不受名称列宽度限制 */
+	level: number;
+
+	/** 筛选后是否仍有子节点 */
+	children: boolean;
+
+	/** 子节点是否已折叠 */
+	closed: boolean;
+
+	/** 直接父项在可见列表中的下标，从 0 开始，根节点和平铺行省略 */
+	parent?: number;
+
+	/** 最后一个直接可见子项的下标，从 0 开始，叶节点和收起的分支省略 */
+	lastChild?: number;
+}
 
 /**
  * 监听紧凑表格断点，让窄屏自定义列不影响桌面偏好
@@ -45,9 +69,10 @@ function value(item:Row,column:string) {
  * @param flat 是否直接使用顺序展示
  * @param order 排序依据
  * @param show 强制展示的对象
+ * @returns 可见活动及其父子下标，供键盘导航和当前分支定位使用
  */
 export function outline(data:Loaded,items:Row[],folded:Set<string>,flat:boolean,order:string,show?:string) {
-	const result: [Row,number,boolean,boolean][] = [];
+	const result: OutlineItem[] = [];
 	const ids = new Set(items.map(r=>r.id));
 	const forced = new Set<string>();
 	if (show && data.byId.has(show)) ids.add(show);
@@ -61,7 +86,7 @@ export function outline(data:Loaded,items:Row[],folded:Set<string>,flat:boolean,
 			if (x===undefined || y===undefined) return +(x===undefined)-+(y===undefined);
 			return sign*(typeof x==="number" && typeof y==="number" ? x-y : String(x).localeCompare(String(y)));
 		});
-		for (const row of sorted) result.push([row,0,false,false]);
+		for (const row of sorted) result.push({row,level:0,children:false,closed:false});
 		return result;
 	}
 
@@ -72,11 +97,11 @@ export function outline(data:Loaded,items:Row[],folded:Set<string>,flat:boolean,
 	}
 	for (let id=show; id && !forced.has(id); id=data.parent.get(id)) forced.add(id);
 	const children = new Map<string,Row[]>();
-	const stack: [Row,number][] = [];
+	const stack: [row:Row,parent?:number][] = [];
 	for (const row of data.rows) {
 		if (!ids.has(row.id)) continue;
 		const parent = data.parent.get(row.id);
-		if (!parent) stack.push([row,0]);
+		if (!parent) stack.push([row]);
 		else {
 			if (!children.has(parent)) children.set(parent,[]);
 			children.get(parent)!.push(row);
@@ -85,17 +110,43 @@ export function outline(data:Loaded,items:Row[],folded:Set<string>,flat:boolean,
 	const seen = new Set<string>();
 	stack.reverse();
 	while (stack.length) {
-		const [row,level] = stack.pop()!;
+		const [row,parent] = stack.pop()!;
 		if (seen.has(row.id)) continue;
 		seen.add(row.id);
 		const nested = children.get(row.id);
 		const closed = folded.has(row.id) && (!forced.has(row.id) || row.id===show);
-		result.push([row,level,!!nested,closed]);
+
+		// 每个直接子项入表时更新一次终点，悬停和虚拟滚动无需遍历整棵子树
+		const index = result.length;
+		const level = parent===undefined ? 0 : result[parent]!.level+1;
+		if (parent!==undefined) result[parent]!.lastChild = index;
+		result.push({row,level,children:!!nested,closed,parent});
 		if (nested && !closed) {
-			for (let i=nested.length-1;i>=0;i--) stack.push([nested[i]!,level+1]);
+			for (let i=nested.length-1;i>=0;i--) stack.push([nested[i]!,index]);
 		}
 	}
 	return result;
+}
+
+/**
+ * 在滚动内容中绘制一条参考线，两端的行移出虚拟渲染区后仍保留正确的位置
+ * @param items 当前可见活动
+ * @param index 指针所在行或当前选中行的下标
+ * @param limit 名称列能完整容纳的缩进层数
+ */
+function branchGuide(items:OutlineItem[],index:number,limit:number) {
+	// 展开的父项显示自己的分支，叶节点和已折叠的节点显示所属分支
+	const item = items[index];
+	const owner = item?.lastChild!==undefined ? index : item?.parent;
+	if (owner===undefined) return null;
+	const {level,lastChild} = items[owner]!;
+	if (level>=limit || lastChild===undefined) return null;
+
+	// 线从 16px 图标下缘留出 1px，延伸到最后一个直接子项的行中点
+	const gap = 9;
+	return <span className="tree-guide" aria-hidden="true" style={{
+		marginLeft:level*indent,top:owner*ROW_HEIGHT+ROW_HEIGHT/2+gap,height:(lastChild-owner)*ROW_HEIGHT-gap
+	}}/>;
 }
 
 /**
@@ -235,16 +286,18 @@ function Grid({data,rows,hits,table}: {
 	const id = useId();
 	const scroller = useRef<HTMLDivElement>(null);
 	const header = useRef<HTMLDivElement>(null);
+	const pointer = useRef<number | null>(null);
+	const [hovered,setHovered] = useState(-1);
 
 	// 常规选择只移动焦点，不重建十万行的树形投影
 	const show = at.reveal && ((!chat && !at.flat && at.folded.size) || !hits.has(at.selected)) ? at.selected : undefined;
 	const items = useMemo(()=>outline(data,rows,at.folded,chat || at.flat,chat ? "" : at.sort,show),[data,rows,at.folded,chat,at.flat,at.sort,show]);
-	const getKey = useMemo(()=> (index:number)=>items[index]![0].id,[items]);
+	const getKey = useMemo(()=> (index:number)=>items[index]!.row.id,[items]);
 	const list = useVirtualizer({
 		count:items.length,getScrollElement:()=>scroller.current,estimateSize:()=>chat ? 68 : ROW_HEIGHT,
 		overscan:12,getItemKey:getKey
 	});
-	const current = useMemo(()=>items.findIndex(([r])=>r.id===at.selected),[items,at.selected]);
+	const current = useMemo(()=>items.findIndex(item=>item.row.id===at.selected),[items,at.selected]);
 	const virtual = list.getVirtualItems();
 
 	// 前进或后退优先恢复原阅读位置，普通选择则让目标出现在可见区域
@@ -256,13 +309,34 @@ function Grid({data,rows,hits,table}: {
 	},[current,at.selected,at.view,list]);
 
 	/**
-	 * 切换一个父节点的展开状态
-	 * @param key 目标活动标识
+	 * 在固定行高的事件树中定位指针，滚动后按相同视口坐标重新计算
+	 * @param y 指针相对视口顶部的位置，单位为像素，移出或使用键盘时传入 null
 	 */
-	function fold(key:string) {
+	function point(y:number|null) {
+		pointer.current = y;
+		const el = scroller.current;
+		if (!el || y===null || chat || at.flat) {
+			setHovered(-1);
+			return;
+		}
+		const offset = y-el.getBoundingClientRect().top;
+		setHovered(offset<0 || offset>=el.clientHeight ? -1 : Math.floor((offset+el.scrollTop)/ROW_HEIGHT));
+	}
+
+	/**
+	 * 切换父节点的展开状态，收起选中项所在分支时将选择留在可见的父节点
+	 * @param index 父节点在可见列表中的下标，从 0 开始
+	 */
+	function fold(index:number) {
+		const {row,closed} = items[index]!;
 		const folded = new Set(at.folded);
-		if (folded.has(key)) folded.delete(key);
-		else folded.add(key);
+		if (closed) folded.delete(row.id);
+		else {
+			folded.add(row.id);
+			for (let p=items[current]?.parent;p!==undefined;p=items[p]!.parent) {
+				if (p===index) return select(row.id,false,{folded});
+			}
+		}
 		move({folded,reveal:false});
 	}
 
@@ -276,20 +350,22 @@ function Grid({data,rows,hits,table}: {
 		if (e.key==="ArrowLeft" || e.key==="ArrowRight") {
 			if (chat || at.flat || !item) return;
 			e.preventDefault();
-			if (item[2] && item[3]===(e.key==="ArrowRight")) fold(item[0].id);
-			else if (e.key==="ArrowRight" && item[2]) select(items[current+1]![0].id);
-			else if (e.key==="ArrowLeft" && data.parent.has(at.selected)) select(data.parent.get(at.selected)!,true);
+			point(null);
+			if (item.children && item.closed===(e.key==="ArrowRight")) fold(current);
+			else if (e.key==="ArrowRight" && item.lastChild!==undefined) select(items[current+1]!.row.id);
+			else if (e.key==="ArrowLeft" && item.parent!==undefined) select(items[item.parent]!.row.id,true);
 			return;
 		}
 		if (!["ArrowUp","ArrowDown","Home","End","Enter"].includes(e.key)) return;
 		e.preventDefault();
+		point(null);
 		if (e.key==="Enter") {
-			if (!item) select(items[0]![0].id);
+			if (!item) select(items[0]!.row.id);
 			inspect();
 			return;
 		}
 		const next = e.key==="Home" ? 0 : e.key==="End" ? items.length-1 : current+(e.key==="ArrowDown"?1:-1);
-		select(items[Math.max(0,Math.min(items.length-1,next))]![0].id);
+		select(items[Math.max(0,Math.min(items.length-1,next))]!.row.id);
 	}
 
 	// 标题列占剩余空间，扩展列在列表内横向滚动，表头同步相同的水平偏移
@@ -297,6 +373,11 @@ function Grid({data,rows,hits,table}: {
 	const fields = columns.slice(1);
 	const template = {gridTemplateColumns:["minmax(0,1fr)",...fields.map(c=>c.getSize()+"px")].join(" ")};
 	const minWidth = chat ? 0 : columns.reduce((sum,c)=>sum+c.getSize(),0);
+
+	// 窄列优先保留图标与标题空间，缩进上限只影响显示，不改变层级和导航
+	const titleWidth = columns[0]!.getSize()+Math.max(0,(list.scrollRect?.width ?? 0)-minWidth);
+	const limit = Math.min(6,Math.floor((titleWidth-88)/indent));
+	const target = items[hovered] ? hovered : current;
 	return <div className="grid-wrap">
 		{!chat && <div className="event-header" ref={header} onScroll={e=>{
 			if (scroller.current) scroller.current.scrollLeft=e.currentTarget.scrollLeft;
@@ -315,11 +396,17 @@ function Grid({data,rows,hits,table}: {
 		<div id="events" ref={scroller} tabIndex={0} role={chat?"list":"tree"} aria-label={chat?"对话内容":"事件列表"}
 			aria-activedescendant={!chat && virtual.some(v=>v.index===current) ? id+current : undefined}
 			className="scroll event-list" onKeyDown={navigate}
-			onScroll={e=>{if (header.current) header.current.scrollLeft=e.currentTarget.scrollLeft;}}>
+			onPointerMove={e=>{if (!chat && !at.flat && e.pointerType!=="touch") point(e.clientY);}}
+			onPointerLeave={()=>point(null)}
+			onScroll={e=>{
+				if (header.current) header.current.scrollLeft=e.currentTarget.scrollLeft;
+				if (pointer.current!==null) point(pointer.current);
+			}}>
 			{!items.length && <p className="empty">{data.rows.length?"没有匹配的活动":"该会话没有活动记录"}</p>}
 			<div style={{height:list.getTotalSize(),position:"relative",minWidth}}>
+				{!chat && !at.flat && branchGuide(items,target,limit)}
 				{virtual.map(v=>{
-					const [row,level,children,closed] = items[v.index]!;
+					const {row,level,children,closed} = items[v.index]!;
 					const [title,icon] = groups[group(row)]!;
 					const selected = row.id===at.selected;
 					const style = {transform:"translateY("+v.start+"px)"};
@@ -328,14 +415,15 @@ function Grid({data,rows,hits,table}: {
 					</div> : <div key={v.key} id={id+v.index} className={"virtual event"+(hits.has(row.id)?"":" context")} style={{...style,...template}}
 						role="treeitem" aria-selected={selected} aria-level={level+1} aria-expanded={children ? !closed : undefined} data-entity={row.id}
 						onClick={()=>{scroller.current?.focus({preventScroll:true}); select(row.id);}}
-						onDoubleClick={()=>children ? fold(row.id) : inspect()}>
-						<div className="event-name" title={title+" · "+row.title} style={{paddingLeft:Math.min(level,6)*12+3}}>
+						onDoubleClick={()=>children ? fold(v.index) : inspect()}>
+						<div className="event-name" title={title+" · "+row.title} style={{marginLeft:Math.min(level,limit)*indent}}>
 							{children ? <button className="fold" tabIndex={-1} aria-label={closed?"展开":"折叠"} onClick={e=>{
 								e.stopPropagation();
 								scroller.current?.focus({preventScroll:true});
-								fold(row.id);
-							}}>{closed?<CaretRight/>:<CaretDown/>}</button> : <span className="fold"/>}
-							{icon}<span className="truncate">{row.title}</span>
+								fold(v.index);
+							}}>{closed?<CaretRight weight="fill"/>:<CaretDown weight="fill"/>}</button> : <span className="fold" aria-hidden="true"/>}
+							<span className="event-icon">{icon}</span>
+							<span className="truncate">{row.title}</span>
 						</div>
 						{fields.map(c=><span key={c.id} data-column={c.id} className={"truncate"+(c.id==="outcome"?"":" mono")}>
 							{cell(row,c.id)}

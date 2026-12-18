@@ -20,7 +20,7 @@ function official(): Installation[] {
 	const roots = [
 		["codex","codex",env.CODEX_HOME || join(homedir(),".codex")],
 		["claude","claude-code",env.CLAUDE_CONFIG_DIR || join(homedir(),".claude")],
-		["vscode-copilot","vscode-copilot",env.VSCODE_USER_HOME || join(settings,"Code","User")],
+		["copilot","copilot",env.COPILOT_HOME || join(homedir(),".copilot")],
 		["ued","ued",env.UED_HOME || join(settings,"Universe Editor")],
 	] as const;
 	return roots.map(([id,name,root]) => ({ id, module: join(base,"plugins",name + ".mjs"), root: resolve(root) }));

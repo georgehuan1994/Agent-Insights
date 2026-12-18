@@ -76,6 +76,25 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	 * @param id 演示插件发布的活动标识
 	 */
 	const entity = (id:string) => page.locator('#events [data-entity="' + id + '"]');
+	const guide = page.locator("#events .tree-guide");
+
+	/**
+	 * 验证当前分支只有一条竖线，从父图标下方延伸到最后一个直接子项的行中点
+	 * @param parent 展开分支的活动标识
+	 * @param last 筛选和折叠后最后一个直接子项的活动标识
+	 */
+	const checkGuide = async (parent:string,last:string) => {
+		const icon = (await entity(parent).locator(".event-icon svg").boundingBox())!;
+		const child = (await entity(last).locator(".event-icon svg").boundingBox())!;
+		const row = (await entity(last).boundingBox())!;
+		assert.equal(child.x-icon.x,24);
+		assert.equal(await guide.count(),1);
+		const line = (await guide.boundingBox())!;
+		assert.equal(line.width,1);
+		assert.ok(Math.abs(line.x+line.width/2-(icon.x+icon.width/2))<=0.5);
+		assert.equal(line.y,icon.y+icon.height+1);
+		assert.equal(line.y+line.height,row.y+row.height/2);
+	};
 
 	/**
 	 * 检查图标的实际尺寸并提取图形，排除按钮名称、主题色及提示文字造成的差异
@@ -123,6 +142,40 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	const shapes = await Promise.all(kinds.map(id=>glyph(entity(id))));
 	assert.equal(new Set(shapes).size,kinds.length);
 	for (const id of kinds) assert.equal((await entity(id).boundingBox())?.height,24);
+
+	// 悬停审查节点或它的叶子时只标出审查分支，移开后恢复选中的根节点
+	await checkGuide("checkout","done");
+	const triangle = (await entity("review").locator(".fold svg").boundingBox())!;
+	assert.ok(triangle.x>(await guide.boundingBox())!.x+1);
+	for (const id of ["review","read"]) {
+		await entity(id).hover();
+		await checkGuide("review","find");
+		await page.getByLabel("筛选活动").hover();
+		await checkGuide("checkout","done");
+	}
+	assert.equal(await entity("checkout").getAttribute("aria-selected"),"true");
+
+	// 选中子项后折叠，选择应留在可见的父节点，键盘导航也应恢复对应分支
+	await entity("read").click();
+	await page.getByLabel("筛选活动").hover();
+	await checkGuide("review","find");
+	await entity("review").getByRole("button",{name:"折叠"}).click();
+	await entity("read").waitFor({state:"detached"});
+	assert.equal(await entity("review").getAttribute("aria-selected"),"true");
+	await checkGuide("checkout","done");
+	await entity("review").getByRole("button",{name:"展开"}).click();
+	await entity("read").waitFor();
+	await checkGuide("review","find");
+	await page.locator("#events").press("Home");
+	await checkGuide("checkout","done");
+
+	// 折叠根节点后没有可标出的父组
+	await entity("checkout").getByRole("button",{name:"折叠"}).click();
+	await entity("ask").waitFor({state:"detached"});
+	assert.equal(await guide.count(),0);
+	await entity("checkout").getByRole("button",{name:"展开"}).click();
+	await entity("ask").waitFor();
+	await checkGuide("checkout","done");
 	assert.notEqual(await glyph(button("聚焦当前对象")),await glyph(button("返回全局")));
 	await checkToggle("标记当前活动","标记当前活动");
 
@@ -148,16 +201,45 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	assert.ok(!original.equals(await canvas.screenshot()));
 	await button("返回全局").click();
 
-	// 复测与检查命令有时间重叠，折叠后从表格定位第二层应自动恢复轨道
+	// 复测与检查命令重叠，占用两个等高层，主分隔线从标题左端延伸至画布右端
 	const track = frame.getByRole("button",{name:"测试命令"});
+	const row = track.locator("..");
+	const box = (await canvas.boundingBox())!;
+	const label = (await track.boundingBox())!;
+	const grid = (await row.boundingBox())!;
+	assert.equal(grid.x,label.x);
+	assert.ok(grid.x+grid.width >= box.x+box.width-1);
+	assert.equal(grid.height,label.height*2);
+	assert.ok(await row.evaluate(el=>{
+		const style = getComputedStyle(el);
+		return style.boxShadow!=="none" && style.backgroundImage!=="none";
+	}));
+
+	/** 读取整条轨道的实际底色，避免限定主题色值 */
+	const background = () => row.evaluate(el=>getComputedStyle(el).backgroundColor);
+	const rest = await background();
+	await track.hover();
+	const hovered = await background();
+	assert.notEqual(hovered,rest);
+
+	// 移出子页后还原底色，从画布第二层移入时整行应再次高亮
+	await page.mouse.move(box.x,box.y-2);
+	assert.equal(await background(),rest);
+	await page.mouse.move(box.x+box.width*.2,grid.y+label.height*1.5);
+	assert.equal(await background(),hovered);
+
+	// 折叠后只占一层，从表格定位第二层应自动恢复轨道
 	await track.click();
 	assert.equal(await track.getAttribute("aria-expanded"),"false");
+	assert.equal((await row.boundingBox())!.height,label.height);
 	await page.locator("#events").getByText("pnpm lint",{exact:true}).click();
 	await detail.getByText(/No errors/).first().waitFor();
 	assert.equal(await track.getAttribute("aria-expanded"),"true");
+	assert.equal((await row.boundingBox())!.height,grid.height);
 
-	// 合成样本的第二条轨道为测试命令，首次失败占用完整时长的 13% 至 29%
-	await canvas.click({position:{x:(await canvas.boundingBox())!.width*.2,y:42}});
+	// 首次失败占用完整时长的 13% 至 29%，按标题中心定位画布中的第一层
+	const failure = {x:box.width*.2,y:label.y-box.y+label.height/2};
+	await canvas.click({position:failure});
 	await detail.getByText(/Expected false/).first().waitFor();
 	assert.equal(await entity("first").getAttribute("aria-selected"),"true");
 	await canvas.press("Control+f");
@@ -166,7 +248,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	// 以失败活动内部为缩放中心，使起始定位线在滚轮缩放前后都留在视窗中
 	const cursor = frame.locator("#overlays .current");
 	const left = await cursor.evaluate(n=>n.getBoundingClientRect().left);
-	await canvas.hover({position:{x:(await canvas.boundingBox())!.width*.2,y:42}});
+	await canvas.hover({position:failure});
 	await page.mouse.wheel(0,-80);
 	const chartFrame = page.frames().find(f=>f.url().endsWith("/flame/index.html"))!;
 
@@ -192,11 +274,10 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	assert.equal(await entity("first").getAttribute("aria-selected"),"true");
 
 	// 火焰图中的框选限制分析范围，缩放和恢复全局不应悄悄清除范围
-	const box = (await canvas.boundingBox())!;
-	await page.mouse.move(box.x+box.width*.15,box.y+40);
+	await page.mouse.move(box.x+box.width*.15,box.y+failure.y);
 	await page.keyboard.down("Shift");
 	await page.mouse.down();
-	await page.mouse.move(box.x+box.width*.46,box.y+40,{steps:8});
+	await page.mouse.move(box.x+box.width*.46,box.y+failure.y,{steps:8});
 	await page.mouse.up();
 	await page.keyboard.up("Shift");
 	await button("清除分析区间").waitFor();
@@ -222,6 +303,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await button("序号").click();
 	await button("序号，升序").click();
 	assert.equal(await page.locator('#events [data-column="sequence"]').first().textContent(),"16");
+	assert.equal(await guide.count(),0);
 	assert.notEqual(await glyph(button("切换到层级视图")),flatIcon);
 	await button("切换到层级视图").click();
 	assert.equal(await entity("first").getAttribute("aria-selected"),"true");
@@ -243,8 +325,12 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	const query = page.getByLabel("筛选活动");
 	await query.fill("type:command");
 	await entity("ask").waitFor({state:"detached"});
+	await checkGuide("checkout","lint");
 	await button("仅看异常").click();
 	await entity("second").waitFor({state:"detached"});
+
+	// 筛选后只剩第一条命令，连接线应当在此收尾
+	await checkGuide("checkout","first");
 	assert.equal(await query.inputValue(),"type:command");
 	await button("仅看异常").click();
 	await entity("second").waitFor();
@@ -266,6 +352,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await button("清除筛选").click();
 	await tab("对话").click();
 	await page.getByRole("list", { name:"对话内容" }).getByText(/空购物车也可以/).waitFor();
+	assert.equal(await guide.count(),0);
 	assert.deepEqual(await Promise.all(kinds.map(id=>glyph(entity(id)))),shapes);
 	await tab("文件").click();
 	await page.locator("#events").getByText(/items\.length/).first().waitFor();
@@ -330,7 +417,12 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await page.waitForFunction(()=>document.activeElement?.id==="events");
 	await button("会话浏览器").click();
 	await button("更多筛选").click();
+	await page.getByRole("dialog",{name:"更多筛选",exact:true}).waitFor();
 	await page.keyboard.press("Escape");
+
+	// 等待筛选浮层把焦点还给触发按钮，确保第二次 Esc 交给外层会话浏览器
+	await button("更多筛选").and(page.locator(":focus")).waitFor();
+	assert.equal(await page.getByRole("tooltip",{name:"更多筛选"}).count(),0);
 	await page.getByRole("dialog",{name:"会话浏览器",exact:true}).waitFor();
 	await page.keyboard.press("Escape");
 	await page.locator(".drawer").waitFor({state:"detached"});
@@ -353,7 +445,7 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(),"insights-browser-"));
 	writeFileSync(join(root,"package.json"),JSON.stringify({ name:"scale-test", main:"index.ts" }));
-	// 走已打包的外部插件、索引及 HTTP 链路，避免使用前端假数据掩盖性能问题
+	// 首批记录中嵌套一个跨越多屏的分支，保持原顺序以便同时测量分页和虚拟滚动
 	writeFileSync(join(root,"index.ts"),`export default {
 		id:"scale-test",name:"大规模样本",apiVersion:1,version:"1.0.0",source:{
 			async *discover(){yield {id:"scale",title:"十万条合成记录",entries:[{id:"large"}]};},
@@ -365,7 +457,10 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 						entities.push({id:"e"+i,type:"span",kind:"command",title:"检查 "+i,
 							sequence:i,start:1000000+i*8,duration:43,outcome:i===1?"denied":i%97===0?"failed":"success",evidence:[]});
 					}
-					yield {entities};
+					const relations=batch===0?entities.slice(1).map((e,i)=>({
+						from:i>=100&&i<199?"e100":"e0",to:e.id,kind:"contains",confidence:"confirmed"
+					})):[];
+					yield {entities,relations};
 				}
 			}
 		}
@@ -398,6 +493,24 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	await page.locator("#detail h2").filter({hasText:/^检查 0$/}).waitFor();
 	assert.equal(pages,50);
 	assert.ok(await page.getByRole("treeitem").count()<80);
+
+	// 指针停在同一位置，滚动后应从根分支切到子分支，移出后恢复屏幕外的选中根项
+	const list = page.locator("#events");
+	const line = list.locator(".tree-guide");
+	const first = list.locator('[data-entity="e0"]');
+	const height = (await first.boundingBox())!.height;
+	await list.locator('[data-entity="e2"]').hover();
+	const rootLine = (await line.boundingBox())!;
+	await list.evaluate((el,h)=>{el.scrollTop=100*h;},height);
+	await first.waitFor({state:"detached"});
+	await list.locator('[data-entity="e102"]').waitFor();
+	const nestedLine = (await line.boundingBox())!;
+	assert.equal(nestedLine.x-rootLine.x,24);
+	assert.equal(nestedLine.height,99*height-9);
+	await page.mouse.move(0,0);
+	assert.equal((await line.boundingBox())!.height,rootLine.height);
+	await list.evaluate(el=>{el.scrollTop=0;});
+	await first.waitFor();
 
 	// 连续改变可见区间，测量动画帧间隔，选中延迟单独计到检查器实际显示
 	const chart = page.frameLocator('iframe[title="执行轨道"]').locator("canvas").first();

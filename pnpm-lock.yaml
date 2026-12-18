@@ -142,7 +142,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/testing
 
-  plugins/ued:
+  plugins/copilot:
     dependencies:
       '@agent-insights/sdk':
         specifier: workspace:*
@@ -152,7 +152,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/testing
 
-  plugins/vscode-copilot:
+  plugins/ued:
     dependencies:
       '@agent-insights/sdk':
         specifier: workspace:*

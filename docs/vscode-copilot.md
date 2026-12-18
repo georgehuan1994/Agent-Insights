@@ -1,5 +1,7 @@
 # VS Code Copilot 会话数据与解析
 
+> 本文保留旧版 VS Code `Local` 聊天的格式研究。当前工作台已移除该解析入口。新版 VS Code 的 Copilot 与 Copilot CLI 请参阅 [Copilot SDK 会话解析](copilot.md)。
+
 ## 第一章　GitHub Copilot 概述
 
 ### 编程助手

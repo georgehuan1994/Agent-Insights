@@ -13,6 +13,7 @@ const primary = "123e4567-e89b-42d3-a456-426614174000";
 const other = "123e4567-e89b-42d3-a456-426614174001";
 const codex = "019b6000-1111-7000-8000-000000000001";
 const desktop = "019b6000-1111-7000-8000-000000000002";
+const copilot = "123e4567-e89b-42d3-a456-426614174002";
 const tool = "call_shared";
 
 /**
@@ -25,7 +26,7 @@ function fixtures(root: string, generation: string) {
 		CODEX_HOME: join(root, "codex"),
 		CLAUDE_CONFIG_DIR: join(root, "claude"),
 		UED_HOME: join(root, "ued"),
-		VSCODE_USER_HOME: join(root, "vscode"),
+		COPILOT_HOME: join(root, "copilot"),
 		AGENT_INSIGHTS_HOME: join(root, "insights"),
 	};
 
@@ -58,11 +59,23 @@ function fixtures(root: string, generation: string) {
 			{ ordinal: 2, type: "response_item", payload: { type: "function_call_output", call_id: tool, output: "codex" } },
 		]);
 	}
-	write(join(env.VSCODE_USER_HOME, "workspaceStorage", "demo", "chatSessions", "demo.jsonl"), [
-		{ kind: 0, v: { version: 3, sessionId: "demo", requests: [{ requestId: "request", message: { text: "工作台" },
-			response: [{ kind: "toolInvocationSerialized", toolId: "copilot_readFile", toolCallId: tool }] }] } },
-		{ kind: 2, k: ["requests", 0, "response"], v: [{ value: "读取完成" }] },
-	]);
+
+	// Copilot SDK 的 parentId 指向上一条事件，工具起止记录通过 toolCallId 关联
+	const prefix = "123e4567-e89b-42d3-a456-42661417401";
+	const startTime = "2026-12-10T08:00:00.000Z";
+	write(join(env.COPILOT_HOME, "session-state", copilot, "events.jsonl"), [
+		{ type: "session.start", data: { sessionId: copilot, version: 1, startTime, copilotVersion: "0.0.0",
+			producer: "vscode-copilot-migration", context: { cwd: "D:\\demo" } } },
+		{ type: "user.message", data: { content: "读取示例文件", source: "user" } },
+		{ type: "assistant.turn_start", data: { turnId: "0" } },
+		{ type: "tool.execution_start", data: { toolCallId: tool, toolName: "view", arguments: { path: "demo.txt" } } },
+		{ type: "tool.execution_complete", data: { toolCallId: tool, success: true, result: { content: generation } } },
+		{ type: "assistant.message", data: { messageId: prefix + "8", content: "读取完成" } },
+		{ type: "assistant.turn_end", data: { turnId: "0" } },
+	].map((row, index) => ({
+		...row, id: prefix + (index + 1), parentId: index ? prefix + index : null,
+		timestamp: new Date(Date.parse(startTime) + index * 1000).toISOString(),
+	})));
 
 	// 三个窗口分别看到一次实时声明和两次历史重放，另外两个窗口复用同号调用
 	for (const [index, sessionId] of [primary, primary, primary, other, codex].entries()) {
@@ -146,7 +159,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 				await delay(30);
 				continue;
 			}
-			assert.deepEqual(data.plugins.map(item => item.id).sort(), ["claude", "codex", "ued", "vscode-copilot"]);
+			assert.deepEqual(data.plugins.map(item => item.id).sort(), ["claude", "codex", "copilot", "ued"]);
 			assert.ok(data.plugins.every(item => item.status === "ready"), JSON.stringify(data.plugins));
 			return data.sessions;
 		}
@@ -172,6 +185,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	assert.notEqual(sessions.find(item => item.id === "D--demo/" + other)?.client, "UED");
 	assert.equal(sessions.find(item => item.id === codex)?.client, "UED");
 	assert.equal(sessions.find(item => item.id === desktop)?.client, "Codex Desktop");
+	assert.deepEqual(sessions.filter(item => item.plugin === "copilot").map(item => item.id), [copilot]);
 	assert.equal(sessions.filter(item => item.diagnostic === "window").length, 5);
 
 	/**
@@ -185,12 +199,12 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 		const page = await api<Page>("events", { snapshot: snapshot.id });
 		const calls = page.items.filter(item => item.kind === "tool");
 		assert.equal(calls.length, 1);
-		return { snapshot: snapshot.id, entity: calls[0]!.id };
+		return { snapshot: snapshot.id, entity: calls[0]!.id, items: page.items };
 	}
 
 	// 只打开原生会话，即可发现三个窗口的宿主展示；反向核验同一执行及证据
 	const first = await open("D--demo/" + primary);
-	const pending = await api<Detail>("inspect", first);
+	const pending = await api<Detail>("inspect", { snapshot: first.snapshot, entity: first.entity });
 	assert.equal(pending.pending, true);
 	const result = await detail(first.snapshot, first.entity);
 	assert.deepEqual(result.related.map(item => item.entity.phase).sort(), ["live", "replay", "replay"]);
@@ -206,11 +220,18 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	const second = await open("D--demo/" + other);
 	const isolated = await detail(second.snapshot, second.entity);
 	assert.deepEqual(isolated.related.map(item => item.entity.title), ["claude-code v1 3"]);
-	const workbench = await open("workspaceStorage/demo/demo");
-	assert.equal((await detail(workbench.snapshot, workbench.entity)).related.length, 0);
 	const acp = await open(codex);
 	const linked = await detail(acp.snapshot, acp.entity);
 	assert.deepEqual(linked.related.map(item => item.entity.title), ["codex v1 4"]);
+
+	// 工作台读取 SDK 日志后应仅展示一次工具调用，并可追溯到开始和完成两条原始记录
+	const sdk = await open(copilot);
+	assert.equal(sdk.items.filter(item => item.kind === "message.user").length, 1);
+	const call = await detail(sdk.snapshot, sdk.entity);
+	assert.equal(call.related.length, 0);
+	assert.equal(call.entity.type, "span");
+	const path = "session-state/" + copilot + "/events.jsonl";
+	assert.deepEqual(call.entity.evidence.map(ref => [ref.path, ref.line]), [[path, 4], [path, 5]]);
 
 	// 替换会话材料并刷新目录，旧对象仍可检查但不得读到新版本的展示
 	fixtures(root, "new-version");

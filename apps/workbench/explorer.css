@@ -178,26 +178,54 @@
 	cursor:pointer;
 	user-select:none;
 }
+.event-list {
+	--tree-inset:6px;
+	--fold-width:16px;
+}
 .event-name {
 	display:flex;
+	align-self:stretch;
 	align-items:center;
 	overflow:hidden;
-	gap:5px;
-	padding-right:6px;
+	padding:0 6px 0 var(--tree-inset);
 }
-.event-name>svg,.message-title>svg {
+.event-icon,.message-title>svg {
 	color:var(--icon);
 }
+.event-icon {
+	display:flex;
+	flex:none;
+	margin-right:5px;
+}
+
+/* 同级活动预留相同的折叠位置，实心三角小于按钮的点击范围 */
 .event-name .fold {
-	width:17px;
+	width:var(--fold-width);
 	height:20px;
 	padding:0;
 	flex:none;
-	margin-right:-3px;
+	color:var(--muted);
 }
-.event-name .fold svg,.grid-head svg {
+.event-name button.fold:hover {
+	color:var(--bright);
+}
+.event-name .fold svg {
+	width:12px;
+	height:12px;
+}
+.grid-head svg {
 	width:14px;
 	height:14px;
+}
+
+/* 参考线与父图标中心对齐，覆盖选中背景但不拦截行操作 */
+.tree-guide {
+	position:absolute;
+	z-index:1;
+	left:calc(var(--tree-inset) + var(--fold-width) + 8px);
+	width:1px;
+	background:color-mix(in srgb,var(--icon) 48%,var(--bg));
+	pointer-events:none;
 }
 .event>span {
 	padding:0 8px;

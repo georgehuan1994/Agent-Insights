@@ -28,7 +28,7 @@ test("外部来源可独立打开，分析器失败不阻塞其他分析或主�
 	const none = join(cwd,"missing");
 	const child = spawn(process.execPath,[cli,"--no-open","--port","0"],{
 		...options, stdio:["ignore","pipe","pipe","ipc"],
-		env:{ ...options.env, CODEX_HOME:none, CLAUDE_CONFIG_DIR:none, UED_HOME:none, VSCODE_USER_HOME:none },
+		env:{ ...options.env, CODEX_HOME:none, CLAUDE_CONFIG_DIR:none, UED_HOME:none, COPILOT_HOME:none },
 	});
 	try {
 		const [line] = await once(child.stdout!,"data");
@@ -132,6 +132,7 @@ test("检查命令拒绝缺失关系端点和随机对象标识", { skip: !exist
 	assert.notEqual(unstable.status, 0);
 	assert.match(unstable.stderr, /不稳定/);
 	assert.notEqual(invoke("create", "codex").status, 0);
+	assert.notEqual(invoke("create", "copilot").status, 0);
 	assert.notEqual(invoke("create", "../outside").status, 0);
 });
 

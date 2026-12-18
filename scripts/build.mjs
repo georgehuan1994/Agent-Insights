@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { build as vite } from "vite";
-import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
 import { unpackDevtools } from "./sync-devtools.mjs";
@@ -14,11 +14,14 @@ await Promise.all([
 	build({ ...options, entryPoints: ["packages/sdk/index.ts"], outfile: "dist/sdk.mjs" }),
 	build({ ...options, entryPoints: ["packages/testing/index.ts"], outfile: "packages/testing/dist/index.js" }),
 	build({ ...options, entryPoints: ["packages/sdk/index.ts"], outfile: "packages/sdk/dist/index.js" }),
-	...["codex", "claude-code", "vscode-copilot", "ued", "my-agent"].map(name => build({
+	...["codex", "claude-code", "copilot", "ued", "my-agent"].map(name => build({
 		...options, entryPoints: [(name === "my-agent" ? "examples/" : "plugins/") + name + "/index.ts"],
 		outfile: "dist/plugins/" + name + ".mjs",
 	})),
 ]);
+
+// 发布包包含整个 dist，增量构建时移除已停用的 Local 解析器产物
+rmSync("dist/plugins/vscode-copilot.mjs", { force: true });
 chmodSync("dist/cli.mjs",0o755);
 mkdirSync("dist/example", { recursive: true });
 cpSync("examples/my-agent/index.ts", "dist/example/index.ts");

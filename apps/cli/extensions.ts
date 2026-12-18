@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build, context, type BuildOptions } from "esbuild";
 import { run, type Installation } from "../../packages/engine/process.js";
 
-const reserved = new Set(["codex", "claude", "vscode-copilot", "ued"]);
+const reserved = new Set(["codex", "claude", "copilot", "ued"]);
 const sdk = fileURLToPath(new URL("./sdk.mjs", import.meta.url));
 
 /** 启用状态绑定到编译产物，任何替换均需重新确认 */

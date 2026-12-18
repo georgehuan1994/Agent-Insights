@@ -4,6 +4,16 @@ const host = document.querySelector<HTMLElement>("#chart")!;
 const labels = document.querySelector<HTMLElement>("aside section")!;
 const overlays = document.querySelector<HTMLElement>("#overlays")!;
 const rowHeight = 17;
+document.documentElement.style.setProperty("--row-height", rowHeight + "px");
+
+/** 同一轨道的所有可见层共用的着色依据和横向对齐行 */
+interface TrackRow {
+	/** 轨道类别键，如 `command` */
+	key: string;
+
+	/** 从左侧标题延伸到图表右端的整行背景 */
+	label: HTMLDivElement;
+}
 
 /** 固定版本中火焰图事件携带的活动下标，从 0 开始 */
 interface ChartEvent {
@@ -57,7 +67,7 @@ function project(data: FlameData, folded: Set<string>, toggle: (key: string) => 
 	const entryStartTimes: number[] = [];
 	const entryTotalTimes: number[] = [];
 	const lanes: number[][] = [];
-	const kinds: string[] = [];
+	const rows: TrackRow[] = [];
 	const peaks: number[] = [];
 	const overflow = new Map<number, FlameEntry[]>();
 	const byId = new Map<string,number>();
@@ -109,15 +119,13 @@ function project(data: FlameData, folded: Set<string>, toggle: (key: string) => 
 			entries.push(item);
 		}
 		if (!ends.length) continue;
-		for (let index = 0; index < ends.length; index++) {
-			kinds.push(track.key);
-			peaks.push(peak);
-		}
+
 		// 上游共享标题行会覆盖紧贴时间零点的记录，折叠按钮放在独立的标签栏
 		const label = document.createElement("div");
 		label.style.height = ends.length * rowHeight + "px";
 		if (track.entries.some(failed)) label.className = "error";
 		if (multiple) {
+			label.style.setProperty("--offset", offset * rowHeight + "px");
 			const slot = labels.childElementCount;
 			const button = document.createElement("button");
 			button.textContent = track.title;
@@ -128,10 +136,21 @@ function project(data: FlameData, folded: Set<string>, toggle: (key: string) => 
 				labels.children[slot]?.querySelector("button")?.focus({preventScroll:true});
 			};
 			label.append(button);
-		} else label.textContent = label.title = track.title;
+		} else {
+			const title = document.createElement("span");
+			title.textContent = title.title = track.title;
+			label.append(title);
+		}
 		labels.append(label);
+
+		// 每层只保存所属轨道的引用，指针移入空白区域时也能按层定位标题
+		const row = { key: track.key, label };
+		for (let index = 0; index < ends.length; index++) {
+			rows.push(row);
+			peaks.push(peak);
+		}
 	}
-	return { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, kinds, peaks, byId, overflow, hidden };
+	return { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden };
 }
 
 /**
@@ -143,7 +162,7 @@ function project(data: FlameData, folded: Set<string>, toggle: (key: string) => 
 function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData, callbacks: FlameCallbacks) {
 	const { FlameChart, ThemeSupport } = runtime;
 	const folded = new Set<string>();
-	let { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, kinds, peaks, byId, overflow, hidden } = project(data,folded,toggle);
+	let { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden } = project(data,folded,toggle);
 	let chartData = FlameChart.FlameChartTimelineData.create({ entryLevels, entryStartTimes, entryTotalTimes, groups: [] });
 	const events = new AbortController();
 	let state: FlameState = { light: false, selected: "", marks: [] };
@@ -152,6 +171,10 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	let colorMode: boolean | undefined;
 	let selected = -1;
 	let syncing = false;
+	let rulerHeight = 0;
+	let scrollOffset = 0;
+	let pointerY = -1;
+	let hovered: HTMLDivElement | undefined;
 
 	/**
 	 * 切换轨道折叠状态并保持工作台的视窗和当前选择
@@ -180,7 +203,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		const entry = entries[index]!;
 		if (failed(entry)) return state.light ? "#f6cdca" : "#753d3c";
 		if (entry.start === entry.end) return state.light ? "#536e88" : "#91aec6";
-		switch (kinds[entryLevels[index]!]) {
+		switch (rows[entryLevels[index]!]!.key) {
 			case "turn": return state.light ? "#d8e6f4" : "#344e68";
 			case "agent": case "model": return state.light ? "#e3def4" : "#534664";
 			case "command": case "tool": return state.light ? "#d1e9e4" : "#335851";
@@ -189,11 +212,35 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		}
 	}
 
-	/**
-	 * 同步左侧轨道标签与分析区间标记，覆盖层不接收指针事件
-	 */
+	/** 按文档内的纵坐标定位轨道，仅在跨轨道时更新底色，不触发图表重绘 */
+	function highlightRow() {
+		// 上方固定标尺和最后一层下方的空白都不属于任何轨道
+		const level = Math.floor((pointerY - rulerHeight + scrollOffset) / rowHeight);
+		const label = pointerY < rulerHeight ? undefined : rows[level]?.label;
+		if (label === hovered) return;
+		hovered?.classList.remove("hovered");
+		label?.classList.add("hovered");
+		hovered = label;
+	}
+
+	/** 同步轨道背景、标题与分析区间标记，覆盖层不接收指针事件 */
 	function decorateView() {
-		labels.style.transform = "translateY(" + (chart.levelToOffset(0) - chart.getScrollOffset()) + "px)";
+		// 无原生分组时，首层偏移包含标尺和留白，后续各层等高且连续
+		const first = chart.levelToOffset(0);
+		if (first !== rulerHeight) {
+			rulerHeight = first;
+			document.documentElement.style.setProperty("--ruler-height", first + "px");
+		}
+
+		// 缩放与水平平移不改变纵坐标，沿用轨道背景和标题位置
+		const scroll = chart.getScrollOffset();
+		if (scroll !== scrollOffset) {
+			scrollOffset = scroll;
+			labels.style.setProperty("--scroll", scroll + "px");
+		}
+		highlightRow();
+
+		// 框选过程中优先展示拖动范围，其他标记仍按当前视窗裁剪
 		const [lo, hi] = view;
 		const section = dragging ?? state.range;
 		const content = document.createDocumentFragment();
@@ -339,6 +386,16 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		e.stopImmediatePropagation();
 	}, true);
 
+	// 标签和画布分别接收事件，统一使用子页坐标，垂直滚动后复用最后一次指针位置
+	window.addEventListener("pointermove", event => {
+		pointerY = event.clientY;
+		highlightRow();
+	}, { signal: events.signal, capture: true, passive: true });
+	document.documentElement.addEventListener("pointerleave", () => {
+		pointerY = -1;
+		highlightRow();
+	}, { signal: events.signal });
+
 	// 框选时仅更新轻量覆盖层，松开指针后再计算工作台筛选结果
 	window.addEventListener("pointerup", () => {
 		if (!dragging) return;
@@ -346,6 +403,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		dragging = undefined;
 	}, { signal: events.signal });
 	window.addEventListener("pointercancel", () => {
+		pointerY = -1;
 		dragging = undefined;
 		decorateView();
 	}, { signal: events.signal });
@@ -373,7 +431,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			// 列表定位到折叠层时展开对应轨道，切换主题或视窗时保留用户的折叠选择
 			const key = hidden.get(next.selected);
 			if (rebuild || (key && next.selected !== state.selected && folded.delete(key))) {
-				({ entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, kinds, peaks, byId, overflow, hidden } = project(data,folded,toggle));
+				({ entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden } = project(data,folded,toggle));
 				chartData = FlameChart.FlameChartTimelineData.create({ entryLevels, entryStartTimes, entryTotalTimes, groups: [] });
 				colorMode = undefined;
 			}
@@ -399,6 +457,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			resize.disconnect();
 			chart.detach();
 			labels.replaceChildren();
+			labels.style.removeProperty("--scroll");
 			overlays.replaceChildren();
 		},
 	};
