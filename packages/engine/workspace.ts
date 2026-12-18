@@ -7,7 +7,7 @@ import { validateSessions } from "./contract.js";
 import { identity, IndexStore, readings, safe } from "./index-store.js";
 import { changed, editorLocation, type Stamps } from "./resources.js";
 import { run, type Installation, type Manifest, type Report } from "./process.js";
-import type { Catalog, Detail, Overview, PluginInfo, SessionRow, Snapshot } from "./protocol.js";
+import type { Catalog, Changes, Detail, Overview, PluginInfo, SessionRow, Snapshot } from "./protocol.js";
 
 /** 已启用插件的本次发现结果 */
 interface Source {
@@ -48,8 +48,26 @@ interface Cached {
 	/** 查询连接 */
 	store: IndexStore;
 
-	/** 底层资源版本 */
+	/** 发布时的资源版本，证据定位和跨来源关联始终使用原始记录 */
 	stamps: Stamps;
+
+	/** 发布时的会话内容摘要 */
+	version: string;
+
+	/** 最近一次成功核对的依赖和结论，包含打开后才出现的分支 */
+	checked: {
+		/** 目录提供的解析入口 */
+		entry: EntryPoint;
+
+		/** 本次核对实际访问的资源版本 */
+		stamps: Stamps;
+
+		/** 相对发布时内容的变化 */
+		result: Changes;
+	};
+
+	/** 共享同一快照的并发检查 */
+	checking?: Promise<Changes>;
 
 	/** 临时文件位置 */
 	file: string;
@@ -261,6 +279,32 @@ export class Workspace {
 	}
 
 	/**
+	 * 仅在依赖或入口变化后重新还原会话，按实际内容判断是否提示更新
+	 * @param cached 页面正在阅读的快照
+	 */
+	async changes(cached: Cached): Promise<Changes> {
+		if (cached.checking) return cached.checking;
+		const target = this.targets.get(cached.snap.entry);
+		const { checked } = cached;
+
+		// 重扫期间目录可能暂时为空，未变化的资源仍可沿用上次结论
+		if ((!target || checked.entry === target.entry) && !changed(checked.stamps)) return checked.result;
+		if (!target) throw new Error("无法核对会话入口");
+
+		// 只复查所选入口，不发布新索引，失败时保留上次成功的检查基准供重试
+		const { root, entry } = target;
+		cached.checking = run({ ...target.source.config, root, entry }, this.controller.signal).then(({ version, stamps }) => {
+			if (!version) throw new Error("无法核对会话内容");
+			const result: Changes = version === cached.version ? { changed: false } : {
+				changed: true, version: createHash("sha256").update(cached.snap.id).update(version).digest("base64url")
+			};
+			cached.checked = { entry, stamps, result };
+			return result;
+		}).finally(() => { cached.checking = undefined; });
+		return cached.checking;
+	}
+
+	/**
 	 * 按快照、实体和证据下标解析源文件，浏览器不能指定磁盘路径
 	 * @param cached 当前检查的快照
 	 * @param id 选中的实体
@@ -300,11 +344,12 @@ export class Workspace {
 		const start = performance.now();
 		const id = randomUUID();
 		const file = join(this.folder, id + ".sqlite");
-		const { count, stamps, missing } = await run({ ...target.source.config, root: target.root, entry: target.entry, file }, signal);
+		const { count, stamps, version } = await run({ ...target.source.config, root: target.root, entry: target.entry, file }, signal);
 		signal.throwIfAborted();
-		if (missing) throw new Error("数据根已失效");
+		if (!version) throw new Error("数据根已失效");
 		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size };
 		const cached: Cached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
+			version, checked: { entry: target.entry, stamps, result: { changed: false } },
 			generation: this.generation, readers: 0, analyses: new Map() };
 		this.latest.set(target.key, cached);
 		this.cache.set(id, cached);

@@ -132,7 +132,8 @@ function Analysis({data,layout,patch,extensions,shortcut,chart}:{
 
 /** 组装工作台，分别管理桌面会话目录和窄屏抽屉 */
 function App() {
-	const {at,catalog,busy,stale,error,data,drawer,modal,notice}=useApp();
+	const state=useApp();
+	const {at,catalog,busy,error,data,drawer,modal,notice,checkError,summaryError}=state;
 	const [layout,setLayout]=useState(()=>{
 		// 沿用已有尺寸和主题等偏好，移除旧版目录的固定标记
 		const saved={...standard,...pref("layout",standard)};
@@ -205,6 +206,18 @@ function App() {
 		requestAnimationFrame(()=>document.getElementById("query")?.focus());
 	};
 
+	// 来源检查失败时保留上次确认的版本，恢复后再决定是否展示更新
+	const field=checkError ? "checkError" : summaryError && !summaryError.dismissed ? "summaryError" : "change";
+	const warning=state[field];
+	const message=error || notice || (!warning?.dismissed && warning?.message);
+
+	/** 只关闭当前可见的提示，避免其他消息遮挡期间误确认来源更新 */
+	function dismiss() {
+		if (error) update({error:undefined});
+		else if (notice) update({notice:undefined});
+		else if (warning && !warning.dismissed) update({[field]:{...warning,dismissed:true}});
+	}
+
 	/**
 	 * 从工作台和时间轴子页面执行同一组命令
 	 * @param key 归一化的按键组合，如 `Ctrl+f`
@@ -214,7 +227,7 @@ function App() {
 		if(key==="Escape"){
 			if(drawer) update({drawer:undefined});
 			else if(large) setLarge(false);
-			else update({notice:undefined});
+			else dismiss();
 		} else if(/^Alt\+[1-4]$/.test(key)){
 			move({view:views[Number(key.at(-1))-1]!,reveal:true},true);
 		} else if(key==="Ctrl+k") update({modal:"command"});
@@ -248,12 +261,11 @@ function App() {
 		return ()=>window.removeEventListener("keydown",keydown);
 	});
 
-	const message=error || notice || (stale?"来源已更新，当前仍显示原快照":"");
 	const notification=message && <div className="notice row" role="status">
-		{error?<Alert className="failed"/>:stale?<Warning className="warn"/>:<Info/>}
+		{error?<Alert className="failed"/>:notice?<Info/>:<Warning className="warn"/>}
 		<span>{message}</span>
-		{(stale||error) && at.entry && <button disabled={busy} onClick={()=>void load(at.entry)}><Refresh/>重新读取</button>}
-		<IconButton label="关闭提示" icon={X} onClick={()=>update({notice:undefined,error:undefined,stale:false})}/>
+		{(error || (!notice && warning?.reload)) && at.entry && <button disabled={busy} onClick={()=>void load(at.entry)}><Refresh/>重新读取</button>}
+		<IconButton label="关闭提示" icon={X} onClick={dismiss}/>
 	</div>;
 	const library=<Library onClose={closeNav}/>;
 	const inspector=data && <Inspector data={data} extensions={extensions} large={large} toggle={()=>setLarge(!large)} onClose={closeInspector}/>;

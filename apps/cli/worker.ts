@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import type { Plugin } from "@agent-insights/sdk";
 import type { Installation, Job, Report, Result } from "../../packages/engine/process.js";
 import { ReadBoundary, context } from "../../packages/engine/resources.js";
-import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } from "../../packages/engine/contract.js";
+import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace, type Trace } from "../../packages/engine/contract.js";
 import { IndexStore, publish, safe } from "../../packages/engine/index-store.js";
 
 /**
@@ -19,7 +19,21 @@ async function load(config: Installation): Promise<Plugin> {
 }
 
 /**
- * 按需执行目录发现或一份限定入口的解析，索引校验完成后才通知主进程
+ * 计算插件为当前入口还原的完整内容摘要，分条编码以避免复制整份追踪
+ * @param trace 经过分支和会话筛选的来源记录，不含独立分析结果
+ */
+function contentVersion(trace: Trace): string {
+	const hash = createHash("sha256");
+	for (const [key, rows] of Object.entries(trace)) {
+		// 集合名和记录各占一行，JSON 字符串中的换行会被转义
+		hash.update(key).update("\n");
+		for (const row of rows) hash.update(JSON.stringify(row)).update("\n");
+	}
+	return hash.digest("hex");
+}
+
+/**
+ * 按需执行目录发现、入口内容核对或构建快照，校验完成后才通知主进程
  * @param job 由本地宿主发起的工作
  */
 async function execute(job: Job): Promise<Report> {
@@ -44,7 +58,7 @@ async function execute(job: Job): Promise<Report> {
 			store.close();
 		}
 	}
-	if (!job.entry || !job.file) {
+	if (!job.entry) {
 		if (source) for await (const row of source.discover(context(job.root))) report.sessions.push(row);
 		validateSessions(report.sessions);
 		return report;
@@ -67,8 +81,11 @@ async function execute(job: Job): Promise<Report> {
 				boundary.close();
 			}
 		}
-		if (analyze) merge(trace, await analyze(structuredClone(trace)));
+		// 目录和共享索引只用于定位分支，版本只反映选中入口实际还原的内容
+		report.version = contentVersion(trace);
+		if (job.file && analyze) merge(trace, await analyze(structuredClone(trace)));
 		validateTrace(trace);
+		if (!job.file) return report;
 
 		publish(job.file, trace);
 		report.count = trace.entities.length;

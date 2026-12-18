@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { chromium, type Locator } from "playwright-core";
+import type { Changes } from "../packages/engine/protocol.js";
 
 // 支持 CI 显式指定浏览器，也可使用系统安装的 Chrome 或 Edge
 const executablePath = [
@@ -482,6 +483,69 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await page.goto(url+"#"+hash);
 	await page.getByText(/定位失效，原对象已变化或不存在/).waitFor();
 	assert.deepEqual(errors, []);
+});
+
+test("关闭更新提示后仅提醒新版本，检查失败和快照失效单独提示", {timeout:30_000}, async t=>{
+	assert.ok(executablePath);
+	const url = await startWorkbench(t);
+	const browser = await chromium.launch({executablePath,headless:true});
+	t.after(()=>browser.close());
+	const page = await browser.newPage();
+	page.setDefaultTimeout(6000);
+
+	// 仅替换更新检查接口，让所有响应都对应同一份真实加载的演示快照
+	let reply:Changes|number = {changed:false};
+	await page.clock.install();
+	await page.route(request=>request.pathname==="/api/changes",route=>
+		typeof reply==="number" ? route.fulfill({status:reply}) : route.fulfill({json:reply}));
+	await page.goto(url);
+	await page.getByRole("treeitem").first().waitFor();
+	const notice = page.locator(".notice");
+	const updated = notice.getByText("来源已更新，当前仍显示原快照");
+	const retry = notice.getByText("暂时无法检查更新，将自动重试");
+
+	/**
+	 * 推进一个轮询周期，等待浏览器收到完整响应再检查界面
+	 * @param result 本轮的来源版本或失败时的 HTTP 状态码
+	 */
+	async function poll(result:Changes|number) {
+		reply = result;
+		const response = page.waitForResponse(res=>res.url().startsWith(url+"api/changes?"));
+		await page.clock.fastForward(5000);
+		await (await response).finished();
+		await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve())));
+	}
+
+	// 关闭后继续轮询，等待下一帧再确认同一版本没有重新弹出
+	await poll({changed:true,version:"A"});
+	await updated.waitFor();
+	await notice.getByRole("button",{name:"关闭提示"}).click();
+	await notice.waitFor({state:"detached"});
+	await poll({changed:true,version:"A"});
+	assert.equal(await notice.count(),0);
+
+	// 关闭持续的故障也不会反复弹出，恢复连接后仍记得此前关闭的版本
+	await poll(503);
+	await retry.waitFor();
+	await notice.getByRole("button",{name:"关闭提示"}).click();
+	await poll(503);
+	assert.equal(await notice.count(),0);
+	await poll({changed:true,version:"A"});
+	assert.equal(await notice.count(),0);
+
+	// 再有内容变化时仍须提醒，来源恢复到快照版本时撤下提醒
+	await poll({changed:true,version:"B"});
+	await updated.waitFor();
+	await poll({changed:false});
+	await notice.waitFor({state:"detached"});
+
+	// 短暂故障恢复后自动清除错误，已失效的快照应明确要求重新读取
+	await poll(503);
+	await retry.waitFor();
+	await poll({changed:false});
+	await notice.waitFor({state:"detached"});
+	await poll(410);
+	await notice.getByText("快照已失效，请重新读取").waitFor();
 });
 
 test("检查器高亮命令、输出与补丁，查看和复制原文时保留完整内容", {timeout:30_000}, async t=>{

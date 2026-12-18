@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Catalog, Detail, Page, Snapshot } from "../packages/engine/protocol.js";
+import type { Catalog, Changes, Detail, Page, Snapshot } from "../packages/engine/protocol.js";
 
 const primary = "123e4567-e89b-42d3-a456-426614174000";
 const other = "123e4567-e89b-42d3-a456-426614174001";
@@ -17,6 +18,15 @@ const copilot = "123e4567-e89b-42d3-a456-426614174002";
 const local = "workspaceStorage/bookshop/demo";
 const localFile = "workspaceStorage/bookshop/chatSessions/demo.jsonl";
 const tool = "call_shared";
+
+/**
+ * 定位同一日期下的合成 Codex 日志
+ * @param root 这组测试共用的临时目录
+ * @param id 文件名中的线程 ID，历史分支按 `线程ID_物理ID` 组合
+ */
+function rollout(root: string, id: string) {
+	return join(root, "codex", "sessions", "2026", "12", "10", "rollout-2026-12-10T08-00-00-" + id + ".jsonl");
+}
 
 /**
  * 生成四个独立来源，故意复用同一工具标识以检验命名空间和会话范围
@@ -54,8 +64,7 @@ function fixtures(root: string, generation: string) {
 		]);
 	}
 	for (const id of [codex, desktop]) {
-		const name = "rollout-2026-12-10T08-00-00-" + id + ".jsonl";
-		write(join(env.CODEX_HOME, "sessions", "2026", "12", "10", name), [
+		write(rollout(root, id), [
 			{ ordinal: 0, type: "session_meta", payload: { id, cwd: "D:\\demo",
 				originator: id === desktop ? "Codex Desktop" : "@agentclientprotocol/codex-acp" } },
 			{ ordinal: 1, type: "response_item", payload: { type: "function_call", name: "read", call_id: tool, arguments: "{}" } },
@@ -146,7 +155,11 @@ async function start(t: TestContext, root: string) {
 	throw new Error("服务未启动 " + errors);
 }
 
-test("打包应用共享目录、双向关联、来源证据与跨快照隔离", { timeout: 45_000 }, async t => {
+/**
+ * 启动独立工作台，通过公开路由核验快照和目录
+ * @param t 负责停止服务并清理合成数据的测试上下文
+ */
+async function workbench(t: TestContext) {
 	const root = mkdtempSync(join(tmpdir(), "agent-insights-link-"));
 	const url = await start(t, root);
 
@@ -177,6 +190,105 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 		}
 		throw new Error("目录发现超时");
 	}
+	return { root, api, catalog };
+}
+
+test("Codex 更新只取决于当前会话与关联子代理的实际内容", { timeout: 30_000 }, async t => {
+	const { root, api, catalog } = await workbench(t);
+	const entry = (await catalog()).find(s => s.id === desktop)?.entries[0]?.id;
+	assert.ok(entry);
+
+	// 派发记录先于子代理日志落盘，打开时只有主日志可用
+	const child = "019b6000-1111-7000-8000-000000000003";
+	const main = rollout(root, desktop);
+	const initial = readFileSync(main, "utf8") + JSON.stringify({ ordinal: 3, type: "event_msg", payload: {
+		type: "item_completed", item: { type: "SubAgentActivity", id: "dispatch", kind: "started", agent_thread_id: child }
+	} }) + "\n";
+	writeFileSync(main, initial);
+	const db = new DatabaseSync(join(root, "codex", "state_5.sqlite"));
+	try {
+		// 保持写连接打开，让无关写入只改变共享写前日志
+		db.exec("PRAGMA journal_mode=WAL; CREATE TABLE threads(id TEXT, rollout_path TEXT); CREATE TABLE other(value INTEGER)");
+		const { id: snapshot } = await api<Snapshot>("open", { entry });
+
+		/** 始终用首次打开的快照检查变化，验证重扫和重复轮询不会重置比较基准 */
+		const changes = () => api<Changes>("changes", { snapshot });
+		assert.deepEqual(await changes(), { changed: false });
+		db.exec("INSERT INTO other VALUES (1)");
+		assert.deepEqual(await changes(), { changed: false });
+
+		// 根目录临时文件、同目录新会话、同内容重写和全量重扫均不改变当前会话
+		writeFileSync(join(root, "codex", "unrelated.tmp"), "temp");
+		const unrelated = "019b6000-1111-7000-8000-000000000004";
+		writeFileSync(rollout(root, unrelated), JSON.stringify({ ordinal: 0, type: "session_meta", payload: { id: unrelated } }) + "\n");
+		writeFileSync(main, initial);
+		assert.deepEqual(await changes(), { changed: false });
+		await api("catalog", { refresh: "1" });
+		await catalog();
+		assert.deepEqual(await changes(), { changed: false });
+
+		// 用父线程标识核验派发关系，子代理出现后即使主日志不再写入也能识别新版本
+		const branch = rollout(root, child);
+		const header = JSON.stringify({ ordinal: 0, type: "session_meta", payload: { id: child, parent_thread_id: desktop } }) + "\n";
+		writeFileSync(branch, header);
+		const first = await changes();
+		assert.ok(first.changed && first.version);
+		writeFileSync(branch, header);
+		assert.deepEqual(await changes(), first);
+		writeFileSync(branch, header + JSON.stringify({ ordinal: 1, type: "turn_context", payload: { model: "demo" } }) + "\n");
+		const next = await changes();
+		assert.ok(next.changed && next.version && next.version !== first.version);
+
+		// 同一子线程有多个物理分支时，只采用状态库选中的日志
+		const alternative = rollout(root, child + "_019b6000-1111-7000-8000-000000000005");
+		db.prepare("INSERT INTO threads VALUES (?, ?)").run(child, branch);
+		writeFileSync(alternative, header);
+		assert.deepEqual(await changes(), next);
+		db.exec("INSERT INTO other VALUES (2)");
+		appendFileSync(alternative, JSON.stringify({ ordinal: 1, type: "turn_context", payload: { model: "other" } }) + "\n");
+		assert.deepEqual(await changes(), next);
+		db.prepare("UPDATE threads SET rollout_path = ? WHERE id = ?").run(alternative, child);
+		const switched = await changes();
+		assert.ok(switched.changed && switched.version !== next.version);
+
+		// 回到打开时的内容后清除更新，再用等长替换验证正文变化独立于文件大小和活动标识
+		rmSync(alternative);
+		rmSync(branch);
+		assert.deepEqual(await changes(), { changed: false });
+		writeFileSync(main, initial.replace('"output":"codex"', '"output":"other"'));
+		assert.ok((await changes()).changed);
+		writeFileSync(main, initial);
+		assert.deepEqual(await changes(), { changed: false });
+	} finally {
+		db.close();
+	}
+});
+
+test("UED 共享窗口只按所选宿主会话的协议记录提示更新", async t => {
+	const { root, api, catalog } = await workbench(t);
+	const entry = (await catalog()).find(s => s.id === "claude~" + primary)?.entries[0]?.id;
+	assert.ok(entry);
+	const { id: snapshot } = await api<Snapshot>("open", { entry });
+	const log = join(root, "ued", "logs", "20261210T100000", "window-1", "acpProtocol.log");
+
+	/**
+	 * 在同一窗口追加相同的消息，仅改变宿主会话归属
+	 * @param sessionId 合成的外层会话 ID
+	 */
+	function append(sessionId: string) {
+		const update = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "新消息" } };
+		appendFileSync(log, "[10:01:02] [info] [renderer:1] [claude-code#test] ← Notification 'session/update' params="
+			+ JSON.stringify({ sessionId, update }) + "\n");
+	}
+
+	append(other);
+	assert.deepEqual(await api<Changes>("changes", { snapshot }), { changed: false });
+	append(primary);
+	assert.ok((await api<Changes>("changes", { snapshot })).changed);
+});
+
+test("打包应用共享目录、双向关联、来源证据与跨快照隔离", { timeout: 45_000 }, async t => {
+	const { root, api, catalog } = await workbench(t);
 
 	/**
 	 * 等待后台关联完成，始终复查同一对象和快照
@@ -271,7 +383,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	assert.equal((await open(local)).items.filter(item => item.kind === "message.user").length, 1);
 
 	// 替换会话材料并刷新目录后，旧对象仍可检查但不得读到新版本的展示
-	assert.deepEqual(await api("changes", { snapshot: first.snapshot }), { changed: true });
+	assert.ok((await api<Changes>("changes", { snapshot: first.snapshot })).changed);
 	const renewed = await open("D--demo/" + primary);
 	assert.notEqual(renewed.snapshot, first.snapshot);
 	const fresh = await detail(renewed.snapshot, renewed.entity);

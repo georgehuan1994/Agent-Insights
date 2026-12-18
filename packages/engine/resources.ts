@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync, readdirSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, matchesGlob, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -20,7 +20,7 @@ export function stamp(path: string): string {
 }
 
 /**
- * 检查任一来源是否变化
+ * 检查依赖的文件或目录元数据是否变化，内容是否相同还需核对入口
  * @param versions 快照读取时记录的依赖
  */
 export function changed(versions: Stamps): boolean {
@@ -55,7 +55,7 @@ export class ReadBoundary {
 	}
 
 	/**
-	 * 验证已读内容，允许新的事务或追加行触发更新提示，同时保留已读的一致版本
+	 * 验证已读内容，允许在读事务期间写入数据库或在完整日志之后继续追加
 	 * @param versions 读取时登记的所有资源版本
 	 */
 	coherent(versions: Stamps) {
@@ -191,8 +191,27 @@ export function context(directory: string, versions: Stamps = new Map(), signal 
 		function* walk(base: string, i: number): Generator<Resource> {
 			const part = parts[i];
 			if (!part) return;
-			const absolute = track(base);
 			const last = i === parts.length - 1;
+
+			// 固定目录仅依赖目标路径，避免根目录的临时文件触发整份会话的复查
+			if (!last && /^[\w-]+$/.test(part)) {
+				signal.throwIfAborted();
+				const path = join(confined(root, base), part);
+				const child = lstatSync(path, { throwIfNoEntry: false });
+				if (child?.isDirectory() && !child.isSymbolicLink()) {
+					yield* walk(base ? base + "/" + part : part, i + 1);
+				} else if (!child) {
+					// 缺失的子代理目录可能稍后出现，保留首次观察到的缺失状态
+					if (!versions.has(path)) versions.set(path, "missing");
+				} else {
+					// 不跟随链接，只检查父目录中是否发生替换
+					track(base);
+				}
+				return;
+			}
+
+			// 通配段仍需观察目录，以发现新出现的候选分支
+			const absolute = track(base);
 			if (part === "**" && !last) yield* walk(base, i + 1);
 			for (const child of readdirSync(absolute, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) {
 				if (child.isSymbolicLink() || (part !== "**" && !matchesGlob(child.name, part))) continue;

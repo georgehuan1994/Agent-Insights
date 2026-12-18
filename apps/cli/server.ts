@@ -73,7 +73,7 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 	}
 	const { store } = cached;
 	switch (route) {
-		case "changes": return { changed: workspace.stale(cached) };
+		case "changes": return workspace.changes(cached);
 		case "summary": return workspace.summary(cached);
 		case "events": {
 			const request = new AbortController();

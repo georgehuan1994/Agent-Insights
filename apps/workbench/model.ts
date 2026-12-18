@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useEffect, useState } from "react";
-import type { Catalog, Detail, Overview, Page, Row, SessionRow, Snapshot } from "../../packages/engine/protocol.ts";
+import type { Catalog, Changes, Detail, Overview, Page, Row, SessionRow, Snapshot } from "../../packages/engine/protocol.ts";
 import type { Measurement } from "@agent-insights/sdk";
 
 /** 分析页面的主视图 */
@@ -99,6 +99,21 @@ export interface Baseline {
 	side: Location["side"];
 }
 
+/** 当前快照的后台提示，关闭后保留至对应状态发生变化 */
+interface SnapshotNotice {
+	/** 提示文案 */
+	message: string;
+
+	/** 服务端确认来源变化时返回的内容版本 */
+	version?: string;
+
+	/** 是否需要用户重新读取快照 */
+	reload: boolean;
+
+	/** 是否已关闭此次提示 */
+	dismissed?: boolean;
+}
+
 /** 应用状态 */
 interface State {
 	/** 页面定位 */
@@ -113,8 +128,14 @@ interface State {
 	/** 尚有数据在加载 */
 	busy: boolean;
 
-	/** 待确认更新 */
-	stale: boolean;
+	/** 当前快照最近一次确认的来源更新 */
+	change?: SnapshotNotice;
+
+	/** 检查来源时遇到的故障，与已确认的更新分别保留 */
+	checkError?: SnapshotNotice;
+
+	/** 独立分析结果的读取故障 */
+	summaryError?: SnapshotNotice;
 
 	/** 打开失败提示 */
 	error?: string;
@@ -157,7 +178,7 @@ function initial(): Location {
 }
 
 export const useApp = create<State>(() => ({
-	at: initial(), catalog: { sessions: [], plugins: [] }, busy: true, stale: false
+	at: initial(), catalog: { sessions: [], plugins: [] }, busy: true
 }));
 export const update = useApp.setState;
 const current = useApp.getState;
@@ -242,6 +263,9 @@ export function inspect() {
 	if (current().data) update({ drawer: "inspect" });
 }
 
+/** 服务端已无法提供指定快照，需要重新打开入口 */
+class ExpiredSnapshot extends Error {}
+
 /**
  * 读取本机 API，取消信号随组件和浏览目标切换
  * @param endpoint 固定路由
@@ -250,8 +274,8 @@ export function inspect() {
  */
 export async function api<T>(endpoint: string, params: Record<string, string>, signal?: AbortSignal): Promise<T> {
 	const response = await fetch("/api/" + endpoint + "?" + new URLSearchParams(params), { signal, headers: { "x-agent-insights": "1" } });
-	if (!response.ok) throw new Error(response.status === 410 || response.status === 409 ?
-		"快照已失效，请重新读取" : "无法读取此项，请核对数据来源（" + response.status + "）");
+	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot("快照已失效，请重新读取");
+	if (!response.ok) throw new Error("无法读取此项，请核对数据来源（" + response.status + "）");
 	return response.json();
 }
 
@@ -284,8 +308,10 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 	const controller = loadController = new AbortController();
 	const { signal } = controller;
 	const preserve = current().data?.snap.entry === entry;
-	if (!preserve) update({ data: undefined });
-	update({ busy: true, stale: false, error: undefined });
+
+	// 同一入口重读失败后仍保留原快照和已关闭的更新
+	if (!preserve) update({ data: undefined, change: undefined });
+	update({ busy: true, error: undefined, checkError: undefined, summaryError: undefined });
 	try {
 		const snap = checked ?? await api<Snapshot>("open", { entry }, signal);
 		const [rows, info] = await Promise.all([pages(snap.id, "", signal), api<Overview>("summary", { snapshot: snap.id }, signal)]);
@@ -321,7 +347,8 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 		const at = location ?? current().at;
 		const selected = at.selected || rows[0]?.id || "";
 		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor!==at.anchor);
-		update({ busy: false, drawer:undefined, data: { snap, rows, info, parent, byId }, notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
+		update({ busy: false, drawer:undefined, data: { snap, rows, info, parent, byId }, change:undefined,
+			notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
 		move({ ...at, window:location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
 			record:lost ? 0 : at.record, version:lost ? undefined : at.version });
 	} catch (e) {
@@ -347,13 +374,30 @@ export function open(entry: string, selected = "", checked?: Snapshot) {
 }
 
 /**
+ * 区分需要重新读取的失效快照和可重试的临时故障，同一故障持续期间保留关闭状态
+ * @param field 发起请求的后台任务对应的提示字段
+ * @param cause 请求失败的原因
+ */
+function pollFailure(field: "checkError" | "summaryError", cause: unknown) {
+	const reload = cause instanceof ExpiredSnapshot;
+
+	// 两个后台任务共享快照，任一确认失效后都需重新打开入口
+	if (reload) field = "checkError";
+	if (current()[field]?.reload === reload) return;
+	const message = reload ? cause.message : field === "checkError" ?
+		"暂时无法检查更新，将自动重试" : "暂时无法更新分析结果，将自动重试";
+	update({ [field]: { message, reload } });
+}
+
+/**
  * 独立分析器发布读数时只更新对应快照的概览，保持原有选择、折叠和阅读位置
  * @param snapshot 正在查看的快照
  * @param pending 是否还有分析器未完成
  */
 export function useSummary(snapshot:string,pending?:boolean) {
+	const paused = useApp(s=>s.busy || !!s.checkError?.reload);
 	useEffect(()=>{
-		if (!pending) return;
+		if (!pending || paused) return;
 		const c=new AbortController();
 
 		/** 仅更新仍在查看的快照，并在分析未结束时继续轮询 */
@@ -362,15 +406,17 @@ export function useSummary(snapshot:string,pending?:boolean) {
 				const info=await api<Overview>("summary",{snapshot},c.signal);
 				const data=current().data;
 				if (c.signal.aborted || snapshot!==data?.snap.id) return;
-				update({data:{...data,info}});
+				update({data:{...data,info},summaryError:undefined});
 				if (info.pending) timer=window.setTimeout(tick,1000);
-			} catch {
-				if (!c.signal.aborted && current().data?.snap.id===snapshot) update({notice:"无法更新分析结果，请重新读取快照",stale:true});
+			} catch (cause) {
+				if (c.signal.aborted || current().data?.snap.id!==snapshot) return;
+				pollFailure("summaryError",cause);
+				if (!(cause instanceof ExpiredSnapshot)) timer=window.setTimeout(tick,5000);
 			}
 		};
 		let timer=window.setTimeout(tick,1000);
 		return ()=>{clearTimeout(timer);c.abort();};
-	},[snapshot,pending]);
+	},[snapshot,pending,paused]);
 }
 
 /**
@@ -436,17 +482,33 @@ export function boot() {
 		update({ at, drawer: undefined });
 		if (at.entry !== data?.snap.entry) void load(at.entry, at);
 	});
+
+	// 每次打开入口都有独立的取消信号，慢请求不能与下一轮重叠或覆盖重新读取的结果
+	let checking: AbortSignal | undefined;
 	window.setInterval(async () => {
-		const snapshot = current().data?.snap.id;
-		if (!snapshot || current().stale || current().busy || document.hidden) return;
+		const { data, busy } = current();
+		const signal = loadController?.signal;
+		if (!data || busy || current().checkError?.reload || document.hidden || !signal || checking === signal) return;
+		checking = signal;
 		try {
-			const result = await api<{
-				/** 来源是否改变 */
-				changed: boolean;
-			}>("changes", { snapshot });
-			if (snapshot === current().data?.snap.id && result.changed) update({ stale: true });
-		} catch {
-			if (snapshot === current().data?.snap.id) update({ stale: true });
+			const result = await api<Changes>("changes", { snapshot:data.snap.id }, signal);
+			if (signal.aborted || current().checkError?.reload) return;
+
+			// 缺少版本的响应无法确认更新，也不能据此清除已关闭的版本
+			if (typeof result.changed !== "boolean" || result.changed && (typeof result.version !== "string" || !result.version)) {
+				throw new Error("更新检查结果无效");
+			}
+
+			// 同一版本沿用已有提示及其关闭状态，来源恢复原状时撤下提示
+			const { change, checkError } = current();
+			const version = result.changed ? result.version : undefined;
+			if (change?.version !== version) {
+				update({checkError:undefined,change:version ? { version, message:"来源已更新，当前仍显示原快照", reload:true } : undefined});
+			} else if (checkError) update({checkError:undefined});
+		} catch (cause) {
+			if (!signal.aborted && !current().checkError?.reload) pollFailure("checkError",cause);
+		} finally {
+			if (checking === signal) checking = undefined;
 		}
 	}, 5000);
 	void discover();

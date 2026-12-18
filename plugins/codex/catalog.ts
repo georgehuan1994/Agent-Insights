@@ -75,7 +75,15 @@ async function preview(ctx: PluginContext, file: Segment) {
 }
 
 /**
- * 汇总文件、状态库及可选名称索引，同名入口只允许用户显式选择
+ * 提取可与枚举结果对照的日志名称，兼容压缩归档
+ * @param path 状态库中的日志路径或枚举得到的文件名
+ */
+function logName(path: unknown) {
+	return string(path)?.split(/[\\/]/).pop()?.replace(/\.zst$/i, "");
+}
+
+/**
+ * 汇总物理日志，发现目录时补全状态库及可选名称索引
  * @param ctx 来源根为 Codex 主目录的资源服务
  * @param discover 是否需要为列表采样标题和客户端
  */
@@ -98,25 +106,27 @@ export async function catalog(ctx: PluginContext, discover: boolean): Promise<Ca
 		}
 	}
 
-	// 独立读取三个可选索引，其中任何一个不可用时仍能通过文件发现线程
+	// 打开已选日志时不读取全局状态库，避免其他线程写入触发当前会话的反复核对
 	const state = new Map<string, Record<string, any>>();
 	const parents = new Map<string, string>();
 	const names = new Map<string, string>();
-	try {
-		const schema = await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT name FROM pragma_table_info('threads')");
-		const columns = ["id", "name", "title", "cwd", "rollout_path", "archived", "originator", "source",
-			"recency_at_ms", "updated_at_ms", "updated_at"].filter(key => schema.some(row => row.name === key));
-		if (columns.includes("id")) {
-			const rows = await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT " + columns.join(",") + " FROM threads");
-			for (const row of rows) state.set(row.id, row);
-		}
-		for (const row of await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges")) {
-			parents.set(row.child_thread_id, row.parent_thread_id);
-		}
-	} catch {
-		ctx.signal.throwIfAborted();
-	}
 	if (discover) {
+		try {
+			const schema = await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT name FROM pragma_table_info('threads')");
+			const columns = ["id", "name", "title", "cwd", "rollout_path", "archived", "originator", "source",
+				"recency_at_ms", "updated_at_ms", "updated_at"].filter(key => schema.some(row => row.name === key));
+			if (columns.includes("id")) {
+				const rows = await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT " + columns.join(",") + " FROM threads");
+				for (const row of rows) state.set(row.id, row);
+			}
+			for (const row of await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges")) {
+				parents.set(row.child_thread_id, row.parent_thread_id);
+			}
+		} catch {
+			ctx.signal.throwIfAborted();
+		}
+
+		// 名称索引独立于状态库，任一索引缺失时仍能列出日志
 		try {
 			for await (const { value } of ctx.jsonl("session_index.jsonl")) {
 				const name = caption(value?.thread_name);
@@ -131,9 +141,9 @@ export async function catalog(ctx: PluginContext, discover: boolean): Promise<Ca
 	const sessions = new Map<string, SessionDescriptor>();
 	for (const [id, group] of groups) {
 		const row = state.get(id) ?? {};
-		const current = string(row.rollout_path)?.split(/[\\/]/).pop()?.replace(/\.zst$/i, "");
+		const current = logName(row.rollout_path);
 		const available = group.filter(file => files.get(file.physical));
-		const preferred = group.length === 1 ? available[0] : available.find(file => file.name.replace(/\.zst$/i, "") === current);
+		const preferred = group.length === 1 ? available[0] : available.find(file => logName(file.name) === current);
 		const entries: EntryPoint[] = available.map(file => ({ id: file.physical, resource: file.key,
 			title: (file.physical === id ? "原始日志" : "历史分支") + " · " + file.name.slice(8, 27) + " · " + file.physical.slice(-8) }));
 		const meta = discover && preferred && (!row.originator || !row.cwd) ? await preview(ctx, preferred) : undefined;
@@ -151,6 +161,24 @@ export async function catalog(ctx: PluginContext, discover: boolean): Promise<Ca
 		});
 	}
 	return { files, sessions };
+}
+
+/**
+ * 选择已派发子代理的活动日志，只有多分支歧义才查询对应线程的路径
+ * @param ctx 当前入口的只读服务
+ * @param index 打开主会话时枚举的物理日志
+ * @param thread 派发记录中声明的子线程 ID
+ */
+export async function activeChild(ctx: PluginContext, index: Catalog, thread: string) {
+	const session = index.sessions.get(thread);
+	if (!session?.entries.length) return;
+	if (session.preferred) return index.files.get(session.preferred);
+
+	// 数据库只消歧已枚举且物理身份唯一的候选，不能引入新的文件路径
+	const [row] = await ctx.sqlite.openReadonly("state_5.sqlite", "SELECT rollout_path FROM threads WHERE id = ?", [thread]);
+	const current = logName(row?.rollout_path);
+	const entry = session.entries.find(item => logName(item.resource) === current);
+	return entry && index.files.get(entry.id);
 }
 
 /**

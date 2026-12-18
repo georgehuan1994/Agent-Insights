@@ -1,5 +1,5 @@
 import { definePlugin, type Entity, type EntryPoint, type EvidenceRef, type PluginContext, type TraceBatch } from "@agent-insights/sdk";
-import { catalog, history, string, type Segment } from "./catalog.js";
+import { activeChild, catalog, history, string, type Segment } from "./catalog.js";
 
 /** 同一次打开操作内共享的追踪数据 */
 type Trace = Required<TraceBatch>;
@@ -436,9 +436,8 @@ async function* open(ctx: PluginContext, entry: EntryPoint) {
 		for (const [peer, events] of children) {
 			const start = events.find(event => event.attributes?.activity === "started");
 			if (start && !visited.has(peer)) {
-				const session = index.sessions.get(peer);
-				const child = session?.preferred && index.files.get(session.preferred);
 				try {
+					const child = await activeChild(ctx, index, peer);
 					if (child) await visit(child, root, start);
 				} catch {
 					ctx.signal.throwIfAborted();

@@ -23,10 +23,10 @@ export interface Manifest extends Omit<Plugin, "source" | "analyze"> {
 }
 /** 单次进程执行参数 */
 export interface Job extends Installation {
-	/** 有值时构建快照，否则仅执行发现 */
+	/** 需要还原的入口，省略时执行目录发现或独立分析 */
 	entry?: EntryPoint;
 
-	/** 索引发布路径 */
+	/** 索引发布路径，检查入口内容时省略以跳过分析和发布 */
 	file?: string;
 
 	/** 独立分析器只读的已发布快照 */
@@ -57,6 +57,9 @@ export interface Report {
 
 	/** 身份序列校验值 */
 	digest?: string;
+
+	/** 入口还原结果的内容摘要，排除分析器的附加读数和诊断 */
+	version?: string;
 }
 /** 子进程通信结果 */
 export interface Result {
@@ -69,7 +72,7 @@ export interface Result {
 
 /**
  * 为单次插件调用创建独立进程，在取消、超时或进程崩溃时只结束对应请求
- * @param job 目录或快照构建任务
+ * @param job 目录发现、快照构建、内容核对或独立分析任务
  * @param signal 启动方的取消信号
  */
 export function run(job: Job, signal?: AbortSignal): Promise<Report> {
