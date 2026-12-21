@@ -1,11 +1,23 @@
-import { build } from "esbuild";
+import { build as esbuild } from "esbuild";
 import { build as vite } from "vite";
 import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import ts from "typescript";
 import { unpackDevtools } from "./sync-devtools.mjs";
 
 const options = { platform: "node", format: "esm", target: "node22", bundle: true, legalComments: "inline", external: ["esbuild"] };
+
+/**
+ * 编译入口并由 Node 创建目录和写入产物，避免部分 Windows 环境拒绝 esbuild 子进程写入
+ * @param config 包含入口和输出路径的 esbuild 配置
+ */
+async function build(config) {
+	const { outputFiles } = await esbuild({ ...config, write: false });
+	for (const file of outputFiles) {
+		mkdirSync(dirname(file.path), { recursive: true });
+		writeFileSync(file.path, file.contents);
+	}
+}
 
 // 应用及子进程使用固定相对路径，使打包安装后的命令与源码仓库一致
 await Promise.all([
@@ -42,9 +54,14 @@ await vite({
 	build: {
 		outDir: resolve("dist/web"), emptyOutDir: true, chunkSizeWarningLimit: 700,
 		rollupOptions: {
-			// 分离依赖版本稳定的交互组件，文件差异模块继续由视图按需加载
 			output: {
+				/**
+				 * 将 React 和交互组件分别打包，文件差异模块继续由视图按需加载
+				 * @param id Rollup 解析后的模块标识
+				 */
 				manualChunks(id) {
+					// 拆出 React 使压缩前的入口保持在 esbuild 的临时文件阈值以内，避免 Windows 拒绝删除临时文件
+					if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
 					if (/\/node_modules\/(?:@radix-ui|radix-ui|@tanstack|cmdk|react-resizable-panels)\//.test(id)) return "controls";
 				},
 			},
