@@ -39,7 +39,7 @@ interface MessageParts {
 	contexts: Context[];
 }
 
-// 标记只用于已经识别为可展示的文本，受保护的消息整体不采集
+// 在保留正文的同时标明其中被省略的敏感片段
 const hidden = "〔内容已遮盖〕";
 const credential = /(?:api[-_]?key|password|authorization|cookie|token|secret|credentials?|private[-_]?key|encrypted_content|base_instructions|developer_instructions|thinking|reasoning_content|raw_content|signature|env(?:ironment)?)(?:["'])?\s*[:=]|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}|data:[\w.+/-]+;base64,|<\|(?:im_start|channel)\|>|"role"\s*:\s*"(?:system|developer)"/i;
 
@@ -117,8 +117,9 @@ function instructionPreview(text: string): string {
 	return first.length > 160 ? first.slice(0, 159) + "…" : first;
 }
 
-// 仅按日志的来源标记解释指令用途，不从正文提炼摘要，也不据此判断工具或代理已被使用
+// 列表按来源概括用途，指令中的工具和代理声明不代表实际发生了调用
 const instructions = new Map<string, [title: string, preview: string, explanation: string]>([
+	["system", ["系统指令", "系统提供的行为规则", "为当前会话设定系统级要求"]],
 	["model.base_instructions", ["模型基础指令", "模型的基本行为和回复规则", "为模型设定处理任务时遵循的基础规则"]],
 	["generic.developer_instructions", ["开发者指令", "应用提供的任务要求", "由应用向模型补充任务要求和行为约束"]],
 	["host_skills.instructions", ["宿主技能说明", "可用技能及使用方式", "说明宿主提供了哪些技能，以及何时、如何使用这些技能"]],
@@ -136,22 +137,28 @@ const instructions = new Map<string, [title: string, preview: string, explanatio
  * @returns 可公开的上下文，普通发言返回空值
  */
 function contextBlock(role: string, kind: string, text: string): Context | undefined {
-	// 同一条开发者消息可能包含不同用途的内容块，先按块识别，再回退到角色
-	const instruction = instructions.get(kind);
-	if (instruction) {
-		const [title, preview, explanation] = instruction;
-		return { title, preview, explanation: explanation + "，指令正文受保护", masked: true };
+	// 附件和推理块可能与指令共用消息角色，不能按角色将其文本当作指令
+	if (/(?:reasoning|thinking|attachment|input_image)/i.test(kind)) {
+		return { title: "非指令上下文", explanation: "该内容块记录了附件或推理信息", preview: "内容受保护", masked: true };
 	}
 
+	// 同一条消息中的来源标记优先，旧版日志再按包装和角色识别
 	const body = text.trimStart();
-	const permissions = /permission/i.test(kind) || /^<permissions instructions\b/i.test(body);
-	if (permissions || role === "system" || role === "developer" || /(?:system|developer|reasoning|thinking|base_instructions|attachment|input_image)/i.test(kind)
-		|| /^<(?:system(?:-reminder)?|developer(?:_instructions)?)\b/i.test(body)) {
-		return {
-			title: permissions ? "权限说明" : role === "system" ? "系统指令" : role === "developer" ? "开发者指令" : "受保护的上下文",
-			explanation: permissions ? "提供操作权限与审批限制，指令正文受保护" : "记录包含受保护的内部上下文，未展示指令正文",
-			preview: "正文受保护", masked: true
-		};
+	let instruction = instructions.get(kind);
+	if (!instruction) {
+		if (/permission/i.test(kind) || /^<permissions instructions\b/i.test(body)) instruction = instructions.get("permissions.instructions");
+		else if (/base_instructions/i.test(kind)) instruction = instructions.get("model.base_instructions");
+		else if (role === "system" || /system/i.test(kind) || /^<system(?:-reminder)?\b/i.test(body)) instruction = instructions.get("system");
+		else if (role === "developer" || /developer/i.test(kind) || /^<developer(?:_instructions)?\b/i.test(body)) instruction = instructions.get("generic.developer_instructions");
+	}
+	if (instruction) {
+		const [title, preview, explanation] = instruction;
+
+		// 仅剥离包住整个指令块的协议标签，正文中的凭据和嵌套私密区段仍按原规则处理
+		const wrapped = body.match(/^<(system(?:-reminder)?|developer(?:_instructions)?|permissions(?: instructions)?)\b[^>]*>([\s\S]*?)<\/\1\s*>\s*$/i);
+		const content = visible(wrapped?.[2] ?? text);
+		if (!content.trim()) return { title, explanation, preview: "未记录指令正文" };
+		return { title, preview, explanation, text: content, masked: content.includes(hidden) };
 	}
 	if (!body) return { title: "非文本上下文", explanation: "此记录没有可读取的文本正文", preview: "未记录文本" };
 

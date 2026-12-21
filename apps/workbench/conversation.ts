@@ -86,11 +86,8 @@ export function activityParts(row: Row, chat?: Conversation) {
 	// 环境状态只在详情说明字段遮盖范围，列表为可核对的变更摘要留出空间
 	let protection = "";
 	if (a?.masked===true && source!=="world_state") {
-		protection = row.text ? "已遮盖" : "正文受保护";
-		if (preview==="正文受保护" || preview==="内容受保护" || preview==="〔内容已遮盖〕") {
-			protection = preview==="〔内容已遮盖〕" ? "已遮盖" : preview;
-			preview = "";
-		}
+		protection = preview==="内容受保护" ? preview : "已遮盖";
+		if (preview===protection || preview==="〔内容已遮盖〕") preview = "";
 	}
 	return {source:source===title ? "" : source, title, role, child, preview, protection};
 }

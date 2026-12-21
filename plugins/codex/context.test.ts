@@ -61,13 +61,13 @@ test("同名子工具不能借用其他分组的用途，空清单和未识别�
 	assert.equal(toolContext(undefined, false).fields?.toolGroups, undefined);
 });
 
-test("开发者消息按块区分基础指令、技能、权限、工具和代理协作，私密正文不进入摘要", () => {
+test("开发者消息按块保留指令正文，列表摘要仍按来源说明用途", () => {
 	const kinds = [
 		"model.base_instructions", "generic.developer_instructions", "host_skills.instructions",
 		"permissions.instructions", "tools.deferred_namespaces", "multi_agent.role_instructions", "multi_agent.mode_instructions"
 	];
 	const parts = messageParts({
-		content: kinds.map(() => ({ type: "input_text", text: "hidden-instruction" })),
+		content: kinds.map((_, index) => ({ type: "input_text", text: "第 " + index + " 块\n保留末尾换行\n" })),
 		internal_chat_message_metadata_passthrough: { content_item_kinds: kinds }
 	}, "developer");
 	assert.equal(parts.body, "");
@@ -75,20 +75,43 @@ test("开发者消息按块区分基础指令、技能、权限、工具和代�
 		["模型基础指令", "开发者指令", "宿主技能说明", "权限说明", "按需加载的工具", "代理角色说明", "多代理协作模式"]);
 	assert.deepEqual(parts.contexts.map(row => row.fields?.contentKind), kinds);
 	assert.equal(new Set(parts.contexts.map(row => row.preview)).size, kinds.length);
-	assert.ok(parts.contexts.every((row, index) => row.masked && !row.text && row.index === index && row.explanation.includes("受保护")));
-	assert.doesNotMatch(JSON.stringify(parts), /hidden-instruction/);
+	for (const [index, row] of parts.contexts.entries()) {
+		assert.equal(row.index, index);
+		assert.equal(row.text, "第 " + index + " 块\n保留末尾换行\n");
+		assert.equal(row.masked, false);
+		assert.doesNotMatch(row.preview! + row.explanation, /第 \d 块|受保护/);
+	}
 
-	// 角色相同的真实提问不受附带指令影响，未知开发者来源也不会回放原文
+	// 附带指令与真实提问各自保留，无法核实来源标记时仍按开发者角色识别正文
 	const mixed = messageParts({
-		content: [{ type: "input_text", text: "hidden-skill" }, { type: "input_text", text: "列出测试名称" }],
+		content: [{ type: "input_text", text: "按需加载技能" }, { type: "input_text", text: "列出测试名称" }],
 		internal_chat_message_metadata_passthrough: { content_item_kinds: ["host_skills.instructions", "user.text"] }
 	}, "user");
 	assert.equal(mixed.body, "列出测试名称");
 	assert.equal(mixed.contexts[0]?.title, "宿主技能说明");
+	assert.equal(mixed.contexts[0]?.text, "按需加载技能");
 	const fallback = messageParts({
-		content: "hidden-unknown",
+		content: "<developer_instructions>检查配置\nsecret=hidden-key\n汇总结果</developer_instructions>",
 		internal_chat_message_metadata_passthrough: { content_item_kinds: ["ghp_" + "x".repeat(30)] }
 	}, "developer");
 	assert.equal(fallback.contexts[0]?.title, "开发者指令");
+	assert.equal(fallback.contexts[0]?.text, "检查配置\n〔内容已遮盖〕\n汇总结果");
+	assert.equal(fallback.contexts[0]?.masked, true);
 	assert.doesNotMatch(JSON.stringify([mixed, fallback]), /hidden-|ghp_/);
+});
+
+test("指令缺少正文时区分空文本和非文本块，不把附件或推理内容当成开发者指令", () => {
+	// 即使消息角色相同或内容块带指令标记，也只能从文本类型读取正文
+	const parts = messageParts({
+		content: [
+			{ type: "input_text", text: "" }, { type: "thinking", text: "hidden-reasoning" },
+			{ type: "input_text", text: "hidden-attachment" }, { type: "text", text: "hidden-thinking" }
+		],
+		internal_chat_message_metadata_passthrough: {
+			content_item_kinds: ["model.base_instructions", "generic.developer_instructions", "attachment", "reasoning"]
+		}
+	}, "developer");
+	assert.equal(parts.contexts[0]?.preview, "未记录指令正文");
+	assert.ok(parts.contexts.slice(1).every(row => row.masked && !row.text));
+	assert.doesNotMatch(JSON.stringify(parts), /hidden-/);
 });

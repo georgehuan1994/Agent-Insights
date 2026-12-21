@@ -973,7 +973,11 @@ function writeConversation(root:string) {
 			+"保留原有文本。".repeat(48)+"\n核对模板引用后再修改。\n</INSTRUCTIONS>"}]},11);
 	append("response_item",{type:"message",role:"user",content:[{type:"input_text",
 		text:"<environment_context>\n<cwd>D:\\demo</cwd>\n<shell>powershell</shell>\n</environment_context>"}]},12);
-	const developer=append("response_item",{type:"message",role:"developer",content:[{type:"input_text",text:"hidden-context-sample"}]},13);
+
+	// 将可核对的结束语放到列表预览之外，验证原来按来源隐藏的指令能在详情中完整读取
+	const instruction="检查所有文本标识的引用。\n".repeat(24)+"按文件汇总缺失的模板引用";
+	const developer=append("response_item",{type:"message",role:"developer",content:[{type:"input_text",text:instruction}],
+		internal_chat_message_metadata_passthrough:{content_item_kinds:["generic.developer_instructions"]}},13);
 	const snapshot=append("world_state",{full:true,state:{cwd:"D:\\demo",model:{model:"demo-model"},
 		command_sessions:{sessions:{"1234":{status:"Running",in_use:false}}}}},14);
 	const update=append("world_state",{full:false,state:{current_date:"2026-01-02",
@@ -1015,7 +1019,7 @@ function writeConversation(root:string) {
 	const stem="rollout-2026-01-02T03-04-05-";
 	writeFileSync(join(folder,stem+thread+".jsonl"),rows.join("\n")+"\n");
 	writeFileSync(join(folder,stem+child+".jsonl"),branch.map((row,ordinal)=>JSON.stringify({ordinal,...row})).join("\n")+"\n");
-	return {tools,project,developer,snapshot,update,ask,progress,failure,retry,tail,answer};
+	return {tools,project,developer,instruction,snapshot,update,ask,progress,failure,retry,tail,answer};
 }
 
 test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常保留详情与阅读位置", {timeout:60_000},async t=>{
@@ -1072,7 +1076,7 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await activity(ids.progress).filter({hasText:"我先检查模板引用"}).waitFor();
 	await chat.locator(".message").filter({hasText:"接下来核对全部文本"}).waitFor();
 	assert.equal(await chat.locator(".process-activity").count(),0);
-	assert.doesNotMatch(await chat.innerText(),/子代理专属输入|hidden-context-sample/);
+	assert.doesNotMatch(await chat.innerText(),/子代理专属输入|检查所有文本标识/);
 	assert.match(await page.locator("footer").innerText(),/5,?000 项活动/);
 	assert.match(await page.locator("footer").innerText(),/17 项异常/);
 	assert.ok(await chat.locator(".process-toggle").filter({hasText:/pnpm|labels/}).count()>0);
@@ -1105,9 +1109,20 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await cluster.getByRole("button").filter({hasText:/助手.*我先检查模板引用/}).click();
 	await selected(ids.progress).waitFor();
 
-	// 命名空间和普通工具同时出现，展开后仅显示已识别的名称和本地用途
+	// 展开后活动和组头都占满整行，连续三条活动按隔行相同的方式交替底色
 	const preparation=chat.locator(".process-toggle").first();
 	await preparation.click();
+	const groupWidth=await preparation.evaluate(node=>node.clientWidth);
+	assert.equal(groupWidth,await chat.evaluate(node=>node.clientWidth));
+	const stripes=await chat.locator(".process-activity").evaluateAll(nodes=>nodes.slice(0,3).map(node=>({
+		width:node.clientWidth,background:getComputedStyle(node).backgroundColor
+	})));
+	assert.equal(stripes.length,3);
+	assert.ok(stripes.every(row=>row.width===groupWidth));
+	assert.equal(stripes[0]!.background,stripes[2]!.background);
+	assert.notEqual(stripes[0]!.background,stripes[1]!.background);
+
+	// 命名空间和普通工具同时出现，展开后仅显示已识别的名称和本地用途
 	await activity(ids.tools).filter({hasText:"附加工具声明"}).click();
 	await detail.locator(".tool-declarations > .tool-line").filter({hasText:"read_labels"}).waitFor();
 	assert.match(await detail.locator(".tool-declarations h3").innerText(),/3 项工具/);
@@ -1137,10 +1152,16 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	assert.match(await proof.innerText(),/核对模板引用后再修改/);
 	assert.doesNotMatch(await proof.textContent() ?? "",/fixture-hidden-value/);
 
-	// 切换上下文活动后检查器应回到说明及可见字段
+	// 指令行仅说明用途，详情、复制和证据都能核对超出列表预览的正文
 	await activity(ids.developer).filter({hasText:"开发者指令"}).click();
-	await detail.filter({hasText:"受保护"}).waitFor();
-	assert.doesNotMatch(await detail.textContent() ?? "",/hidden-context-sample/);
+	await detail.filter({hasText:"按文件汇总缺失的模板引用"}).waitFor();
+	assert.doesNotMatch(await activity(ids.developer).innerText(),/受保护|检查所有文本标识/);
+	assert.equal(await activity(ids.developer).locator(".activity-protection").count(),0);
+	await detail.getByRole("button",{name:"复制正文",exact:true}).click();
+	assert.equal(await page.evaluate(()=>sessionStorage.getItem("project")),ids.instruction);
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	await proof.filter({hasText:"按文件汇总缺失的模板引用"}).waitFor();
+	assert.doesNotMatch(await proof.innerText(),/受保护|已遮盖/);
 
 	// 从快照核对嵌套模型属性，局部更新只显示本次实际变更的命令会话状态
 	await activity(ids.snapshot).filter({hasText:"环境状态快照"}).click();
@@ -1150,6 +1171,15 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	const change=detail.locator('.world-row[data-action="change"]').filter({hasText:"#1234"});
 	assert.equal(await change.locator(".world-old").innerText(),"Running");
 	assert.equal(await change.locator(".world-new").innerText(),"Exited");
+
+	// 全文筛选可以命中指令尾段，选中项被过滤时不突出同组的其他活动
+	const query=page.getByLabel("筛选活动");
+	await query.fill("按文件汇总缺失的模板引用");
+	await page.locator(".match-count").filter({hasText:/^1$/}).waitFor();
+	await activity(ids.developer).waitFor();
+	assert.equal(await chat.locator(".process[data-current=true]").count(),0);
+	await query.fill("");
+	await selected(ids.update).waitFor();
 
 	// 事件树中协议原名、语义标题和本次更新的预览分别展示
 	await page.getByRole("tab",{name:"事件",exact:true}).click();
@@ -1168,11 +1198,34 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await search.waitFor({state:"detached"});
 	await page.getByRole("tab",{name:"对话",exact:true}).click();
 	await selected(ids.update).waitFor();
+
+	// 选中段尾活动时组头同步高亮，收起后由组头接替当前位置，检查器和定位链接保持不变
+	const currentHeader=chat.locator('.process[data-current=true] .process-toggle');
+	const updateAddress=page.url();
+	await currentHeader.filter({hasText:"additional_tools"}).waitFor();
+	assert.equal(await preparation.getAttribute("aria-current"),"false");
+	const expandedColor=await preparation.evaluate(node=>getComputedStyle(node).backgroundColor);
 	await preparation.click();
+	await activity(ids.update).waitFor({state:"detached"});
+	assert.equal(await preparation.getAttribute("aria-current"),"true");
+	assert.equal(await chat.locator('[aria-current=true]').count(),1);
+	assert.equal(page.url(),updateAddress);
+	assert.equal(await change.locator(".world-new").innerText(),"Exited");
+	await preparation.press("ArrowRight");
+	await selected(ids.update).waitFor();
+	assert.equal(await preparation.getAttribute("aria-current"),"false");
+	await preparation.press("ArrowLeft");
+	await chat.press("ArrowDown");
+	await selected(ids.ask).waitFor();
+	assert.equal(await currentHeader.count(),0);
 
 	// 失败和成功的命令文字相同，跨页签、后退和重开链接时都要指向失败的那次
 	await chat.locator(".process-error").filter({hasText:"pnpm test labels"}).click();
 	await selected(ids.failure).waitFor();
+	await currentHeader.filter({hasText:"pnpm test labels"}).waitFor();
+	assert.equal(await currentHeader.count(),1);
+	assert.equal(await preparation.getAttribute("aria-current"),"false");
+	assert.notEqual(await preparation.evaluate(node=>getComputedStyle(node).backgroundColor),expandedColor);
 	await detail.filter({hasText:"模板引用断言失败"}).waitFor();
 	const address=page.url();
 	await page.getByRole("tab",{name:"事件",exact:true}).click();
@@ -1225,7 +1278,6 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await page.locator(".chart-hint").filter({hasText:"顺序轴"}).waitFor();
 
 	// 从搜索结果跳到长段末尾，正文按需读取，筛选不应把目标切回事件树
-	const query=page.getByLabel("筛选活动");
 	await query.fill("last-marker");
 	await page.locator(".match-count").filter({hasText:/^1$/}).waitFor();
 	await query.press("Enter");

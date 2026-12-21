@@ -85,7 +85,7 @@ function tools(state: State) {
 }
 
 /**
- * 将状态投影为可安全展示的字段，内部说明不输出正文
+ * 将状态投影为简短字段，长文本只在状态表中记录摘要
  * @param state 快照、局部更新或已恢复的状态
  * @param patch 仅比较本次补丁点名的工具，省略时以快照方式计数
  */
@@ -97,7 +97,7 @@ function facts(state: State, patch?: State) {
 	 * @param path 已核实的字段路径
 	 * @param label 用户可读的名称
 	 * @param value 候选标量
-	 * @param original 只有摘要相同仍需辨别变更的非公开原值
+	 * @param original 用于识别摘要相同但实际内容不同的原值
 	 */
 	function put(path: string, label: string, value: unknown, original?: unknown) {
 		if (typeof value === "string" && value && value.length <= 1024 && !/[\r\n<>]/.test(value)) {
@@ -150,8 +150,11 @@ function facts(state: State, patch?: State) {
 			if (toolName(name) && typeof table[name] === "string") put(path + "." + name, name, "已登记", table[name]);
 		}
 	}
-	if (patch && "multi_agent_usage_hint" in patch && typeof state.multi_agent_usage_hint === "string") {
-		put("multi_agent_usage_hint", "多代理使用提示", "正文受保护", state.multi_agent_usage_hint);
+
+	// 前后值只显示长度，原文用于判断等长变更，避免把旧提示带入本次记录
+	const hint = state.multi_agent_usage_hint;
+	if (typeof hint === "string" && (!patch || "multi_agent_usage_hint" in patch)) {
+		put("multi_agent_usage_hint", "多代理使用提示", hint.length.toLocaleString("en-US") + " 字符", hint);
 	}
 
 	// 项目约定只展示来源和长度，实际可见正文通过同轮消息的独立证据查看
@@ -204,7 +207,7 @@ function deletions(patch: State) {
 	const removed = new Map<string, string>();
 	for (const [key, label] of settings) if (patch[key] === null) removed.set(key, label);
 	for (const [key, label] of [["additional_context","附加上下文"],["agents_md","AGENTS.md"],
-		["environments","运行环境"],["command_sessions","命令会话"]] as const) {
+		["environments","运行环境"],["command_sessions","命令会话"],["multi_agent_usage_hint","多代理使用提示"]] as const) {
 		if (patch[key] === null) removed.set(key, label);
 	}
 	if (object(patch.command_sessions) && object(patch.command_sessions.sessions)) {
@@ -329,13 +332,17 @@ export class WorldState {
 			const next = merge(this.current, patch);
 			stateDelta = compare(facts(this.current, patch), facts(next, patch));
 			this.current = next;
-			explanation = stateDelta.length ? "与该线程更新前的状态对比，列出本次变化" :
-				"本次没有可核实的公开字段变化，受保护或未识别的内容不展开";
+			explanation = stateDelta.length ? "与该线程更新前的状态对比，列出本次变化" : "本次没有可核实的公开字段变化";
 		}
+
+		// 只取本条记录明确写入的提示，摘要使用长度不代表正文被遮盖
+		const text = typeof patch.multi_agent_usage_hint === "string" ? visible(patch.multi_agent_usage_hint) : undefined;
+		if (text !== undefined) explanation += "，正文为本条记录中的多代理使用提示";
 		return {
-			title, explanation, preview: summary(stateDelta, full), fields: { full, state, stateDelta },
+			title, explanation, text, preview: summary(stateDelta, full), fields: { full, state, stateDelta },
 			masked: Object.keys(patch).some(key => !Object.keys(state).some(path => path === key || path.startsWith(key + ".")))
-				|| [...direct.values()].some(fact => fact.original !== undefined || fact.value === "〔内容已遮盖〕")
+				|| [...direct].some(([path, fact]) => path === "multi_agent_usage_hint" ? text !== fact.original :
+					fact.original !== undefined || fact.value === "〔内容已遮盖〕")
 		};
 	}
 }

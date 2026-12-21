@@ -175,13 +175,13 @@ test("线程快照与配置更新仅提取模型、工作目录和允许展示�
 	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
 });
 
-test("区分未记录、来源不明和受保护内容，不将附件、权限或内部指令混入发言", async t => {
+test("权限、开发者和系统指令各自保留正文和证据，不混入发言或暴露凭据", async t => {
 	const { root, write } = fixture(t);
 	const messages = [
 		{ role: "user", content: "<user_instructions>使用制表符</user_instructions>" },
-		{ role: "user", content: "<permissions instructions>hidden-permission</permissions instructions>" },
-		{ role: "developer", content: "hidden-developer" },
-		{ role: "system", content: "hidden-system" },
+		{ role: "user", content: "<permissions instructions>只读访问</permissions instructions>" },
+		{ role: "developer", content: "核对库存\npassword=hidden-developer\n列出缺货商品" },
+		{ role: "system", content: "<system>按商品编号排序</system>" },
 		{ role: "user", content: [], encrypted_content: "hidden-cipher" },
 		{ role: "user", content: [{ type: "input_text", text: "hidden-unknown" }],
 			internal_chat_message_metadata_passthrough: { content_item_kinds: ["unrecognized.source"] } },
@@ -199,6 +199,16 @@ test("区分未记录、来源不明和受保护内容，不将附件、权限�
 		["用户项目约定", "权限说明", "开发者指令", "系统指令", "非文本上下文", "未识别的上下文"]);
 	assert.match(trace.entities[1]!.text!, /使用制表符/);
 	assert.equal(trace.entities[1]?.attributes?.preview, "使用制表符");
+
+	// 脱敏后的正文和证据一致，只有含凭据的指令需要遮盖
+	const instructions = trace.entities.slice(2, 5);
+	assert.deepEqual(instructions.map(row => row.text), ["只读访问", "核对库存\n〔内容已遮盖〕\n列出缺货商品", "按商品编号排序"]);
+	for (const row of instructions) {
+		const ref = row.evidence[0]!;
+		assert.equal(JSON.parse(ref.raw!).text, row.text);
+		assert.equal(!!ref.masked, row.title === "开发者指令");
+	}
+
 	assert.equal(trace.entities[7]?.attributes?.preview, "保留注释");
 	assert.equal(trace.entities[8]?.text, "〔内容已遮盖〕");
 	assert.equal(trace.entities.filter(row => row.kind.startsWith("message.")).length, 1);

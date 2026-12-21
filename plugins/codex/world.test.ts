@@ -44,14 +44,15 @@ test("缺少完整快照时分别标明写入与请求删除，独立线程和�
 	// 子线程从局部更新开始，既不能使用父线程里的工具，也不能把删除请求计为声明数
 	const patch = { full: false, state: {
 		top_level_tools: { tools: { "demo.ask": null, "demo.wait": null, "secret=hidden-key": null } },
-		multi_agent_usage_hint: "hidden-instructions"
+		multi_agent_usage_hint: "核对工具"
 	} };
 	const partial = child.read(patch);
 	assert.match(partial.explanation, /缺少完整基线/);
 	assert.match(partial.preview!, /请求删除 demo\.ask.*请求删除 demo\.wait/);
 	assert.deepEqual(partial.fields?.state, {
-		"top_level_tools.tools.demo.ask": null, "top_level_tools.tools.demo.wait": null, multi_agent_usage_hint: "正文受保护"
+		"top_level_tools.tools.demo.ask": null, "top_level_tools.tools.demo.wait": null, multi_agent_usage_hint: "4 字符"
 	});
+	assert.equal(partial.text, "核对工具");
 	assert.doesNotMatch(JSON.stringify([initial, partial]), /hidden-|已登记/);
 
 	// 有快照时只报告已存在的工具被移除，未知完整性标记清空基线
@@ -63,6 +64,33 @@ test("缺少完整快照时分别标明写入与请求删除，独立线程和�
 	parent.read({ full: true, state: { model: "demo" } });
 	const added = parent.read({ full: false, state: { cwd: "D:\\demo" } });
 	assert.deepEqual(added.fields?.stateDelta, [{ path: "cwd", label: "工作目录", before: undefined, after: "D:\\demo", action: "add" }]);
+});
+
+test("多代理使用提示仅在写入时展示脱敏正文，摘要保留等长变化和删除记录", () => {
+	const world = new WorldState();
+	const initial = world.read({ full: true, state: { multi_agent_usage_hint: "核对工具" } });
+	assert.equal(initial.text, "核对工具");
+	assert.equal(initial.masked, false);
+	assert.match(initial.preview!, /多代理使用提示 4 字符/);
+
+	// 其他字段的更新不能带出上次提示，后续等长替换仍能检出
+	const unrelated = world.read({ full: false, state: { shell: "pwsh" } });
+	assert.equal(unrelated.text, undefined);
+	assert.doesNotMatch(JSON.stringify(unrelated), /多代理使用提示|核对工具/);
+	const updated = world.read({ full: false, state: { multi_agent_usage_hint: "核对权限" } });
+	assert.equal(updated.text, "核对权限");
+	assert.match(updated.preview!, /内容已变更/);
+	assert.doesNotMatch(JSON.stringify(updated.fields), /核对工具|核对权限/);
+
+	// 含凭据的行单独遮盖，删除时只展示旧摘要
+	const sensitive = world.read({ full: false, state: { multi_agent_usage_hint: "先分工\nsecret=hidden-value\n再汇总" } });
+	assert.equal(sensitive.text, "先分工\n〔内容已遮盖〕\n再汇总");
+	assert.equal(sensitive.masked, true);
+	const removed = world.read({ full: false, state: { multi_agent_usage_hint: null } });
+	assert.equal(removed.text, undefined);
+	assert.match(removed.preview!, /移除 多代理使用提示/);
+	assert.deepEqual(removed.fields?.state, { multi_agent_usage_hint: null });
+	assert.doesNotMatch(JSON.stringify([sensitive, removed]), /hidden-value/);
 });
 
 test("项目指令等长变更和环境更新可识别，公开投影不携带原始说明、凭据和未知内容", () => {

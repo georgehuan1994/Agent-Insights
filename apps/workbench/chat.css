@@ -140,10 +140,10 @@
 	.activity-source { max-width:50%; }
 }
 
-/* 摘要始终占一行，异常另起一行，避免长命令挤掉异常入口 */
+/* 执行段和发言交替使用通栏底色，摘要保持单行，异常另起一行 */
 .process {
+	background:light-dark(#f0f0f0,#141414);
 	border-bottom:1px solid var(--line);
-	background:var(--header);
 }
 .process-toggle,.process-error,.process-activity {
 	width:100%;
@@ -153,12 +153,10 @@
 	border-radius:0;
 	gap:7px;
 	text-align:left;
+	font-size:12px;
 }
 .process-toggle {
 	color:var(--muted);
-}
-.process-toggle .truncate {
-	color:var(--text);
 }
 .process-toggle small {
 	margin-left:auto;
@@ -167,10 +165,22 @@
 	width:12px;
 	height:12px;
 }
+.process-toggle:is(:hover,:focus,[aria-expanded=true]) {
+	color:var(--text);
+}
+.process-toggle:focus :is(svg,small),.process[data-current=true] .process-toggle :is(svg,small) {
+	color:var(--accent);
+}
+.process[data-current=true] .process-toggle[aria-expanded=true] {
+	background:color-mix(in srgb,var(--choose) 45%,var(--panel));
+	box-shadow:inset 2px 0 var(--accent);
+	color:var(--bright);
+}
+
+/* 异常独占一行，长命令只截断预览，保留定位入口 */
 .process-error {
 	color:var(--danger);
 	padding-left:30px;
-	font-size:12px;
 	height:27px;
 }
 .process-error:hover {
@@ -183,10 +193,14 @@
 .process-activity {
 	container:process / inline-size;
 	height:28px;
-	padding-left:9px;
-	margin-left:17px;
-	width:calc(100% - 17px);
-	border-left:1px solid var(--edge);
+	padding-left:30px;
+	background:var(--panel);
+}
+.process-activity[data-stripe=true] {
+	background:var(--bg);
+}
+.process-activity:hover {
+	background:var(--hover);
 }
 @container process (max-width:490px) {
 	.process-activity>.mono:last-child { display:none; }
@@ -195,9 +209,10 @@
 	color:var(--icon);
 }
 .process-activity[data-child=true] {
-	padding-left:27px;
+	padding-left:48px;
 }
-.process-activity[aria-current=true],.directory [aria-current=true] {
+.process-activity[aria-current=true],.directory [aria-current=true],
+.process-toggle[aria-current=true] {
 	background:var(--choose);
 	box-shadow:inset 2px 0 var(--accent);
 	color:var(--bright);
@@ -238,5 +253,11 @@
 	}
 	.process-error {
 		padding-left:10px;
+	}
+	.process-activity {
+		padding-left:22px;
+	}
+	.process-activity[data-child=true] {
+		padding-left:40px;
 	}
 }

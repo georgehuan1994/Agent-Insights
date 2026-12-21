@@ -69,10 +69,10 @@ const Message = memo(function Message({row,current,snapshot}: {
 });
 
 /**
- * 为折叠段显示操作对象和可直接定位的异常，异常数只包含当前筛选命中
- * @param props 执行段的可见活动与展开状态
+ * 显示执行段的活动数、摘要和异常入口，收起时由组头标出当前活动所在的位置
+ * @param props 执行段的可见活动、展开状态和当前选择
  */
-function Process({block,open,toggle,hits,chat}: {
+function Process({block,open,toggle,hits,chat,selected}: {
 	/** 过滤后的活动及稳定段标识 */
 	block: ProcessGroup;
 
@@ -87,8 +87,11 @@ function Process({block,open,toggle,hits,chat}: {
 
 	/** 异常活动所属的对话和子代理归属 */
 	chat: Conversation;
+
+	/** 本段中的选中活动标识，选中项不在本段可见范围时省略 */
+	selected?: string;
 }) {
-	const selected = useApp(s=>s.at.selected);
+	// 筛选外的定位目标可以出现在组内，但不计入活动数和异常数
 	const {count,summary,errors} = useMemo(()=>{
 		const rows = block.activities.filter(row=>hits.has(row.id));
 		return {
@@ -96,9 +99,13 @@ function Process({block,open,toggle,hits,chat}: {
 			errors:rows.filter(row=>row.outcome==="failed" || row.outcome==="denied")
 		};
 	},[block,hits]);
+
+	// 从当前选中项继续循环定位本段异常
 	const next = errors.length ? errors[(errors.findIndex(row=>row.id===selected)+1)%errors.length] : undefined;
-	return <div className="process">
-		<button className="process-toggle" aria-expanded={open} onClick={toggle}>
+
+	// 展开时由真实活动声明当前位置，组头只保留归属提示
+	return <div className="process" data-current={!!selected}>
+		<button className="process-toggle" aria-expanded={open} aria-current={!!selected && !open} onClick={toggle}>
 			{open ? <CaretDown weight="fill"/> : <CaretRight weight="fill"/>}
 			<span className="truncate" title={summary}>{summary}</span>
 			<small>{count ? count.toLocaleString()+" 项活动" : "筛选外"}</small>
@@ -132,10 +139,14 @@ export function Chat({data,hits}: {
 	const filter = hits.size===data.rows.length ? undefined : hits;
 	const items = useMemo(()=>visibleLines(chat,at.expanded,filter,show),[chat,at.expanded,filter,show]);
 	const selected = at.selected;
-	const current = useMemo(()=>items.findIndex(item=>!("activities" in item) && item.id===selected),[items,selected]);
+
+	// 筛选隐藏选中项时不标记同段的其他命中，收起后键盘导航从组头继续
+	const currentGroup = at.reveal || hits.has(selected) ? chat.owner.get(selected) : undefined;
+	const current = useMemo(()=>items.findIndex(item=>"activities" in item ?
+		item.id===currentGroup && !at.expanded.has(item.id) : item.id===selected),[items,selected,currentGroup,at.expanded]);
 	const list = useVirtualizer({
 		count:items.length,getScrollElement:()=>scroller.current,overscan:10,
-		estimateSize:i=>"activities" in items[i]! ? 34 : chat.owner.has(items[i]!.id) ? 28 : 82,
+		estimateSize:i=>"activities" in items[i]! ? 33 : chat.owner.has(items[i]!.id) ? 28 : 82,
 		getItemKey:useMemo(()=>(i:number)=>("activities" in items[i]! ? "group:" : "activity:")+items[i]!.id,[items])
 	});
 
@@ -201,11 +212,16 @@ export function Chat({data,hits}: {
 				const item = items[v.index]!;
 				const active = item.id===selected;
 				const label = "activities" in item ? "" : activityLabel(item,chat);
+
+				// 按可见序列的实际行号交替底色，避免虚拟滚动回收前面的行时整屏变色
+				const stripe = v.index%2===1;
 				return <div key={v.key} ref={list.measureElement} data-index={v.index} style={{transform:"translateY("+v.start+"px)"}} className="virtual" role="listitem">
 					{"activities" in item ?
-						<Process block={item} hits={hits} chat={chat} open={at.expanded.has(item.id)} toggle={()=>toggle(item.id)}/> :
+						<Process block={item} hits={hits} chat={chat} open={at.expanded.has(item.id)} toggle={()=>toggle(item.id)}
+							selected={item.id===currentGroup ? selected : undefined}/> :
 						!chat.owner.has(item.id) ? <Message row={item} current={active} snapshot={data.snap.id}/> :
-						<button className="process-activity" data-entity={item.id} aria-current={active} title={label} data-child={chat.delegated.has(item.id)}
+						<button className="process-activity" data-entity={item.id} aria-current={active} title={label}
+							data-stripe={stripe} data-child={chat.delegated.has(item.id)}
 							onClick={()=>{select(item.id,false,{panel:"详情"});inspect();}}>
 							{groups[group(item)]![1]}<ActivityCaption row={item} chat={chat}/>
 							{!hits.has(item.id) && <small className="outside">筛选外</small>}
