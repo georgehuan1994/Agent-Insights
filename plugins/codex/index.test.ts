@@ -126,3 +126,288 @@ test("区分继承片段、同一响应的重复明细、压缩读数和独立�
 	assert.equal(trace.revisions[0]?.evidence?.[0]?.pointer, "/payload/item/changes/src~1demo.ts");
 	assert.ok(!JSON.stringify(trace).includes("私有历史"));
 });
+
+test("逐块识别项目说明、环境和真实提问，保留原消息及上下文定位", async t => {
+	const { root, write } = fixture(t);
+	const rules = "# AGENTS.md instructions for D:\\库存\n<INSTRUCTIONS>\n" + "检查合计值\n".repeat(60) +
+		"password=hidden-password\n<env>hidden-env</env>\n保留小数位\n</INSTRUCTIONS>";
+	const environment = "<environment_context>\n<cwd>D:\\库存</cwd>\n<shell>pwsh</shell>\n<env><cwd>hidden-value</cwd></env>\n</environment_context>";
+	const request = "测试空库存";
+	const response = { type: "response_item", payload: {
+		type: "message", role: "user", content: [rules, environment, request].map(text => ({ type: "input_text", text })),
+		internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.instructions", "environments.environment_context", "user.text"] }
+	} };
+	const completed = event("item_completed", { item: { type: "UserMessage", id: "u1", content: [{ type: "text", text: request }] } });
+	write(thread, [header, event("task_started"), response, completed, event("task_complete")]);
+
+	// 混合消息的两条上下文使用块位置，原有用户消息的行号标识不变
+	const { trace } = await readPlugin(plugin, root);
+	const rows = trace.entities.filter(row => row.kind === "context" || row.kind === "message.user");
+	assert.deepEqual(rows.map(row => row.title), ["AGENTS.md 项目指令", "环境说明", "用户"]);
+	assert.deepEqual(rows.map(row => row.id), [thread + "/2/context/0", thread + "/2/context/1", thread + "/2"]);
+	assert.equal(new Set(trace.entities.map(row => row.id)).size, trace.entities.length);
+	assert.equal(new Set(trace.entities.map(row => row.sequence)).size, trace.entities.length);
+	assert.deepEqual(rows.slice(0, 2).map(row => row.evidence[0]?.pointer), ["/payload/content/0", "/payload/content/1"]);
+	assert.deepEqual(rows[2]?.evidence.map(ref => ref.line), [3, 4]);
+	assert.equal(rows[2]?.text, request);
+	assert.equal(rows[2]?.attributes?.human, true);
+
+	// 仅使用日志中的原始约定，保留超过列表预览长度的安全尾段和环境字段
+	assert.ok(rows[0]!.text!.indexOf("保留小数位") > 240);
+	assert.equal(rows[0]?.attributes?.preview, "检查合计值");
+	assert.match(rows[0]!.text!, /^# AGENTS\.md instructions/);
+	assert.match(rows[0]!.text!, /内容已遮盖/);
+	assert.match(rows[1]!.text!, /pwsh/);
+	assert.ok(rows.slice(0, 2).every(row => row.evidence[0]?.masked && row.evidence[0]?.projected));
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+});
+
+test("线程快照与配置更新仅提取模型、工作目录和允许展示的运行参数", async t => {
+	const { root, write } = fixture(t);
+	write(thread, [header, event("thread_settings_applied", { thread_settings: {
+		model: "demo", cwd: "D:\\库存", approval_policy: "on-request", env: { HOME: "hidden-home" },
+		permission_profile: { details: "hidden-permissions" }
+	} }), { type: "response_item", payload: { type: "configuration_update", reasoning: { effort: "high", content: "hidden-content" } } }]);
+	const { trace } = await readPlugin(plugin, root);
+	assert.equal(trace.entities[1]?.attributes?.model, "demo");
+	assert.equal(trace.entities[1]?.attributes?.approval, "on-request");
+	assert.equal(trace.entities[2]?.attributes?.effort, "high");
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+});
+
+test("区分未记录、来源不明和受保护内容，不将附件、权限或内部指令混入发言", async t => {
+	const { root, write } = fixture(t);
+	const messages = [
+		{ role: "user", content: "<user_instructions>使用制表符</user_instructions>" },
+		{ role: "user", content: "<permissions instructions>hidden-permission</permissions instructions>" },
+		{ role: "developer", content: "hidden-developer" },
+		{ role: "system", content: "hidden-system" },
+		{ role: "user", content: [], encrypted_content: "hidden-cipher" },
+		{ role: "user", content: [{ type: "input_text", text: "hidden-unknown" }],
+			internal_chat_message_metadata_passthrough: { content_item_kinds: ["unrecognized.source"] } },
+		{ role: "user", content: "password=hidden-here\n保留注释",
+			internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.instructions"] } },
+		{ role: "user", content: "<INSTRUCTIONS>\nsecret: |\n  hidden-yaml\n</INSTRUCTIONS>" },
+		{ role: "assistant", content: [
+			{ type: "thinking", text: "hidden-reasoning" }, { type: "input_image", image_url: "hidden-image" },
+			{ type: "output_text", text: "已完成核对" }
+		] }
+	];
+	write(thread, [header, ...messages.map(data => ({ type: "response_item", payload: { type: "message", ...data } }))]);
+	const { trace } = await readPlugin(plugin, root);
+	assert.deepEqual(trace.entities.slice(1, 7).map(row => row.title),
+		["用户项目约定", "权限说明", "开发者指令", "系统指令", "非文本上下文", "未识别的上下文"]);
+	assert.match(trace.entities[1]!.text!, /使用制表符/);
+	assert.equal(trace.entities[1]?.attributes?.preview, "使用制表符");
+	assert.equal(trace.entities[7]?.attributes?.preview, "保留注释");
+	assert.equal(trace.entities[8]?.text, "〔内容已遮盖〕");
+	assert.equal(trace.entities.filter(row => row.kind.startsWith("message.")).length, 1);
+	assert.equal(trace.entities.at(-1)?.text, "已完成核对");
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+});
+
+test("工具声明按清单统计，缺失与零项分开，状态更新只使用本条可见字段", async t => {
+	const { root, write } = fixture(t);
+	const declarations = [
+		{ tools: [{ type: "function", name: "exec", description: "hidden-description" }, { unexpected: "hidden-schema" }] },
+		{ tools: [] }, {}, { tools: "hidden-invalid" }
+	];
+	const states = [
+		{ full: false, state: { shell: "pwsh" } },
+		{ full: true, state: { cwd: "D:\\库存", env: { ACCOUNT: "hidden-account" }, instructions: "hidden-prompt" } },
+		{ full: false, state: { current_date: "2026-12-10" } },
+		{ full: "false", state: { unknown: "hidden-state" } }
+	];
+	write(thread, [header, event("task_started"),
+		...declarations.map(fields => ({ type: "response_item", payload: { type: "additional_tools", role: "developer", ...fields } })),
+		...states.map(payload => ({ type: "world_state", payload })),
+		{ type: "response_item", payload: { type: "function_call", name: "exec", call_id: "call_1", arguments: "{}" } }
+	]);
+	const { trace } = await readPlugin(plugin, root);
+	const tools = trace.entities.filter(row => row.attributes?.sourceType === "additional_tools");
+	assert.deepEqual(tools.map(row => row.attributes?.toolCount), [2, 0, undefined, undefined]);
+	assert.deepEqual(tools[0]?.attributes?.tools, ["exec"]);
+	assert.equal(tools[0]?.attributes?.sourceRole, "developer");
+	assert.ok(tools.every(row => row.kind === "context" && row.title === "附加工具声明"));
+	assert.equal(trace.entities.filter(row => row.kind === "tool").length, 1);
+
+	// 更新前没有快照时不推断原值，快照建立后也不把未更新的旧字段写入新记录
+	const records = trace.entities.filter(row => row.attributes?.sourceType === "world_state");
+	assert.deepEqual(records.map(row => row.title), ["环境状态更新", "环境状态快照", "环境状态更新", "环境状态"]);
+	assert.match(String(records[0]?.attributes?.explanation), /缺少完整基线/);
+	assert.deepEqual(records[1]?.attributes?.state, { cwd: "D:\\库存" });
+	assert.deepEqual(records[2]?.attributes?.state, { current_date: "2026-12-10" });
+	assert.doesNotMatch(String(records[2]?.attributes?.explanation), /缺少完整基线/);
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+});
+
+test("双写顺序不影响已确认的阶段，重复标识与无标识短句不猜测最终答复", async t => {
+	const { root, write } = fixture(t);
+	const text = "收到";
+	const phases = ["commentary", "partial_answer", "final_answer"];
+	const messages = phases.flatMap((phase, i) => {
+		const id = "answer_" + i;
+		const response = { type: "response_item", payload: { type: "message", role: "assistant", id, content: text, phase: i === 1 ? phase : undefined } };
+		const completed = event("item_completed", { item: { type: "AgentMessage", id, content: [{ type: "Text", text }], phase: i === 1 ? undefined : phase } });
+		return i === 1 ? [completed, response] : [response, completed];
+	});
+	const repeated = { type: "response_item", payload: { type: "message", role: "assistant", id: "duplicate", content: text } };
+	const ambiguous = event("item_completed", { item: { type: "AgentMessage", id: "duplicate", content: text, phase: "final_answer" } });
+	const anonymous = { type: "response_item", payload: { type: "message", role: "assistant", content: text } };
+	write(thread, [header, event("task_started"), ...messages, repeated, ambiguous, repeated, anonymous, anonymous, event("turn_aborted")]);
+	const { trace } = await readPlugin(plugin, root);
+	const replies = trace.entities.filter(row => row.kind === "message.assistant");
+	assert.deepEqual(replies.map(row => row.attributes?.phase), [...phases, undefined, "final_answer", undefined, undefined, undefined]);
+	assert.deepEqual(replies.map(row => row.evidence.length), [2, 2, 2, 1, 1, 1, 1, 1]);
+});
+
+/**
+ * 构造同一用户短句的模型输入和客户端完成条目，两侧各自分配原生标识
+ * @param serial 同轮内的提交编号，从 1 开始
+ * @param offset 模型输入相对本轮开始的毫秒数
+ * @param delay 完成条目比模型输入晚写入的毫秒数，负数表示先写完成条目
+ */
+function inputPair(serial: number, offset: number, delay = 0) {
+	const start = Date.UTC(2026, 11, 10, 0, 0, 0) + offset;
+	const messageId = "msg_input_" + serial;
+	const itemId = "123e4567-e89b-42d3-a456-" + String(serial).padStart(12, "0");
+	const response = { timestamp: new Date(start).toISOString(), type: "response_item", payload: {
+		type: "message", id: messageId, role: "user", content: [{ type: "input_text", text: "继续" }],
+		internal_chat_message_metadata_passthrough: { turn_id: "turn_1", content_item_kinds: ["user.text"] }
+	} };
+	const completed = { timestamp: new Date(start + delay).toISOString(), ...event("item_completed", {
+		thread_id: thread, item: { type: "UserMessage", id: itemId, content: [{ type: "text", text: "继续" }] }
+	}) };
+	return { response, completed, messageId, itemId };
+}
+
+test("相邻用户双写按两种标识配对，正序和逆序都保留首行定位、原生键和两处证据", async t => {
+	const { root, write } = fixture(t);
+	const first = inputPair(1, 0);
+	const second = inputPair(2, 1_000, -4);
+	write(thread, [header, event("task_started"), first.response, first.completed, second.completed, second.response, event("task_complete")]);
+
+	// 两次实际提交的文字相同，各保留一次，不能以正文为键合并整轮
+	const { trace } = await readPlugin(plugin, root);
+	const users = trace.entities.filter(row => row.kind === "message.user");
+	assert.deepEqual(users.map(row => row.id), [thread + "/2", thread + "/4"]);
+	assert.deepEqual(users.map(row => row.evidence.map(ref => ref.line)), [[3, 4], [5, 6]]);
+	assert.deepEqual(users.map(row => row.evidence.map(ref => JSON.parse(ref.raw!).id)), [
+		[first.messageId, first.itemId], [second.itemId, second.messageId]
+	]);
+	for (const [i, pair] of [first, second].entries()) {
+		const user = users[i]!;
+		assert.equal(user.text, "继续");
+		assert.equal(user.attributes?.human, true);
+		assert.ok(user.keys && user.keys.every(key => key.scope === thread));
+		assert.deepEqual(user.keys.map(key => key.namespace + "/" + key.value).sort(), [
+			"codex.message/" + pair.messageId, "codex.message/" + pair.itemId, "codex.item/" + pair.itemId
+		].sort());
+	}
+});
+
+test("不同标识的用户短句在上下文、轮次、来源、时间或相邻归属不可靠时分别保留", async t => {
+	const { root, write } = fixture(t);
+	const delayed = inputPair(1, 0, 500);
+	const interrupted = inputPair(2, 1_000);
+	const unmarked = inputPair(3, 2_000);
+	const wrongTurn = inputPair(4, 3_000);
+	const ambiguous = inputPair(5, 4_000);
+	const alternate = inputPair(6, 4_000);
+	const duplicate = inputPair(7, 5_000);
+	const uncertain = inputPair(8, 6_000);
+	const other = inputPair(9, 7_000);
+	const text = inputPair(10, 8_000);
+	Reflect.deleteProperty(unmarked.response.payload.internal_chat_message_metadata_passthrough, "content_item_kinds");
+	wrongTurn.response.payload.internal_chat_message_metadata_passthrough.turn_id = "turn_2";
+	uncertain.completed.timestamp = "";
+	other.response.payload.id = "another_input";
+	text.response.payload.content[0]!.text = "继续排查";
+
+	// 一条完成记录夹在两个可匹配输入之间，或一个标识后来再次出现时，都不能就近选择
+	write(thread, [header, event("task_started"), delayed.response, delayed.completed, interrupted.response, event("other"),
+		interrupted.completed, unmarked.response, unmarked.completed, wrongTurn.response, wrongTurn.completed,
+		ambiguous.response, ambiguous.completed, alternate.response, duplicate.response, duplicate.completed, event("other"),
+		duplicate.response, uncertain.response, uncertain.completed, other.response, other.completed, text.response, text.completed,
+		event("task_complete")]);
+	const { trace } = await readPlugin(plugin, root);
+	const users = trace.entities.filter(row => row.kind === "message.user");
+	assert.ok(users.every(row => row.evidence.length === 1));
+	assert.equal(users.length, 20);
+});
+
+test("同 ID 的完成记录优先匹配，助手另一个 ID 的相邻回复不能补写原回复阶段", async t => {
+	const { root, write } = fixture(t);
+	const { response, completed, itemId } = inputPair(1, 0, 8);
+	const late = { ...response, payload: { ...response.payload, id: itemId } };
+	const reply = { ...response, payload: { ...response.payload, role: "assistant", id: "msg_reply" } };
+	const final = { ...completed, payload: { ...completed.payload, item: {
+		type: "AgentMessage", id: "reply_2", phase: "final_answer", content: [{ type: "Text", text: "继续" }]
+	} } };
+	write(thread, [header, event("task_started"), response, completed, event("other"), late, reply, final, event("task_complete")]);
+
+	// 即使被其他行隔开，唯一同 ID 的对应关系也优先于先出现的相邻候选
+	const { trace } = await readPlugin(plugin, root);
+	const users = trace.entities.filter(row => row.kind === "message.user");
+	assert.deepEqual(users.map(row => row.evidence.map(ref => ref.line)), [[3], [4, 6]]);
+	const replies = trace.entities.filter(row => row.kind === "message.assistant");
+	assert.deepEqual(replies.map(row => row.attributes?.phase), [undefined, "final_answer"]);
+});
+
+/**
+ * 为同一用户提问构造模型侧三段图片包装和客户端单个本机图片条目
+ * @param serial 同轮内的提交编号，从 1 开始
+ * @param delay 完成条目比模型输入晚写入的毫秒数，负数表示先写完成条目
+ */
+function imagePair(serial: number, delay = 0) {
+	const { response, completed, itemId } = inputPair(serial, serial * 1_000, delay);
+	const path = "D:\\demo\\hidden-attachment " + serial + ".png";
+	const payload = {
+		...response.payload, content: [
+			...response.payload.content, { type: "input_text", text: '<image name=[Image #1] path="' + path + '">' },
+			{ type: "input_image", image_url: "data:image/png;base64,hidden-bytes" }, { type: "input_text", text: "</image>" }
+		],
+		internal_chat_message_metadata_passthrough: {
+			turn_id: "turn_1", content_item_kinds: ["user.text", "user.text", "user.image", "user.text"]
+		}
+	};
+	const item = { type: "UserMessage", id: itemId, content: [{ type: "text", text: "继续" }, { type: "local_image", path }] };
+	return { response: { ...response, payload }, completed: { ...completed, payload: { ...completed.payload, item } } };
+}
+
+test("带图输入按相同附件核对双写，消息和证据只保留正文及两处来源", async t => {
+	const { root, write } = fixture(t);
+	const first = imagePair(1, 4), second = imagePair(2, -2);
+	write(thread, [header, event("task_started"), first.response, first.completed, second.completed, second.response, event("task_complete")]);
+	const { trace } = await readPlugin(plugin, root);
+	const users = trace.entities.filter(row => row.kind === "message.user");
+	assert.deepEqual(users.map(row => row.id), [thread + "/2", thread + "/4"]);
+	assert.deepEqual(users.map(row => row.text), ["继续", "继续"]);
+	assert.deepEqual(users.map(row => row.evidence.map(ref => ref.line)), [[3, 4], [5, 6]]);
+	assert.ok(users.every(user => user.evidence.every(ref => ref.masked && ref.projected && JSON.parse(ref.raw!).text === "继续")));
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-|<\/?image|data:image|Image #1/);
+});
+
+test("附件不一致、标记残缺或来源不明时不按相同正文合并，旧版和同 ID 输入也不例外", async t => {
+	const { root, write } = fixture(t);
+	const different = imagePair(1), incomplete = imagePair(2), unmarked = imagePair(3);
+	const legacy = imagePair(4), shared = imagePair(5), missing = imagePair(6);
+	different.completed.payload.item.content[1]!.path = "D:\\demo\\hidden-other.png";
+	incomplete.response.payload.content.pop();
+	incomplete.response.payload.internal_chat_message_metadata_passthrough.content_item_kinds.pop();
+	unmarked.response.payload.internal_chat_message_metadata_passthrough.content_item_kinds[2] = "user.text";
+
+	// 即使常规消息可按 ID 或旧版相邻规则配对，图片仍需核对两侧的完整结构
+	legacy.response.payload.id = "";
+	legacy.completed.payload.item.content[1]!.path = "D:\\demo\\hidden-unrelated.png";
+	shared.response.payload.id = shared.completed.payload.item.id;
+	shared.completed.payload.item.content[1]!.path = "D:\\demo\\hidden-unrelated.png";
+	missing.completed.payload.item.content.pop();
+	const samples = [different, incomplete, unmarked, legacy, shared, missing];
+	write(thread, [header, event("task_started"), ...samples.flatMap(pair => [pair.response, pair.completed]), event("task_complete")]);
+	const { trace } = await readPlugin(plugin, root);
+	const users = trace.entities.filter(row => row.kind === "message.user");
+	assert.equal(users.length, samples.length * 2);
+	assert.ok(users.every(row => row.text === "继续" && row.evidence.length === 1));
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-|<\/?image|data:image|Image #1/);
+});

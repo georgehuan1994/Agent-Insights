@@ -6,6 +6,8 @@ import type { Trace } from "./contract.js";
 import type { Overview, Page, Row } from "./protocol.js";
 
 const hidden = "〔内容已遮盖〕";
+const protectedTag = /<(?:system(?:-reminder)?|developer(?:_instructions)?|env(?:ironment)?_variables|env|thinking|reasoning|attachment|input_image)\b/i;
+const credentialLine = /^[ \t]*(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|secret)[ \t]*[:=][ \t]*[\w.+/=-]+[ \t]*$/gim;
 const sensitive = /^(?:token|client[-_]?secret|private[-_]?key|env(?:ironment)?|credentials?|session[-_]?token|auth[-_]?token|id[-_]?token)$/i;
 const serialized = /"(?:type|role)"\s*:\s*"(?:thinking|redacted_thinking|system|developer|base64|input_image|image|document)"|(?:client[-_]?secret|private[-_]?key|auth[-_]?token|session[-_]?token|id[-_]?token|["'](?:token|env|credentials))["']?\s*[:=]/i;
 const privateKey = /^(?:password|secret|cookie|set-cookie|thinking|redacted_thinking|raw_content|encrypted_content|reasoning_content|signature|authorization|x-api-key|api[-_]?key|access[-_]?token|refresh[-_]?token|developer_instructions|base_instructions|creator_(?:account|user)_id)$/i;
@@ -20,7 +22,15 @@ export function safe<T>(value: T): T {
 		if (v != null && (privateKey.test(key) || sensitive.test(key) && typeof v !== "number")) return hidden;
 		if (typeof v === "string") {
 			const plain = v.replaceAll('\\"', '"');
-			if (privateText.test(plain) || serialized.test(plain)) return hidden;
+			if (protectedTag.test(plain) || serialized.test(plain)) return hidden;
+			if (privateText.test(plain)) {
+				// 只从正文剔除独占一行的简单凭据，剩余文本再次整体检查，跨行或嵌套内容不能拆开绕过检查
+				if (key === "text" && v.includes("\n")) {
+					const cleaned = v.replace(credentialLine, hidden);
+					if (!privateText.test(cleaned.replaceAll('\\"', '"'))) return cleaned;
+				}
+				return hidden;
+			}
 		}
 		if (v && typeof v === "object" && ["system","developer"].includes(v.role)) return { role: v.role, masked: true };
 		if (v && typeof v === "object" && ["thinking","redacted_thinking","base64","input_image","image","document"].includes(v.type)) {
@@ -28,6 +38,21 @@ export function safe<T>(value: T): T {
 		}
 		return v;
 	}));
+}
+
+/**
+ * 从已遮盖的工具输入或输出中生成单行提示，不截取未经保护的原始参数
+ * @param row 已通过宿主字段检查的活动
+ * @returns 首段可见操作或结果，未识别的结构省略提示
+ */
+function operationPreview(row: Omit<Entity, "keys" | "evidence">): string | undefined {
+	const input = row.attributes?.input;
+	const fields = input && typeof input === "object" ? input as Record<string, unknown> : undefined;
+	const value = row.kind === "tool.result" ? row.attributes?.output :
+		fields ? fields.cmd ?? fields.command ?? fields.file_path ?? fields.path : input;
+	if (typeof value !== "string") return;
+	const text = value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
+	return text.length > 160 ? text.slice(0, 159) + "…" : text || undefined;
 }
 
 /**
@@ -113,7 +138,14 @@ export function publish(file: string, trace: Trace): void {
 			const { keys, evidence, ...values } = item;
 			const row = safe(values);
 			const refs = evidence.map(protect);
+
+			// 若宿主进一步遮盖了正文，不能沿用插件提前截取的片段，尤其是被截断的凭据
+			if (row.text !== item.text && row.attributes) delete row.attributes.preview;
 			const attributes = Object.fromEntries(Object.entries(row.attributes ?? {}).filter(([,v]) => typeof v === "boolean" || typeof v === "number" || (typeof v === "string" && v.length <= 256)));
+
+			// 提示只进入列表摘要，避免重复存储大段正文或改变活动的定位校验值
+			if (row.kind === "context" && row.text && row.attributes) delete row.attributes.preview;
+			if (!attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = operationPreview(row);
 			const full = JSON.stringify({ ...row, evidence: refs });
 			const anchor = createHash("sha256").update(full).digest("base64url").slice(0,22);
 			const brief: Row = { ...row, text: row.text?.slice(0,240), attributes, anchor };

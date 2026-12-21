@@ -148,3 +148,69 @@ test("查询投影、时钟域、文件边界和敏感信息覆盖缓存与全�
 	});
 	assert.doesNotMatch(JSON.stringify(secrets),/secret_/);
 });
+
+test("先遮盖完整正文再生成预览，详情与全文检索保留安全尾段", async t => {
+	// Windows 需要先关闭只读连接，才能清理临时数据库
+	let db: IndexStore;
+	t.after(() => db?.close());
+	const path = join(directory(t), "context.sqlite");
+	const text = "项目约定\npassword=hidden_password\n" + "保留制表符\n".repeat(60) + "检查末尾标记";
+	const trace = emptyTrace();
+	trace.entities = [
+		{ ...event(0), kind: "context", title: "AGENTS.md 项目指令", text, attributes: { sourceType: "message", preview: "hidden_pass" },
+			evidence: [{ path: "sample.jsonl", line: 1, projected: true, raw: JSON.stringify({ text }) }] },
+		{ ...event(1), kind: "tool", title: "exec", attributes: { input: { cmd: "pnpm test", env: { NOTE: "hidden_env" } } } },
+		{ ...event(2), kind: "tool.result", title: "工具返回", attributes: { output: "password=hidden_tool" } },
+		{ ...event(3), text: "password=\nhidden_multiline" },
+		{ ...event(4), text: "<developer_instructions>hidden_instructions</developer_instructions>" },
+		{ ...event(5), text: "secret: |\n  hidden_yaml" }
+	];
+	publish(path, trace);
+	db = new IndexStore(path);
+
+	// 列表不能携带整份正文或证据，仍可凭预览以外的文字找到同一项活动
+	const page = await db.page("", 0, 10);
+	assert.equal(page.items[0]?.text?.length, 240);
+	assert.equal(page.items[0]?.attributes?.preview, undefined);
+	assert.doesNotMatch(page.items[0]!.text!, /检查末尾标记/);
+	assert.equal(page.items[1]?.attributes?.preview, "pnpm test");
+	assert.equal(page.items[2]?.attributes?.preview, "〔内容已遮盖〕");
+	assert.equal((await db.page("检查末尾标记", 0, 10)).items[0]?.id, "id0");
+	const detail = db.entity("id0")!;
+	assert.equal(detail.text, text.replace("password=hidden_password", "〔内容已遮盖〕"));
+	assert.equal(JSON.parse(detail.evidence[0]!.raw!).text, detail.text);
+	assert.equal(detail.evidence[0]?.masked, true);
+
+	// 检验列表、详情、证据、索引文件和搜索结果都不能读到测试凭据
+	assert.doesNotMatch(JSON.stringify([page, detail]), /hidden_/);
+	assert.doesNotMatch(readFileSync(path).toString("utf8"), /hidden_/);
+	assert.equal((await db.page("hidden_", 0, 10)).total, 0);
+});
+
+test("相同对象重建索引可恢复定位，投影升级或来源替换会使旧校验值失效", async t => {
+	const root = directory(t);
+
+	/**
+	 * 在不同快照中使用相同 ID 和序号，模拟定位链接跨快照恢复
+	 * @param name 独立的测试数据库文件名
+	 * @param body 当前可见的历史内容
+	 * @param explanation 可选的解析说明，旧版投影省略
+	 */
+	async function anchor(name: string, body: string, explanation?: string) {
+		const file = join(root, name);
+		const trace = emptyTrace();
+		trace.entities = [{ ...event(0), text: body, attributes: { explanation } }];
+		publish(file, trace);
+		const db = new IndexStore(file);
+		try {
+			return (await db.page("", 0, 1)).items[0]!.anchor;
+		} finally {
+			db.close();
+		}
+	}
+
+	const original = await anchor("original.sqlite", "第一条");
+	assert.equal(await anchor("same.sqlite", "第一条"), original);
+	assert.notEqual(await anchor("upgrade.sqlite", "第一条", "补充来源说明"), original);
+	assert.notEqual(await anchor("replaced.sqlite", "替换后的消息"), original);
+});

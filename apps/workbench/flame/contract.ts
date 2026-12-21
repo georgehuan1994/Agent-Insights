@@ -15,6 +15,9 @@ export interface FlameEntry {
 	/** 活动标题 */
 	title: string;
 
+	/** 消息发言者，仅用于区分用户和助手标记，其他活动及计量读数省略 */
+	role?: "user" | "assistant";
+
 	/** 已记录的结果，如 `failed` */
 	outcome?: string;
 
@@ -81,8 +84,8 @@ export interface FlameCallbacks {
 	/** 更新或取消分析区间 */
 	range: (value: FlameInterval | undefined) => void;
 
-	/** 展示悬停信息 */
-	hover: (text: string) => void;
+	/** 按活动标识在工作台查询脱敏预览，移出活动时传入空值 */
+	hover: (id?: string) => void;
 
 	/** 转交工作台快捷键，如 `Ctrl+k` */
 	key?: (key: string) => void;

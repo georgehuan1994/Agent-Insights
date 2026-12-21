@@ -149,7 +149,11 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	};
 
 	await page.goto(url);
-	await page.getByRole("treeitem").first().waitFor();
+	const conversation = page.getByRole("list",{name:"对话内容"});
+	await conversation.getByText(/空购物车也可以/).waitFor();
+	await conversation.getByText(/我会先复现/).waitFor();
+	assert.notEqual(await glyph(entity("ask")),await glyph(entity("reply")));
+	assert.equal(await entity("first").count(),0);
 	const frame = page.frameLocator('iframe[title="执行轨道"]');
 	const canvas = frame.locator("canvas").first();
 	await canvas.waitFor();
@@ -157,6 +161,12 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await page.locator(".library .session-action[aria-current=true]").waitFor();
 	assert.equal(await page.getByRole("button",{name:/固定会话浏览器/}).count(),0);
 	if (process.env.INSIGHTS_SCREENSHOT) await page.screenshot({ path: process.env.INSIGHTS_SCREENSHOT });
+
+	// 对话和事件使用同一条用户消息，回到树根后再检查各级参考线
+	await tab("事件").click();
+	await entity("ask").and(page.locator('[aria-selected="true"]')).waitFor();
+	assert.match(await entity("ask").innerText(),/空购物车也可以/);
+	await page.locator("#events").press("Home");
 
 	// 三个叶节点分别是用户消息、权限申请和读取工具，首个图标不会误取父节点的折叠箭头
 	const kinds = ["ask","write","read"];
@@ -260,7 +270,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await track.click();
 	assert.equal(await track.getAttribute("aria-expanded"),"false");
 	assert.equal((await row.boundingBox())!.height,label.height);
-	await page.locator("#events").getByText("pnpm lint",{exact:true}).click();
+	await entity("lint").click();
 	await detail.getByText(/No errors/).first().waitFor();
 	assert.equal(await track.getAttribute("aria-expanded"),"true");
 	assert.equal((await row.boundingBox())!.height,grid.height);
@@ -268,7 +278,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	// 用户再次收起当前轨道后，重复点击已选中的活动也应重新定位
 	await track.click();
 	assert.equal(await track.getAttribute("aria-expanded"),"false");
-	await page.locator("#events").getByText("pnpm lint",{exact:true}).click();
+	await entity("lint").click();
 	await frame.getByRole("button",{name:"测试命令",expanded:true}).waitFor();
 
 	// 首次失败占用完整时长的 13% 至 29%，按标题中心定位画布中的第一层
@@ -385,9 +395,13 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await button("清除基准").click();
 	await button("清除筛选").click();
 	await tab("对话").click();
-	await page.getByRole("list", { name:"对话内容" }).getByText(/空购物车也可以/).waitFor();
+	await conversation.getByText(/空购物车也可以/).waitFor();
 	assert.equal(await guide.count(),0);
-	assert.deepEqual(await Promise.all(kinds.map(id=>glyph(entity(id)))),shapes);
+
+
+	// 已选命令所在执行段自动展开，权限和工具在两个视图仍沿用相同的类别图标
+	await entity("second").and(page.locator('[aria-current="true"]')).waitFor();
+	assert.deepEqual(await Promise.all(kinds.slice(1).map(id=>glyph(entity(id)))),shapes.slice(1));
 	await tab("文件").click();
 	await page.locator("#events").getByText(/items\.length/).first().waitFor();
 	const path = page.getByLabel("筛选路径");
@@ -493,13 +507,13 @@ test("关闭更新提示后仅提醒新版本，检查失败和快照失效单�
 	const page = await browser.newPage();
 	page.setDefaultTimeout(6000);
 
-	// 仅替换更新检查接口，让所有响应都对应同一份真实加载的演示快照
+	// 仅替换更新检查接口，错误也按本机服务的约定返回 JSON，保证浏览器能确认响应接收完毕
 	let reply:Changes|number = {changed:false};
 	await page.clock.install();
 	await page.route(request=>request.pathname==="/api/changes",route=>
-		typeof reply==="number" ? route.fulfill({status:reply}) : route.fulfill({json:reply}));
+		typeof reply==="number" ? route.fulfill({status:reply,json:{error:"读取失败"}}) : route.fulfill({json:reply}));
 	await page.goto(url);
-	await page.getByRole("treeitem").first().waitFor();
+	await page.getByRole("list",{name:"对话内容"}).getByText(/空购物车也可以/).waitFor();
 	const notice = page.locator(".notice");
 	const updated = notice.getByText("来源已更新，当前仍显示原快照");
 	const retry = notice.getByText("暂时无法检查更新，将自动重试");
@@ -707,19 +721,51 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	assert.equal(new Set(badges.map(item=>item.color)).size,3);
 	assert.deepEqual(await products(quick),badges);
 
-	// 放大多条活动的时间轴，切换会话会重置视窗，旧图表此时仍有待取消的重绘帧
+	// 拦住旧会话的工具详情，等新会话显示首项后才返回，避免依赖固定延时制造竞态
 	const canvas = page.frameLocator('iframe[title="执行轨道"]').locator("canvas").first();
 	await rows.filter({hasText:"Claude Code"}).locator(".session-action").click();
-	await page.locator("#events").getByText("Read",{exact:true}).waitFor();
+	const conversation = page.getByRole("list",{name:"对话内容"});
+	await conversation.getByText(/检查配置/).first().waitFor();
+	await page.getByRole("tab",{name:"事件",exact:true}).click();
+	const read = page.getByRole("treeitem").filter({hasText:"Read"});
+	const toolId = await read.getAttribute("data-entity");
+	assert.ok(toolId);
+	const newTitle = page.locator("#detail h2").filter({hasText:/^会话开始$/});
+
+	// 只延后一次真实响应的交付，不拦截新会话里并发加载的时间轴模块
+	await page.evaluate(id=>{
+		const original=window.fetch;
+		window.fetch=async (input,options)=>{
+			const url=new URL(input instanceof Request ? input.url : input,location.href);
+			const response=original.call(window,input,options);
+			if (url.pathname!=="/api/inspect" || url.searchParams.get("entity")!==id) return response;
+			window.fetch=original;
+
+			// 即使旧请求已经完成网络读取，迟到的正文也不能覆盖下一次选择
+			const body=await (await response).text();
+			const state=document.documentElement.dataset;
+			state.oldDetail="waiting";
+			await new Promise<void>(resolve=>document.addEventListener("release-detail",()=>resolve(),{once:true}));
+			state.oldDetail=options?.signal?.aborted ? "aborted" : "active";
+			return new Response(body);
+		};
+	},toolId);
+	await read.click();
+	await page.waitForFunction(()=>document.documentElement.dataset.oldDetail==="waiting");
+
+	// 放大多条活动的时间轴，切换会话会重置视窗，旧图表此时仍有待取消的重绘帧
 	await canvas.waitFor();
 	await page.getByRole("button",{name:"放大",exact:true}).click();
 	await rows.filter({hasText:"GitHub Copilot"}).locator(".session-action").click();
 
-	// 旧时间轴销毁异常会卸载整个工作台，目录、目标事件、详情和新画布都应可用
-	assert.deepEqual(errors,[]);
-	await page.locator("#events").getByText("会话开始",{exact:true}).waitFor();
-	await page.locator("#detail h2").filter({hasText:/^会话开始$/}).waitFor();
+	// 旧详情请求应被取消，旧时间轴销毁后目录、目标事件、详情和新画布都应可用
+	await page.getByRole("treeitem").filter({hasText:"会话开始"}).waitFor();
+	await newTitle.waitFor();
+	await page.evaluate(()=>document.dispatchEvent(new Event("release-detail")));
+	assert.equal(await page.evaluate(()=>document.documentElement.dataset.oldDetail),"aborted");
 	await canvas.waitFor();
+	assert.ok(await newTitle.isVisible());
+	assert.deepEqual(errors,[]);
 	assert.ok(await library.isVisible());
 
 	// 从快捷键重新打开目录后，切换会话仍保留列表和搜索词
@@ -756,7 +802,9 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await search.click();
 	await search.press("Enter");
 	await rows.locator('.session-action[aria-current=true]').waitFor();
-	await page.locator("#events").getByText("Read",{exact:true}).click();
+	await conversation.getByText(/检查配置/).first().waitFor();
+	await page.getByRole("tab",{name:"事件",exact:true}).click();
+	await page.getByRole("treeitem").filter({hasText:"Read"}).click();
 	await page.getByRole("tab",{name:"关联"}).click();
 	await page.locator("#detail .relation").filter({hasText:"宿主读取配置"}).click();
 	await page.locator("#events").getByText("宿主读取配置").waitFor();
@@ -808,6 +856,8 @@ test("从 Copilot 事件定位火焰图时保留缩放，工具卡片和模型�
 	const errors:string[]=[];
 	page.on("pageerror",e=>errors.push(e.message));
 	await page.goto(url);
+	await page.getByRole("list",{name:"对话内容"}).getByText(/检查配置/).first().waitFor();
+	await page.getByRole("tab",{name:"事件",exact:true}).click();
 	const frame=page.frameLocator('iframe[title="执行轨道"]');
 	const canvas=frame.locator("canvas").first();
 	await canvas.waitFor();
@@ -866,6 +916,352 @@ test("从 Copilot 事件定位火焰图时保留缩放，工具卡片和模型�
 	// 累计值包含请求的十秒和工具的 63 毫秒，不会因模型提议再加 63 毫秒
 	await page.getByRole("tab",{name:"统计",exact:true}).click();
 	assert.equal(await page.locator(".numbers>div").filter({hasText:"累计耗时"}).locator("b").innerText(),"10.06 s");
+	assert.deepEqual(errors,[]);
+});
+
+/**
+ * 写入包含连续上下文、同毫秒消息、子代理和长执行段的 Codex 合成日志
+ * @param root 与工作台共享的隔离目录根
+ * @returns 按写入时的原始序号生成的活动标识，用于核对跨视图定位
+ */
+function writeConversation(root:string) {
+	const thread="019b6000-1111-7000-8000-000000000001";
+	const child="019b6000-1111-7000-8000-000000000002";
+	const folder=join(root,"codex","sessions","2026","01","02");
+	const start=Date.UTC(2026,0,2,3,4,5);
+	const rows:string[]=[];
+
+	/**
+	 * 追加一行主线程记录，保留无时间戳的样本
+	 * @param type 顶层记录类型
+	 * @param payload 对应类型的原生字段
+	 * @param offset 从本轮起点开始的毫秒数
+	 */
+	function append(type:string,payload:object,offset?:number) {
+		const ordinal=rows.length;
+		const timestamp=offset===undefined?undefined:new Date(start+offset).toISOString();
+		rows.push(JSON.stringify({ordinal,type,payload,timestamp}));
+		return thread+"/"+ordinal;
+	}
+
+	/**
+	 * 生成有独立计时和输出的执行条目，退出码用于区分失败与成功
+	 * @param command 显示在折叠行和检查器中的命令
+	 * @param offset 相对轮次起点的毫秒数
+	 * @param status 命令执行结果
+	 * @param output 命令输出
+	 * @param itemId 来源的执行项标识，同一命令的两次执行故意复用此标识
+	 */
+	function run(command:string,offset:number,status:"completed"|"failed"|"denied",output?:string,itemId="cmd_"+rows.length) {
+		return append("event_msg",{type:"item_completed",turn_id:"main",started_at_ms:start+offset,completed_at_ms:start+offset+15,
+			item:{type:"CommandExecution",id:itemId,command,status,aggregated_output:output,
+				exit_code:status==="denied"?undefined:status==="failed"?1:0}},offset+15);
+	}
+
+	// 项目规则带有需遮盖的合成字段且末尾超过列表预览长度，环境说明和用户提问还共享角色
+	append("session_meta",{id:thread,cwd:"D:\\demo"},0);
+	append("event_msg",{type:"task_started",turn_id:"main",started_at:start/1000},0);
+	const tools=append("response_item",{type:"additional_tools",role:"developer",tools:[
+		{type:"namespace",name:"functions",description:"hidden-namespace",tools:[
+			{type:"function",name:"exec",description:"hidden-description",parameters:{examples:["hidden-arguments"]}},
+			{type:"function",name:"wait",description:"hidden-description"}
+		]},
+		{type:"function",name:"read_labels",description:"hidden-description"}
+	]},10);
+	const project=append("response_item",{type:"message",role:"user",content:[{type:"input_text",
+		text:"# AGENTS.md instructions for D:\\demo\n\n<INSTRUCTIONS>\nsecret=fixture-hidden-value\n"
+			+"保留原有文本。".repeat(48)+"\n核对模板引用后再修改。\n</INSTRUCTIONS>"}]},11);
+	append("response_item",{type:"message",role:"user",content:[{type:"input_text",
+		text:"<environment_context>\n<cwd>D:\\demo</cwd>\n<shell>powershell</shell>\n</environment_context>"}]},12);
+	const developer=append("response_item",{type:"message",role:"developer",content:[{type:"input_text",text:"hidden-context-sample"}]},13);
+	const snapshot=append("world_state",{full:true,state:{cwd:"D:\\demo",model:{model:"demo-model"},
+		command_sessions:{sessions:{"1234":{status:"Running",in_use:false}}}}},14);
+	const update=append("world_state",{full:false,state:{current_date:"2026-01-02",
+		command_sessions:{sessions:{"1234":{status:"Exited"}}}}},15);
+
+	// 同一提问分别使用模型消息和客户端条目标识，与第一条进度共用全局 100 秒的四分之一处
+	const ask=append("response_item",{type:"message",id:"msg_request",role:"user",content:[{type:"input_text",text:"检查复用文本标识"}],
+		internal_chat_message_metadata_passthrough:{turn_id:"main",content_item_kinds:["user.text"]}},25_000);
+	append("event_msg",{type:"item_completed",turn_id:"main",thread_id:thread,item:{
+		type:"UserMessage",id:"123e4567-e89b-42d3-a456-426614174000",content:[{type:"text",text:"检查复用文本标识"}]
+	}},25_000);
+	const progress=append("response_item",{type:"message",role:"assistant",phase:"commentary",content:"我先检查模板引用"},25_000);
+	const failure=run("pnpm test labels",26_000,"failed","模板引用断言失败","cmd_labels");
+	const retry=run("pnpm test labels",27_000,"completed","重试通过","cmd_labels");
+	append("response_item",{type:"message",role:"assistant",phase:"commentary",content:"接下来核对全部文本"},30_000);
+	append("event_msg",{type:"item_completed",turn_id:"main",item:{type:"SubAgentActivity",kind:"started",agent_thread_id:child}},31_000);
+
+	// 子代理收到的派发输入不能在主对话中冒充用户要求
+	const branch=[
+		{type:"session_meta",payload:{id:child,parent_thread_id:thread}},
+		{type:"event_msg",payload:{type:"task_started",turn_id:"sub",root_turn_id:"main"}},
+		{type:"response_item",payload:{type:"message",role:"user",content:"子代理专属输入"}},
+		{type:"response_item",payload:{type:"message",role:"assistant",phase:"final_answer",content:"子代理专属回复"}},
+		{type:"event_msg",payload:{type:"task_complete",turn_id:"sub"}}
+	];
+
+	// 双写用户消息合并为一项，两条结束通知并入轮次，预留主线程末尾两项后合计恰好 5,000 项
+	const count=5_000-(rows.length-1)-(branch.length-1)-2;
+	for (let i=0;i<count;i++) {
+		// 交错执行的批次包含一次拒绝和十五次失败，加上首次失败，共十七项异常
+		run("check-batch "+i,32_000+i*10,i===0?"denied":i%320===0?"failed":"completed");
+	}
+	const tail=run("check-batch last-marker",90_000,"completed","末项输出");
+	const answer=append("response_item",{type:"message",role:"assistant",phase:"final_answer",content:"文本标识检查已完成"});
+	append("event_msg",{type:"task_complete",turn_id:"main",completed_at:start/1000+100},100_000);
+
+	// 通过内置插件完成目录发现、父子线程验证和索引构建
+	mkdirSync(folder,{recursive:true});
+	const stem="rollout-2026-01-02T03-04-05-";
+	writeFileSync(join(folder,stem+thread+".jsonl"),rows.join("\n")+"\n");
+	writeFileSync(join(folder,stem+child+".jsonl"),branch.map((row,ordinal)=>JSON.stringify({ordinal,...row})).join("\n")+"\n");
+	return {tools,project,developer,snapshot,update,ask,progress,failure,retry,tail,answer};
+}
+
+test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常保留详情与阅读位置", {timeout:60_000},async t=>{
+	assert.ok(executablePath);
+	const root=mkdtempSync(join(tmpdir(),"insights-conversation-"));
+	const ids=writeConversation(root);
+	const url=await startWorkbench(t,root);
+	const browser=await chromium.launch({executablePath,headless:true});
+	t.after(()=>browser.close());
+	const page=await browser.newPage({viewport:{width:1440,height:900}});
+	page.setDefaultTimeout(10_000);
+	const errors:string[]=[];
+	const inspected=new Set<string>();
+	page.on("pageerror",error=>errors.push(error.message));
+	page.on("request",req=>{
+		const endpoint=new URL(req.url());
+		if (endpoint.pathname==="/api/inspect") inspected.add(endpoint.searchParams.get("entity")!);
+	});
+	const chat=page.getByRole("list",{name:"对话内容"});
+	const detail=page.locator("#detail");
+	const directory=page.getByRole("dialog",{name:"消息目录"});
+
+	/**
+	 * 按插件实体标识查找聊天正文或展开后的执行行
+	 * @param id 主线程活动标识
+	 */
+	const activity=(id:string)=>chat.locator('[data-entity="'+id+'"]');
+
+	/**
+	 * 核对主线消息和执行行的选中状态
+	 * @param id 应与检查器同步的活动标识
+	 */
+	const selected=(id:string)=>activity(id).and(page.locator('[aria-current="true"]'));
+
+	/**
+	 * 核对同一条项目指令在各个列表中都保留协议名、标题、摘要和保护标签的字号层次
+	 * @param row 包含项目指令的活动行或命令搜索结果
+	 */
+	async function checkContextCaption(row:Locator) {
+		const caption=row.locator('.activity-caption[data-kind=context]');
+		await caption.filter({hasText:"AGENTS.md"}).waitFor();
+		const sizes=await caption.evaluate(node=>["source","title","preview","protection"].map(part=>{
+			const element=node.querySelector(".activity-"+part);
+			return element && getComputedStyle(element).fontSize;
+		}));
+		assert.deepEqual(sizes,["12px","11px","10px","9px"]);
+	}
+
+	// 首次进入仅显示对话和摘要，前置上下文、失败命令和子代理输入均不占用正文行
+	const opened=performance.now();
+	await page.goto(url);
+	await selected(ids.ask).filter({hasText:"检查复用文本标识"}).waitFor();
+	const ready=performance.now()-opened;
+	await activity(ids.progress).filter({hasText:"我先检查模板引用"}).waitFor();
+	await chat.locator(".message").filter({hasText:"接下来核对全部文本"}).waitFor();
+	assert.equal(await chat.locator(".process-activity").count(),0);
+	assert.doesNotMatch(await chat.innerText(),/子代理专属输入|hidden-context-sample/);
+	assert.match(await page.locator("footer").innerText(),/5,?000 项活动/);
+	assert.match(await page.locator("footer").innerText(),/17 项异常/);
+	assert.ok(await chat.locator(".process-toggle").filter({hasText:/pnpm|labels/}).count()>0);
+
+	// 一次提问只占一行，两条原始记录仍可从同一检查器逐条访问
+	assert.equal(await chat.locator(".message").filter({hasText:"检查复用文本标识"}).count(),1);
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	const proof=detail.locator(".proof");
+	const positionList=proof.getByRole("combobox",{name:"证据位置"});
+	await positionList.waitFor();
+	assert.equal(await positionList.locator("option").count(),2);
+	assert.match(await positionList.getAttribute("title") ?? "",/\.jsonl:9\b/);
+	assert.match(await proof.innerText(),/msg_request/);
+	await proof.getByRole("button",{name:"下一条证据"}).click();
+	await proof.filter({hasText:"123e4567-e89b-42d3-a456-426614174000"}).waitFor();
+	assert.match(await positionList.getAttribute("title") ?? "",/\.jsonl:10\b/);
+	await page.getByRole("tab",{name:"详情",exact:true}).click();
+
+	// 同一毫秒的两条消息必须可以分别选择，候选文字要能区分具体发言
+	const frame=page.frameLocator('iframe[title="执行轨道"]');
+	const canvas=frame.locator("canvas").first();
+	const track=(await frame.locator("aside").getByText("消息",{exact:true}).boundingBox())!;
+	const bounds=(await canvas.boundingBox())!;
+	const position={x:bounds.width/4,y:track.y-bounds.y+track.height/2};
+	await canvas.hover({position});
+	await page.locator(".chart-hint").filter({hasText:"检查复用文本标识"}).waitFor();
+	await canvas.click({position});
+	const cluster=page.getByRole("dialog",{name:/选择活动/});
+	await cluster.getByRole("button").filter({hasText:/用户.*检查复用文本标识/}).waitFor();
+	await cluster.getByRole("button").filter({hasText:/助手.*我先检查模板引用/}).click();
+	await selected(ids.progress).waitFor();
+
+	// 命名空间和普通工具同时出现，展开后仅显示已识别的名称和本地用途
+	const preparation=chat.locator(".process-toggle").first();
+	await preparation.click();
+	await activity(ids.tools).filter({hasText:"附加工具声明"}).click();
+	await detail.locator(".tool-declarations > .tool-line").filter({hasText:"read_labels"}).waitFor();
+	assert.match(await detail.locator(".tool-declarations h3").innerText(),/3 项工具/);
+	const group=detail.locator(".tool-group").filter({hasText:"functions"});
+	await group.locator(":scope > summary").click();
+	await group.locator(".tool-line").filter({hasText:/exec.*运行 JavaScript/}).waitFor();
+	await group.locator(".tool-line").filter({hasText:/wait.*等待代码/}).waitFor();
+	assert.doesNotMatch(await detail.textContent() ?? "",/hidden-(namespace|description|arguments)/);
+
+	// 项目约定末尾须可查阅，不能把列表中的短预览误当成全文
+	await activity(ids.project).filter({hasText:"AGENTS.md"}).click();
+	await checkContextCaption(activity(ids.project));
+	await detail.filter({hasText:"核对模板引用后再修改"}).waitFor();
+	assert.doesNotMatch(await detail.textContent() ?? "",/fixture-hidden-value/);
+
+	// 仅截获测试页的复制，核对正文包含末尾换行和结束标签，投影证据也要遮盖同一字段
+	await page.evaluate(()=>{
+		navigator.clipboard.writeText=async text=>sessionStorage.setItem("project",text);
+	});
+	await detail.getByRole("button",{name:"复制正文",exact:true}).click();
+	const copied=await page.evaluate(()=>sessionStorage.getItem("project"));
+	assert.ok(copied && copied.endsWith("保留原有文本。".repeat(48)+"\n核对模板引用后再修改。\n</INSTRUCTIONS>"));
+	assert.doesNotMatch(copied,/fixture-hidden-value/);
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	await proof.locator(".proof-address").filter({hasText:/\.jsonl:4\b.*\/payload\/content\/0/}).waitFor();
+	await proof.getByText("已遮盖",{exact:true}).waitFor();
+	assert.match(await proof.innerText(),/核对模板引用后再修改/);
+	assert.doesNotMatch(await proof.textContent() ?? "",/fixture-hidden-value/);
+
+	// 切换上下文活动后检查器应回到说明及可见字段
+	await activity(ids.developer).filter({hasText:"开发者指令"}).click();
+	await detail.filter({hasText:"受保护"}).waitFor();
+	assert.doesNotMatch(await detail.textContent() ?? "",/hidden-context-sample/);
+
+	// 从快照核对嵌套模型属性，局部更新只显示本次实际变更的命令会话状态
+	await activity(ids.snapshot).filter({hasText:"环境状态快照"}).click();
+	await detail.locator(".world-row").filter({hasText:"demo-model"}).waitFor();
+	await activity(ids.update).filter({hasText:"环境状态更新"}).click();
+	await detail.filter({hasText:"2026-01-02"}).waitFor();
+	const change=detail.locator('.world-row[data-action="change"]').filter({hasText:"#1234"});
+	assert.equal(await change.locator(".world-old").innerText(),"Running");
+	assert.equal(await change.locator(".world-new").innerText(),"Exited");
+
+	// 事件树中协议原名、语义标题和本次更新的预览分别展示
+	await page.getByRole("tab",{name:"事件",exact:true}).click();
+	const item=page.locator('#events [data-entity="'+ids.update+'"][aria-selected=true]');
+	assert.equal(await item.locator(".activity-source").innerText(),"world_state");
+	assert.equal(await item.locator(".activity-title").innerText(),"环境状态更新");
+	assert.match(await item.locator(".activity-preview").innerText(),/#1234.*Running.*Exited/);
+	await checkContextCaption(page.locator('#events [data-entity="'+ids.project+'"]'));
+
+	// 命令面板复用相同的上下文说明，退出后仍能返回先前选中的状态更新
+	await page.keyboard.press("Control+k");
+	const search=page.getByPlaceholder("搜索命令、会话、活动和文件");
+	await search.fill("AGENTS.md");
+	await checkContextCaption(page.locator(".commands [cmdk-item]").filter({hasText:"AGENTS.md 项目指令"}));
+	await page.keyboard.press("Escape");
+	await search.waitFor({state:"detached"});
+	await page.getByRole("tab",{name:"对话",exact:true}).click();
+	await selected(ids.update).waitFor();
+	await preparation.click();
+
+	// 失败和成功的命令文字相同，跨页签、后退和重开链接时都要指向失败的那次
+	await chat.locator(".process-error").filter({hasText:"pnpm test labels"}).click();
+	await selected(ids.failure).waitFor();
+	await detail.filter({hasText:"模板引用断言失败"}).waitFor();
+	const address=page.url();
+	await page.getByRole("tab",{name:"事件",exact:true}).click();
+	await page.locator('#events [data-entity="'+ids.failure+'"][aria-selected=true]').waitFor();
+	await page.goBack();
+	await selected(ids.failure).waitFor();
+	assert.equal(page.url(),address);
+	await page.reload();
+	await selected(ids.failure).waitFor();
+	await detail.filter({hasText:"模板引用断言失败"}).waitFor();
+
+	// 同名且共享原生执行项标识的两次记录仍对应不同的输出和物理行
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	await proof.locator(".proof-address").filter({hasText:/\.jsonl:12\b/}).waitFor();
+	assert.match(await proof.innerText(),/模板引用断言失败/);
+	await activity(ids.retry).click();
+	await selected(ids.retry).waitFor();
+	await detail.filter({hasText:"重试通过"}).waitFor();
+	assert.doesNotMatch(await detail.innerText(),/模板引用断言失败/);
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	await proof.locator(".proof-address").filter({hasText:/\.jsonl:13\b/}).waitFor();
+	assert.match(await proof.innerText(),/重试通过/);
+
+	// 展开跨三页的过程也只渲染视口附近的活动，禁止为未选中的命令逐条请求详情
+	const expand=performance.now();
+	const nextError=chat.locator(".process-error").filter({hasText:"check-batch"});
+	await nextError.filter({hasText:"16 项异常"}).click();
+	const active=chat.locator('.process-activity[aria-current=true]');
+	await active.filter({hasText:"check-batch 0"}).waitFor();
+	const expanded=performance.now()-expand;
+	const mounted=await chat.locator(".process-activity").count();
+	assert.ok(mounted<100);
+	assert.equal(inspected.has(ids.tail),false);
+	assert.match(await page.locator("footer").innerText(),/17 项异常/);
+
+	// 在相同执行段继续定位下一项失败，略过两次异常之间的成功记录
+	await nextError.click();
+	await active.filter({hasText:"check-batch 320"}).waitFor();
+
+	// 目录只列真实发言，进度按需显示，最终回复没有时间戳也必须可定位
+	await page.getByRole("button",{name:"消息目录",exact:true}).click();
+	await directory.locator("[data-message]").filter({hasText:"检查复用文本标识"}).waitFor();
+	assert.doesNotMatch(await directory.innerText(),/子代理专属|我先检查模板引用|AGENTS\.md/);
+	await directory.getByRole("checkbox",{name:"包含进度"}).check();
+	await directory.locator("[data-message]").filter({hasText:"我先检查模板引用"}).waitFor();
+	const jump=performance.now();
+	await directory.locator("[data-message]").filter({hasText:"文本标识检查已完成"}).click();
+	await selected(ids.answer).waitFor();
+	const located=performance.now()-jump;
+	await page.locator(".chart-hint").filter({hasText:"顺序轴"}).waitFor();
+
+	// 从搜索结果跳到长段末尾，正文按需读取，筛选不应把目标切回事件树
+	const query=page.getByLabel("筛选活动");
+	await query.fill("last-marker");
+	await page.locator(".match-count").filter({hasText:/^1$/}).waitFor();
+	await query.press("Enter");
+	await selected(ids.tail).waitFor();
+	await detail.filter({hasText:"末项输出"}).waitFor();
+	assert.ok(inspected.has(ids.tail));
+	assert.ok(inspected.size<20);
+
+	// 窄屏下用键盘直接查看对话中的执行结果，退出抽屉后仍停留在命中行
+	await page.setViewportSize({width:390,height:844});
+	await detail.waitFor({state:"detached"});
+	await chat.press("Enter");
+	await page.getByRole("dialog",{name:"检查器",exact:true}).filter({hasText:"末项输出"}).waitFor();
+	await page.keyboard.press("Escape");
+	await page.waitForFunction(()=>document.activeElement?.id==="events");
+	await selected(ids.tail).waitFor();
+
+	// 空结果下仍可从目录定位消息，目标临时可见且不增加当前查询的命中数
+	await page.setViewportSize({width:1440,height:900});
+	await detail.waitFor();
+	await query.fill("no-such-step");
+	await chat.getByText("没有匹配的活动",{exact:true}).waitFor();
+	await page.locator(".match-count").filter({hasText:/^0$/}).waitFor();
+	await page.getByRole("button",{name:"消息目录",exact:true}).click();
+	await directory.getByLabel("搜索消息预览").fill("检查复用文本标识");
+	await directory.locator("[data-message]").click();
+	await selected(ids.ask).waitFor();
+	await page.locator(".browser").getByText("筛选外",{exact:true}).first().waitFor();
+	assert.equal(await query.inputValue(),"no-such-step");
+	assert.equal(await page.locator(".match-count").innerText(),"0");
+	assert.equal(await chat.locator(".process-toggle").count(),0);
+	await page.getByRole("button",{name:"清除筛选",exact:true}).click();
+	await page.locator(".match-count").filter({hasText:/^5,?000$/}).waitFor();
+	await selected(ids.ask).waitFor();
+	t.diagnostic("五千项活动首次显示提问 "+ready.toFixed(1)+" ms，展开异常 "+expanded.toFixed(1)+" ms，目录定位 "+located.toFixed(1)
+		+" ms，挂载执行行 "+mounted+" 条，累计请求详情的不同活动 "+inspected.size+" 项");
 	assert.deepEqual(errors,[]);
 });
 

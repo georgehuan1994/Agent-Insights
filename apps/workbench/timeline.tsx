@@ -2,7 +2,10 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Select, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Minus, Plus, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
 import type { Contributions } from "@agent-insights/sdk";
-import { Dialog, duration, group, IconButton, Popup, portal, pref, save } from "./display.tsx";
+import type { Row } from "../../packages/engine/protocol.ts";
+import { ActivityCaption } from "./chat.tsx";
+import { activityLabel, messageLabel, messageRole } from "./conversation.ts";
+import { Dialog, duration, group, IconButton, Popup, portal, pref, save, Status } from "./display.tsx";
 import { move, select, useApp, useViewport, type Interval, type Loaded } from "./model.ts";
 import type { FlameApi, FlameData, FlameTrack, FlameWindow } from "./flame/contract.ts";
 
@@ -62,6 +65,18 @@ export function axisFor(data: Loaded, clock?: string): Axis {
 }
 
 /**
+ * 区分主线发言和归入执行段的子代理发言，预览仅在工作台内使用
+ * @param data 已完成对话归属计算的快照
+ * @param row 时间轴对应的真实活动
+ * @param preview 是否附上脱敏后的单行摘要，默认只给隔离图表提供标题
+ */
+function timelineLabel(data:Loaded,row:Row,preview=false) {
+	if (preview) return activityLabel(row,data.chat);
+	const title=messageLabel(row);
+	return data.chat.delegated.has(row.id) && messageRole(row) ? "子代理 · "+title : title;
+}
+
+/**
  * 将插件声明和活动摘要投影到同一个时钟，按轨道分配火焰图数据
  * @param data 当前快照与计量读数
  * @param axis 可比较的时间或顺序
@@ -84,7 +99,10 @@ function tracks(data:Loaded,axis:Axis,extensions?:Contributions) {
 			track={key,title,entries:[]};
 			result.set(key,track);
 		}
-		track.entries.push({id,start:point[0],end:point[1],title:row.title,outcome:row.outcome,value});
+
+		// 角色标记与主线消息目录一致，子代理发言和共用消息标识的计量仍按普通活动绘制
+		const role=value===undefined && !data.chat.delegated.has(id) ? messageRole(row) : undefined;
+		track.entries.push({id,start:point[0],end:point[1],title:timelineLabel(data,row),role,outcome:row.outcome,value});
 	}
 
 	// 将扩展规则索引到类型，避免为每个事件遍历所有插件声明
@@ -114,6 +132,15 @@ function tracks(data:Loaded,axis:Axis,extensions?:Contributions) {
 	}
 	for(const track of result.values()) track.entries.sort((a,b)=>a.start-b.start || b.end-a.end);
 	return [...result.values()];
+}
+
+/**
+ * 从时间轴定位真实活动，阅读对话时就地展开目标所在段，其他视图沿用事件表定位
+ * @param id 单击轨道或从密集候选中选择的活动标识
+ */
+function locateActivity(id:string) {
+	// 图表挂载后仍可切换页签，命中时读取当前视图，避免切换页签重建时间轴
+	select(id,true,{view:useApp.getState().at.view==="对话" ? "对话" : "事件"});
 }
 
 /**
@@ -190,7 +217,7 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 	const [menu,setMenu]=useState(false);
 	const [cluster,setCluster]=useState<string[]>([]);
 	const [limit,setLimit]=useState(80);
-	const [hover,setHover]=useState("");
+	const [hovered,setHovered]=useState<string>();
 	const keys=useRef(shortcut);
 	keys.current=shortcut;
 	const sequence=axis.name==="sequence";
@@ -210,19 +237,31 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 		return result.sort((a,b)=>rank(a.key)-rank(b.key));
 	},[data,axis,extensions,order]);
 	const source=useMemo<FlameData>(()=>({sequence,full:axis.full,tracks:all.filter(t=>!hide.includes(t.key))}),[sequence,axis,all,hide]);
+	const hasMessages=useMemo(()=>source.tracks.some(t=>t.entries.some(e=>e.role)),[source]);
 
 	// 数据变化时才重建投影，单次缩放不复制整份事件列表
 	useLayoutEffect(()=>{
 		if(!api) return;
+		setHovered(undefined);
 		api.mount(source,{
-			select:id=>select(id,true,{view:"事件"}),
-			cluster:ids=>{setLimit(80);setCluster(ids);},
+			select:locateActivity,
+			cluster:ids=>{
+				// 候选可能超过一页，先列出异常，组内保留命中顺序
+				const errors:string[]=[], others:string[]=[];
+				for (const id of ids) {
+					const outcome=data.byId.get(id)?.outcome;
+					if (outcome==="failed" || outcome==="denied") errors.push(id);
+					else others.push(id);
+				}
+				setLimit(80);
+				setCluster(errors.concat(others));
+			},
 			window:value=>useViewport.setState(value,true),
 			range:value=>move({range:value && sequence?[Math.round(value[0]),Math.round(value[1])]:value,reveal:false}),
 			key:key=>keys.current(key),
-			hover:setHover,
+			hover:setHovered,
 		});
-	},[api,source,sequence]);
+	},[api,source,sequence,data]);
 
 	useLayoutEffect(()=>{
 		if(!api) return;
@@ -244,6 +283,7 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 	useLayoutEffect(()=>()=>api?.dispose(),[api]);
 
 	const point=axis.points.get(selected);
+	const hover=hovered ? data.byId.get(hovered) : undefined;
 
 	/**
 	 * 显示分析区间端点，时间轴以首个活动为原点
@@ -313,9 +353,12 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 						<IconButton label={"上移"+t.title} icon={ArrowUp} disabled={!i} onClick={()=>reorder(i,i-1)}/>
 						<IconButton label={"下移"+t.title} icon={ArrowDown} disabled={i===all.length-1} onClick={()=>reorder(i,i+1)}/>
 					</div>)}
-					{marks.map(id=><button key={id} className="stretch" onClick={()=>{select(id,true);setMenu(false);}}>
-						{bookmarkIcon}<span className="truncate">{data.byId.get(id)?.title}</span>
-					</button>)}
+					{marks.map(id=>{
+						const row=data.byId.get(id);
+						return row && <button key={id} className="stretch" title={timelineLabel(data,row,true)} onClick={()=>{select(id,true);setMenu(false);}}>
+							{bookmarkIcon}<ActivityCaption row={row} chat={data.chat}/>
+						</button>;
+					})}
 				</Popup>
 				<Toolbar.Separator className="rule"/>
 				<Toolbar.Button asChild><IconButton label="缩小" icon={Minus} disabled={collapsed} onClick={()=>zoom(1.5)}/></Toolbar.Button>
@@ -331,14 +374,19 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 			}}/>
 			{(error || !source.tracks.length) && <div className="empty">{error?"时间轴加载失败，仍可在下方浏览活动":all.length?"请在管理轨道中显示轨道":"当前时钟没有活动"}</div>}
 		</div>
-		<div className="chart-hint truncate">{hover || (selected && !point && !sequence
+		<div className="chart-hint truncate">{hover?.kind==="context" ? <ActivityCaption row={hover} chat={data.chat}/>
+			: hover ? timelineLabel(data,hover,true) : selected && !point && !sequence
 			? "所选活动在当前时钟下没有时间坐标，可切换到顺序轴定位"
-			: axis.points.size.toLocaleString()+" 项 · 拖动平移 · Shift + 拖动框选 · 滚轮缩放")}</div>
+			: <>{axis.points.size.toLocaleString()} 项
+				{hasMessages && <> · <span style={{color:"var(--accent)"}}>◆ 用户</span>　<span style={{color:"var(--positive)"}}>● 助手</span></>}
+				{" · 拖动平移 · Shift + 拖动框选 · 滚轮缩放"}</>}</div>
 		{cluster.length>0 && <Dialog title={"选择活动 · "+cluster.length+" 项"} onClose={()=>setCluster([])}>
 			<div className="scroll">{cluster.slice(0,limit).map(id=>{
 				const row=data.byId.get(id);
-				return row && <button key={id} className="stretch" onClick={()=>{select(id,true,{view:"事件"});setCluster([]);}}>
-					<small>#{row.sequence}</small><span className="truncate">{row.title}</span>
+				return row && <button key={id} className="stretch" title={timelineLabel(data,row,true)} onClick={()=>{locateActivity(id);setCluster([]);}}>
+					<small>#{row.sequence}</small>
+					{(row.outcome==="failed" || row.outcome==="denied") && <Status value={row.outcome}/>}
+					<ActivityCaption row={row} chat={data.chat}/>
 				</button>;
 			})}{cluster.length>limit && <button onClick={()=>setLimit(limit+80)}>显示更多</button>}</div>
 		</Dialog>}

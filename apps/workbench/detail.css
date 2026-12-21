@@ -13,6 +13,58 @@
 .inspector .tabs { gap:2px; padding:0 6px }
 .inspector .tabs [role=tab] { padding-inline:10px }
 .inspector #detail { background:var(--bg); scroll-padding-top:100px }
+.context-explanation {
+	margin:10px 12px;
+	padding-left:10px;
+	border-left:2px solid color-mix(in srgb,var(--accent) 70%,var(--panel));
+	line-height:1.65;
+	color:var(--reading);
+}
+.context-preview { margin-left:24px; overflow-wrap:anywhere }
+.context-protocol { margin-right:10px; font-size:14px; color:var(--accent); font-weight:500 }
+.tool-declarations,.world-changes { line-height:1.55; font-size:12px }
+.tool-declarations h3,.world-changes h3 { padding:6px 12px; border-top:1px solid var(--line) }
+.tool-declarations h3 small,.world-changes h3 small { font-weight:400; margin-left:6px }
+.tool-group summary { padding:8px 12px; background:var(--panel); gap:8px }
+.tool-group summary code { color:var(--bright) }
+.tool-group summary span { color:var(--muted) }
+.tool-group summary:hover { background:var(--hover) }
+.tool-group[open] summary code { color:var(--accent) }
+.tool-line,.world-row {
+	display:grid;
+	align-items:center;
+	gap:4px 14px;
+	padding:8px 12px;
+	border-bottom:1px solid var(--line);
+}
+.tool-line { grid-template-columns:minmax(0,46%) 1fr; color:var(--reading) }
+.tool-line code { color:var(--text) }
+.tool-group .tool-line { margin-left:18px; border-left:1px solid var(--edge) }
+.world-row { grid-template-columns:minmax(0,43%) 1fr }
+.world-key .row { color:var(--text) }
+.world-key code { display:block; color:var(--muted); font-size:11px; margin-top:2px }
+.world-action {
+	color:var(--accent);
+	background:color-mix(in srgb,currentColor 10%,transparent);
+	padding:0 5px;
+	border-radius:3px;
+	font-size:11px;
+	white-space:nowrap;
+}
+.world-row[data-action=add] .world-action { color:var(--positive) }
+.world-row[data-action=remove] .world-action { color:var(--warm) }
+.world-values { display:flex; gap:7px; align-items:center; color:var(--muted); min-width:0 }
+.world-values span { min-width:0; white-space:pre-wrap }
+.world-values svg { width:14px; height:14px }
+.world-new { color:var(--reading) }
+.world-row:is([data-action=add],[data-action=change]) .world-new { color:var(--positive) }
+.world-row[data-action=remove] .world-old { color:var(--warm) }
+@container inspector (max-width:500px) {
+	.world-row,.tool-line { grid-template-columns:minmax(0,1fr) }
+	.world-key code { font-size:11px }
+	.tool-group summary { flex-wrap:wrap; gap:4px 6px }
+	.tool-group summary span { order:1; flex-basis:100%; padding-left:20px }
+}
 .inspector-head { position:sticky; top:0; z-index:2; background:var(--panel) }
 .identity { padding:9px 12px 10px; border-bottom:1px solid var(--line) }
 .identity .row { gap:10px; font-size:12px; color:var(--muted) }
@@ -90,6 +142,7 @@
 }
 .block .preview-toggle:hover { color:var(--bright); border-color:var(--edge) }
 .inspector-code,.raw-value {
+	color:var(--reading);
 	white-space:pre-wrap;
 	overflow-wrap:anywhere;
 	tab-size:4;
@@ -104,15 +157,15 @@
 .inspector-code[data-kind=output] { background:var(--panel) }
 .inspector-code + .inspector-code { border-top:1px solid var(--line) }
 .inspector :is(.tok-comment,.tok-muted,.tok-punctuation) { color:var(--muted) }
-.inspector :is(.tok-key,.tok-label,.tok-path,.tok-variable) { color:light-dark(#04599d,#9cdcfe) }
-.inspector .tok-string { color:light-dark(#98451e,#e4aa8c) }
-.inspector :is(.tok-program,.tok-time) { color:light-dark(#016e6d,#6adace) }
-.inspector :is(.tok-keyword,.tok-flag,.tok-literal,.tok-operator) { color:light-dark(#743ea0,#d6a8f3) }
+.inspector :is(.tok-key,.tok-label,.tok-path,.tok-variable) { color:light-dark(#04599d,#8fb4ce) }
+.inspector .tok-string { color:light-dark(#98451e,#ca9e86) }
+.inspector :is(.tok-program,.tok-time) { color:light-dark(#016e6d,#75bcb5) }
+.inspector :is(.tok-keyword,.tok-flag,.tok-literal,.tok-operator) { color:light-dark(#743ea0,#bb98d2) }
 .inspector :is(.tok-ok,.tok-number) { color:var(--positive) }
 .inspector .tok-bad { color:var(--danger) }
 .inspector .tok-warn { color:var(--warm) }
 .inspector-code :is(.tok-program,.tok-ok,.tok-bad,.tok-warn) { font-weight:600 }
-.inspector-code .tok-plain { color:var(--text) }
+.inspector-code .tok-plain,.inspector .block pre { color:var(--reading) }
 
 .proof .bar { padding:3px 7px; min-height:32px; height:auto; gap:4px }
 .proof-address .mono { flex:1; padding:2px 4px; overflow-wrap:anywhere; user-select:all }

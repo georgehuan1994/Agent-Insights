@@ -175,6 +175,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	let scrollOffset = 0;
 	let pointerY = -1;
 	let hovered: HTMLDivElement | undefined;
+	const markers = { width: 0, y: -1, user: -Infinity, assistant: -Infinity };
 
 	/**
 	 * 切换轨道折叠状态并保持工作台的视窗和当前选择
@@ -202,7 +203,12 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	function color(index: number) {
 		const entry = entries[index]!;
 		if (failed(entry)) return state.light ? "#f6cdca" : "#753d3c";
-		if (entry.start === entry.end) return state.light ? "#536e88" : "#91aec6";
+
+		// 消息区间保留浅底供标题阅读，点消息仅绘制角色标记
+		if (entry.role) {
+			return entry.role === "user" ? (state.light ? "#d8e6f4" : "#344e68") : (state.light ? "#d1e9e4" : "#335851");
+		}
+		if (entry.start === entry.end) return state.light ? "#536e88" : "#829cb2";
 		switch (rows[entryLevels[index]!]!.key) {
 			case "turn": return state.light ? "#d8e6f4" : "#344e68";
 			case "agent": case "model": return state.light ? "#e3def4" : "#534664";
@@ -213,13 +219,21 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	}
 
 	/**
+	 * 取与工作台消息图例对应的前景色
+	 * @param role 当前发言者
+	 */
+	function roleColor(role: "user" | "assistant") {
+		return role === "user" ? (state.light ? "#005fb8" : "#69ade5") : (state.light ? "#176b3a" : "#7bbc95");
+	}
+
+	/**
 	 * 判断活动缩小到不足一个像素时是否仍要单独绘制
 	 * @param index 当前火焰图投影中的活动下标，从 0 开始
 	 */
 	function forceDecoration(index: number) {
-		// 超长轨道由上游按像素合并，避免每帧逐项补绘十万根刻线，异常始终单独标出
+		// 上游会缓存此结果，消息在缩放后仍需绘制角色标记，超长的普通轨道交给上游按像素合并
 		const entry = entries[index]!;
-		return failed(entry) || lanes[entryLevels[index]!]!.length <= 2048 && (entry.value !== undefined || entry.start === entry.end);
+		return failed(entry) || entry.role !== undefined || lanes[entryLevels[index]!]!.length <= 2048 && (entry.value !== undefined || entry.start === entry.end);
 	}
 
 	/** 按文档内的纵坐标定位轨道，仅在跨轨道时更新底色，不触发图表重绘 */
@@ -295,7 +309,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			return entry.start === entry.end && forceDecoration(index) ? "transparent" : color(index);
 		},
 		entryFont: () => null,
-		textColor: () => state.light ? "#242424" : "#f3f3f3",
+		textColor: () => state.light ? "#242424" : "#d5dae1",
 		canJumpToEntry: () => false,
 		forceDecoration,
 		decorateEntry: (index: number, ctx: CanvasRenderingContext2D, _title: string, x: number, y: number, width: number, height: number) => {
@@ -309,24 +323,54 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 				return true;
 			}
 
+			// 上游逐层从右向左绘制，同层同角色只绘制互不遮挡的标记，异常始终保留
+			if (markers.y !== y) {
+				markers.y = y;
+				markers.user = markers.assistant = -Infinity;
+			}
+			if (failed(entry)) markers.user = markers.assistant = x;
+
+			// 在同一层上下错开用户菱形和助手圆点，使相邻发言缩到同一像素时仍能辨认角色
+			if (entry.role && !failed(entry)) {
+				const point = entry.start === entry.end;
+				if (!point && entry.start < chart.chartViewport.windowLeftTime()) return false;
+				const center = Math.max(3, Math.min(x, markers.width - 3));
+				if (Math.abs(markers[entry.role] - center) < 7) return point;
+				markers[entry.role] = center;
+				ctx.fillStyle = roleColor(entry.role);
+				ctx.beginPath();
+				if (entry.role === "user") {
+					ctx.moveTo(center, y + 1);
+					ctx.lineTo(center + 3, y + 5);
+					ctx.lineTo(center, y + 9);
+					ctx.lineTo(center - 3, y + 5);
+				} else {
+					ctx.arc(center, y + height - 5, 3, 0, Math.PI * 2);
+				}
+				ctx.fill();
+
+				// 区间仍由 DevTools 绘制标题，点事件只显示角色标记
+				return point;
+			}
+
 			// 点事件不伪造耗时，以窄刻线标出实际位置，最右侧事件向内对齐
 			if (entry.end === entry.start) {
 				const size = data.sequence ? 6 : 4;
-				const left = Math.max(0, Math.min(x - size / 2, chart.canvas.clientWidth - size));
+				const left = Math.max(0, Math.min(x - size / 2, markers.width - size));
 
 				// 非整数缩放时按滚动后的物理像素对齐上下边缘，避免重叠刻线反复叠加半透明像素
 				const ratio = window.devicePixelRatio;
 				const scroll = chart.getScrollOffset();
 				const top = Math.round((y + 2 - scroll) * ratio);
 				const bottom = Math.round((y + height - 3 - scroll) * ratio);
-				ctx.fillStyle = failed(entry) ? (state.light ? "#b42318" : "#ff8e88") : color(index);
+				ctx.fillStyle = failed(entry) ? (state.light ? "#b42318" : "#f08f8b") : color(index);
 				ctx.fillRect(left, top / ratio + scroll, size, (bottom - top) / ratio);
 				return true;
 			}
 
 			// 缩小到亚像素时单列异常不遮盖相邻的正常区间
 			if (failed(entry)) {
-				ctx.fillStyle = state.light ? "#b42318" : "#ff8e88";
+				ctx.fillStyle = state.light ? "#b42318" : "#f08f8b";
 				ctx.fillRect(x, y, width < 4 ? 1 : 3, height - 1);
 			}
 			return false;
@@ -355,16 +399,13 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	}, { selectedElementOutline: true });
 
 	/**
-	 * 聚合同一层内点击位置左右三像素命中的活动，键盘定位不经过此步骤
-	 * @param index DevTools 返回的命中条目
-	 * @param x 最后一次鼠标点击的横坐标
+	 * 收集指定层内与点击范围相交的原始活动，包含第八层的重叠候选
+	 * @param lane 按起点排序的图表条目下标
+	 * @param start 命中范围的起点，单位随当前时钟
+	 * @param end 命中范围的终点，单位随当前时钟
+	 * @param matches 已命中活动的标识集合
 	 */
-	function choose(index: number, x: number) {
-		const lane = lanes[entryLevels[index]!]!;
-		const unit = (view[1] - view[0]) / Math.max(1, chart.canvas.clientWidth);
-		const start = view[0] + (x - 3) * unit, end = start + 6 * unit;
-		const matches = new Set<string>();
-
+	function collect(lane: number[], start: number, end: number, matches: Set<string>) {
 		// 同层区间互不重叠，先二分定位首个终点不早于命中范围的候选
 		let left = 0, right = lane.length;
 		while (left < right) {
@@ -381,6 +422,25 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 				for (const entry of list) if (entry.start <= end && entry.end >= start) matches.add(entry.id);
 			} else matches.add(entries[n]!.id);
 		}
+	}
+
+	/**
+	 * 聚合点击位置左右三像素命中的活动，键盘定位不经过此步骤
+	 * @param index DevTools 返回的命中条目
+	 * @param x 最后一次鼠标点击的横坐标
+	 */
+	function choose(index: number, x: number) {
+		const unit = (view[1] - view[0]) / Math.max(1, chart.canvas.clientWidth);
+		const start = view[0] + (x - 3) * unit, end = start + 6 * unit;
+		const matches = new Set<string>();
+		const level = entryLevels[index]!;
+		collect(lanes[level]!, start, end, matches);
+
+		// 同时出现的发言可能排入相邻层，扩展轨道中的主线发言也只合并本轨道可见层的命中项
+		if (rows[level]!.key === "message" || entries[index]!.role) {
+			for (let i = level - 1; rows[i] === rows[level]; i--) collect(lanes[i]!, start, end, matches);
+			for (let i = level + 1; rows[i] === rows[level]; i++) collect(lanes[i]!, start, end, matches);
+		}
 		if (matches.size > 1) callbacks.cluster([...matches]);
 		else callbacks.select(matches.values().next().value ?? entries[index]!.id);
 	}
@@ -391,8 +451,15 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	// 上游画布聚焦时会添加上下边框，键盘导航只保留选中活动的轮廓，避免画布随焦点移动
 	chart.canvas.style.border = "none";
 	chart.show(host);
-	chart.addEventListener("LatestDrawDimensions", decorateView);
-	chart.addEventListener("EntryHovered", ({data}: ChartEvent) => callbacks.hover(entries[data]?.title ?? ""));
+	chart.addEventListener("LatestDrawDimensions", () => {
+		// 每帧只读取一次布局宽度，即使只有一层也要重新计算当前缩放级别下的标记间距
+		markers.width = chart.canvas.clientWidth;
+		markers.y = -1;
+		decorateView();
+	});
+
+	// 预览由工作台按活动标识查询，隔离图表无需接收消息正文
+	chart.addEventListener("EntryHovered", ({data}: ChartEvent) => callbacks.hover(entries[data]?.id));
 	chart.addEventListener("EntrySelected", ({data}: ChartEvent) => { if (entries[data]) callbacks.select(entries[data]!.id); });
 	let mouseX: number | undefined;
 	chart.canvas.addEventListener("click", (e: MouseEvent) => { mouseX = e.offsetX; }, true);

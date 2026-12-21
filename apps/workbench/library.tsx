@@ -1,8 +1,10 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Command } from "cmdk";
 import { ArrowRight, CaretDown, CaretRight, Filter, Folder, GitBranch, Refresh, Search, Star, Diagnostics, X } from "./icons.ts";
 import { AgentLogo } from "./agent-logos.tsx";
+import { ActivityCaption } from "./chat.tsx";
+import { activityLabel } from "./conversation.ts";
 import type { SessionRow } from "../../packages/engine/protocol.ts";
 import { Dialog, duration, IconButton, modifier, Popup, pref, save, Summary } from "./display.tsx";
 import { discover, load, move, open, preferred, select, update, useApp, views } from "./model.ts";
@@ -338,7 +340,7 @@ export function Plugins() {
 }
 
 /** 在同一搜索面板中可运行的命令或可定位的对象 */
-type Choice = [title:string, hint:string, run:()=>void];
+type Choice = [title:string, hint:string, run:()=>void, caption?:ReactElement];
 
 /**
  * 统一呈现匹配的操作、会话、活动和文件，按组保留原始顺序
@@ -353,12 +355,12 @@ function Results({name,items}: {
 }) {
 	if (!items.length) return null;
 	return <Command.Group heading={name}>
-		{items.map(([title,hint,run],index)=><Command.Item key={index} value={name+"-"+index} onSelect={()=>{
+		{items.map(([title,hint,run,caption],index)=><Command.Item key={index} value={name+"-"+index} title={caption ? title : undefined} onSelect={()=>{
 			// 等模态焦点约束解除后再聚焦工作台，避免命令执行后焦点退回弹窗
 			close();
 			requestAnimationFrame(()=>run());
 		}}>
-			<span className="truncate">{title}</span><i/>{hint && <small>{hint}</small>}
+			{caption ?? <><span className="truncate">{title}</span><i/></>}{hint && <small>{hint}</small>}
 		</Command.Item>)}
 	</Command.Group>;
 }
@@ -399,9 +401,13 @@ export function Commands({theme,reset,focusLibrary,focusQuery}: {
 			if (target && row.title.toLowerCase().includes(search)) sessions.push([row.title,row.agent,()=>open(target.id)]);
 			if (sessions.length===12) break;
 		}
-		for (const row of data?.rows ?? []) {
-			if (row.title.toLowerCase().includes(search) || row.text?.toLowerCase().includes(search)) {
-				events.push([row.title,"#"+row.sequence,()=>select(row.id,true,{view:"事件"})]);
+		if (data) for (const row of data.rows) {
+			if (row.title.toLowerCase().includes(search) || row.text?.toLowerCase().includes(search) ||
+				typeof row.attributes?.sourceType==="string" && row.attributes.sourceType.toLowerCase().includes(search) ||
+				typeof row.attributes?.preview==="string" && row.attributes.preview.toLowerCase().includes(search)) {
+				// 上下文命中项沿用执行记录的分栏和保护标签，悬停仍可查看完整的单行说明
+				const caption = row.kind==="context" ? <ActivityCaption row={row} chat={data.chat}/> : undefined;
+				events.push([activityLabel(row,data.chat),"#"+row.sequence,()=>select(row.id,true,{view:at.view==="对话"?"对话":"事件"}),caption]);
 			}
 			if (events.length===36) break;
 		}

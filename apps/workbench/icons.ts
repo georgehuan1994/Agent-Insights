@@ -5,6 +5,7 @@ import { StackIcon } from "@phosphor-icons/react/Stack";
 import { ChatCircleDotsIcon } from "@phosphor-icons/react/ChatCircleDots";
 import { CubeIcon } from "@phosphor-icons/react/Cube";
 import { RobotIcon } from "@phosphor-icons/react/Robot";
+export { UserIcon as User } from "@phosphor-icons/react/User";
 import { ToolboxIcon } from "@phosphor-icons/react/Toolbox";
 import { TerminalIcon } from "@phosphor-icons/react/Terminal";
 import { KeyIcon } from "@phosphor-icons/react/Key";

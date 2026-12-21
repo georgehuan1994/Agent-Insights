@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { useEffect, useState } from "react";
 import type { Catalog, Changes, Detail, Overview, Page, Row, SessionRow, Snapshot } from "../../packages/engine/protocol.ts";
 import type { Measurement } from "@agent-insights/sdk";
+import { conversation, type Conversation } from "./conversation.ts";
 
 /** 分析页面的主视图 */
 export const views = ["事件", "对话", "文件", "统计"] as const;
@@ -53,6 +54,9 @@ interface Location {
 	/** 当前折叠的层级 */
 	folded: Set<string>;
 
+	/** 对话中手动展开或因跳转而打开的执行段，与事件树独立保存 */
+	expanded: Set<string>;
+
 	/** 时间、时长等排序字段，减号前缀表示降序 */
 	sort: string;
 
@@ -79,6 +83,9 @@ export interface Loaded {
 
 	/** 已确认归属的展示父级 */
 	parent: Map<string, string>;
+
+	/** 未经筛选的主线发言与执行段 */
+	chat: Conversation;
 }
 
 /** 两个并列显示的对象保持各自快照身份 */
@@ -171,9 +178,9 @@ function initial(): Location {
 		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions:false,
 		anchor:params.get("anchor") ?? undefined,
 		panel: inspectors.find(x => x === params.get("inspect")) ?? "详情",
-		view: views.find(x => x === params.get("tab")) ?? "事件",
+		view: views.find(x => x === params.get("tab")) ?? "对话",
 		side: params.get("side")==="before" ? "before" : "after",
-		record: Number(params.get("ref")) || 0, folded: new Set(), sort: "", flat: false, reveal: true
+		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Set(), sort: "", flat: false, reveal: true
 	};
 }
 
@@ -220,7 +227,13 @@ export function move(patch: Partial<Location>, push = false) {
 	const before = current().at;
 	const at = { ...before, ...patch };
 	const data = current().data;
-	if (at.entry===data?.snap.entry) at.anchor=data.byId.get(at.selected)?.anchor;
+	if (data && at.entry===data.snap.entry) {
+		at.anchor=data.byId.get(at.selected)?.anchor;
+
+		// 链接、搜索、时间轴和跨页签跳转只打开目标所在段，后退时仍能恢复原有展开范围
+		const segment = at.view==="对话" && at.reveal && data.chat.owner.get(at.selected);
+		if (segment && !at.expanded.has(segment)) at.expanded=new Set(at.expanded).add(segment);
+	}
 	else if (before.entry!==at.entry) at.anchor=undefined;
 	const hash=link(at);
 	if (push && (link(before) !== hash || at.version!==before.version)) {
@@ -344,12 +357,16 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 			}
 			for (const key of path) visited.add(key);
 		}
+
+		// 默认打开时略过会话元数据，避免首条提问前的过程因选中首行而自动展开
+		const chat = conversation(rows,byId,parent);
 		const at = location ?? current().at;
-		const selected = at.selected || rows[0]?.id || "";
+		const view = at.view==="对话" && !chat.messages.length ? "事件" : at.view;
+		const selected = at.selected || (view==="对话" ? chat.messages[0]?.id : rows[0]?.id) || "";
 		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor!==at.anchor);
-		update({ busy: false, drawer:undefined, data: { snap, rows, info, parent, byId }, change:undefined,
+		update({ busy: false, drawer:undefined, data: { snap, rows, info, parent, byId, chat }, change:undefined,
 			notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
-		move({ ...at, window:location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
+		move({ ...at, view, window:location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
 			record:lost ? 0 : at.record, version:lost ? undefined : at.version });
 	} catch (e) {
 		if (!signal.aborted) update({ busy: false, error: String((e as Error).message) });
@@ -365,7 +382,7 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 export function open(entry: string, selected = "", checked?: Snapshot) {
 	restore = undefined;
 	const next: Location = {
-		entry, selected, query: "", exceptions:false, panel: "详情", view: "事件", record: 0, folded: new Set(), sort: "", flat: false, reveal: true,
+		entry, selected, query: "", exceptions:false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Set(), sort: "", flat: false, reveal: true,
 		side:"after", version:undefined,
 		range: undefined, window: undefined, clock: undefined
 	};
@@ -520,7 +537,7 @@ export function boot() {
  * @param query 搜索词
  */
 export function useMatches(snapshot: string, query: string) {
-	const [matches, set] = useState<[string,Set<string>]>();
+	const [matches, set] = useState<[string,string,Set<string>]>();
 	useEffect(() => {
 		if (!query.trim()) {
 			set(undefined);
@@ -529,15 +546,18 @@ export function useMatches(snapshot: string, query: string) {
 		const c = new AbortController();
 		const timer = setTimeout(() => {
 			void pages(snapshot, query.trim(), c.signal).then(rows => {
-				if (!c.signal.aborted) set([query,new Set(rows.map(r => r.id))]);
+				if (!c.signal.aborted) set([snapshot,query,new Set(rows.map(r => r.id))]);
 			}).catch(() => {
 				if (!c.signal.aborted) {
-					set([query,new Set()]);
+					set([snapshot,query,new Set()]);
 					update({ notice: "筛选查询失败" });
 				}
 			});
 		}, 180);
 		return () => { c.abort(); clearTimeout(timer); };
 	}, [snapshot, query]);
-	return {matches:query.trim() ? matches?.[1] : undefined,searching:!!query.trim() && matches?.[0]!==query};
+
+	// 同名查询在新快照内也要重新定位，避免沿用上一会话的命中标识
+	const active = matches?.[0]===snapshot ? matches : undefined;
+	return {matches:query.trim() ? active?.[2] : undefined,searching:!!query.trim() && active?.[1]!==query};
 }

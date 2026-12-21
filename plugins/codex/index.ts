@@ -1,5 +1,7 @@
 import { definePlugin, type Entity, type EntryPoint, type EvidenceRef, type PluginContext, type TraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, string, type Segment } from "./catalog.js";
+import { messageParts, settingsContext, toolContext, type Context } from "./context.js";
+import { WorldState } from "./world.js";
 
 /** 同一次打开操作内共享的追踪数据 */
 type Trace = Required<TraceBatch>;
@@ -36,18 +38,116 @@ function number(value: unknown) {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+/** 两类用户消息的相邻双写候选，遇到任意其他记录即失效 */
+interface NearbyMessage {
+	/** 已写入的用户消息 */
+	entity: Entity;
+
+	/** 是否来自已完成的条目 */
+	item: boolean;
+
+	/** 原始消息标识，旧版输入可能缺失 */
+	id?: string;
+
+	/** 是否含有图片附件，不能仅凭剩余正文配对 */
+	image: boolean;
+}
+
 /**
- * 按写入顺序合并可展示的文本块
- * @param payload 原生消息或执行条目
+ * 从模型消息或已完成条目确定消息角色
+ * @param value 原始日志行
+ * @returns 消息角色，非消息记录返回空值
  */
-function message(payload: any) {
-	if (typeof payload.content === "string") return payload.content;
-	if (!Array.isArray(payload.content)) return "";
-	const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds;
-	return payload.content.map((block: any, i: number) => {
-		if (kinds && kinds[i] !== "user.text" && payload.role === "user") return "";
-		return /^(input_text|output_text|text)$/i.test(block?.type) ? string(block.text) : "";
-	}).filter(Boolean).join("\n");
+function messageRole(value: any): string | undefined {
+	const p = value?.payload;
+	if (value?.type === "response_item" && p?.type === "message") return string(p.role) ?? "unknown";
+	if (value?.type !== "event_msg" || p?.type !== "item_completed") return;
+	if (p.item?.type === "UserMessage") return "user";
+	if (p.item?.type === "AgentMessage") return "assistant";
+}
+
+/**
+ * 核对相邻用户记录是否符合模型消息和客户端条目分别分配标识的双写格式
+ * @param left 较早写入的日志行，首行之前为空
+ * @param right 当前用户消息所在的日志行
+ */
+function pairedInput(left: any, right: any): boolean {
+	if (messageRole(left) !== "user" || left.type === right.type) return false;
+	const input = left.type === "response_item" ? left.payload : right.payload;
+	const completed = left.type === "event_msg" ? left.payload : right.payload;
+	const meta = input.internal_chat_message_metadata_passthrough;
+	const item = completed.item;
+
+	// 仅接受已知的两种标识空间，两侧都需明确声明同一轮次
+	if (!/^msg_[\w-]+$/.test(string(input.id) ?? "") || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(string(item.id) ?? "")) return false;
+	if (!string(meta?.turn_id) || completed.turn_id !== meta.turn_id || (input.turn_id && input.turn_id !== meta.turn_id)) return false;
+
+	// 写入动作可相差数毫秒，超过 50 毫秒或缺少有效时间时保留独立记录
+	const a = number(Date.parse(string(left.timestamp) ?? ""));
+	const b = number(Date.parse(string(right.timestamp) ?? ""));
+	if (a === undefined || b === undefined || Math.abs(a - b) > 50) return false;
+
+	// 对照每个文本块及来源，避免换行拼接后看起来相同的两次提交被合并
+	const kinds = meta.content_item_kinds;
+	const model = input.content, client = item.content;
+	if (!Array.isArray(kinds) || !Array.isArray(model) || !Array.isArray(client) || !kinds.length || kinds.length !== model.length) return false;
+
+	/**
+	 * 逐字核对两侧同一位置的用户正文
+	 * @param i 内容块下标，从 0 开始
+	 */
+	const sameText = (i: number) => kinds[i] === "user.text" && model[i]?.type === "input_text" && client[i]?.type === "text"
+		&& typeof model[i].text === "string" && model[i].text === client[i].text && !/^\s*<\/?image(?:\s|>|$)/i.test(model[i].text);
+	if (model.length === client.length) return model.every((_, i) => sameText(i));
+
+	// 单图输入在模型侧由开标签、图片、闭标签组成，路径需逐字相等，不解析路径或访问本机文件
+	if (model.length !== 4 || client.length !== 2 || !sameText(0) || client[1]?.type !== "local_image") return false;
+	const path = string(client[1].path);
+	return !!path && !/["\r\n]/.test(path)
+		&& kinds[1] === "user.text" && model[1]?.type === "input_text" && model[1].text === '<image name=[Image #1] path="' + path + '">'
+		&& kinds[2] === "user.image" && model[2]?.type === "input_image"
+		&& kinds[3] === "user.text" && model[3]?.type === "input_text" && model[3].text === "</image>";
+}
+
+/**
+ * 核对轮次边界与消息标识的唯一性，避免后出现的冲突记录被误配
+ * @param rows 当前线程的可见历史
+ * @param thread 当前线程 ID
+ * @param boundary 继承历史结束后的首个有效序号
+ */
+function boundaries(rows: Awaited<ReturnType<typeof history>>["rows"], thread: string, boundary: number) {
+	const starts = new Map<string, number>();
+	const ends = new Map<string, number>();
+	const open = new Set<string>();
+	const seen = new Set<string>();
+	const duplicates = new Set<string>();
+	const inputs = new Set<number>();
+	for (const [i, { value }] of rows.entries()) {
+		const p = value?.payload;
+		if (!p || value?.ordinal < boundary || (p.thread_id && p.thread_id !== thread)) continue;
+
+		// 与正式解析使用同一轮次边界，分别检查模型消息和完成条目两侧
+		if (value.type === "event_msg" && p.turn_id) {
+			const table = ["task_started", "turn_started"].includes(p.type) ? starts :
+				["task_complete", "turn_complete", "turn_aborted"].includes(p.type) ? ends : undefined;
+			if (table) table.set(p.turn_id, (table.get(p.turn_id) ?? 0) + 1);
+			if (table === starts) open.add(p.turn_id);
+			if (table === ends) open.delete(p.turn_id);
+		}
+		const role = messageRole(value);
+		const id = string(value.type === "event_msg" ? p.item?.id : p.id);
+		if (!role || !id) continue;
+		const turn = string(p.turn_id) ?? string(p.internal_chat_message_metadata_passthrough?.turn_id)
+			?? (open.size === 1 ? open.values().next().value : undefined);
+		const key = JSON.stringify([turn, role, id]);
+		const side = value.type + key;
+		if (seen.has(side)) duplicates.add(key);
+		seen.add(side);
+
+		// 记录候选对的第二行，解析时排除可以向前或向后同时配对的用户短句
+		if (role === "user" && pairedInput(rows[i - 1]?.value, value)) inputs.add(i);
+	}
+	return { starts, ends, duplicates, seen, inputs };
 }
 
 /**
@@ -155,20 +255,13 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 	const owners = new Map<Entity, Entity>();
 	const usage = new Map<string, Entity>();
 
-	// 先检查轮次边界的唯一性，不以最后一条同名记录覆盖前面的状态
-	const starts = new Map<string, number>();
-	const ends = new Map<string, number>();
-	for (const { value } of rows) {
-		if (value?.ordinal < boundary || value?.type !== "event_msg") continue;
-		const p = value.payload;
-		if (!p?.turn_id || (p.thread_id && p.thread_id !== thread)) continue;
-		const table = ["task_started", "turn_started"].includes(p.type) ? starts :
-			["task_complete", "turn_complete", "turn_aborted"].includes(p.type) ? ends : undefined;
-		if (table) table.set(p.turn_id, (table.get(p.turn_id) ?? 0) + 1);
-	}
-
-	let previous: Entity | undefined;
-	for (const row of rows) {
+	// 先核验唯一性，再按日志顺序跟踪相邻输入和环境基线
+	const { starts, ends, duplicates, seen, inputs } = boundaries(rows, thread, boundary);
+	let previous: NearbyMessage | undefined;
+	const world = new WorldState();
+	for (const [i, row] of rows.entries()) {
+		const adjacent = previous;
+		previous = undefined;
 		if (row === header || row.value?.ordinal < boundary) continue;
 		const { value, ref } = row;
 		const p = value?.payload ?? {};
@@ -179,22 +272,54 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 		const explicit = string(p.turn_id) ?? string(p.internal_chat_message_metadata_passthrough?.turn_id);
 		const turnId = explicit ?? (open.size === 1 ? open.values().next().value : undefined);
 		const turn = turnId && starts.get(turnId) === 1 ? turns.get(turnId)?.[0] : undefined;
-		const sequence = trace.entities.length;
-		const id = thread + "/" + (value?.ordinal ?? ref.line ?? sequence);
+		const id = thread + "/" + (value?.ordinal ?? ref.line ?? trace.entities.length);
 		if (p.thread_id && p.thread_id !== thread) {
 			trace.diagnostics.push({ entity: root.id, message: "跳过其他线程的记录", evidence: [project(ref, { thread: p.thread_id })] });
 			continue;
 		}
 
-		// 归属关系按显式轮次或唯一活动轮次记录
-		const emit = (kind: string, title: string, extra: Partial<Entity> = {}, owner = turn ?? root): Entity => {
-			const entity: Entity = { id, sequence, actor: thread, type: "event", kind, title, start: time, evidence: [ref], ...extra };
+		/**
+		 * 将本行的一项活动按写入顺序登记到所属轮次或线程
+		 * @param kind 工作台活动类别
+		 * @param title 活动名称
+		 * @param extra 来源提供的可见内容、关联键与证据
+		 * @param owner 已确认的上级，缺省使用当前轮次或线程
+		 */
+		function emit(kind: string, title: string, extra: Partial<Entity> = {}, owner = turn ?? root): Entity {
+			const entity: Entity = { id, sequence: trace.entities.length, actor: thread, type: "event", kind, title, start: time, evidence: [ref], ...extra };
 			trace.entities.push(entity);
 			owners.set(entity, owner);
-			previous = entity;
 			return entity;
-		};
+		}
+
+		/**
+		 * 在当前线程范围内生成可供宿主核对的原生标识
+		 * @param namespace 标识类别，如 `message`
+		 * @param value 来源中的关联标识
+		 */
 		const keys = (namespace: string, value: unknown) => string(value) ? [{ namespace: "codex." + namespace, scope: thread, value: String(value) }] : [];
+
+		/**
+		 * 为上下文保留受限投影和原始位置，同一物理行内的独立上下文按块编号
+		 * @param entry 可展示内容
+		 * @param separate 是否为同一行的附属块
+		 */
+		function context(entry: Context, separate = false) {
+			const sourceType = item?.type ?? event ?? response ?? value.type;
+			const nativeRole = messageRole(value) ?? p.role;
+			const sourceRole = ["user", "assistant", "developer", "system"].includes(nativeRole) ? nativeRole : undefined;
+			const fields = { sourceType, sourceRole, ...entry.fields };
+			const attributes = { ...fields, explanation: entry.explanation, preview: entry.preview, masked: entry.masked || undefined };
+
+			// 证据只对应当前物理行，排除从前一次状态推导出的变化及工具用途说明
+			const projection: Record<string, unknown> = { ...fields, text: entry.text };
+			delete projection.stateDelta;
+			delete projection.toolGroups;
+			const evidence = project(ref, projection);
+			if (entry.masked) evidence.masked = true;
+			if (entry.index !== undefined) evidence.pointer = (item ? "/payload/item/content/" : "/payload/content/") + entry.index;
+			emit("context", entry.title, { id: separate ? id + "/context/" + (entry.index ?? 0) : id, text: entry.text, attributes, evidence: [evidence] });
+		}
 
 		if (event === "task_started" || event === "turn_started") {
 			const seconds = number(p.started_at);
@@ -229,11 +354,19 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 			turn.evidence.push(ref);
 			continue;
 		}
-		if (value?.type === "turn_context" || value?.type === "dynamic_tools_updated") {
-			const attributes = { model: p.model, cwd: p.cwd, approval: p.approval_policy, sandbox: p.sandbox_policy?.type,
-				effort: p.effort, tools: Array.isArray(p.tools) ? p.tools.map((tool: any) => tool?.name) : undefined };
-			if (turn && string(p.model)) turn.attributes!.model = p.model;
-			emit("context", "上下文配置", { attributes, evidence: [project(ref, attributes)] });
+
+		// 只有完整快照能建立环境基线，局部更新不能凭当前文件系统反推先前的值
+		if (value?.type === "world_state") {
+			context(world.read(p));
+			continue;
+		}
+		if (response === "additional_tools" || value?.type === "dynamic_tools_updated") {
+			context(toolContext(p.tools, value.type === "dynamic_tools_updated"));
+			continue;
+		}
+		if (value?.type === "turn_context" || event === "thread_settings_applied" || response === "configuration_update") {
+			if (turn && value.type === "turn_context" && string(p.model)) turn.attributes!.model = p.model;
+			context(settingsContext(p, event ?? response ?? value.type));
 			continue;
 		}
 
@@ -279,32 +412,49 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 			continue;
 		}
 
-		// 只合并有共同消息 ID 或具备明确输入标记的相邻双写记录
-		if (response === "message" || item?.type === "UserMessage" || item?.type === "AgentMessage") {
+		// 上下文与真实发言可以同处一行，保留发言的原始 ID，附属内容另有稳定的块位置
+		const role = messageRole(value);
+		if (role) {
 			const source = item || p;
-			const role = item ? (item.type === "UserMessage" ? "user" : "assistant") : p.role;
-			const body = message(source);
-			if (!["user", "assistant"].includes(role) || !body || /^<(?:environment_context|permissions instructions|user_instructions|INSTRUCTIONS|developer_instructions)\b/i.test(body)
-				|| body.startsWith("# AGENTS.md instructions")) {
-				emit("context", "上下文消息", { evidence: [project(ref, { role })] });
-				continue;
-			}
-			const key = string(source.id) && turn ? turn.id + "/" + role + "/" + source.id : undefined;
-			// 两类记录均可能先落盘，只消耗另一类的候选
-			const pair = key ? messages.get((item ? "response/" : "item/") + key) : undefined;
-			const adjacent = item && role === "user" && previous?.kind === "message.user" && previous.attributes?.human
-				&& turn && owners.get(previous) === turn && previous.evidence.length === 1 ? previous : undefined;
-			const match = pair ?? adjacent;
+			const { body, contexts, human, image } = messageParts(source, role);
+			contexts.forEach((entry, index) => context(entry, !!body || index > 0));
+			if (!body) continue;
+
+			// 同轮唯一的相同 ID 优先，另一侧即便稍后才出现也要保留给它
+			const messageId = string(source.id);
+			const candidate = messageId && turn ? JSON.stringify([turnId, role, messageId]) : undefined;
+			const key = candidate && !duplicates.has(candidate) ? candidate : undefined;
+			const pair = key && !image ? messages.get((item ? "response/" : "item/") + key) : undefined;
+
+			// 对旧格式的纯文本输入允许一侧缺失 ID，图片必须核对完整的双写格式和附件
+			const available = !messageId || key && !seen.has((item ? "response_item" : "event_msg") + key);
+			const unambiguous = inputs.has(i) && !inputs.has(i - 1) && !inputs.has(i + 1);
+			const legacy = adjacent && !image && !adjacent.image && (!messageId || !adjacent.id);
+			const nearby = role === "user" && available && adjacent && adjacent.item !== !!item && (legacy || unambiguous)
+				&& (item ? adjacent.entity.attributes?.human : human) && turn && owners.get(adjacent.entity) === turn
+				? adjacent.entity : undefined;
+			const match = pair ?? nearby;
 			const ids = [...keys("message", source.id), ...(item ? keys("item", item.id) : [])];
-			if (match && match.text === body && match.evidence.length === 1) {
-				match.evidence.push(ref);
-				if (item) match.keys = ids;
+			const phase = role === "assistant" && ["commentary", "partial_answer", "final_answer"].includes(source.phase) ? source.phase : undefined;
+			const sourceType = item ? item.type : response;
+			const evidence = project(ref, { sourceType, sourceRole: role, id: messageId, phase, text: body });
+			if (image) evidence.masked = true;
+
+			// 只补齐缺失的回复阶段，冲突或未经核验的阶段不能覆盖原始发言
+			if (match && match.text === body && match.evidence.length === 1 && (!phase || !match.attributes?.phase || match.attributes.phase === phase)) {
+				match.evidence.push(evidence);
+				const links = match.keys ??= [];
+				for (const id of ids) {
+					if (!links.some(k => k.namespace === id.namespace && k.value === id.value)) links.push(id);
+				}
+				if (human) match.attributes!.human = true;
+				if (phase) match.attributes!.phase = phase;
 			} else {
 				const entity = emit("message." + role, role === "user" ? "用户" : "助手", {
-					text: body, keys: ids, attributes: { phase: source.phase, human: !item && p.internal_chat_message_metadata_passthrough?.content_item_kinds?.includes("user.text") },
-					evidence: !item && role === "user" ? [project(ref, { role, text: body })] : [ref]
+					text: body, keys: ids, attributes: { phase, human: human || undefined, sourceType, sourceRole: role }, evidence: [evidence]
 				});
-				if (key) messages.set((item ? "item/" : "response/") + key, entity);
+				if (key && !image) messages.set((item ? "item/" : "response/") + key, entity);
+				if (role === "user" && available) previous = { entity, item: !!item, id: messageId, image };
 			}
 			continue;
 		}

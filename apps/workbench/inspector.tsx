@@ -4,6 +4,7 @@ import { Collapsible, ToggleGroup } from "radix-ui";
 import { ArrowRight, BracketsCurly, CaretLeft, CaretRight, ExternalLink, fileIcon, Compare as CompareIcon, Maximize, Restore, Pin, Terminal, TextOutput, X, groups } from "./icons.ts";
 import { InspectorCode, previewValue } from "./inspector-code.tsx";
 import { InspectorPatch } from "./inspector-patch.tsx";
+import { records, ToolDeclarations, WorldChanges } from "./context-details.tsx";
 import type { Contributions, Entity, EvidenceRef, Inspector as Component, Measurement } from "@agent-insights/sdk";
 import type { Detail, Related, Snapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
@@ -18,7 +19,12 @@ const previewIcons = {command:Terminal,output:TextOutput,json:BracketsCurly,patc
 
 // 命令、补丁和输出优先展开，简短的定位信息与退出状态归入活动属性
 const primary = ["command","cmd","changes","patch","input","arguments","output","stdout","stderr","aggregated_output"];
-const metadata = new Map([["exitCode","退出码"],["exit_code","退出码"],["cwd","工作目录"],["path","文件路径"]]);
+const metadata = new Map([
+	["exitCode","退出码"],["exit_code","退出码"],["cwd","工作目录"],["path","文件路径"],
+	["sourceType","原始类型"],["sourceRole","原始角色"],["contentKind","内容来源"],["phase","回复阶段"],
+	["human","用户输入"],["model","模型"],["effort","推理强度"],["toolCount","声明条目数"],["full","完整快照"],
+	["approval","审批策略"],["sandbox","沙箱限制"],["rootTurn","根轮次"]
+]);
 
 /**
  * 获取选中对象信息，异步核对其他来源时保持原阅读位置
@@ -301,6 +307,22 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 	const extra = entity.attributes ?? {};
 	const blocks = extensions?.inspectors ?? [];
 	const handled = new Set(blocks.flatMap(b => b.fields));
+	const context = entity.kind==="context";
+	const explanation = context && typeof extra.explanation==="string" ? extra.explanation : undefined;
+	const preview = context && typeof extra.preview==="string" ? extra.preview : undefined;
+	const declarations = context ? records(extra.toolGroups) : undefined;
+	const changes = context && extra.sourceType==="world_state" ? records(extra.stateDelta) : undefined;
+	if (context) handled.add("masked");
+	if (explanation) handled.add("explanation");
+	if (preview) handled.add("preview");
+	if (declarations) {
+		handled.add("tools");
+		handled.add("toolGroups");
+	}
+	if (changes) {
+		handled.add("stateDelta");
+		handled.add("state");
+	}
 	const roundTime=entity.kind==="model" && typeof extra.roundTimestamp==="number";
 	const fromCard=extra.timingSource==="toolInvocationSerialized";
 
@@ -318,8 +340,12 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 
 	// 将实际命令、输入和输出放在通用属性前，保留插件声明的字段分组及重复参数的原文
 	const fields=Object.entries(extra).filter(([k])=>!handled.has(k) && !primary.includes(k));
-	const compact=fields.filter(([k,v])=>metadata.has(k) && (typeof v==="string" || typeof v==="number"));
+	const compact=fields.filter(([k,v])=>metadata.has(k) && (typeof v==="string" || typeof v==="number" || typeof v==="boolean"));
 	return <>
+		{explanation && <p className="context-explanation">{explanation}</p>}
+		{declarations && <ToolDeclarations groups={declarations}/>}
+		{changes && <WorldChanges entries={changes} full={extra.full===true}/>}
+		{preview && !declarations && !changes && <p className="note context-preview">{preview}</p>}
 		{versions.length>0 && <button className="stretch" onClick={() => {move({view:"文件",reveal:true},true);update({drawer:undefined});}}>{fileIcon}{versions.length} 个文件版本<i/><ArrowRight/></button>}
 		{primary.filter(k=>!handled.has(k) && Object.hasOwn(extra,k)).map(k=>{
 			const value=extra[k];
@@ -341,7 +367,7 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 					const exit=(k==="exitCode" || k==="exit_code") && /^-?\d+$/.test(String(value));
 					return <div className="pair" key={k}><dt title={k}>{metadata.get(k)}</dt>
 						<dd className="field-value mono">
-							<span className={exit?Number(value)===0?"tok-ok":"tok-bad":undefined}>{String(value)}</span>
+							<span className={exit?Number(value)===0?"tok-ok":"tok-bad":undefined}>{typeof value==="boolean" ? value?"是":"否" : String(value)}</span>
 							<CopyButton text={String(value)} label={"复制"+k}/>
 						</dd>
 					</div>;
@@ -353,13 +379,15 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 			const fields = b.fields.filter(k => Object.hasOwn(extra,k));
 			if (!fields.length) return null;
 			if (b.type==="properties") return <details open key={b.id}><Summary>{b.title}</Summary>
-				<dl>{fields.map(k => <div className="pair" key={k}><dt>{k}</dt><dd className="field-value">
+				<dl>{fields.map(k => <div className="pair" key={k}><dt title={k}>{metadata.get(k) ?? k}</dt><dd className="field-value">
 					<span>{format(extra[k])}</span><CopyButton text={format(extra[k])} label={"复制"+k}/>
 				</dd></div>)}</dl>
 			</details>;
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
-		{fields.filter(field=>!compact.includes(field)).map(([k,v]) => <Block key={k} name={k} value={v}/>)}
+		{fields.filter(field=>!compact.includes(field)).map(([k,v]) => <Block key={k}
+			name={context && k==="tools" ? "已识别的工具" : context && k==="state" ? "可见状态字段" : k} value={v}/>)}
+		{changes && !!extra.state && Object.keys(extra.state).length>0 && <Block name="本条状态字段" value={extra.state} collapsed/>}
 		<Block name="对象标识" value={entity.id} collapsed/>
 	</>;
 }
@@ -533,6 +561,7 @@ export function Inspector({data,extensions,large,toggle,onClose}: IInspector & {
 	const canCompare = !!base && !pinned && !!detail;
 	const preview = canCompare && comparing && panel!=="详情";
 	const identity = detail?.entity ?? data.byId.get(selected);
+	const protocol = identity?.kind==="context" && typeof identity.attributes?.sourceType==="string" ? identity.attributes.sourceType : undefined;
 	useLayoutEffect(() => {
 		previousScroll.current = undefined;
 		setComparing(false);
@@ -553,7 +582,8 @@ export function Inspector({data,extensions,large,toggle,onClose}: IInspector & {
 					<i/>{elapsed(identity)!==undefined && <span className="mono">{duration(elapsed(identity))}</span>}
 					{identity.outcome && <Status value={identity.outcome}/>}
 				</div>
-				{detail ? <h2 title={identity.title}>{identity.title}</h2> : <strong className="truncate">{identity.title}</strong>}
+				{detail ? <h2 title={identity.title}>{protocol && <code className="context-protocol">{protocol}</code>}{identity.title}</h2> :
+					<strong className="truncate">{identity.title}</strong>}
 			</div>}
 			{base && <div className="bar pinned">
 				<Pin aria-hidden/>

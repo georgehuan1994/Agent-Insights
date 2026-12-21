@@ -40,13 +40,13 @@
 
 /* 快捷筛选和会话徽标按插件标识共用产品色 */
 .library [data-plugin=codex] {
-	--ink:light-dark(#155ea5,#89c1ff);
+	--ink:light-dark(#155ea5,#82add8);
 }
 .library [data-plugin=claude] {
-	--ink:light-dark(#93421e,#f6aa82);
+	--ink:light-dark(#93421e,#d69e80);
 }
 .library [data-plugin=copilot] {
-	--ink:light-dark(#5e41a1,#c3abff);
+	--ink:light-dark(#5e41a1,#ae9bd9);
 }
 .agent-filters {
 	grid-column:1;
@@ -420,6 +420,7 @@
 	background:var(--hover);
 }
 .session .session-action[aria-current=true],.event[aria-selected=true],.message[aria-current=true] {
+	--muted:var(--reading);
 	color:var(--bright);
 	background:var(--inactive);
 	box-shadow:inset 2px 0 var(--accent);

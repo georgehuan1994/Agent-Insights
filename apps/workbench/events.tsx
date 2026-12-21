@@ -4,8 +4,9 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Checkbox } from "radix-ui";
 import { Check, CaretDown, CaretRight, CaretUp, Alert, Columns, FlatList, Hierarchy, Search, X, groups } from "./icons.ts";
 import type { Row } from "../../packages/engine/protocol.ts";
-import { duration, elapsed, format, group, IconButton, Markdown, Popup, pref, ROW_HEIGHT, save, Status, Tabs, time } from "./display.tsx";
-import { useDetail } from "./inspector.tsx";
+import { duration, elapsed, group, IconButton, Popup, pref, ROW_HEIGHT, save, Status, Tabs, time } from "./display.tsx";
+import { ActivityCaption, Chat, MessageDirectory } from "./chat.tsx";
+import { activityLabel, messageRole } from "./conversation.ts";
 import { inspect, move, restored, select, useApp, useMatches, views, type Loaded } from "./model.ts";
 import { Files, Stats, type IView } from "./views.tsx";
 import "./explorer.css";
@@ -278,43 +279,7 @@ function ColumnPicker({table}: {
 }
 
 /**
- * 默认展示对话文本并收起辅助过程，选中后再读取完整内容
- * @param props 对话条目和所属快照
- */
-function Message({row,current,snapshot}: {
-	/** 列表摘要 */
-	row: Row;
-
-	/** 当前是否选中 */
-	current: boolean;
-
-	/** 当前快照 */
-	snapshot: string;
-}) {
-	const [,full,error] = useDetail(snapshot,current ? row.id : "");
-	const key = group(row);
-	const [label,icon] = groups[key]!;
-	const message = key==="message";
-	const body = full?.entity.text || row.text || (full?.entity.attributes && format(full.entity.attributes));
-
-	return <article className="message" aria-current={current} data-entity={row.id} onClick={e=>{
-		// 允许直接在正文中选择文字，避免复制时切换检查对象
-		if (!window.getSelection()?.isCollapsed) return;
-		e.currentTarget.closest<HTMLElement>("#events")?.focus({preventScroll:true});
-		select(row.id);
-	}}>
-		<div className="row message-title">
-			{icon}<b className="truncate">{String(row.attributes?.role ?? label)}</b>
-			<span className="truncate" title={row.title}>{row.title}</span><i/>
-			{row.outcome && <Status value={row.outcome}/>}<small className="mono">{time(row)}</small>
-		</div>
-		{body && (message ? <Markdown text={body}/> : current && <pre>{body}</pre>)}
-		{current && error && <p className="note">{error}</p>}
-	</article>;
-}
-
-/**
- * 虚拟化展示事件树和对话，将焦点留在滚动容器，避免选中的行卸载后无法继续按键导航
+ * 虚拟化展示事件树和平铺列表，将焦点留在滚动容器，避免选中的行卸载后无法继续按键导航
  * @param props 快照、命中结果、可见列及窄屏策略
  */
 function Grid({data,rows,hits,table,selectEvent}: {
@@ -334,7 +299,6 @@ function Grid({data,rows,hits,table,selectEvent}: {
 	selectEvent: (id:string)=>void;
 }) {
 	const at = useApp(s=>s.at);
-	const chat = at.view==="对话";
 	const id = useId();
 	const scroller = useRef<HTMLDivElement>(null);
 	const header = useRef<HTMLDivElement>(null);
@@ -342,18 +306,18 @@ function Grid({data,rows,hits,table,selectEvent}: {
 	const [hovered,setHovered] = useState(-1);
 
 	// 常规选择只移动焦点，不重建十万行的树形投影
-	const show = at.reveal && ((!chat && !at.flat && at.folded.size) || !hits.has(at.selected)) ? at.selected : undefined;
-	const items = useMemo(()=>outline(data,rows,at.folded,chat || at.flat,chat ? "" : at.sort,show),[data,rows,at.folded,chat,at.flat,at.sort,show]);
+	const show = at.reveal && ((!at.flat && at.folded.size) || !hits.has(at.selected)) ? at.selected : undefined;
+	const items = useMemo(()=>outline(data,rows,at.folded,at.flat,at.sort,show),[data,rows,at.folded,at.flat,at.sort,show]);
 	const getKey = useMemo(()=> (index:number)=>items[index]!.row.id,[items]);
 	const list = useVirtualizer({
-		count:items.length,getScrollElement:()=>scroller.current,estimateSize:()=>chat ? 68 : ROW_HEIGHT,
+		count:items.length,getScrollElement:()=>scroller.current,estimateSize:()=>ROW_HEIGHT,
 		overscan:12,getItemKey:getKey
 	});
 	const current = useMemo(()=>items.findIndex(item=>item.row.id===at.selected),[items,at.selected]);
 	const virtual = list.getVirtualItems();
 
 	// 吸顶最多占三分之一视口和五行，避免深层调用挤掉可浏览的事件
-	const capacity = chat || at.flat ? 0 : Math.min(5,Math.floor((list.scrollRect?.height ?? 0)/(3*ROW_HEIGHT)));
+	const capacity = at.flat ? 0 : Math.min(5,Math.floor((list.scrollRect?.height ?? 0)/(3*ROW_HEIGHT)));
 	const sticky = stickyPath(items,list.scrollOffset ?? 0,capacity);
 
 	// 仅补回虚拟范围之外的祖先，范围内的行在原位置吸顶，保留唯一的实体标识和键盘焦点
@@ -392,7 +356,7 @@ function Grid({data,rows,hits,table,selectEvent}: {
 	function point(y:number|null) {
 		pointer.current = y;
 		const el = scroller.current;
-		if (!el || y===null || chat || at.flat) {
+		if (!el || y===null || at.flat) {
 			setHovered(-1);
 			return;
 		}
@@ -426,13 +390,13 @@ function Grid({data,rows,hits,table,selectEvent}: {
 
 	/**
 	 * 在可见树中逐行导航，只有回车才要求展开独立检查器
-	 * @param e 事件或对话列表接收的键盘事件
+	 * @param e 事件列表接收的键盘事件
 	 */
 	function navigate(e:KeyboardEvent<HTMLDivElement>) {
 		if (!items.length || e.altKey || e.ctrlKey || e.metaKey) return;
 		const item = items[current];
 		if (e.key==="ArrowLeft" || e.key==="ArrowRight") {
-			if (chat || at.flat || !item) return;
+			if (at.flat || !item) return;
 			e.preventDefault();
 			point(null);
 			if (item.children && item.closed===(e.key==="ArrowRight")) fold(current);
@@ -456,14 +420,14 @@ function Grid({data,rows,hits,table,selectEvent}: {
 	const columns = table.getVisibleLeafColumns();
 	const fields = columns.slice(1);
 	const template = {gridTemplateColumns:["minmax(0,1fr)",...fields.map(c=>c.getSize()+"px")].join(" ")};
-	const minWidth = chat ? 0 : columns.reduce((sum,c)=>sum+c.getSize(),0);
+	const minWidth = columns.reduce((sum,c)=>sum+c.getSize(),0);
 
 	// 窄列优先保留图标与标题空间，缩进上限只影响显示，不改变层级和导航
 	const titleWidth = columns[0]!.getSize()+Math.max(0,(list.scrollRect?.width ?? 0)-minWidth);
-	const limit = Math.min(6,Math.floor((titleWidth-88)/indent));
+	const limit = Math.min(6,Math.floor((titleWidth-126)/indent));
 	const target = items[hovered] ? hovered : current;
 	return <div className="grid-wrap">
-		{!chat && <div className="event-header" ref={header} onScroll={e=>{
+		<div className="event-header" ref={header} onScroll={e=>{
 			if (scroller.current) scroller.current.scrollLeft=e.currentTarget.scrollLeft;
 		}}>
 			<div className="grid-head" style={{...template,minWidth}}>
@@ -476,11 +440,11 @@ function Grid({data,rows,hits,table,selectEvent}: {
 					</button>;
 				})}
 			</div>
-		</div>}
-		<div id="events" ref={scroller} tabIndex={0} role={chat?"list":"tree"} aria-label={chat?"对话内容":"事件列表"}
-			aria-activedescendant={!chat && mounted.some(v=>v.index===current) ? id+current : undefined}
+		</div>
+		<div id="events" ref={scroller} tabIndex={0} role="tree" aria-label="事件列表"
+			aria-activedescendant={mounted.some(v=>v.index===current) ? id+current : undefined}
 			className="scroll event-list" onKeyDown={navigate}
-			onPointerMove={e=>{if (!chat && !at.flat && e.pointerType!=="touch") point(e.clientY);}}
+			onPointerMove={e=>{if (!at.flat && e.pointerType!=="touch") point(e.clientY);}}
 			onPointerLeave={()=>point(null)}
 			onScroll={e=>{
 				if (header.current) header.current.scrollLeft=e.currentTarget.scrollLeft;
@@ -488,15 +452,13 @@ function Grid({data,rows,hits,table,selectEvent}: {
 			}}>
 			{!items.length && <p className="empty">{data.rows.length?"没有匹配的活动":"该会话没有活动记录"}</p>}
 			<div style={{height:list.getTotalSize(),position:"relative",minWidth}}>
-				{!chat && !at.flat && branchGuide(items,target,limit)}
+				{!at.flat && branchGuide(items,target,limit)}
 				{mounted.map(v=>{
 					const {row,level,children,closed} = items[v.index]!;
 					const [title,icon] = groups[group(row)]!;
 					const selected = row.id===at.selected;
 					const style = {transform:"translateY("+v.start+"px)"};
-					if (chat) return <div key={v.key} ref={list.measureElement} data-index={v.index} style={style} className="virtual" role="listitem">
-						<Message row={row} current={selected} snapshot={data.snap.id}/>
-					</div>;
+					const label = activityLabel(row,data.chat);
 
 					// 吸顶行沿用普通行的列、选择和折叠操作，只改变定位方式
 					const slot=sticky.indexOf(v.index);
@@ -509,14 +471,14 @@ function Grid({data,rows,hits,table,selectEvent}: {
 							selectEvent(row.id);
 						}}
 						onDoubleClick={()=>children ? fold(v.index) : inspect()}>
-						<div className="event-name" title={title+" · "+row.title} style={{marginLeft:Math.min(level,limit)*indent}}>
+						<div className="event-name" data-role={messageRole(row)} title={title+" · "+label} style={{marginLeft:Math.min(level,limit)*indent}}>
 							{children ? <button className="fold" tabIndex={-1} aria-label={closed?"展开":"折叠"} onClick={e=>{
 								e.stopPropagation();
 								scroller.current?.focus({preventScroll:true});
 								fold(v.index);
 							}}>{closed?<CaretRight weight="fill"/>:<CaretDown weight="fill"/>}</button> : <span className="fold" aria-hidden="true"/>}
 							<span className="event-icon">{icon}</span>
-							<span className="truncate">{row.title}</span>
+							<ActivityCaption row={row} chat={data.chat}/>
 						</div>
 						{fields.map(c=><span key={c.id} data-column={c.id} className={"truncate"+(c.id==="outcome"?"":" mono")}>
 							{cell(row,c.id)}
@@ -574,7 +536,7 @@ export function Browser(props: Omit<IView,"rows"> & {
 		const sequence = data.byId.get(at.selected)?.sequence ?? -Infinity;
 		const next = index>=0 ? bad[(index+(back?-1:1)+bad.length)%bad.length] :
 			back ? bad.findLast(r=>r.sequence<sequence) ?? bad.at(-1) : bad.find(r=>r.sequence>sequence) ?? bad[0];
-		if (next) select(next.id,true,{view:"事件"});
+		if (next) select(next.id,true,{view:at.view==="对话"?"对话":"事件"});
 	}
 
 	/**
@@ -626,9 +588,14 @@ export function Browser(props: Omit<IView,"rows"> & {
 				<IconButton label="下一项异常" icon={CaretDown} disabled={!bad.length || searching} onClick={()=>exception(false)}/>
 			</div>
 			{at.view==="文件" ? <Files rows={rows} {...props}/> : at.view==="统计" ? <Stats rows={rows} {...props}/> :
+				at.view==="对话" ? data.chat.messages.length ? <Chat key={data.snap.id} data={data} hits={hits}/> :
+					<div className="empty">此会话没有主线消息
+						<button className="view-events" onClick={()=>move({view:"事件",reveal:true},true)}>查看事件</button>
+					</div> :
 				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent}/>}
 		</>}>
 			{outside && <small className="outside" title="所选活动不在当前筛选范围内，不计入匹配数">筛选外</small>}
+			{at.view==="对话" && data.chat.messages.length>0 && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}
 			{at.view==="事件" && <>
 				<IconButton label={at.flat?"切换到层级视图":"切换到平铺视图"} icon={at.flat?Hierarchy:FlatList} onClick={()=>move({flat:!at.flat,sort:""})}/>
 				<ColumnPicker table={table}/>

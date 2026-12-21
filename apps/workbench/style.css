@@ -15,14 +15,15 @@ html, body, #root { margin: 0; height: 100%; overflow: hidden; }
 	--hover: #303030;
 	--choose: #173a57;
 	--inactive: #37373d;
-	--text: #e4e4e4;
-	--bright: #fff;
-	--muted: #abafb5;
-	--icon: #b5b5b5;
-	--accent: #4daafc;
-	--danger: #ff8e88;
-	--warm: #e2b565;
-	--positive: #7ac993;
+	--text: #b9bfc8;
+	--bright: #d5dae1;
+	--reading: #afb6c0;
+	--muted: #989fa9;
+	--icon: #a4abb4;
+	--accent: #69ade5;
+	--danger: #f08f8b;
+	--warm: #d3af77;
+	--positive: #7bbc95;
 	--mono: "Cascadia Mono", Consolas, "SFMono-Regular", "Liberation Mono", monospace;
 	color-scheme: dark;
 	height: 100%;
@@ -46,6 +47,7 @@ html, body, #root { margin: 0; height: 100%; overflow: hidden; }
 	--inactive: #e4e6ea;
 	--text: #242424;
 	--bright: #141414;
+	--reading: var(--text);
 	--muted: #545a61;
 	--icon: #505050;
 	--accent: #005fb8;
@@ -133,7 +135,7 @@ details[open] > summary > svg:first-child { transform: rotate(90deg); }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { border: 1px solid var(--line); text-align: left; padding: 5px; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
 pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12px; line-height: 1.55; tab-size: 4; }
-.markdown { overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
+.markdown { overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; color: var(--reading); }
 .markdown :is(p,h1,h2,h3) { font-size: inherit; margin: 6px 0; padding: 0; background: none; border: 0; }
 .markdown code { background: var(--hover); padding: 1px 3px; border-radius: 2px; }
 .markdown ul, .markdown ol { padding-left: 20px; }
