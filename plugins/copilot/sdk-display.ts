@@ -1,4 +1,4 @@
-import type { Entity } from "@agent-insights/sdk";
+import type { IEntity } from "@agent-insights/sdk";
 
 const hidden = "〔内容已遮盖〕";
 const protectedText = /<(?:system(?:-reminder)?|developer|thinking|reasoning|attachment|input_image|env(?:ironment)?_variables)\b|-----BEGIN [\w ]*PRIVATE KEY-----|data:[\w.+/-]+;base64,|"(?:thinking|reasoningText|transformedContent|attachments?|inputState|encrypted_content|signature)"\s*:|"(?:role|type)"\s*:\s*"(?:system|developer|thinking|redacted_thinking|image|document|base64)"/i;
@@ -66,7 +66,7 @@ const tools = new Map([
  * 根据原生工具和输入字段说明操作，保留工具原名用于查询与统计
  * @param item 已核对执行结果和文件变化的工具活动
  */
-function tool(item: Entity) {
+function tool(item: IEntity) {
 	const a = item.attributes!;
 	const input = a.arguments as Record<string, unknown> | undefined;
 	const name = String(a.toolName ?? "").toLowerCase();
@@ -98,7 +98,7 @@ function tool(item: Entity) {
  * 在配对完成后生成工作台说明，派生的用途和概括不写入原始证据
  * @param item 已还原的 SDK 活动，同一执行区间保留开始和结束两份证据
  */
-export function describe(item: Entity): void {
+export function describe(item: IEntity): void {
 	const a = item.attributes!;
 	switch (a.sourceType) {
 		case "session.start":

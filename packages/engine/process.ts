@@ -1,9 +1,9 @@
 import { fork } from "node:child_process";
-import type { EntryPoint, Plugin, SessionDescriptor, TraceBatch } from "@agent-insights/sdk";
-import type { Stamps } from "./resources.js";
+import type { IEntryPoint, IPlugin, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
+import type { TStamps } from "./resources.js";
 
 /** 一份显式启用的插件配置 */
-export interface Installation {
+export interface IInstallation {
 	/** 已编译模块的绝对路径 */
 	module: string;
 
@@ -16,15 +16,17 @@ export interface Installation {
 	/** 注册时固定的插件标识 */
 	id?: string;
 }
+
 /** 通过 IPC 传输的声明，排除可执行代码 */
-export interface Manifest extends Omit<Plugin, "source" | "analyze"> {
+export interface IManifest extends Omit<IPlugin, "source" | "analyze"> {
 	/** 是否提供独立的分析能力 */
 	analyzer: boolean;
 }
+
 /** 单次进程执行参数 */
-export interface Job extends Installation {
+export interface IJob extends IInstallation {
 	/** 需要还原的入口，省略时执行目录发现或独立分析 */
-	entry?: EntryPoint;
+	entry?: IEntryPoint;
 
 	/** 索引发布路径，检查入口内容时省略以跳过分析和发布 */
 	file?: string;
@@ -35,22 +37,23 @@ export interface Job extends Installation {
 	/** 是否只加载声明 */
 	metadataOnly?: boolean;
 }
+
 /** 子进程返回的受限摘要 */
-export interface Report {
+export interface IReport {
 	/** 独立分析器生成的附加数据 */
-	analysis?: Pick<TraceBatch, "diagnostics" | "measurements">;
+	analysis?: Pick<ITraceBatch, "diagnostics" | "measurements">;
 
 	/** 已校验的插件声明 */
-	meta: Manifest;
+	meta: IManifest;
 
 	/** 私有目录 */
-	sessions: SessionDescriptor[];
+	sessions: ISessionDescriptor[];
 
 	/** 是否缺少数据根目录 */
 	missing: boolean;
 
 	/** 资源版本集合 */
-	stamps: Stamps;
+	stamps: TStamps;
 
 	/** 已发布的对象数量 */
 	count: number;
@@ -61,13 +64,14 @@ export interface Report {
 	/** 入口还原结果的内容摘要，排除分析器的附加读数和诊断 */
 	version?: string;
 }
+
 /** 子进程通信结果 */
-export interface Result {
+export interface IResult {
 	/** 供本地开发命令诊断的错误 */
 	error?: string;
 
 	/** 成功执行的摘要 */
-	report?: Report;
+	report?: IReport;
 }
 
 /**
@@ -75,7 +79,7 @@ export interface Result {
  * @param job 目录发现、快照构建、内容核对或独立分析任务
  * @param signal 启动方的取消信号
  */
-export function run(job: Job, signal?: AbortSignal): Promise<Report> {
+export function run(job: IJob, signal?: AbortSignal): Promise<IReport> {
 	signal?.throwIfAborted();
 	return new Promise((resolve, reject) => {
 		const worker = fork(new URL("./worker.mjs", import.meta.url), [], {
@@ -91,7 +95,7 @@ export function run(job: Job, signal?: AbortSignal): Promise<Report> {
 		 * 只接受首个结果，结束插件可能遗留的定时器
 		 * @param result 插件响应或退出原因
 		 */
-		function finish(result: Result) {
+		function finish(result: IResult) {
 			if (done) return;
 			done = true;
 			clearTimeout(timeout);

@@ -34,7 +34,7 @@ await Promise.all([
 
 // 本地聊天已并入 copilot，增量构建时清除旧版独立插件产物
 rmSync("dist/plugins/vscode-copilot.mjs", { force: true });
-chmodSync("dist/cli.mjs",0o755);
+chmodSync("dist/cli.mjs", 0o755);
 mkdirSync("dist/example", { recursive: true });
 cpSync("examples/my-agent/index.ts", "dist/example/index.ts");
 cpSync("examples/my-agent/fixtures/demo.log", "dist/example/fixtures/demo.log");
@@ -46,8 +46,8 @@ const program = ts.createProgram(["packages/sdk/index.ts", "packages/testing/ind
 });
 const result = program.emit();
 if (result.emitSkipped || result.diagnostics.length) throw new Error("公开接口的类型声明生成失败");
-cpSync("packages/testing/dist/sdk/index.d.ts","packages/sdk/dist/index.d.ts");
-writeFileSync("packages/testing/dist/index.d.ts",'export * from "./testing/index.js";\n');
+cpSync("packages/testing/dist/sdk/index.d.ts", "packages/sdk/dist/index.d.ts");
+writeFileSync("packages/testing/dist/index.d.ts", 'export * from "./testing/index.js";\n');
 
 await vite({
 	root: resolve("apps/workbench"), configFile: false, esbuild: { jsx: "automatic" },
@@ -66,7 +66,7 @@ await vite({
 				},
 			},
 			// 工作台仅在浏览器运行，React 服务端组件边界指令在本构建中没有作用
-			onwarn(warning,report) {
+			onwarn(warning, report) {
 				if (warning.code === "MODULE_LEVEL_DIRECTIVE" && warning.message.includes('"use client"')) return;
 				report(warning);
 			},

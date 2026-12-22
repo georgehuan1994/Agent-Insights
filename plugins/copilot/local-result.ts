@@ -1,4 +1,4 @@
-import { list, record, type RecordData } from "./replay.js";
+import { list, record, type TRecordData } from "./replay.js";
 import { visible } from "./sdk-display.js";
 
 /** 工作台工具返回值中已核实的纯文本容器，生产构建还会写入压缩后的短类名 */
@@ -13,7 +13,7 @@ const contentKeys = new Set(["$mid", "kind", "type", "value", "text"]);
  * 只接受工具结果中已知的文本树节点，不展开元数据、引用或其他角色的消息
  * @param node 工作台保存的文本容器或叶子
  */
-function textNode(node: RecordData): boolean {
+function textNode(node: TRecordData): boolean {
 	if (node.type === 2) return typeof node.text === "string" && Object.keys(node).every(key => leafKeys.has(key));
 	if (node.type !== 1 || node.ctor !== 2 || !Array.isArray(node.children)) return false;
 	if (!Object.keys(node).every(key => containerKeys.has(key)) || node.props != null && node.props !== record(node.props)) return false;
@@ -30,7 +30,7 @@ function textNode(node: RecordData): boolean {
  * @param root 结构化工具结果的 value.node
  * @returns 拼接后的文本，结构超出限额时整段遮盖，未知根节点不产生输出
  */
-function treeText(root: RecordData): string | undefined {
+function treeText(root: TRecordData): string | undefined {
 	if (!textNode(root)) return;
 	const chunks: string[] = [];
 	let remaining = 50_000;
@@ -41,7 +41,7 @@ function treeText(root: RecordData): string | undefined {
 	 * @param depth 从 0 开始的嵌套深度
 	 * @returns 是否在节点总数和深度限额内完成遍历
 	 */
-	function visit(node: RecordData, depth: number): boolean {
+	function visit(node: TRecordData, depth: number): boolean {
 		if (--remaining < 0 || depth > 32) return false;
 		if (!textNode(node)) return true;
 		if (node.type === 2) {

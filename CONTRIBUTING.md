@@ -12,6 +12,14 @@
 
 四份产品教材按产品原生格式维护。有关 Agent Insights 本身的设计、协议和贡献说明放在 `docs/architecture` 或本指南。
 
+## TypeScript 约定
+
+接口、类型别名和枚举分别以 `I`、`T` 和 `E` 开头，后接 PascalCase 名称，例如 `IEntity`、`TTrace` 和 `EStatus`。相邻接口声明之间留一行空行，JSDoc 紧贴对应声明。
+
+同一行内，逗号、分号和字段冒号后留空格，例如 `new Map<string, IGroup>()`。二元运算符和箭头两侧留空格，例如 `s => s.plugin !== host` 和 `Date.now() - period * 86400000`。
+
+非空对象字面量和对象解构的大括号内侧留空格，例如 `const summary = { groups, count }` 和 `const { groups, count } = summary`。空对象写作 `{}`。运行 `pnpm exec eslint --fix <文件路径>` 可自动修复上述间距和接口间缺失的空行。
+
 ## 工作台组件
 
 优先使用[工作台已有的组件和交互库](docs/architecture/design-v2.md#52-技术选型)。新增视图复用 `apps/workbench/display.tsx` 的按钮、页签、弹层和状态展示。调整事件行高时同步核对虚拟列表和窄屏布局。

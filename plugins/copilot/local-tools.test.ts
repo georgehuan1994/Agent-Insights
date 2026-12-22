@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversation, type Trace } from "./conversation.js";
+import { conversation, type TTrace } from "./conversation.js";
 import { toolOutput } from "./local-result.js";
-import { Replay, type RecordData } from "./replay.js";
+import { Replay, type TRecordData } from "./replay.js";
 
 /**
  * 按同一请求的卡片、提议和结果构建可在内存中重放的工作台快照
@@ -10,11 +10,11 @@ import { Replay, type RecordData } from "./replay.js";
  * @param toolCalls 模型调用提议
  * @param toolCallResults 按完整调用标识索引的模型返回内容
  */
-function replay(response: RecordData[], toolCalls: RecordData[], toolCallResults: RecordData = {}): Trace {
+function replay(response: TRecordData[], toolCalls: TRecordData[], toolCallResults: TRecordData = {}): TTrace {
 	const metadata = { toolCallRounds: [{ id: "round", toolCalls }], toolCallResults };
 	const requests = [{ requestId: "r", response, result: { metadata } }];
 	const log = new Replay("chatSessions/demo.json", JSON.stringify({ version: 3, requests }));
-	const trace: Trace = { actors: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
+	const trace: TTrace = { actors: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
 	conversation(trace, log);
 	return trace;
 }
@@ -32,7 +32,7 @@ function card(toolId: string, toolCallId: string) {
  * 生成已知结构的工作台文本树，构造器名称模拟生产构建压缩后的短名
  * @param children 已序列化的文本叶子或文本容器
  */
-function container(...children: RecordData[]) {
+function container(...children: TRecordData[]) {
 	return { type: 1, ctor: 2, ctorName: "x", props: {}, children, references: [] };
 }
 

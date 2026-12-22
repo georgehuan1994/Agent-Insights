@@ -3,7 +3,7 @@ import { Dialog as Modal, Popover, Tabs as Tab, Tooltip } from "radix-ui";
 import { buttonWeight, CaretRight, Check, Copy, CopyFailed, groups, statusIcons, X, type Icon } from "./icons.ts";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import type { Entity } from "@agent-insights/sdk";
+import type { IEntity } from "@agent-insights/sdk";
 
 /** 展示状态不改变插件的结果判定 */
 export const outcomes = { success: "成功", failed: "失败", pending: "等待", cancelled: "取消", denied: "拒绝", unknown: "未知" };
@@ -12,10 +12,10 @@ export const outcomes = { success: "成功", failed: "失败", pending: "等待"
  * 用插件明确标记的操作用途分配图标和轨道，缺省时沿用事实类型和活动类别
  * @param row 当前活动
  */
-export function group(row: Pick<Entity, "type" | "kind" | "attributes">): string {
+export function group(row: Pick<IEntity, "type" | "kind" | "attributes">): string {
 	// VS Code 的工具卡片仍是观察记录，展示用途不会改变原始类型或计时
 	const track = row.attributes?.track;
-	if (typeof track==="string" && Object.hasOwn(groups,track)) return track;
+	if (typeof track === "string" && Object.hasOwn(groups, track)) return track;
 	if (row.type === "observation") return "observation";
 	const kind = row.kind.toLowerCase().split(/[.:/]/)[0]!;
 	return Object.hasOwn(groups, kind) ? kind : "event";
@@ -25,10 +25,10 @@ export function group(row: Pick<Entity, "type" | "kind" | "attributes">): string
  * 返回列表与详情标题使用的耗时，已区分工具计时来源时与时间轴保持一致
  * @param row 当前活动
  */
-export function elapsed(row: Pick<Entity, "duration" | "start" | "end" | "attributes">) {
+export function elapsed(row: Pick<IEntity, "duration" | "start" | "end" | "attributes">) {
 	// 调用至返回包含调度和等待，工具回执中的独立执行耗时仍可在详情查看
-	const span = row.start!==undefined && row.end!==undefined && row.end>=row.start ? row.end-row.start : undefined;
-	return typeof row.attributes?.wallDuration==="number" ? span ?? row.duration : row.duration ?? span;
+	const span = row.start !== undefined && row.end !== undefined && row.end >= row.start ? row.end - row.start : undefined;
+	return typeof row.attributes?.wallDuration === "number" ? span ?? row.duration : row.duration ?? span;
 }
 
 /**
@@ -46,7 +46,7 @@ export function duration(value?: number): string {
  * 保留时钟类别，禁止将局部时刻解作 UTC 时间
  * @param row 含时间戳的活动
  */
-export function time(row: Pick<Entity, "clock" | "start">): string {
+export function time(row: Pick<IEntity, "clock" | "start">): string {
 	if (row.start === undefined) return "—";
 	if (row.clock && row.clock !== "unix") return `${row.start} ms`;
 	const d = new Date(row.start);
@@ -123,11 +123,11 @@ export function portal() {
  * 转发触发器属性和焦点引用，让工具提示与菜单共用按钮
  * @param props 操作名称、图标与原生按钮属性
  */
-export function IconButton({label,icon:Icon,active,mirrored,tipSide,className="",...props}: IButton) {
+export function IconButton({ label, icon: Icon, active, mirrored, tipSide, className = "", ...props }: IButton) {
 	return <Tooltip.Root>
 		<Tooltip.Trigger asChild>
-			<button type="button" className={"square "+className} aria-label={label} aria-pressed={active} {...props}>
-				<Icon mirrored={mirrored} weight={buttonWeight(Icon,active)}/>
+			<button type="button" className={"square " + className} aria-label={label} aria-pressed={active} {...props}>
+				<Icon mirrored={mirrored} weight={buttonWeight(Icon, active)}/>
 			</button>
 		</Tooltip.Trigger>
 		<Tooltip.Portal container={portal()}>
@@ -140,32 +140,32 @@ export function IconButton({label,icon:Icon,active,mirrored,tipSide,className=""
  * 区分异常、拒绝与等待，成功项使用普通文字便于扫读
  * @param props 原始执行结果
  */
-export function Status({value}:{
+export function Status({ value }: {
 	/** 插件确认的结果，缺失时显示占位符 */
-	value:Entity["outcome"];
+	value: IEntity["outcome"];
 }) {
-	return <span className={"outcome "+(value??"unknown")}>{value && statusIcons[value]}{value?outcomes[value]:"—"}</span>;
+	return <span className={"outcome " + (value ?? "unknown")}>{value && statusIcons[value]}{value ? outcomes[value] : "—"}</span>;
 }
 
 /**
  * 显式复制已经脱敏的内容，短暂反馈期间不改变按钮宽度
  * @param props 复制对象与操作说明
  */
-export function CopyButton({text,label="复制内容"}:{
+export function CopyButton({ text, label = "复制内容" }: {
 	/** 屏幕上显示的文本或定位链接 */
-	text:string;
+	text: string;
 
 	/** 指明复制目标的操作名 */
-	label?:string;
+	label?: string;
 }) {
-	const [state,setState]=useState("");
-	useEffect(()=>{
+	const [state, setState] = useState("");
+	useEffect(() => {
 		if (!state) return;
-		const timer=window.setTimeout(()=>setState(""),1600);
-		return ()=>clearTimeout(timer);
-	},[state]);
+		const timer = window.setTimeout(() => setState(""), 1600);
+		return () => clearTimeout(timer);
+	}, [state]);
 	return <span className="copy">
-		<IconButton label={state||label} icon={state==="已复制"?Check:state?CopyFailed:Copy} onClick={async ()=>{
+		<IconButton label={state || label} icon={state === "已复制" ? Check : state ? CopyFailed : Copy} onClick={async () => {
 			try {
 				await navigator.clipboard.writeText(text);
 				setState("已复制");
@@ -181,43 +181,43 @@ export function CopyButton({text,label="复制内容"}:{
  * 为原生详情标题添加统一的折叠箭头，展开状态仍由 details 管理
  * @param props 标题内容与原生摘要属性
  */
-export function Summary({children,...props}:ComponentPropsWithRef<"summary">) {
+export function Summary({ children, ...props }: ComponentPropsWithRef<"summary">) {
 	return <summary {...props}><CaretRight/>{children}</summary>;
 }
 
 /** 同一区域的互斥视图和独立操作 */
 interface ITabs<T extends string> {
 	/** 视图的可见顺序 */
-	items:readonly T[];
+	items: readonly T[];
 
 	/** 当前视图 */
-	value:T;
+	value: T;
 
 	/** 由鼠标或方向键激活视图 */
-	onChange:(view:T)=>void;
+	onChange: (view: T) => void;
 
 	/** 页签组的无障碍名称 */
-	label:string;
+	label: string;
 
 	/** 需要提示新内容的视图 */
-	dot?:T;
+	dot?: T;
 
 	/** 右侧独立于页签的工具 */
-	children?:ReactNode;
+	children?: ReactNode;
 
 	/** 当前视图内容 */
-	content?:ReactNode;
+	content?: ReactNode;
 }
 
 /**
  * 使用 Radix 管理页签焦点与阅读区域的关联
  * @param props 当前选择、页签和面板操作
  */
-export function Tabs<T extends string>({items,value,onChange,label,dot,children,content}:ITabs<T>) {
-	return <Tab.Root className="tab-root" value={value} onValueChange={v=>onChange(v as T)}>
+export function Tabs<T extends string>({ items, value, onChange, label, dot, children, content }: ITabs<T>) {
+	return <Tab.Root className="tab-root" value={value} onValueChange={v => onChange(v as T)}>
 		<div className="bar tabs">
 			<Tab.List aria-label={label}>
-				{items.map(item=><Tab.Trigger key={item} value={item}>{item}{item===dot && <span className="dot"/>}</Tab.Trigger>)}
+				{items.map(item => <Tab.Trigger key={item} value={item}>{item}{item === dot && <span className="dot"/>}</Tab.Trigger>)}
 			</Tab.List>
 			<i/>{children}
 		</div>
@@ -228,37 +228,37 @@ export function Tabs<T extends string>({items,value,onChange,label,dot,children,
 /** 可切换的工具栏选项面板 */
 interface IPopup {
 	/** 触发器和面板的共同名称 */
-	label:string;
+	label: string;
 
 	/** 工具图标 */
-	icon:Icon;
+	icon: Icon;
 
 	/** 是否展示选项 */
-	open:boolean;
+	open: boolean;
 
 	/** 切换显示状态 */
-	onOpenChange:(value:boolean)=>void;
+	onOpenChange: (value: boolean) => void;
 
 	/** 设置项与操作按钮 */
-	children:ReactNode;
+	children: ReactNode;
 }
 
 /**
  * 以按钮为锚点显示选项，点击外部或按 Esc 时由 Radix 关闭
  * @param props 触发器和选项内容
  */
-export function Popup({label,icon,open,onOpenChange,children}:IPopup) {
+export function Popup({ label, icon, open, onOpenChange, children }: IPopup) {
 	const restoring = useRef(false);
 	return <Popover.Root open={open} onOpenChange={onOpenChange}>
-		<Popover.Trigger asChild><IconButton label={label} icon={icon} onFocus={event=>{
+		<Popover.Trigger asChild><IconButton label={label} icon={icon} onFocus={event => {
 			if (restoring.current) event.preventDefault();
 		}}/></Popover.Trigger>
 		<Popover.Portal container={portal()}>
 			<Popover.Content aria-label={label} className="popup" sideOffset={4} collisionPadding={8} align="end"
-				onCloseAutoFocus={()=>{
+				onCloseAutoFocus={() => {
 					// Radix 同步归还焦点时避免重开提示框，以免它截获关闭外层面板的下一次 Esc
 					restoring.current = true;
-					queueMicrotask(()=>{restoring.current = false;});
+					queueMicrotask(() => {restoring.current = false;});
 				}}>{children}</Popover.Content>
 		</Popover.Portal>
 	</Popover.Root>;
@@ -295,22 +295,22 @@ interface IDialog {
  * 通过模态焦点范围管理命令搜索和插件面板
  * @param props 弹窗标题、内容和关闭操作
  */
-export function Dialog({title,onClose,children}:IDialog) {
-	const previous=useRef(document.activeElement);
-	return <Modal.Root open onOpenChange={open=>{if(!open) onClose();}}>
+export function Dialog({ title, onClose, children }: IDialog) {
+	const previous = useRef(document.activeElement);
+	return <Modal.Root open onOpenChange={open => {if(!open) onClose();}}>
 		<Modal.Portal container={portal()}>
 			<Modal.Overlay className="shade"/>
 			<Modal.Content className="dialog" aria-describedby={undefined}
-				onOpenAutoFocus={e=>{
+				onOpenAutoFocus={e => {
 					// 优先聚焦搜索或首个内容项，避免关闭按钮的工具提示抢先响应 Esc
-					const panel=e.target as HTMLElement;
-					const target=panel.querySelector<HTMLElement>("input, summary, .scroll button") ?? panel;
+					const panel = e.target as HTMLElement;
+					const target = panel.querySelector<HTMLElement>("input, summary, .scroll button") ?? panel;
 					e.preventDefault();
-					target.focus({preventScroll:true});
+					target.focus({ preventScroll: true });
 				}}
-				onCloseAutoFocus={e=>{
+				onCloseAutoFocus={e => {
 					e.preventDefault();
-					if(previous.current instanceof HTMLElement && document.activeElement===document.body) previous.current.focus();
+					if(previous.current instanceof HTMLElement && document.activeElement === document.body) previous.current.focus();
 				}}>
 				<section>
 					<div className="bar"><Modal.Title>{title}</Modal.Title><i/><Modal.Close asChild><IconButton label="关闭" icon={X}/></Modal.Close></div>

@@ -1,10 +1,10 @@
-import type { Entity, EvidenceRef, TraceBatch } from "@agent-insights/sdk";
+import type { IEntity, IEvidenceRef, ITraceBatch } from "@agent-insights/sdk";
 import { patch } from "./changes.js";
 import { fields, identifier, type TFields } from "./payload.js";
 import { parseProtocol, type TFrame } from "./protocol.js";
 
 /** 包含可检查协议正文的帧 */
-type Message = Exclude<TFrame, {
+type TMessage = Exclude<TFrame, {
 	/** 无法还原正文的帧 */
 	type: "Gap";
 }>;
@@ -14,7 +14,7 @@ type Message = Exclude<TFrame, {
  * @param path 窗口日志
  * @param frame 协议帧
  */
-function evidence(path: string, frame: TFrame): EvidenceRef {
+function evidence(path: string, frame: TFrame): IEvidenceRef {
 	const { line, offset, masked, ...body } = frame;
 	return { path, line, offset, projected: true, masked, raw: JSON.stringify(body) };
 }
@@ -23,7 +23,7 @@ function evidence(path: string, frame: TFrame): EvidenceRef {
  * 根据明确区间区分历史重放、恢复和实时交互
  * @param frame 有效协议帧
  */
-function phase(frame: Message): Entity["phase"] {
+function phase(frame: TMessage): IEntity["phase"] {
 	switch (frame.phase) {
 		case "load": return "replay";
 		case "resume": return "restore";
@@ -37,7 +37,7 @@ function phase(frame: Message): Entity["phase"] {
  * @param status 工具状态
  * @param reply 反向应答
  */
-function outcome(status: unknown, reply?: TFrame): Entity["outcome"] {
+function outcome(status: unknown, reply?: TFrame): IEntity["outcome"] {
 	if (reply?.type === "Response") {
 		if (reply.kind === "error") return "failed";
 		const selected = fields(reply.data.outcome);
@@ -67,7 +67,7 @@ function text(value: unknown): string | undefined {
  * @param entity 工具展示
  * @param update 声明或增量
  */
-function updateTool(entity: Entity, update: TFields): void {
+function updateTool(entity: IEntity, update: TFields): void {
 	const attrs = entity.attributes!;
 	const meta = fields(fields(update._meta).claudeCode);
 	const title = update.title ?? meta.toolName ?? update.name;
@@ -88,7 +88,7 @@ function updateTool(entity: Entity, update: TFields): void {
  * @param update 工具状态通知
  * @param ref 对应通知的物理证据
  */
-function report(trace: Required<TraceBatch>, entity: Entity, update: TFields, ref: EvidenceRef): void {
+function report(trace: Required<ITraceBatch>, entity: IEntity, update: TFields, ref: IEvidenceRef): void {
 	const meta = fields(update._meta).claudeCode;
 	const result = fields(fields(meta).toolResponse);
 	const edits = meta ? [result] : Array.isArray(update.content) ? update.content.map(fields) : [];
@@ -114,10 +114,10 @@ function report(trace: Required<TraceBatch>, entity: Entity, update: TFields, re
  * @param raw 原始日志
  * @param session 指定宿主会话时仅保留其观察，如 `claude~demo01`
  */
-export function observe(trace: Required<TraceBatch>, path: string, raw: string, session?: string): void {
+export function observe(trace: Required<ITraceBatch>, path: string, raw: string, session?: string): void {
 	const frames = parseProtocol(raw);
-	const tools = new Map<string, Entity[]>();
-	const messages = new Map<string, Entity>();
+	const tools = new Map<string, IEntity[]>();
+	const messages = new Map<string, IEntity>();
 	const actors = new Set(trace.actors.map(actor => actor.id));
 	const idAt = (line: number) => path + "#" + line;
 	let day = 0, previous = 0;
@@ -177,7 +177,7 @@ export function observe(trace: Required<TraceBatch>, path: string, raw: string, 
 		}
 
 		// 每个观察以首帧为锚点，保留外层身份和原生身份，关联键只绑定有明确值的对象
-		const entity: Entity = {
+		const entity: IEntity = {
 			id, type: "observation", actor, phase: phase(frame), kind, title: event, sequence: trace.entities.length,
 			start: frame.time === undefined ? undefined : day + frame.time, clock: "ued:" + path,
 			duration: reply && reply.type !== "Gap" ? reply.duration : frame.duration, outcome: outcome(update.status, reply),

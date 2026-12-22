@@ -1,15 +1,15 @@
 import { fileURLToPath } from "node:url";
-import type { EntryPoint, PluginContext, Resource, SessionDescriptor, TraceBatch } from "@agent-insights/sdk";
+import type { IEntryPoint, IPluginContext, IResource, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
-import { conversation, responseStatus, type Trace } from "./conversation.js";
+import { conversation, responseStatus, type TTrace } from "./conversation.js";
 import { edits, resource } from "./edits.js";
-import { count, list, record, Replay, type RecordData } from "./replay.js";
+import { count, list, record, Replay, type TRecordData } from "./replay.js";
 import { visible } from "./sdk-display.js";
 
 /** 同一 VS Code 工作区或空窗口下的本地会话文件 */
-interface Workspace {
+interface IWorkspace {
 	/** 按会话 ID 选定的正文，同名操作日志优先于旧快照 */
-	files: Map<string, Resource>;
+	files: Map<string, IResource>;
 
 	/** 按会话 ID 查找编辑状态，如 `workspaceStorage/demo/chatEditingSessions/chat-1/state.json` */
 	edits: Map<string, string>;
@@ -20,7 +20,7 @@ interface Workspace {
  * @param ctx VS Code 用户目录的只读服务
  * @param scope 窗口的相对存储路径，如 `workspaceStorage/demo`
  */
-async function workspaceName(ctx: PluginContext, scope: string): Promise<string> {
+async function workspaceName(ctx: IPluginContext, scope: string): Promise<string> {
 	if (scope === "globalStorage") return "空窗口";
 	try {
 		const data = await ctx.json(scope + "/workspace.json");
@@ -39,7 +39,7 @@ async function workspaceName(ctx: PluginContext, scope: string): Promise<string>
  * @param path 当前窗口的数据库，如 `workspaceStorage/demo/state.vscdb`
  * @returns 按会话标识索引的元数据，缺失或损坏时由文件预览补充
  */
-async function readIndex(ctx: PluginContext, path: string): Promise<RecordData> {
+async function readIndex(ctx: IPluginContext, path: string): Promise<TRecordData> {
 	try {
 		const [row] = await ctx.sqlite.openReadonly(path, "SELECT value FROM ItemTable WHERE key = ?", ["chat.ChatSessionStore.index"]);
 		if (!row) return {};
@@ -56,14 +56,14 @@ async function readIndex(ctx: PluginContext, path: string): Promise<RecordData> 
  * 从会话正文枚举 VS Code 本地聊天，排除空白草稿和其他提供方的索引占位
  * @param ctx 当前数据根的只读服务
  */
-export async function* discoverLocal(ctx: PluginContext): AsyncGenerator<SessionDescriptor> {
-	const spaces = new Map<string, Workspace>();
+export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
+	const spaces = new Map<string, IWorkspace>();
 	for (const root of ["workspaceStorage/*", "globalStorage"]) {
 		const folder = root === "globalStorage" ? "emptyWindowChatSessions" : "chatSessions";
 		for await (const file of ctx.files.glob(root + "/" + folder + "/*.json*")) {
 			if (!/^.+\.jsonl?$/.test(file.name)) continue;
 			const scope = file.key.split("/").slice(0, -2).join("/");
-			const space: Workspace = spaces.get(scope) ?? { files: new Map(), edits: new Map() };
+			const space: IWorkspace = spaces.get(scope) ?? { files: new Map(), edits: new Map() };
 			spaces.set(scope, space);
 
 			// 同名 JSON 是旧快照，不能与已经包含初始对象的 JSONL 拼接
@@ -128,11 +128,11 @@ export async function* discoverLocal(ctx: PluginContext): AsyncGenerator<Session
  * @param ctx 会话所在的 VS Code 用户目录服务
  * @param entry 目录发现时登记的工作台入口
  */
-export async function* openLocal(ctx: PluginContext, entry: EntryPoint): AsyncGenerator<TraceBatch> {
+export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
 	const path = await ctx.files.resolve(entry);
 	const { session, index, database, edit } = record(entry.data);
 	const log = new Replay(path, await ctx.files.text(path));
-	const trace: Trace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+	const trace: TTrace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	if (log.issue) trace.diagnostics.push(log.issue);
 	if (log.state?.sessionId && log.state.sessionId !== session) {
 		trace.diagnostics.push({ message: "正文会话标识与文件名不符，已停止关联", severity: "error", evidence: log.evidence(["sessionId"]) });

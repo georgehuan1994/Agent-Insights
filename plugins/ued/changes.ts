@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Entity, PluginContext, Resource, TraceBatch } from "@agent-insights/sdk";
+import type { IEntity, IPluginContext, IResource, ITraceBatch } from "@agent-insights/sdk";
 import { fields, identifier, protectLine, type TFields } from "./payload.js";
 
 /**
@@ -14,8 +14,8 @@ function digest(key: string): string {
  * 列举可验证身份的会话变更索引，同一工作区以分片版本优先
  * @param ctx 只读资源服务
  */
-export async function indexes(ctx: PluginContext): Promise<Map<string, Resource[]>> {
-	const paths = new Map<string, Resource>();
+export async function indexes(ctx: IPluginContext): Promise<Map<string, IResource[]>> {
+	const paths = new Map<string, IResource>();
 	for (const suffix of ["*.json", "*/index.json"]) {
 		for await (const file of ctx.files.glob("session-changes/*/sessions/" + suffix)) {
 			const key = /^(.+\/sessions\/[a-f0-9]{32})(?:\/index)?\.json$/.exec(file.key)?.[1];
@@ -41,7 +41,7 @@ export async function indexes(ctx: PluginContext): Promise<Map<string, Resource[
 		}
 	}
 
-	const bySession = new Map<string, Resource[]>();
+	const bySession = new Map<string, IResource[]>();
 	for (const [key, file] of paths) {
 		try {
 			const session = declared.get(key) ?? identifier((await ctx.json(file.key))?.data?.sessionId);
@@ -78,7 +78,7 @@ export function patch(hunks: unknown): string | undefined {
  * @param path 索引路径
  * @param session 外层会话 ID
  */
-export async function changes(trace: Required<TraceBatch>, ctx: PluginContext, path: string, session: string): Promise<void> {
+export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext, path: string, session: string): Promise<void> {
 	if (path.endsWith("/manifest.json")) {
 		trace.diagnostics.push({ message: "文件变更清单仍有记录，但实际索引已缺失", evidence: [{ path, pointer: "/manifest/sessions" }] });
 		return;
@@ -90,7 +90,7 @@ export async function changes(trace: Required<TraceBatch>, ctx: PluginContext, p
 	}
 
 	// 按原始调用 ID 收集实时展示，历史重放不能作为文件修改的发起方
-	const tools = new Map<string, Entity[]>();
+	const tools = new Map<string, IEntity[]>();
 	for (const entity of trace.entities) {
 		const key = identifier(entity.attributes?.toolCallId);
 		if (entity.kind === "tool" && entity.phase === "live" && key) tools.set(key, [...tools.get(key) ?? [], entity]);
@@ -107,7 +107,7 @@ export async function changes(trace: Required<TraceBatch>, ctx: PluginContext, p
 			: typeof file.baseline === "string" ? "text" : file.baseline === null ? "null" : undefined;
 		const attrs = { path: file.path, origin, batchCount, baselineSource, baseline, created, ignored };
 		const ref = { path, pointer: "/data/files/" + index, projected: true, raw: JSON.stringify(attrs) };
-		const entity: Entity = { id, type: "observation", kind: "file", title: file.path, sequence: trace.entities.length,
+		const entity: IEntity = { id, type: "observation", kind: "file", title: file.path, sequence: trace.entities.length,
 			attributes: attrs, evidence: [ref] };
 		trace.entities.push(entity);
 		trace.artifacts.push({ id, path: file.path });
@@ -140,7 +140,7 @@ export async function changes(trace: Required<TraceBatch>, ctx: PluginContext, p
 			const diff = patch(batch?.hunks);
 			const evidence = [{ path: source, pointer: (sharded ? "/data" : ref.pointer) + "/batches/" + batchIndex,
 				projected: true, ...protectLine(JSON.stringify({ toolCallId: tool, patch: diff })) }];
-			const item: Entity = { id: child, type: "observation", kind: "file", title: file.path + " · " + (batchIndex + 1),
+			const item: IEntity = { id: child, type: "observation", kind: "file", title: file.path + " · " + (batchIndex + 1),
 				sequence: trace.entities.length, attributes: { ...attrs, toolCallId: tool }, evidence };
 			trace.entities.push(item);
 			trace.relations.push({ from: id, to: child, kind: "contains", confidence: "confirmed" });

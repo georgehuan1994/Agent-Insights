@@ -1,4 +1,4 @@
-import type { Plugin, SessionDescriptor } from "@agent-insights/sdk";
+import type { IPlugin, ISessionDescriptor } from "@agent-insights/sdk";
 import { context } from "../engine/resources.js";
 import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } from "../engine/contract.js";
 
@@ -8,9 +8,9 @@ import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } fr
  * @param root 合成测试材料的目录
  * @param entryId 指定入口键，省略时取第一个可用入口
  */
-export async function readPlugin(plugin: Plugin, root: string, entryId?: string) {
+export async function readPlugin(plugin: IPlugin, root: string, entryId?: string) {
 	validatePlugin(plugin);
-	const sessions: SessionDescriptor[] = [];
+	const sessions: ISessionDescriptor[] = [];
 	const trace = emptyTrace();
 	if (plugin.source) {
 		for await (const s of plugin.source.discover(context(root))) sessions.push(s);

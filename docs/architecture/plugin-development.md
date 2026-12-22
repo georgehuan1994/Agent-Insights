@@ -115,13 +115,13 @@ export default definePlugin({
 {"role":"assistant","text":"空购物车应该禁止提交。"}
 ```
 
-执行 `node dist/cli.mjs plugin check ./chat-reader`，预期得到一个入口和两个活动。`async *` 声明异步生成器，`yield` 每次交出一项结果。`discover` 交出 `SessionDescriptor`，`open` 交出 `TraceBatch`。宿主会合并各批次并检查完整追踪。
+执行 `node dist/cli.mjs plugin check ./chat-reader`，预期得到一个入口和两个活动。`async *` 声明异步生成器，`yield` 每次交出一项结果。`discover` 交出 `ISessionDescriptor`，`open` 交出 `ITraceBatch`。宿主会合并各批次并检查完整追踪。
 
 `ctx.events.message` 接收必填的 `role`、`text`、`evidence` 和可选的毫秒时刻 `time`，生成 `message.user` 或 `message.assistant` 等类别。辅助函数使用证据路径、行、块和指针构造标识。一个物理行中有多条消息时，必须为每条消息补充不同的定位信息。
 
 ### 插件声明
 
-`definePlugin` 接收 `Plugin` 对象，模块以默认导出返回该对象。下表中带 `?` 的字段可以省略。
+`definePlugin` 接收 `IPlugin` 对象，模块以默认导出返回该对象。下表中带 `?` 的字段可以省略。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -139,7 +139,7 @@ export default definePlugin({
 
 会话是 Agent 自己定义的连续交流身份。一次会话可以包含多个分支。入口代表用户本次选择查看的分支。一个入口可以同时读取主日志、历史前缀、子代理和备份文件。
 
-| `SessionDescriptor` 字段 | 说明 |
+| `ISessionDescriptor` 字段 | 说明 |
 | --- | --- |
 | `id`、`title` | 来源内唯一的会话标识和目录标题 |
 | `entries` | 执行入口数组，无法消解冲突时可以为空 |
@@ -150,9 +150,9 @@ export default definePlugin({
 | `diagnostic?` | 诊断目录分类，可取 `window`、`session` 或 `files` |
 | `keys?` | 用于发现关联会话的键 |
 | `origin?`、`originKeys?` | 能确认的创建来源，以及适用的会话键子集。省略子集时使用全部会话键 |
-| `notice?` | 缺失、冲突或不可打开的原因 |
+| `notice?` | 入口缺失、冲突的原因或选择分支的提示 |
 
-每个 `EntryPoint` 有必填的 `id`。可选的 `title` 是分支名，`resource` 是相对数据根的文件路径，`data` 保存额外的解析参数。目录发现和入口解析可能在不同进程运行，插件应把可序列化的定位数据放在入口中。
+每个 `IEntryPoint` 有必填的 `id`。可选的 `title` 是分支名，`resource` 是相对数据根的文件路径，`data` 保存额外的解析参数。目录发现和入口解析可能在不同进程运行，插件应把可序列化的定位数据放在入口中。
 
 例如，一条线程的两份日志分别为 `base.log` 和 `retry.log`。仅当索引明确指向后者时，才把 `retry` 标成默认入口。
 
@@ -172,7 +172,7 @@ yield {
 
 ### 读取服务
 
-`PluginContext` 是宿主传给两个入口函数的上下文。数据根目录由运行配置提供。开发和检查默认使用插件下的 `fixtures`。开发者也可以执行 `node dist/cli.mjs plugin check ./cart-agent --root ./cart-agent/fixtures`，显式选择同一目录。
+`IPluginContext` 是宿主传给两个入口函数的上下文。数据根目录由运行配置提供。开发和检查默认使用插件下的 `fixtures`。开发者也可以执行 `node dist/cli.mjs plugin check ./cart-agent --root ./cart-agent/fixtures`，显式选择同一目录。
 
 以内置的 [`copilot` 插件](../copilot.md)为例，应用启动时分别为 SDK 和 VS Code 用户目录创建只读服务。插件通过 `ctx.files.glob("session-state/*/events.jsonl")` 枚举 SDK 日志，核对 `session.start` 和目录名。工作台本地聊天按窗口配对会话文件、索引和编辑状态。集成测试启动应用前，将 `COPILOT_HOME` 与 `VSCODE_USER_HOME` 分别指向临时目录，避免读取真实会话。
 
@@ -195,7 +195,7 @@ yield {
 
 ### 证据定位
 
-`EvidenceRef` 保存一个结果的出处。`path` 是必填相对路径。`line` 从 1 开始，`block` 从 0 开始，`offset` 是原始记录在解压后内容中的起始字节位置。`SourceLine.endOffset` 是包含换行符的排他结束位置。中文 UTF-8 字节数与 JavaScript 字符串长度可能不同。
+`IEvidenceRef` 保存一个结果的出处。`path` 是必填相对路径。`line` 从 1 开始，`block` 从 0 开始，`offset` 是原始记录在解压后内容中的起始字节位置。`ISourceLine.endOffset` 是包含换行符的排他结束位置。中文 UTF-8 字节数与 JavaScript 字符串长度可能不同。
 
 `pointer` 指向 JSON 内部字段，`label` 说明证据用途。`raw` 保存允许展示的内容。`projected` 标明只保留了部分字段，`masked` 标明有敏感值被遮盖。含有思考内容、注入指令、令牌或图像数据时，应在插件内先提取可公开的最小内容，宿主还会进行遮盖处理。
 
@@ -218,11 +218,13 @@ const evidence = {
 
 ### 对象和顺序
 
-`TraceBatch` 包含七个可选数组。`actors` 登记执行者，`entities` 登记活动，`relations` 连接对象，`artifacts` 和 `revisions` 保存文件及版本，`measurements` 保存度量，`diagnostics` 记录数据缺口。跨批次的前向引用会在还原完成后统一校验。
+`ITraceBatch` 包含七个可选数组。`actors` 登记执行者，`entities` 登记活动，`relations` 连接对象，`artifacts` 和 `revisions` 保存文件及版本，`measurements` 保存度量，`diagnostics` 记录数据缺口。跨批次的前向引用会在还原完成后统一校验。
 
-`Actor` 用 `id`、`name`、可选的 `role` 表示参与者。主代理与子代理各自拥有执行流。两个代理碰巧使用相同的工具调用 ID 时，应把执行流身份纳入本地对象键。
+`IActor` 用 `id`、`name`、可选的 `role` 表示参与者。主代理与子代理各自拥有执行流。两个代理碰巧使用相同的工具调用 ID 时，应把执行流身份纳入本地对象键。
 
-| `Entity` 字段 | 说明 |
+`IEntity` 表示插件从选定入口还原的一条活动记录。例如，命令从启动到退出是一段区间，宿主回放这次执行的结果时会产生一条观察记录。统计命令执行次数时只计一次。
+
+| `IEntity` 字段 | 说明 |
 | --- | --- |
 | `id` | 入口内稳定的对象标识，重复读取相同材料时保持一致 |
 | `type` | `event` 表示离散事件，`span` 表示区间，`observation` 表示宿主对原生执行的观察 |
@@ -242,15 +244,15 @@ const evidence = {
 
 ### 关系和诊断
 
-`Relation` 用 `from` 和 `to` 指定两端。`kind: "contains"` 表示归属，方向从上级指向下级。`confidence` 的值为 `confirmed` 或 `inferred`。确认的归属用于组织事件树。关系可附带独立 `evidence`，也可以由两端活动提供依据。
+`IRelation` 的 `from` 和 `to` 分别引用起点和终点的活动或文件标识。`kind: "contains"` 表示归属，方向从上级指向下级。`confidence` 的值为 `confirmed` 或 `inferred`。确认的归属用于组织事件树。关系可附带独立的 `evidence`，也可以由关联的活动提供依据。
 
-`Diagnostic` 只有 `message` 必填。`entity` 指向相关活动，`severity` 可以是 `info`、`warning` 或 `error`。`candidates` 保存候选对象 ID 数组，`evidence` 保存诊断证据。多个未完成调用都覆盖某条命令时，可以列出候选并保留独立的命令活动。仅凭时间重叠无法确认调用方。
+`IDiagnostic` 只有 `message` 必填。`entity` 指向相关活动，`severity` 可以是 `info`、`warning` 或 `error`。`candidates` 保存候选对象 ID 数组，`evidence` 保存诊断证据。多个未完成调用都覆盖某条命令时，可以列出候选并保留独立的命令活动。仅凭时间重叠无法确认调用方。
 
 ### 文件版本
 
-`Artifact` 用 `id` 和 `path` 登记被分析的文件。这里的 `path` 是 Agent 操作的工作区路径。证据中的 `path` 仍指向记录这些操作的日志。一次追踪中，同一文件只需登记一次。
+`IArtifact` 用 `id` 和 `path` 登记被分析的文件。这里的 `path` 是 Agent 操作的工作区路径。证据中的 `path` 仍指向记录这些操作的日志。一次追踪中，同一文件只需登记一次。
 
-每个 `Revision` 都要提供自身的 `id`、文件标识 `artifact` 和引起该版本的活动标识 `entity`。`before`、`after` 和 `patch` 分别表示修改前内容、修改后内容和局部差异。只保存统一补丁的日志可以仅填 `patch`。空字符串表示已知空文件，省略表示内容未知。
+每个 `IRevision` 都要提供自身的 `id`、文件标识 `artifact` 和引起该版本的活动标识 `entity`。`before`、`after` 和 `patch` 分别表示修改前内容、修改后内容和局部差异。只保存统一补丁的日志可以仅填 `patch`。空字符串表示已知空文件，省略表示内容未知。
 
 `epoch` 表示版本的位置，`checkpoint` 标识检查点，`active` 表示当前是否生效，`evidence` 提供版本依据。执行失败、被撤销或缺少基线时，插件应保留已知事实。当前工作目录可能已经多次变化，不能据此补写历史文件。
 
@@ -258,7 +260,7 @@ const evidence = {
 
 ### 读数口径
 
-一条 `Measurement` 需要 `metric`、`subject`、`value`、`unit`、`mode`、`scope`。它们分别表示指标标识、所属活动 ID、有限数值、单位、读数口径和统计覆盖范围。可选的 `deduplicationKey` 用于识别同一份读数，`evidence` 用于追溯来源。
+一条 `IMeasurement` 需要 `metric`、`subject`、`value`、`unit`、`mode`、`scope`。它们分别表示指标标识、所属活动 ID、有限数值、单位、读数口径和统计覆盖范围。可选的 `deduplicationKey` 用于识别同一份读数，`evidence` 用于追溯来源。
 
 | `mode` | 典型读数 | 处理方式 |
 | --- | --- | --- |
@@ -267,7 +269,7 @@ const evidence = {
 | `gauge` | 压缩后的上下文占用 | 查看当前值或最大值 |
 | `estimate` | 客户端估算的费用 | 保留估算范围和计价依据 |
 
-工作台按覆盖范围、指标、单位和口径分组。在组内，同一个去重键保留最后提交的读数。缺省去重键时，独立增量按提交顺序分别保留，其他口径依据所属活动区分。插件要在提交前确认读数的时间含义。
+工作台按覆盖范围、指标、单位和口径分组。在组内，同一个去重键保留最后提交的读数。省略去重键时，每条读数分别保留，再按指标声明的规则汇总。插件要在提交前确认读数的时间含义。
 
 一条模型消息分六行保存，六行都报告输出 727 Token。插件可将这六行归入同一模型对象，保留全部证据，只提交一次 `tokens.output`。若同一消息的读数从 0 更新为 353，应同时保留变化过程和采用末次读数的依据。主代理汇总和子代理明细可能覆盖同一批请求，应分别说明范围。
 
@@ -314,7 +316,7 @@ contributes: {
 
 当一个宿主通过 ACP 调用外部 Agent 时，原生执行日志与宿主展示记录可能分别保存。工作台分两步关联。会话键先限定可查询的目录范围，活动键再核对某个声明、返回或展示对象。
 
-`CorrelationKey` 包含 `namespace`、`scope`、`value` 和可选的 `version`。缺省版本为 1。四项都相同才是同一键。提供者在插件清单的 `provides` 中列出命名空间，使用者在 `consumes` 中声明所需命名空间。
+`ICorrelationKey` 包含 `namespace`、`scope`、`value` 和可选的 `version`。缺省版本为 1。四项都相同才是同一键。提供者在插件清单的 `provides` 中列出命名空间，使用者在 `consumes` 中声明所需命名空间。
 
 下面是一组可以同时出现在两侧的键。其值全部来自合成日志。
 

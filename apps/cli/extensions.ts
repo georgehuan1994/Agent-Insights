@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, context, type BuildOptions } from "esbuild";
-import { run, type Installation } from "../../packages/engine/process.js";
+import { run, type IInstallation } from "../../packages/engine/process.js";
 
 const reserved = new Set(["codex", "claude", "copilot", "ued"]);
 const sdk = fileURLToPath(new URL("./sdk.mjs", import.meta.url));
 
 /** 启用状态绑定到编译产物，任何替换均需重新确认 */
-interface RecordEntry extends Installation {
+interface IRecordEntry extends IInstallation {
 	/** 安装清单中的固定标识 */
 	id: string;
 
@@ -23,7 +23,7 @@ interface RecordEntry extends Installation {
 }
 
 /** 构建前只能静态读取包清单 */
-interface PackageInfo {
+interface IPackageInfo {
 	/** 清单标识或去除 npm 作用域后的包名 */
 	id: string;
 
@@ -47,7 +47,7 @@ function checkId(id: string) {
  * @param home 应用配置根目录
  * @param record 已安装插件
  */
-function verified(home: string, record: RecordEntry): boolean {
+function verified(home: string, record: IRecordEntry): boolean {
 	try {
 		checkId(record.id);
 		const path = modulePath(home, record.id, record.digest);
@@ -62,7 +62,7 @@ function verified(home: string, record: RecordEntry): boolean {
  * 读取安装清单，拒绝用空清单覆盖已损坏的配置
  * @param home 应用配置根目录
  */
-function registry(home: string): RecordEntry[] {
+function registry(home: string): IRecordEntry[] {
 	const file = join(home, "plugins.json");
 	if (!existsSync(file)) return [];
 	const records = JSON.parse(readFileSync(file, "utf8"));
@@ -74,7 +74,7 @@ function registry(home: string): RecordEntry[] {
  * 从配置恢复经过信任且未发生变化的插件
  * @param home 应用配置根目录
  */
-export function installed(home: string): Installation[] {
+export function installed(home: string): IInstallation[] {
 	return registry(home).filter(item => item.enabled === true && verified(home, item)).map(({ id, root, module }) => ({ id, root, module }));
 }
 
@@ -150,7 +150,7 @@ function download(spec: string, directory: string) {
  * @param dir 插件目录
  * @param root 显式数据目录，缺省使用插件随附的 fixtures
  */
-function inspect(dir: string, root?: string): PackageInfo {
+function inspect(dir: string, root?: string): IPackageInfo {
 	const directory = realpathSync(dir);
 	const pkg = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
 	const id = pkg.agentInsights?.id ?? pkg.name?.split("/").pop();
@@ -166,7 +166,7 @@ function inspect(dir: string, root?: string): PackageInfo {
  * 将插件和依赖打包为单个模块，开发环境与安装环境共享宿主的 SDK
  * @param pkg 本地包的静态元数据
  */
-function options(pkg: PackageInfo): BuildOptions {
+function options(pkg: IPackageInfo): BuildOptions {
 	return {
 		entryPoints: [pkg.entry], bundle: true, platform: "node", target: "node22", format: "esm",
 		write: false, logLevel: "warning", alias: { "@agent-insights/sdk": sdk }
@@ -178,7 +178,7 @@ function options(pkg: PackageInfo): BuildOptions {
  * @param config 临时运行的插件
  * @param dir 临时快照目录
  */
-async function check(config: Installation, dir: string) {
+async function check(config: IInstallation, dir: string) {
 	const start = performance.now();
 	const first = await run(config);
 	if (first.missing) throw new Error("缺少测试数据，请使用 --root 指定数据目录");
@@ -213,7 +213,7 @@ async function check(config: Installation, dir: string) {
  * @param pkg 开发包
  * @param launch 启动工作台并返回目录刷新方法
  */
-async function dev(pkg: PackageInfo, launch: (config: Installation) => Promise<() => void>) {
+async function dev(pkg: IPackageInfo, launch: (config: IInstallation) => Promise<() => void>) {
 	const dir = mkdtempSync(join(tmpdir(), "agent-insights-dev-"));
 	const config = { id: pkg.id, root: pkg.root, module: join(dir, "plugin.mjs") };
 	const clean = () => rmSync(dir, { recursive: true, force: true });
@@ -257,7 +257,7 @@ async function dev(pkg: PackageInfo, launch: (config: Installation) => Promise<(
  * @param args 去除 plugin 前缀后的命令行
  * @param launch 启动开发工作台并返回重载回调
  */
-export async function extensions(home: string, args: string[], launch: (config: Installation) => Promise<() => void>): Promise<void> {
+export async function extensions(home: string, args: string[], launch: (config: IInstallation) => Promise<() => void>): Promise<void> {
 	const [action, target] = args;
 	const index = args.indexOf("--root");
 	const root = index < 0 ? args.find(value => value.startsWith("--root="))?.slice(7) : args[index + 1];

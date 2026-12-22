@@ -11,9 +11,9 @@ const paths = new Map([
  * 为会话徽标和快捷筛选按钮显示随应用打包的产品图标
  * @param props 会话来源，产品名称由图标旁的文字提供
  */
-export function AgentLogo({plugin}: {
+export function AgentLogo({ plugin }: {
 	/** 来源插件标识，如 GitHub Copilot 的 `copilot` */
-	plugin:string;
+	plugin: string;
 }) {
 	// 按插件标识区分产品，同一客户端可能使用不同 Agent
 	const path = paths.get(plugin);

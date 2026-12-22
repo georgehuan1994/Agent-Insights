@@ -1,10 +1,10 @@
-import type { EntryPoint, PluginContext, Resource, SessionDescriptor, SourceLine } from "@agent-insights/sdk";
+import type { IEntryPoint, IPluginContext, IResource, ISessionDescriptor, ISourceLine } from "@agent-insights/sdk";
 
 const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 const rollout = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-(" + uuid + ")(?:_(" + uuid + "))?\\.jsonl(?:\\.zst)?$", "i");
 
 /** 由文件名拆分出的线程和物理文件 */
-export interface Segment extends Resource {
+export interface ISegment extends IResource {
 	/** 逻辑线程 ID */
 	thread: string;
 
@@ -13,12 +13,12 @@ export interface Segment extends Resource {
 }
 
 /** 已排除物理身份冲突的索引 */
-export interface Catalog {
+export interface ICatalog {
 	/** 按物理 ID 索引的日志，空值表示同名冲突 */
-	files: Map<string, Segment | null>;
+	files: Map<string, ISegment | null>;
 
 	/** 各逻辑线程的可用入口 */
-	sessions: Map<string, SessionDescriptor>;
+	sessions: Map<string, ISessionDescriptor>;
 }
 
 /**
@@ -63,7 +63,7 @@ function client(originator: unknown, source: unknown): string | undefined {
  * @param ctx 插件资源服务
  * @param file 预览的物理文件
  */
-async function preview(ctx: PluginContext, file: Segment) {
+async function preview(ctx: IPluginContext, file: ISegment) {
 	try {
 		const text = await ctx.files.text(file.key, 128 * 1024);
 		const header = JSON.parse(text.split("\n", 1)[0]!);
@@ -87,9 +87,9 @@ function logName(path: unknown) {
  * @param ctx 来源根为 Codex 主目录的资源服务
  * @param discover 是否需要为列表采样标题和客户端
  */
-export async function catalog(ctx: PluginContext, discover: boolean): Promise<Catalog> {
-	const files = new Map<string, Segment | null>();
-	const groups = new Map<string, Segment[]>();
+export async function catalog(ctx: IPluginContext, discover: boolean): Promise<ICatalog> {
+	const files = new Map<string, ISegment | null>();
+	const groups = new Map<string, ISegment[]>();
 	for (const pattern of ["sessions/**/*", "archived_sessions/**/*"]) {
 		for await (const file of ctx.files.glob(pattern)) {
 			const match = rollout.exec(file.name);
@@ -138,13 +138,13 @@ export async function catalog(ctx: PluginContext, discover: boolean): Promise<Ca
 	}
 
 	// 只在物理身份唯一且库中路径匹配，或文件本身唯一时提供默认入口
-	const sessions = new Map<string, SessionDescriptor>();
+	const sessions = new Map<string, ISessionDescriptor>();
 	for (const [id, group] of groups) {
 		const row = state.get(id) ?? {};
 		const current = logName(row.rollout_path);
 		const available = group.filter(file => files.get(file.physical));
 		const preferred = group.length === 1 ? available[0] : available.find(file => logName(file.name) === current);
-		const entries: EntryPoint[] = available.map(file => ({ id: file.physical, resource: file.key,
+		const entries: IEntryPoint[] = available.map(file => ({ id: file.physical, resource: file.key,
 			title: (file.physical === id ? "原始日志" : "历史分支") + " · " + file.name.slice(8, 27) + " · " + file.physical.slice(-8) }));
 		const meta = discover && preferred && (!row.originator || !row.cwd) ? await preview(ctx, preferred) : undefined;
 		const workspace = string(row.cwd ?? meta?.cwd)?.replace(/^\\\\\?\\/, "");
@@ -169,7 +169,7 @@ export async function catalog(ctx: PluginContext, discover: boolean): Promise<Ca
  * @param index 打开主会话时枚举的物理日志
  * @param thread 派发记录中声明的子线程 ID
  */
-export async function activeChild(ctx: PluginContext, index: Catalog, thread: string) {
+export async function activeChild(ctx: IPluginContext, index: ICatalog, thread: string) {
 	const session = index.sessions.get(thread);
 	if (!session?.entries.length) return;
 	if (session.preferred) return index.files.get(session.preferred);
@@ -188,15 +188,15 @@ export async function activeChild(ctx: PluginContext, index: Catalog, thread: st
  * @param segment 要打开的物理日志
  * @returns 首条记录为所选入口元数据的引用，rows 按历史顺序排列
  */
-export async function history(ctx: PluginContext, files: Catalog["files"], segment: Segment) {
-	const parts: SourceLine[][] = [];
+export async function history(ctx: IPluginContext, files: ICatalog["files"], segment: ISegment) {
+	const parts: ISourceLine[][] = [];
 	const visited = new Set<string>();
-	let current: Segment | null | undefined = segment;
+	let current: ISegment | null | undefined = segment;
 	let until: number | undefined;
 	let offset: number | undefined;
 	while (current && !visited.has(current.physical)) {
 		visited.add(current.physical);
-		const rows: SourceLine[] = [];
+		const rows: ISourceLine[] = [];
 		let ordinal: number | undefined;
 		for await (const line of ctx.jsonl(current.key)) {
 			// 只要求继承的前缀完整，旧分支尾部仍可能处于写入状态

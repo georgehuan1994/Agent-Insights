@@ -1,11 +1,11 @@
-import { definePlugin, type EntryPoint, type PluginContext, type SessionDescriptor, type TraceBatch } from "@agent-insights/sdk";
+import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
 import { observe } from "./observe.js";
 import { identifier, protectLine } from "./payload.js";
 import { catalogFrames, type TBackend } from "./protocol.js";
 
 /** 只保存历史记录中用于定位和显示的字段 */
-interface History {
+interface IHistory {
 	/** 相对状态文件 */
 	path: string;
 
@@ -29,7 +29,7 @@ interface History {
 }
 
 /** 按宿主会话归并的目录信息 */
-interface Host {
+interface IHost {
 	/** 外层会话 ID */
 	session: string;
 
@@ -46,7 +46,7 @@ interface Host {
 	logs: Set<string>;
 
 	/** 全局与工作区内的目录项 */
-	history: History[];
+	history: IHistory[];
 
 	/** 最近一次日志更新的毫秒时间戳 */
 	last?: number;
@@ -66,9 +66,9 @@ function caption(value: unknown): string | undefined {
  * @param ctx 插件资源服务
  * @param path 状态文件路径
  */
-async function history(ctx: PluginContext, path: string): Promise<History[]> {
+async function history(ctx: IPluginContext, path: string): Promise<IHistory[]> {
 	const entries = (await ctx.json(path))?.["acp.sessionHistory"]?.entries;
-	const rows: History[] = [];
+	const rows: IHistory[] = [];
 	if (!Array.isArray(entries)) return rows;
 	for (const [index, entry] of entries.entries()) {
 		const backend = entry?.agentId === "claude-code" ? "claude" : entry?.agentId === "codex" ? "codex" : undefined;
@@ -85,15 +85,15 @@ async function history(ctx: PluginContext, path: string): Promise<History[]> {
  * 枚举窗口、宿主会话和文件追踪，每个原生键只由宿主会话对外提供
  * @param ctx 当前 UED 用户数据目录的资源服务
  */
-async function* discover(ctx: PluginContext): AsyncGenerator<SessionDescriptor> {
-	const hosts = new Map<string, Host>();
+async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
+	const hosts = new Map<string, IHost>();
 
 	/**
 	 * 依据后端和完整会话标识取得宿主记录
 	 * @param backend 原生后端
 	 * @param session 外层会话 ID
 	 */
-	function host(backend: TBackend, session: string): Host {
+	function host(backend: TBackend, session: string): IHost {
 		const key = backend + "~" + session;
 		const record = hosts.get(key) ?? { backend, session, native: new Set([session]), logs: new Set<string>(), history: [] };
 		hosts.set(key, record);
@@ -156,8 +156,8 @@ async function* discover(ctx: PluginContext): AsyncGenerator<SessionDescriptor> 
  * @param ctx 插件资源服务
  * @param entry 经过发现的入口
  */
-async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerator<TraceBatch> {
-	const trace: Required<TraceBatch> = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
+	const trace: Required<ITraceBatch> = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	const data = entry.data;
 	for (const path of Array.isArray(data?.states) ? data.states : []) {
 		try {

@@ -3,12 +3,12 @@ import { basename, isAbsolute, join, matchesGlob, relative, resolve, sep } from 
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { zstdDecompressSync } from "node:zlib";
-import type { PluginContext, Resource } from "@agent-insights/sdk";
+import type { IPluginContext, IResource } from "@agent-insights/sdk";
 
 const maxSize = 256 * 1024 * 1024;
 
 /** 单次读取的版本依赖，目录用于检测新分支，数据库包含写前日志 */
-export type Stamps = Map<string,string>;
+export type TStamps = Map<string, string>;
 
 /**
  * 获取文件身份和纳秒精度的版本信息
@@ -23,7 +23,7 @@ export function stamp(path: string): string {
  * 检查依赖的文件或目录元数据是否变化，内容是否相同还需核对入口
  * @param versions 快照读取时记录的依赖
  */
-export function changed(versions: Stamps): boolean {
+export function changed(versions: TStamps): boolean {
 	for (const [path, version] of versions) if (stamp(path) !== version) return true;
 	return false;
 }
@@ -31,16 +31,16 @@ export function changed(versions: Stamps): boolean {
 /** 保持单次解析的 SQLite 读事务以及追加日志的完整前缀 */
 export class ReadBoundary {
 	/** 每个数据库文件仅打开一个只读事务 */
-	readonly databases = new Map<string,DatabaseSync>();
+	readonly databases = new Map<string, DatabaseSync>();
 
 	/** 解析器已经读完的日志字节长度和内容摘要 */
-	private readonly prefixes = new Map<string,readonly [number,string]>();
+	private readonly prefixes = new Map<string, readonly [number, string]>();
 
 	/** 同一文件在多次读取时是否出现不同内容 */
 	private conflict = false;
 
 	/** 尚未写完的文件，记录相对路径和从 1 开始的行号 */
-	readonly partial = new Map<string,number>();
+	readonly partial = new Map<string, number>();
 
 	/**
 	 * 记录已读文件摘要，仅对同一物理日志允许继续追加
@@ -51,28 +51,28 @@ export class ReadBoundary {
 		const digest = createHash("sha256").update(body).digest("hex");
 		const previous = this.prefixes.get(file);
 		if (previous && previous[1] !== digest) this.conflict = true;
-		this.prefixes.set(file,[body.length,digest]);
+		this.prefixes.set(file, [body.length, digest]);
 	}
 
 	/**
 	 * 验证已读内容，允许在读事务期间写入数据库或在完整日志之后继续追加
 	 * @param versions 读取时登记的所有资源版本
 	 */
-	coherent(versions: Stamps) {
+	coherent(versions: TStamps) {
 		if (this.conflict) return false;
 		for (const [file, initial] of versions) {
 			const latest = stamp(file);
 			if (initial === latest) continue;
-			if (this.databases.has(file) || file.endsWith("-wal") && this.databases.has(file.slice(0,-4))) continue;
+			if (this.databases.has(file) || file.endsWith("-wal") && this.databases.has(file.slice(0, -4))) continue;
 			const saved = this.prefixes.get(file);
-			if (!saved || latest.split(":").slice(0,2).join(":") !== initial.split(":").slice(0,2).join(":")
+			if (!saved || latest.split(":").slice(0, 2).join(":") !== initial.split(":").slice(0, 2).join(":")
 				|| Number(latest.split(":")[2]) <= saved[0]) return false;
 
 			// 仅文件增长且旧内容逐字节一致时保留旧前缀，覆盖或替换必须重建
-			const fd = openSync(file,"r");
+			const fd = openSync(file, "r");
 			try {
 				const previous = Buffer.alloc(saved[0]);
-				if (readSync(fd,previous,0,previous.length,0) !== previous.length
+				if (readSync(fd, previous, 0, previous.length, 0) !== previous.length
 					|| createHash("sha256").update(previous).digest("hex") !== saved[1]) return false;
 			} finally {
 				closeSync(fd);
@@ -109,13 +109,13 @@ function confined(root: string, key: string): string {
  * @param key 插件随证据保存的相对路径
  * @param line 从 1 开始的物理行
  */
-export function editorLocation(root: string, versions: Stamps, key: string, line = 1): string | undefined {
+export function editorLocation(root: string, versions: TStamps, key: string, line = 1): string | undefined {
 	if (!/\.(?:jsonl?|log|txt|ndjson)$/i.test(key) || !Number.isSafeInteger(line) || line < 1) return;
-	const path = confined(realpathSync(root),key);
+	const path = confined(realpathSync(root), key);
 	if (!versions.has(path) || versions.get(path) !== stamp(path) || !statSync(path).isFile()) return;
-	const file = path.replaceAll("\\","/");
+	const file = path.replaceAll("\\", "/");
 	if (file.startsWith("//") || /[\u0000-\u001f]/.test(file)) return;
-	const uri = file.split("/").map((s,i) => !i && /^[a-z]:$/i.test(s) ? s : encodeURIComponent(s)).join("/");
+	const uri = file.split("/").map((s, i) => !i && /^[a-z]:$/i.test(s) ? s : encodeURIComponent(s)).join("/");
 	return "vscode://file" + (uri.startsWith("/") ? "" : "/") + uri + ":" + line + ":1";
 }
 
@@ -126,7 +126,7 @@ export function editorLocation(root: string, versions: Stamps, key: string, line
  * @param signal 取消信号
  * @param boundary 快照构建期间共享的只读边界，目录预览不保留事务
  */
-export function context(directory: string, versions: Stamps = new Map(), signal = new AbortController().signal, boundary?: ReadBoundary): PluginContext {
+export function context(directory: string, versions: TStamps = new Map(), signal = new AbortController().signal, boundary?: ReadBoundary): IPluginContext {
 	const root = realpathSync(directory);
 	let sequence = 0;
 
@@ -152,7 +152,7 @@ export function context(directory: string, versions: Stamps = new Map(), signal 
 		if (!size.isFile() || Math.min(limit ?? size.size, size.size) > maxSize) throw new Error("资源类型或大小不受支持");
 		if (limit === undefined || limit >= size.size) {
 			const data = readFileSync(path);
-			if (/\.(?:jsonl|log)$/i.test(path)) boundary?.capture(path,data);
+			if (/\.(?:jsonl|log)$/i.test(path)) boundary?.capture(path, data);
 			return data;
 		}
 		const data = Buffer.alloc(limit);
@@ -178,7 +178,7 @@ export function context(directory: string, versions: Stamps = new Map(), signal 
 	 * 从不含通配符的路径前缀开始遍历，避免扫描无关目录
 	 * @param pattern 使用正斜线分段的通配路径
 	 */
-	async function* glob(pattern: string): AsyncGenerator<Resource> {
+	async function* glob(pattern: string): AsyncGenerator<IResource> {
 		const parts = pattern.replaceAll("\\", "/").split("/");
 		if (parts.some(p => !p || p === ".." || p.includes(":"))) throw new Error("无效匹配路径");
 		const seen = new Set<string>();
@@ -188,7 +188,7 @@ export function context(directory: string, versions: Stamps = new Map(), signal 
 		 * @param base 相对目录
 		 * @param i 当前模式段
 		 */
-		function* walk(base: string, i: number): Generator<Resource> {
+		function* walk(base: string, i: number): Generator<IResource> {
 			const part = parts[i];
 			if (!part) return;
 			const last = i === parts.length - 1;
@@ -213,7 +213,7 @@ export function context(directory: string, versions: Stamps = new Map(), signal 
 			// 通配段仍需观察目录，以发现新出现的候选分支
 			const absolute = track(base);
 			if (part === "**" && !last) yield* walk(base, i + 1);
-			for (const child of readdirSync(absolute, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) {
+			for (const child of readdirSync(absolute, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
 				if (child.isSymbolicLink() || (part !== "**" && !matchesGlob(child.name, part))) continue;
 				const key = base ? base + "/" + child.name : child.name;
 				if (child.isDirectory() && (!last || part === "**")) {
@@ -259,7 +259,7 @@ export function context(directory: string, versions: Stamps = new Map(), signal 
 				try {
 					if (!opened) {
 						db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
-						boundary?.databases.set(path,db);
+						boundary?.databases.set(path, db);
 					}
 					return db.prepare(sql).all(...params);
 				} finally {
@@ -295,7 +295,7 @@ export function context(directory: string, versions: Stamps = new Map(), signal 
 				} catch {
 					// 首行和中间行出错必须报告失败，只对未换行的残缺尾行返回明确诊断
 					if (boundary && next === -1 && line > 1) {
-						boundary.partial.set(path,line);
+						boundary.partial.set(path, line);
 						return;
 					}
 					throw new Error("JSONL 第 " + line + " 行无效");

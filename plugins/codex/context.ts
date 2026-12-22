@@ -1,7 +1,7 @@
 import { string } from "./catalog.js";
 
 /** 上下文中可独立定位的内容，正文只来自当时写入日志的可见部分 */
-export interface Context {
+export interface IContext {
 	/** 用于分组的稳定名称 */
 	title: string;
 
@@ -25,7 +25,7 @@ export interface Context {
 }
 
 /** 同一原始消息中的对话正文和附带上下文 */
-interface MessageParts {
+interface IMessageParts {
 	/** 仅包含可见的发言文本 */
 	body: string;
 
@@ -36,7 +36,7 @@ interface MessageParts {
 	image: boolean;
 
 	/** 各上下文块，按原始顺序排列 */
-	contexts: Context[];
+	contexts: IContext[];
 }
 
 // 在保留正文的同时标明其中被省略的敏感片段
@@ -88,7 +88,7 @@ function stateFields(value: unknown, depth = 0): Record<string, unknown> {
  * 从环境说明中保留有明确边界的可见字段，未知字段不按普通文本回放
  * @param body 用户角色中附带的环境说明
  */
-function environment(body: string): Context {
+function environment(body: string): IContext {
 	// 先移除整段私密内容，避免把变量表里碰巧同名的字段当作工作目录
 	const safe = visible(body);
 	const fields = /<(cwd|shell|current_date|timezone|os|platform|workspace_root|working_directory)>([^<>]*)<\/\1>/gi;
@@ -136,7 +136,7 @@ const instructions = new Map<string, [title: string, preview: string, explanatio
  * @param text 当前块的明文内容，非文本块为空
  * @returns 可公开的上下文，普通发言返回空值
  */
-function contextBlock(role: string, kind: string, text: string): Context | undefined {
+function contextBlock(role: string, kind: string, text: string): IContext | undefined {
 	// 附件和推理块可能与指令共用消息角色，不能按角色将其文本当作指令
 	if (/(?:reasoning|thinking|attachment|input_image)/i.test(kind)) {
 		return { title: "非指令上下文", explanation: "该内容块记录了附件或推理信息", preview: "内容受保护", masked: true };
@@ -185,11 +185,11 @@ function contextBlock(role: string, kind: string, text: string): Context | undef
  * @param payload 模型消息或已完成的消息条目
  * @param role 从消息角色或完成条目类型取得的身份
  */
-export function messageParts(payload: any, role: string): MessageParts {
+export function messageParts(payload: any, role: string): IMessageParts {
 	const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds;
 	const content = payload.content;
 	const blocks = Array.isArray(content) && content.length ? content : [{ type: "text", text: content }];
-	const contexts: Context[] = [];
+	const contexts: IContext[] = [];
 	const body: string[] = [];
 	let human = false;
 	let image = false;
@@ -232,7 +232,7 @@ export function messageParts(payload: any, role: string): MessageParts {
 }
 
 /** 工具声明中的可见名称和本地提供的用途说明 */
-interface ToolSummary {
+interface IToolSummary {
 	/** 原生工具名，名称无法识别或含敏感信息时省略 */
 	name?: string;
 
@@ -241,9 +241,9 @@ interface ToolSummary {
 }
 
 /** 顶层声明可以是单个工具，也可以是包含一组工具的命名空间 */
-interface ToolGroup extends ToolSummary {
+interface IToolGroup extends IToolSummary {
 	/** 按原始顺序排列的子工具，空数组表示已知为空，缺省表示未记录子清单 */
-	tools?: ToolSummary[];
+	tools?: IToolSummary[];
 }
 
 // 仅使用已核实的名称对应的本地说明，同名工具在不同命名空间内可以有不同用途
@@ -278,7 +278,7 @@ const toolPurposes = new Map<string, string>([
  * @param declaration 原始工具声明，可能使用直接名称或嵌套的函数名称
  * @param namespace 所属命名空间，顶层省略，空字符串表示所属分组名称未识别
  */
-function toolSummary(declaration: unknown, namespace?: string): ToolSummary {
+function toolSummary(declaration: unknown, namespace?: string): IToolSummary {
 	if (!declaration || typeof declaration !== "object") return {};
 	const nested = "function" in declaration ? declaration.function : undefined;
 	const name = ("name" in declaration && string(declaration.name)) ||
@@ -294,8 +294,8 @@ function toolSummary(declaration: unknown, namespace?: string): ToolSummary {
  * 按声明中的层级提取命名空间及其直接子工具，保留无法识别的条目位置
  * @param declaration 顶层工具或命名空间
  */
-function toolGroup(declaration: unknown): ToolGroup {
-	const group: ToolGroup = toolSummary(declaration);
+function toolGroup(declaration: unknown): IToolGroup {
+	const group: IToolGroup = toolSummary(declaration);
 	if (declaration && typeof declaration === "object" && "tools" in declaration && Array.isArray(declaration.tools)) {
 		group.tools = declaration.tools.map(item => toolSummary(item, group.name ?? ""));
 	}
@@ -307,7 +307,7 @@ function toolGroup(declaration: unknown): ToolGroup {
  * @param tools 记录中的工具清单，空数组表示已知为零项
  * @param dynamic 是否为动态工具清单更新
  */
-export function toolContext(tools: unknown, dynamic: boolean): Context {
+export function toolContext(tools: unknown, dynamic: boolean): IContext {
 	// 延续顶层条目数的口径，不能将命名空间中的工具再次计入
 	const list = Array.isArray(tools) ? tools.map(toolGroup) : undefined;
 	const names = list?.flatMap(item => item.name ? [item.name] : []);
@@ -326,7 +326,7 @@ export function toolContext(tools: unknown, dynamic: boolean): Context {
  * @param payload 轮次配置或线程设置
  * @param sourceType 原始记录类别，如 `turn_context`
  */
-export function settingsContext(payload: any, sourceType: string): Context {
+export function settingsContext(payload: any, sourceType: string): IContext {
 	// 线程快照使用独立的设置对象，配置更新仅采集推理强度，不保留推理内容
 	const settings = sourceType === "thread_settings_applied" ? payload.thread_settings ?? payload : payload;
 	const values = stateFields(settings);

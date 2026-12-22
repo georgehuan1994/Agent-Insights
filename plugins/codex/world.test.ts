@@ -22,7 +22,7 @@ test("命令会话的部分更新保留同级字段，批量变更汇总到一�
 	const patch = { full: false, state: { command_sessions: { sessions: { 101: exit, 102: exit } } } };
 	const done = world.read(patch);
 	assert.equal(done.preview, "2 个命令会话 Running → Exited");
-	assert.deepEqual(done.fields?.stateDelta, [101,102].map(id => ({
+	assert.deepEqual(done.fields?.stateDelta, [101, 102].map(id => ({
 		action: "change", label: "命令会话 #" + id, path: "command_sessions.sessions." + id, before: "Running", after: "Exited"
 	})));
 	assert.deepEqual(world.read(patch).fields?.stateDelta, []);
@@ -117,5 +117,5 @@ test("项目指令等长变更和环境更新可识别，公开投影不携带�
 	assert.match(next.preview!, /内容已变更.*pwsh → bash/);
 	assert.match(JSON.stringify(next.fields?.stateDelta), /"remove".*已附加页面/);
 	assert.doesNotMatch(JSON.stringify(next.fields?.state), /pwsh|directory|approved_command_prefixes/);
-	assert.doesNotMatch(JSON.stringify([initial,next]), /hidden-/);
+	assert.doesNotMatch(JSON.stringify([initial, next]), /hidden-/);
 });

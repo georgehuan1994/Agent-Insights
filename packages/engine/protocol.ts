@@ -1,15 +1,16 @@
-import type { Actor, Artifact, Contributions, Diagnostic, Entity, Measurement, Relation, Revision, SessionDescriptor } from "@agent-insights/sdk";
+import type { IActor, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
-export interface SessionRow extends Omit<SessionDescriptor,"keys" | "origin" | "originKeys"> {
+export interface ISessionRow extends Omit<ISessionDescriptor, "keys" | "origin" | "originKeys"> {
 	/** 插件 ID */
 	plugin: string;
 
 	/** 插件名称 */
 	agent: string;
 }
+
 /** 插件运行状态 */
-export interface PluginInfo {
+export interface IPluginInfo {
 	/** 标识 */
 	id: string;
 
@@ -26,7 +27,7 @@ export interface PluginInfo {
 	message?: string;
 
 	/** 声明的扩展 */
-	contributes?: Contributions;
+	contributes?: IContributions;
 
 	/** 耗时，毫秒 */
 	elapsed?: number;
@@ -37,16 +38,18 @@ export interface PluginInfo {
 	/** 是否提供宿主诊断 */
 	diagnostic?: boolean;
 }
+
 /** 会话目录 */
-export interface Catalog {
+export interface ICatalog {
 	/** 逻辑会话 */
-	sessions: SessionRow[];
+	sessions: ISessionRow[];
 
 	/** 插件面板 */
-	plugins: PluginInfo[];
+	plugins: IPluginInfo[];
 }
+
 /** 已发布的不可变分析结果 */
-export interface Snapshot {
+export interface ISnapshot {
 	/** 快照 ID */
 	id: string;
 
@@ -66,7 +69,7 @@ export interface Snapshot {
 	resources: number;
 }
 /** 相对于所选快照的会话内容检查结果 */
-export type Changes = {
+export type TChanges = {
 	/** 是否检测到不同的会话内容 */
 	changed: false;
 } | {
@@ -77,45 +80,47 @@ export type Changes = {
 	version: string;
 };
 /** 摘要视图，text 截断，attributes 仅含短标量 */
-export interface Row extends Omit<Entity,"evidence" | "keys"> {
+export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 	/** 脱敏内容和证据的校验值，防止同一行号后来被其他对象复用 */
 	anchor: string;
 }
+
 /** 查询结果 */
-export interface Page {
+export interface IPage {
 	/** 当前页 */
-	items: Row[];
+	items: IRow[];
 
 	/** 匹配数 */
 	total: number;
 }
 /** 文件版本索引 */
-export type Version = Omit<Revision, "before" | "after" | "patch" | "evidence">;
+export type TVersion = Omit<IRevision, "before" | "after" | "patch" | "evidence">;
 /** 分析概览 */
-export interface Overview {
+export interface IOverview {
 	/** 是否还有未完成的独立分析 */
 	pending?: boolean;
 
 	/** 参与者 */
-	actors: Actor[];
+	actors: IActor[];
 
 	/** 文件 */
-	artifacts: Artifact[];
+	artifacts: IArtifact[];
 
 	/** 版本 */
-	revisions: Version[];
+	revisions: TVersion[];
 
 	/** 局部关系 */
-	relations: Relation[];
+	relations: IRelation[];
 
 	/** 读数 */
-	measurements: Measurement[];
+	measurements: IMeasurement[];
 
 	/** 提示 */
-	diagnostics: Diagnostic[];
+	diagnostics: IDiagnostic[];
 }
+
 /** 跨来源的已核对对象或候选 */
-export interface Related {
+export interface IRelated {
 	/** 另一个入口 */
 	entry: string;
 
@@ -126,21 +131,22 @@ export interface Related {
 	snapshot: string;
 
 	/** 另一端的内容及证据 */
-	entity: Entity;
+	entity: IEntity;
 
 	/** 判定 */
 	confidence: "confirmed" | "ambiguous";
 }
+
 /** 检查器数据 */
-export interface Detail {
+export interface IDetail {
 	/** 含完整正文与证据 */
-	entity: Entity;
+	entity: IEntity;
 
 	/** 执行状态 */
-	state: Record<string,unknown>;
+	state: Record<string, unknown>;
 
 	/** 跨来源关联 */
-	related: Related[];
+	related: IRelated[];
 
 	/** 是否需稍后重试关联 */
 	pending: boolean;

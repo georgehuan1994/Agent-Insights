@@ -1,74 +1,74 @@
-import type { Row } from "../../packages/engine/protocol.ts";
+import type { IRow } from "../../packages/engine/protocol.ts";
 
 /**
  * 优先使用插件解释的活动名称，保留配对和统计依赖的原始标题
  * @param row 已脱敏的活动摘要或完整活动
  */
-export function activityTitle(row: Pick<Row,"title" | "attributes">): string {
+export function activityTitle(row: Pick<IRow, "title" | "attributes">): string {
 	const name = row.attributes?.displayName;
-	return typeof name==="string" && name.trim() ? name : row.title;
+	return typeof name === "string" && name.trim() ? name : row.title;
 }
 
 /**
  * 用已确认配对的调用作为异常标识，未关联的活动按各自标识保留
  * @param row 当前活动，无需依赖原生调用名或其顺序
  */
-export function failureKey(row: Row): string {
+export function failureKey(row: IRow): string {
 	const owner = row.attributes?.callEntity;
-	return typeof owner==="string" && owner ? owner : row.id;
+	return typeof owner === "string" && owner ? owner : row.id;
 }
 
 /**
  * 同一次失败只产生一个跳转目标，保留全部命中活动供筛选和查看证据
  * @param rows 当前范围内按执行顺序排列的活动
  */
-export function failuresIn(rows: Row[]) {
-	const matched: Row[] = [];
-	const targets = new Map<string,Row>();
+export function failuresIn(rows: IRow[]) {
+	const matched: IRow[] = [];
+	const targets = new Map<string, IRow>();
 	for (const row of rows) {
-		if (row.outcome!=="failed" && row.outcome!=="denied") continue;
+		if (row.outcome !== "failed" && row.outcome !== "denied") continue;
 		matched.push(row);
 
 		// 仅命中回执时仍能跳转，调用本身可见时优先定位调用
 		const key = failureKey(row);
-		if (!targets.has(key) || key===row.id) targets.set(key,row);
+		if (!targets.has(key) || key === row.id) targets.set(key, row);
 	}
 	const count = targets.size;
-	const label = count===matched.length ? count+" 项异常" : count+" 次异常 · "+matched.length+" 条记录";
-	return {matched, targets:[...targets.values()], count, label};
+	const label = count === matched.length ? count + " 项异常" : count + " 次异常 · " + matched.length + " 条记录";
+	return { matched, targets: [...targets.values()], count, label };
 }
 
 /** 两次发言之间可独立展开的一段执行记录 */
-export interface ProcessGroup {
+export interface IProcessGroup {
 	/** 第一条活动的标识，仅用于保存展开状态 */
 	id: string;
 
 	/** 按执行归属排列的真实活动，包含派发给子代理的记录 */
-	activities: Row[];
+	activities: IRow[];
 }
 
 /** 浏览事件时可核对的主线前文，发言只说明先后顺序 */
-export interface ReadingContext {
+export interface IReadingContext {
 	/** 经包含关系确认的主线轮次，只有会话记录时省略 */
-	turn?: Row;
+	turn?: IRow;
 
 	/** 本轮用户提问，缺少轮次时取同一来源此前的提问 */
-	question?: Row;
+	question?: IRow;
 
 	/** 截至当前活动最近一次主线助手发言 */
-	assistant?: Row;
+	assistant?: IRow;
 
 	/** 本次提问后最近一次明确标记的用户补充 */
-	supplement?: Row;
+	supplement?: IRow;
 }
 
 /** 当前快照的对话顺序与反向定位索引 */
-export interface Conversation {
+export interface IConversation {
 	/** 主线发言及其前后各段执行过程 */
-	stream: (Row | ProcessGroup)[];
+	stream: (IRow | IProcessGroup)[];
 
 	/** 按主线顺序排列的消息目录 */
-	messages: Row[];
+	messages: IRow[];
 
 	/** 活动 ID 对应的执行段，主线发言不在其中 */
 	owner: Map<string, string>;
@@ -77,36 +77,36 @@ export interface Conversation {
 	delegated: Set<string>;
 
 	/** 按真实活动 ID 查找筛选前的主线前文，缺少依据时不登记 */
-	context: Map<string, ReadingContext>;
+	context: Map<string, IReadingContext>;
 }
 
 /**
  * 识别用户和助手实际发言，排除宿主回放和子代理派发输入
  * @param row 已脱敏的活动摘要
  */
-export function messageRole(row: Row) {
-	if (row.type==="observation" || row.title==="派发输入") return;
-	if (row.kind==="message.user") return "user";
-	if (row.kind==="message.assistant") return "assistant";
+export function messageRole(row: IRow) {
+	if (row.type === "observation" || row.title === "派发输入") return;
+	if (row.kind === "message.user") return "user";
+	if (row.kind === "message.assistant") return "assistant";
 }
 
 /**
  * 识别 Copilot 的交付标记与 Claude Code 的排队补充
  * @param row 已确认角色为用户的主线发言
  */
-function isSupplement(row: Row) {
-	return row.attributes?.delivery==="steering" || row.title==="用户补充";
+function isSupplement(row: IRow) {
+	return row.attributes?.delivery === "steering" || row.title === "用户补充";
 }
 
 /**
  * 按明确的来源标记说明发言阶段，缺失时保留角色
  * @param row 消息活动，Codex 的回复阶段取自属性而非宿主观察阶段
  */
-export function messageLabel(row: Row): string {
+export function messageLabel(row: IRow): string {
 	switch (messageRole(row)) {
 		case "user":
 			if (isSupplement(row)) return "用户补充";
-			return row.title==="图片输入" ? "用户 · 图片输入" : "用户";
+			return row.title === "图片输入" ? "用户 · 图片输入" : "用户";
 		case "assistant":
 			switch (row.attributes?.phase) {
 				case "commentary": return "助手 · 进度";
@@ -123,7 +123,7 @@ export function messageLabel(row: Row): string {
  * @param text 来自活动摘要的可见文本
  */
 export function oneLine(text: string): string {
-	return text.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\s]+/g," ").trim();
+	return text.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
 }
 
 /**
@@ -131,29 +131,29 @@ export function oneLine(text: string): string {
  * @param row 只有短标量和脱敏文本预览的活动
  * @param chat 当前对话的归属索引，消息目录中仅有主线发言，可省略
  */
-export function activityParts(row: Row, chat?: Conversation) {
+export function activityParts(row: IRow, chat?: IConversation) {
 	const a = row.attributes;
 	const role = messageRole(row);
 	const child = !!role && chat?.delegated.has(row.id);
 
 	// 兼容 Codex 工具的 protocol 和各插件提供的原始记录类别
-	const protocol = a?.sourceType ?? (row.kind==="tool" ? a?.protocol : undefined);
-	const source = typeof protocol==="string" ? oneLine(protocol) : "";
+	const protocol = a?.sourceType ?? (row.kind === "tool" ? a?.protocol : undefined);
+	const source = typeof protocol === "string" ? oneLine(protocol) : "";
 	let title = oneLine(messageLabel(row));
 	const value = a?.preview ?? a?.command ?? a?.path ?? row.text ?? a?.cwd;
-	let preview = typeof value==="string" ? oneLine(value) : "";
+	let preview = typeof value === "string" ? oneLine(value) : "";
 
 	// 命令常同时用作标题和参数，保留更完整的那份文本，避免重复占用有限的列宽
-	if (row.kind==="command" && !a?.displayName && a?.command && title && preview.startsWith(title)) title = "命令执行";
+	if (row.kind === "command" && !a?.displayName && a?.command && title && preview.startsWith(title)) title = "命令执行";
 	if (!role && title.includes(preview)) preview = "";
 
 	// 环境状态只在详情说明字段遮盖范围，列表为可核对的变更摘要留出空间
 	let protection = "";
-	if (a?.masked===true && source!=="world_state") {
-		protection = preview==="内容受保护" ? preview : "已遮盖";
-		if (preview===protection || preview==="〔内容已遮盖〕") preview = "";
+	if (a?.masked === true && source !== "world_state") {
+		protection = preview === "内容受保护" ? preview : "已遮盖";
+		if (preview === protection || preview === "〔内容已遮盖〕") preview = "";
 	}
-	return {source:source===title ? "" : source, title, role, child, preview, protection};
+	return { source: source === title ? "" : source, title, role, child, preview, protection };
 }
 
 /**
@@ -161,69 +161,69 @@ export function activityParts(row: Row, chat?: Conversation) {
  * @param row 已脱敏的活动摘要
  * @param chat 当前对话的归属索引，主线发言可省略
  */
-export function activityLabel(row: Row, chat?: Conversation): string {
-	const {source,title,child,preview,protection} = activityParts(row,chat);
-	return [source,child && "子代理",title,preview,protection].filter(Boolean).join(" · ");
+export function activityLabel(row: IRow, chat?: IConversation): string {
+	const { source, title, child, preview, protection } = activityParts(row, chat);
+	return [source, child && "子代理", title, preview, protection].filter(Boolean).join(" · ");
 }
 
 /**
  * 选择能说明操作对象的简短标题，优先显示命令、文件和代理派发
  * @param rows 一个执行段中当前可见的活动
  */
-export function processSummary(rows: Row[]): string {
+export function processSummary(rows: IRow[]): string {
 	const actions = new Set<string>();
 	const agents = new Set<string>();
 	const other = new Set<string>();
 	for (const row of rows) {
 		// 返回活动会沿用对应命令或代理的轨道，折叠摘要只统计一次调用
-		if (row.kind==="tool.result" || row.kind==="copilot.editBoundary" || row.kind==="copilot.messageFragment") continue;
+		if (row.kind === "tool.result" || row.kind === "copilot.editBoundary" || row.kind === "copilot.messageFragment") continue;
 		const title = oneLine(activityTitle(row));
 		const a = row.attributes;
-		if (row.kind==="command" || a?.track==="command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
-		else if (row.kind==="file") actions.add(a?.path ? "文件 · "+oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);
-		else if (row.kind==="copilot.textEditGroup" || row.kind==="copilot.notebookEditGroup") {
-			const file = typeof a?.resource==="string" ? oneLine(a.resource).split(/[\\/]/).at(-1) : undefined;
-			actions.add([title,file,typeof a?.editCount==="number" ? a.editCount+" 处修改" : undefined].filter(Boolean).join(" · "));
+		if (row.kind === "command" || a?.track === "command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
+		else if (row.kind === "file") actions.add(a?.path ? "文件 · " + oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);
+		else if (row.kind === "copilot.textEditGroup" || row.kind === "copilot.notebookEditGroup") {
+			const file = typeof a?.resource === "string" ? oneLine(a.resource).split(/[\\/]/).at(-1) : undefined;
+			actions.add([title, file, typeof a?.editCount === "number" ? a.editCount + " 处修改" : undefined].filter(Boolean).join(" · "));
 		}
-		else if (row.kind==="agent" || a?.track==="agent") {
-			if (agents.size<2) agents.add(a?.activity==="started" ? "派发子代理" : title);
-		} else if (row.kind==="tool" && (a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
+		else if (row.kind === "agent" || a?.track === "agent") {
+			if (agents.size < 2) agents.add(a?.activity === "started" ? "派发子代理" : title);
+		} else if (row.kind === "tool" && (a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
 			// 折叠后优先指出操作对象，展开时再展示调用协议
-			const {preview} = activityParts(row);
-			actions.add(preview ? title+" "+preview : title);
-		} else if (other.size<3 && !["session","turn"].includes(row.kind)) {
+			const { preview } = activityParts(row);
+			actions.add(preview ? title + " " + preview : title);
+		} else if (other.size < 3 && !["session", "turn"].includes(row.kind)) {
 			// 有中文用途的队列和状态记录按操作区分，保留 Codex 上下文原有的分组名称
 			const source = a?.sourceType;
-			if (row.kind==="context" && !a?.displayName) other.add(typeof source==="string" && source!=="message" ? oneLine(source) : title);
+			if (row.kind === "context" && !a?.displayName) other.add(typeof source === "string" && source !== "message" ? oneLine(source) : title);
 			else {
-				const preview = typeof a?.preview==="string" ? oneLine(a.preview) : "";
-				other.add(preview && !title.includes(preview) ? title+" · "+preview : title);
+				const preview = typeof a?.preview === "string" ? oneLine(a.preview) : "";
+				other.add(preview && !title.includes(preview) ? title + " · " + preview : title);
 			}
 		}
-		if (actions.size>=3) break;
+		if (actions.size >= 3) break;
 	}
 
 	// 优先在两项的宽度内同时交代主操作和代理派发，避免并列显示启动标记和子线程标题
 	const names = [...actions];
-	if (agents.size) names.splice(1,0, ...Array.from(agents));
+	if (agents.size) names.splice(1, 0, ...Array.from(agents));
 	if (!names.length) names.push(...other);
 	if (!names.length) return rows.length ? oneLine(activityTitle(rows.at(-1)!)) : "执行过程";
-	return names.slice(0,2).map(s=>s.length>48?s.slice(0,47)+"…":s).join("、")+(names.length>2?" 等":"");
+	return names.slice(0, 2).map(s => s.length > 48 ? s.slice(0, 47) + "…" : s).join("、") + (names.length > 2 ? " 等" : "");
 }
 
 /** 按已确认的包含关系继承的执行范围 */
-interface Scope {
+interface IScope {
 	/** 所属会话，缺少会话根节点时按执行者分隔无归属活动 */
 	source?: string;
 
 	/** 会话根活动，区分会话标识和同名的执行者 */
-	session?: Row;
+	session?: IRow;
 
 	/** 当前轮次，来源未提供时省略 */
-	turn?: Row;
+	turn?: IRow;
 
 	/** 作为包含关系上级的提问，Copilot 的多个助手轮次可由同一提问发起 */
-	question?: Row;
+	question?: IRow;
 
 	/** 最外层代理派发标识，主线活动省略 */
 	agent?: string;
@@ -236,7 +236,7 @@ interface Scope {
  * @param latest 每个轮次、提问或无轮次来源最近一次的前文
  * @returns 当前活动可展示的前文，无法确定时返回空值
  */
-function readingContext(row: Row, scope: Scope, latest: Map<Row | string, ReadingContext>) {
+function readingContext(row: IRow, scope: IScope, latest: Map<IRow | string, IReadingContext>) {
 	// 有轮次时按真实活动隔离交错记录，没有轮次时优先沿提问的包含关系查找
 	const source = scope.session ?? scope.source;
 	const key = scope.turn ?? scope.question ?? source;
@@ -244,28 +244,28 @@ function readingContext(row: Row, scope: Scope, latest: Map<Row | string, Readin
 	if (scope.turn && !context) {
 		// 缺少轮次的旧发言不能跨过新的轮次边界
 		if (source) latest.delete(source);
-		context = {turn:scope.turn};
+		context = { turn: scope.turn };
 	}
 
 	// Copilot 的多个轮次只共享已出现的上级提问，不沿用其他轮次的助手进度和补充
 	if (scope.turn && scope.question && !context?.question && latest.has(scope.question)) {
-		context = {...context,question:scope.question};
+		context = { ...context, question: scope.question };
 	}
 
 	// 补充和助手进度各自更新，Claude Code 同条输入中的图片块不覆盖已有文本提问
 	const role = messageRole(row);
-	if (role==="assistant") context = {...context,assistant:row};
-	else if (role==="user") {
-		if (isSupplement(row)) context = {...context,supplement:row};
-		else if (!scope.turn) context = {question:row};
-		else if (!context?.question || row.title!=="图片输入") context = {turn:scope.turn,question:row};
+	if (role === "assistant") context = { ...context, assistant: row };
+	else if (role === "user") {
+		if (isSupplement(row)) context = { ...context, supplement: row };
+		else if (!scope.turn) context = { question: row };
+		else if (!context?.question || row.title !== "图片输入") context = { turn: scope.turn, question: row };
 	}
 
 	// 无轮次时只让当前提问及其后续发言更新来源前文，旧提问下迟到的记录保留自己的范围
-	if (!scope.turn && scope.question && source && context && (row===scope.question || latest.get(source)?.question===scope.question)) {
-		latest.set(source,context);
+	if (!scope.turn && scope.question && source && context && (row === scope.question || latest.get(source)?.question === scope.question)) {
+		latest.set(source, context);
 	}
-	if (key && context) latest.set(key,context);
+	if (key && context) latest.set(key, context);
 	return context;
 }
 
@@ -275,53 +275,53 @@ function readingContext(row: Row, scope: Scope, latest: Map<Row | string, Readin
  * @param byId 当前快照中的活动索引
  * @param parent 已消除歧义和环的包含关系
  */
-export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<string, string>): Conversation {
-	const result: Conversation = {stream:[], messages:[], owner:new Map(), delegated:new Set(), context:new Map()};
+export function conversation(rows: IRow[], byId: Map<string, IRow>, parent: Map<string, string>): IConversation {
+	const result: IConversation = { stream: [], messages: [], owner: new Map(), delegated: new Set(), context: new Map() };
 
 	// 纯事件树无需建立对话索引，只有轮次没有发言时仍可提供实际轮次
 	const hasMessages = rows.some(messageRole);
-	if (!hasMessages && !rows.some(row=>row.kind==="turn" && row.type!=="observation")) return result;
+	if (!hasMessages && !rows.some(row => row.kind === "turn" && row.type !== "observation")) return result;
 
 	// 父项可能晚于子项，按需向上找已知范围并缓存，避免深层调用反复遍历
-	const scopes = new Map<string, Scope>();
-	const children = new Map<string, Row[]>();
+	const scopes = new Map<string, IScope>();
+	const children = new Map<string, IRow[]>();
 	for (const row of rows) {
-		const path: Row[] = [];
-		let current: Row | undefined = row;
+		const path: IRow[] = [];
+		let current: IRow | undefined = row;
 		while (current && !scopes.has(current.id)) {
 			path.push(current);
 			current = byId.get(parent.get(current.id) ?? "");
 		}
-		let scope: Scope = current ? scopes.get(current.id)! : {source:path.at(-1)?.actor};
+		let scope: IScope = current ? scopes.get(current.id)! : { source: path.at(-1)?.actor };
 		for (const part of path.reverse()) {
-			if (part.kind==="session") scope = {source:part.id,session:part,agent:scope.agent};
-			else if (part.kind==="agent" && !scope.agent) {
+			if (part.kind === "session") scope = { source: part.id, session: part, agent: scope.agent };
+			else if (part.kind === "agent" && !scope.agent) {
 				// Claude 的子代理日志独立追加在主流之后，沿已确认的包含关系回到派发工具所在的执行段
 				const dispatch = byId.get(parent.get(part.id) ?? "");
-				scope = {...scope,agent:dispatch?.kind==="tool" ? dispatch.id : part.id};
+				scope = { ...scope, agent: dispatch?.kind === "tool" ? dispatch.id : part.id };
 			}
-			else if (part.kind==="turn") scope = {...scope,turn:part};
-			else if (!scope.turn && messageRole(part)==="user" && !isSupplement(part)) scope = {...scope,question:part};
-			scopes.set(part.id,scope);
+			else if (part.kind === "turn") scope = { ...scope, turn: part };
+			else if (!scope.turn && messageRole(part) === "user" && !isSupplement(part)) scope = { ...scope, question: part };
+			scopes.set(part.id, scope);
 		}
-		if (hasMessages && scope.agent && scope.agent!==row.id) {
+		if (hasMessages && scope.agent && scope.agent !== row.id) {
 			result.delegated.add(row.id);
-			if (!children.has(scope.agent)) children.set(scope.agent,[]);
+			if (!children.has(scope.agent)) children.set(scope.agent, []);
 			children.get(scope.agent)!.push(row);
 		}
 	}
 
 	// 主线发言和轮次切换均截断执行段，筛选不能把不相邻的活动合并
-	let block: ProcessGroup | undefined;
-	let previous: Scope | undefined;
-	const latest = new Map<Row | string, ReadingContext>();
+	let block: IProcessGroup | undefined;
+	let previous: IScope | undefined;
+	const latest = new Map<IRow | string, IReadingContext>();
 	for (const row of rows) {
 		const scope = scopes.get(row.id)!;
-		if (scope.agent && scope.agent!==row.id) continue;
+		if (scope.agent && scope.agent !== row.id) continue;
 
 		// 宿主观察轮次没有主线发言，不能冒充原生对话
-		const context = scope.turn?.type==="observation" ? undefined : readingContext(row,scope,latest);
-		if (context) result.context.set(row.id,context);
+		const context = scope.turn?.type === "observation" ? undefined : readingContext(row, scope, latest);
+		if (context) result.context.set(row.id, context);
 		if (!hasMessages) continue;
 
 		if (messageRole(row)) {
@@ -329,18 +329,18 @@ export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<st
 			result.messages.push(row);
 			block = undefined;
 		} else {
-			if (!block || previous?.source!==scope.source || scope.turn!==previous?.turn && previous?.turn!==undefined) {
-				block = {id:row.id,activities:[]};
+			if (!block || previous?.source !== scope.source || scope.turn !== previous?.turn && previous?.turn !== undefined) {
+				block = { id: row.id, activities: [] };
 				result.stream.push(block);
 			}
 			block.activities.push(row);
-			result.owner.set(row.id,block.id);
+			result.owner.set(row.id, block.id);
 
 			// 子代理沿用派发时的主线前文，即使回复晚于下一轮也不会更新主线
 			for (const child of children.get(row.id) ?? []) {
 				block.activities.push(child);
-				result.owner.set(child.id,block.id);
-				if (context) result.context.set(child.id,context);
+				result.owner.set(child.id, block.id);
+				if (context) result.context.set(child.id, context);
 			}
 		}
 		previous = scope;
@@ -355,16 +355,16 @@ export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<st
  * @param hits 查询、时钟区间和异常筛选的交集，未限制时省略
  * @param show 即使不在筛选结果中也要显示的目标
  */
-export function visibleLines(chat: Conversation, expanded: ReadonlyMap<string,boolean>, hits?: ReadonlySet<string>, show?: string) {
-	const items: Conversation["stream"] = [];
+export function visibleLines(chat: IConversation, expanded: ReadonlyMap<string, boolean>, hits?: ReadonlySet<string>, show?: string) {
+	const items: IConversation["stream"] = [];
 	for (const entry of chat.stream) {
 		if (!("activities" in entry)) {
-			if (!hits || hits.has(entry.id) || entry.id===show) items.push(entry);
+			if (!hits || hits.has(entry.id) || entry.id === show) items.push(entry);
 			continue;
 		}
-		const activities = hits ? entry.activities.filter(row=>hits.has(row.id) || row.id===show) : entry.activities;
+		const activities = hits ? entry.activities.filter(row => hits.has(row.id) || row.id === show) : entry.activities;
 		if (!activities.length) continue;
-		items.push(hits ? {id:entry.id,activities} : entry);
+		items.push(hits ? { id: entry.id, activities } : entry);
 
 		// 长会话可能在相邻发言之间积累数万条记录，逐项追加以免超过调用参数上限
 		if (expanded.get(entry.id)) for (const row of activities) items.push(row);

@@ -1,10 +1,10 @@
-import type { CorrelationKey, Plugin, SessionDescriptor, TraceBatch } from "@agent-insights/sdk";
+import type { ICorrelationKey, IPlugin, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
 
 /** 归并后所有集合始终可枚举 */
-export type Trace = Required<TraceBatch>;
+export type TTrace = Required<ITraceBatch>;
 
 /** 建立空的解析区，提交之前不对客户端可见 */
-export function emptyTrace(): Trace {
+export function emptyTrace(): TTrace {
 	return { actors: [], entities: [], artifacts: [], revisions: [], relations: [], measurements: [], diagnostics: [] };
 }
 
@@ -13,10 +13,10 @@ export function emptyTrace(): Trace {
  * @param trace 正在构建的追踪
  * @param batch 当前插件生成的事实
  */
-export function merge(trace: Trace, batch: TraceBatch): void {
+export function merge(trace: TTrace, batch: ITraceBatch): void {
 	for (const [key, values] of Object.entries(batch)) {
 		if (!Object.hasOwn(trace, key) || !Array.isArray(values)) throw new Error("数据批次的结构无效");
-		for (const value of values) (trace[key as keyof Trace] as unknown[]).push(value);
+		for (const value of values) (trace[key as keyof TTrace] as unknown[]).push(value);
 	}
 }
 
@@ -41,7 +41,7 @@ function ids(rows: {
  * 检查插件的声明契约，避免界面在运行时引用不存在的字段
  * @param plugin 待注册插件
  */
-export function validatePlugin(plugin: Plugin): void {
+export function validatePlugin(plugin: IPlugin): void {
 	if (!plugin || plugin.apiVersion !== 1 || !/^[a-z][a-z0-9.-]*$/.test(plugin.id) || !plugin.version || !plugin.name) throw new Error("无效插件清单");
 	if (!plugin.source && !plugin.analyze) throw new Error("缺少插件能力");
 	if (plugin.source && (typeof plugin.source.open !== "function" || typeof plugin.source.discover !== "function")) throw new Error("数据源接口不完整");
@@ -58,7 +58,7 @@ export function validatePlugin(plugin: Plugin): void {
 	}
 	for (const m of c.metrics ?? []) {
 		if (m.mode !== "delta" && m.aggregation === "sum") throw new Error("只有增量允许求和");
-		if (!["delta","cumulative","gauge","estimate"].includes(m.mode) || !["sum","last","max","none"].includes(m.aggregation) || !m.unit) throw new Error("指标声明无效");
+		if (!["delta", "cumulative", "gauge", "estimate"].includes(m.mode) || !["sum", "last", "max", "none"].includes(m.aggregation) || !m.unit) throw new Error("指标声明无效");
 	}
 	for (const t of c.tracks ?? []) if (t.type === "counter" && !metrics.has(t.metric ?? "")) throw new Error("计数轨道缺少指标");
 }
@@ -67,7 +67,7 @@ export function validatePlugin(plugin: Plugin): void {
  * 拒绝缺少作用域或稳定身份的关联键
  * @param keys 目录或对象声明的关联
  */
-function validateKeys(keys: CorrelationKey[] = []) {
+function validateKeys(keys: ICorrelationKey[] = []) {
 	for (const key of keys) {
 		if (!/^[a-z][\w.-]*$/i.test(key.namespace) || typeof key.scope !== "string" || !key.value || typeof key.value !== "string"
 			|| !Number.isSafeInteger(key.version ?? 1) || (key.version ?? 1) < 1) throw new Error("关联键无效");
@@ -78,7 +78,7 @@ function validateKeys(keys: CorrelationKey[] = []) {
  * 核对目录变体及首选分支
  * @param rows 同一来源发现的所有入口
  */
-export function validateSessions(rows: SessionDescriptor[]): void {
+export function validateSessions(rows: ISessionDescriptor[]): void {
 	ids(rows, "会话");
 	for (const row of rows) {
 		const entries = ids(row.entries, "入口");
@@ -92,7 +92,7 @@ export function validateSessions(rows: SessionDescriptor[]): void {
  * 对完整事实集合进行统一校验，禁止失效关联和证据越界
  * @param trace 已结束扫描的结果
  */
-export function validateTrace(trace: Trace): void {
+export function validateTrace(trace: TTrace): void {
 	const objects = ids(trace.entities, "对象");
 	const files = ids(trace.artifacts, "资源");
 	const actors = ids(trace.actors, "参与者");
@@ -113,27 +113,27 @@ export function validateTrace(trace: Trace): void {
 		}
 	}
 	// 归属边必须构成有向无环图，允许引用和其他非归属关系形成环
-	const children = new Map<string,string[]>();
-	const degree = new Map<string,number>();
+	const children = new Map<string, string[]>();
+	const degree = new Map<string, number>();
 	for (const r of trace.relations) {
 		if (![r.from, r.to].every(id => objects.has(id) || files.has(id))) throw new Error("关系引用了未知对象");
-		if (!r.kind || !["confirmed","inferred"].includes(r.confidence)) throw new Error("关系缺少判定");
+		if (!r.kind || !["confirmed", "inferred"].includes(r.confidence)) throw new Error("关系缺少判定");
 		if (r.kind !== "contains" || r.confidence !== "confirmed") continue;
 		const group = children.get(r.from) ?? [];
 		group.push(r.to);
-		children.set(r.from,group);
-		if (!degree.has(r.from)) degree.set(r.from,0);
-		degree.set(r.to,(degree.get(r.to) ?? 0)+1);
+		children.set(r.from, group);
+		if (!degree.has(r.from)) degree.set(r.from, 0);
+		degree.set(r.to, (degree.get(r.to) ?? 0) + 1);
 	}
 	const roots = [...degree.keys()].filter(id => degree.get(id) === 0);
 	for (const id of roots) for (const to of children.get(id) ?? []) {
-		const remaining = degree.get(to)!-1;
-		degree.set(to,remaining);
+		const remaining = degree.get(to)! - 1;
+		degree.set(to, remaining);
 		if (!remaining) roots.push(to);
 	}
 	if (roots.length !== degree.size) throw new Error("确认的归属关系形成循环");
 	for (const r of trace.revisions) if (!files.has(r.artifact) || !objects.has(r.entity)) throw new Error("版本缺少文件或活动");
 	for (const m of trace.measurements) if (!Number.isFinite(m.value) || !m.metric || !m.unit || !m.scope || !objects.has(m.subject)
-		|| !["delta","cumulative","gauge","estimate"].includes(m.mode)) throw new Error("读数无效");
+		|| !["delta", "cumulative", "gauge", "estimate"].includes(m.mode)) throw new Error("读数无效");
 	for (const d of trace.diagnostics) if (d.entity !== undefined && !objects.has(d.entity)) throw new Error("诊断引用了未知活动");
 }

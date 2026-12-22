@@ -568,7 +568,7 @@ test("行内引用不能跨请求、子代理或执行活动连接助手正文",
 	const next = { requestId: "next", response: [{ value: "下一轮" }] };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [main, next] }));
 	const { trace } = await readPlugin(plugin, root, entry);
-	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["上文","其他执行者","下文","下一轮"]);
+	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["上文", "其他执行者", "下文", "下一轮"]);
 });
 
 test("引用名称的编码查询不进入合并正文，外部代理的编辑不能改变主线消息归属", async t => {

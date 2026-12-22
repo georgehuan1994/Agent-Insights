@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { Entity, EvidenceRef, PluginContext } from "@agent-insights/sdk";
-import type { Trace } from "./conversation.js";
-import { count, list, projected, record, type RecordData, type Replay } from "./replay.js";
+import type { IEntity, IEvidenceRef, IPluginContext } from "@agent-insights/sdk";
+import type { TTrace } from "./conversation.js";
+import { count, list, projected, record, type TRecordData, type Replay } from "./replay.js";
 import { visible } from "./sdk-display.js";
 
 /**
@@ -92,9 +92,9 @@ export function applyText(source: string, edits: unknown): string | undefined {
 }
 
 /** 按工作台 epoch 排序的操作及其来源 */
-interface Action {
+interface IAction {
 	/** 文件基线或操作 */
-	data: RecordData;
+	data: TRecordData;
 
 	/** 工作台时间线序号 */
 	epoch: number;
@@ -107,9 +107,9 @@ interface Action {
 }
 
 /** 唯一对应工作台编辑操作的响应分组及其前置撤销边界 */
-interface EditMatch {
+interface IEditMatch {
 	/** 请求响应中保存的编辑组 */
-	group: Entity;
+	group: IEntity;
 
 	/** 紧邻该组的撤销边界标识，缺失或隔有其他活动时不推断 */
 	stop?: string;
@@ -122,16 +122,16 @@ interface EditMatch {
  * @param actions 编辑时间线的基线和操作
  * @returns 含编辑组的请求及按操作位置核对的匹配，多个响应争用同一操作时值为空
  */
-function matchEdits(trace: Trace, log: Replay, actions: Action[]) {
+function matchEdits(trace: TTrace, log: Replay, actions: IAction[]) {
 	// 同一请求标识被多次使用时，响应下标不能区分不同来源
-	const requests = new Map<string, RecordData | undefined>();
+	const requests = new Map<string, TRecordData | undefined>();
 	for (const request of list(log.state?.requests)) {
 		const id = request?.requestId;
 		if (typeof id === "string" && id) requests.set(id, requests.has(id) ? undefined : request);
 	}
 
 	// 先按请求和资源缩小候选范围，避免对整份会话反复比较修改内容
-	const candidates = new Map<string, Action[]>();
+	const candidates = new Map<string, IAction[]>();
 	for (const action of actions) {
 		const { type, requestId, uri } = action.data;
 		if (action.baseline || !requests.get(requestId) || type !== "textEdit" && type !== "notebookEdit") continue;
@@ -143,7 +143,7 @@ function matchEdits(trace: Trace, log: Replay, actions: Action[]) {
 		candidates.set(key, items);
 	}
 
-	const matches = new Map<string, EditMatch | null>();
+	const matches = new Map<string, IEditMatch | null>();
 	const groupedRequests = new Set<string>();
 	for (const group of trace.entities) {
 		const type = group.kind === "copilot.textEditGroup" ? "textEdit" : group.kind === "copilot.notebookEditGroup" ? "notebookEdit" : undefined;
@@ -176,7 +176,7 @@ function matchEdits(trace: Trace, log: Replay, actions: Action[]) {
 }
 
 /** 恢复操作时可验证的最新文件状态 */
-interface Version {
+interface IVersion {
 	/** 当前位置可知的完整文本，缺省表示未知或已删除 */
 	text?: string;
 
@@ -184,7 +184,7 @@ interface Version {
 	artifact: string;
 
 	/** 用于核对当前文本的记录 */
-	ref: EvidenceRef;
+	ref: IEvidenceRef;
 }
 
 /** 文件时间线中可验证的操作，未知类别沿用原名 */
@@ -202,7 +202,7 @@ const operationNames = new Map([
  * @param entity 对应的文件观察
  * @returns 核验通过的文本，内容缺失或摘要不符时返回 undefined
  */
-async function content(ctx: PluginContext, path: string, hash: unknown, trace: Trace, entity: Entity): Promise<string | undefined> {
+async function content(ctx: IPluginContext, path: string, hash: unknown, trace: TTrace, entity: IEntity): Promise<string | undefined> {
 	if (hash === undefined) return;
 	try {
 		// 只允许工作台使用的七位十六进制标识作为文件名
@@ -226,7 +226,7 @@ async function content(ctx: PluginContext, path: string, hash: unknown, trace: T
  * @param path 同一工作区、同一会话的编辑状态文件，如 `workspaceStorage/bookshop/chatEditingSessions/demo/state.json`
  * @param log 已还原的会话，缺省时不推断编辑组和操作的对应关系
  */
-export async function edits(trace: Trace, ctx: PluginContext, path: string, log?: Replay): Promise<void> {
+export async function edits(trace: TTrace, ctx: IPluginContext, path: string, log?: Replay): Promise<void> {
 	// 只有已知格式才能用游标推断文件修改的生效范围
 	const state = await ctx.json(path);
 	if (state?.version !== 2) {
@@ -237,9 +237,9 @@ export async function edits(trace: Trace, ctx: PluginContext, path: string, log?
 	const cursor = count(timeline.currentEpoch);
 	const turns = trace.entities.filter(entity => entity.kind === "turn");
 	const stops = trace.entities.filter(entity => entity.kind === "copilot.undoStop");
-	const checkpoints: Entity[] = [];
-	const boundaries = new Map<string, Entity | undefined>();
-	const versions = new Map<string, Version>();
+	const checkpoints: IEntity[] = [];
+	const boundaries = new Map<string, IEntity | undefined>();
+	const versions = new Map<string, IVersion>();
 	const artifacts = new Map<string, string>();
 
 	/**
@@ -263,8 +263,8 @@ export async function edits(trace: Trace, ctx: PluginContext, path: string, log?
 	 * @param attributes 可展示字段
 	 * @param kind 观察类型
 	 */
-	function add(pointer: string, title: string, attributes: RecordData, kind = "file"): Entity {
-		const entity: Entity = { id: "edit" + pointer, title, attributes: { track: "file", ...attributes }, kind, type: "observation", sequence: trace.entities.length,
+	function add(pointer: string, title: string, attributes: TRecordData, kind = "file"): IEntity {
+		const entity: IEntity = { id: "edit" + pointer, title, attributes: { track: "file", ...attributes }, kind, type: "observation", sequence: trace.entities.length,
 			evidence: [{ path, pointer, projected: true, raw: JSON.stringify(projected(attributes)) }] };
 		trace.entities.push(entity);
 
@@ -320,7 +320,7 @@ export async function edits(trace: Trace, ctx: PluginContext, path: string, log?
 	checkpoints.sort((a, b) => Number(a.attributes?.epoch) - Number(b.attributes?.epoch));
 
 	// 基线以键值对存储，操作直接存储对象，两者按同一套时间线序号合并
-	const actions: Action[] = [];
+	const actions: IAction[] = [];
 	for (const field of ["fileBaselines", "operations"]) {
 		const baseline = field === "fileBaselines";
 		for (const [i, raw] of list(timeline[field]).entries()) {

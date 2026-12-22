@@ -1,4 +1,4 @@
-import type { FlameApi, FlameCallbacks, FlameData, FlameEntry, FlameInterval, FlameState } from "./contract.ts";
+import type { IFlameApi, IFlameCallbacks, IFlameData, IFlameEntry, TFlameInterval, IFlameState } from "./contract.ts";
 
 const host = document.querySelector<HTMLElement>("#chart")!;
 const labels = document.querySelector<HTMLElement>("aside section")!;
@@ -7,7 +7,7 @@ const rowHeight = 17;
 document.documentElement.style.setProperty("--row-height", rowHeight + "px");
 
 /** 同一轨道的所有可见层共用的着色依据和横向对齐行 */
-interface TrackRow {
+interface ITrackRow {
 	/** 轨道类别键，如 `command` */
 	key: string;
 
@@ -16,7 +16,7 @@ interface TrackRow {
 }
 
 /** 固定版本中火焰图事件携带的活动下标，从 0 开始 */
-interface ChartEvent {
+interface IChartEvent {
 	/** 活动下标，离开活动时为 -1 */
 	data: number;
 }
@@ -58,11 +58,11 @@ async function initialize() {
  * @param signal 轨道重建或切换会话时解绑监听
  * @returns 在绘制或恢复工作台视窗时调用的滑块更新函数
  */
-function attachScrollbar(full: FlameInterval, change: (start: number, end: number) => void, signal: AbortSignal) {
+function attachScrollbar(full: TFlameInterval, change: (start: number, end: number) => void, signal: AbortSignal) {
 	const bar = document.querySelector<HTMLElement>("#scrollbar")!;
 	const thumb = bar.querySelector("span")!;
 	const total = full[1] - full[0];
-	let current: FlameInterval;
+	let current: TFlameInterval;
 	let travel = 0;
 	let lastX = 0;
 	let unitsPerPixel = 0;
@@ -115,7 +115,7 @@ function attachScrollbar(full: FlameInterval, change: (start: number, end: numbe
 	 * 按可平移距离计算滑块位置，显示全局时淡显并退出键盘焦点顺序
 	 * @param view 图表当前可见区间
 	 */
-	return (view: FlameInterval) => {
+	return (view: TFlameInterval) => {
 		if (current === view) return;
 		current = view;
 		const span = view[1] - view[0];
@@ -133,7 +133,7 @@ function attachScrollbar(full: FlameInterval, change: (start: number, end: numbe
  * 判定需要在缩小后仍保留醒目标记的异常
  * @param entry 活动摘要
  */
-function failed(entry: FlameEntry) {
+function failed(entry: IFlameEntry) {
 	return entry.outcome === "failed" || entry.outcome === "denied";
 }
 
@@ -143,17 +143,17 @@ function failed(entry: FlameEntry) {
  * @param folded 已折叠的多层轨道键
  * @param toggle 使用轨道标题展开或折叠该轨道
  */
-function project(data: FlameData, folded: Set<string>, toggle: (key: string) => void) {
-	const entries: FlameEntry[] = [];
+function project(data: IFlameData, folded: Set<string>, toggle: (key: string) => void) {
+	const entries: IFlameEntry[] = [];
 	const entryLevels: number[] = [];
 	const entryStartTimes: number[] = [];
 	const entryTotalTimes: number[] = [];
 	const lanes: number[][] = [];
-	const rows: TrackRow[] = [];
+	const rows: ITrackRow[] = [];
 	const peaks: number[] = [];
-	const overflow = new Map<number, FlameEntry[]>();
-	const byId = new Map<string,number>();
-	const hidden = new Map<string,string>();
+	const overflow = new Map<number, IFlameEntry[]>();
+	const byId = new Map<string, number>();
+	const hidden = new Map<string, string>();
 	labels.replaceChildren();
 	for (const track of data.tracks) {
 		const offset = lanes.length;
@@ -170,7 +170,7 @@ function project(data: FlameData, folded: Set<string>, toggle: (key: string) => 
 			if (level > 0) {
 				multiple = true;
 				if (folded.has(track.key)) {
-					if (!hidden.has(item.id)) hidden.set(item.id,track.key);
+					if (!hidden.has(item.id)) hidden.set(item.id, track.key);
 					continue;
 				}
 			}
@@ -215,7 +215,7 @@ function project(data: FlameData, folded: Set<string>, toggle: (key: string) => 
 			button.title = (folded.has(track.key) ? "展开" : "折叠") + track.title + "轨道";
 			button.onclick = () => {
 				toggle(track.key);
-				labels.children[slot]?.querySelector("button")?.focus({preventScroll:true});
+				labels.children[slot]?.querySelector("button")?.focus({ preventScroll: true });
 			};
 			label.append(button);
 		} else {
@@ -241,15 +241,15 @@ function project(data: FlameData, folded: Set<string>, toggle: (key: string) => 
  * @param data 当前轨道与完整区间
  * @param callbacks 工作台的选择与视窗操作
  */
-function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData, callbacks: FlameCallbacks) {
+function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: IFlameData, callbacks: IFlameCallbacks) {
 	const { FlameChart, ThemeSupport } = runtime;
 	const folded = new Set<string>();
-	let { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden } = project(data,folded,toggle);
+	let { entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden } = project(data, folded, toggle);
 	let chartData = FlameChart.FlameChartTimelineData.create({ entryLevels, entryStartTimes, entryTotalTimes, groups: [] });
 	const events = new AbortController();
-	let state: FlameState = { light: false, selected: "", marks: [] };
+	let state: IFlameState = { light: false, selected: "", marks: [] };
 	let view = data.full;
-	let dragging: FlameInterval | undefined;
+	let dragging: TFlameInterval | undefined;
 	let colorMode: boolean | undefined;
 	let selected = -1;
 	let syncing = false;
@@ -361,8 +361,8 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			if (end < lo || start > hi) return;
 			const mark = document.createElement("i");
 			mark.className = kind;
-			mark.style.left = (Math.max(lo,start) - lo) * 100 / (hi - lo) + "%";
-			mark.style.width = (Math.min(hi,end) - Math.max(lo,start)) * 100 / (hi - lo) + "%";
+			mark.style.left = (Math.max(lo, start) - lo) * 100 / (hi - lo) + "%";
+			mark.style.width = (Math.min(hi, end) - Math.max(lo, start)) * 100 / (hi - lo) + "%";
 			content.append(mark);
 		}
 		if (section) line("range", section[0], section[1]);
@@ -474,8 +474,8 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	 */
 	function windowChanged(start: number, end: number) {
 		if (syncing || end <= start || (view[0] === start && view[1] === end)) return;
-		view = [start,end];
-		chart.setWindowTimes(start,end);
+		view = [start, end];
+		chart.setWindowTimes(start, end);
 		updateScrollbar(view);
 		callbacks.window(view);
 	}
@@ -484,7 +484,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	const chart = new FlameChart.FlameChart(provider, {
 		windowChanged,
 		updateRangeSelection: (start: number, end: number) => {
-			dragging = data.sequence ? [Math.round(start),Math.round(end)] : [start,end];
+			dragging = data.sequence ? [Math.round(start), Math.round(end)] : [start, end];
 			decorateView();
 		},
 		updateSelectedGroup: () => {},
@@ -555,11 +555,11 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	});
 
 	// 预览由工作台按活动标识查询，隔离图表无需接收消息正文
-	chart.addEventListener("EntryHovered", ({data}: ChartEvent) => callbacks.hover(entries[data]?.id));
-	chart.addEventListener("EntrySelected", ({data}: ChartEvent) => { if (entries[data]) callbacks.select(entries[data]!.id); });
+	chart.addEventListener("EntryHovered", ({ data }: IChartEvent) => callbacks.hover(entries[data]?.id));
+	chart.addEventListener("EntrySelected", ({ data }: IChartEvent) => { if (entries[data]) callbacks.select(entries[data]!.id); });
 	let mouseX: number | undefined;
 	chart.canvas.addEventListener("click", (e: MouseEvent) => { mouseX = e.offsetX; }, true);
-	chart.addEventListener("EntryInvoked", ({data}: ChartEvent) => {
+	chart.addEventListener("EntryInvoked", ({ data }: IChartEvent) => {
 		if (entries[data]) {
 			if (mouseX === undefined) callbacks.select(entries[data]!.id);
 			else choose(data, mouseX);
@@ -631,7 +631,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	resize.observe(host);
 
 	const controller = {
-		setState: (next: FlameState, rebuild = false) => {
+		setState: (next: IFlameState, rebuild = false) => {
 			// 重复点击同一事件也能再次定位，手动平移和缩放则不抢回视窗
 			const locate = !!next.locate && next.locate !== state.locate;
 
@@ -645,7 +645,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			// 列表定位到折叠层时展开对应轨道，切换主题或视窗时保留用户的折叠选择
 			const key = hidden.get(next.selected);
 			if (rebuild || (key && (locate || next.selected !== state.selected) && folded.delete(key))) {
-				({ entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden } = project(data,folded,toggle));
+				({ entries, entryLevels, entryStartTimes, entryTotalTimes, lanes, rows, peaks, byId, overflow, hidden } = project(data, folded, toggle));
 				chartData = FlameChart.FlameChartTimelineData.create({ entryLevels, entryStartTimes, entryTotalTimes, groups: [] });
 				colorMode = undefined;
 			}
@@ -668,7 +668,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			if (locate && selected >= 0) {
 				const level = entryLevels[selected]!;
 				const ruler = chart.levelToOffset(0);
-				chart.chartViewport.setScrollOffset(chart.levelToOffset(level)-ruler, chart.levelHeight(level)+ruler);
+				chart.chartViewport.setScrollOffset(chart.levelToOffset(level) - ruler, chart.levelHeight(level) + ruler);
 			}
 			if (!state.range && !dragging) chart.chartViewport.hideRangeSelection();
 			decorateView();
@@ -692,14 +692,14 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 const ready = initialize();
 let revision = 0;
 let active: ReturnType<typeof mount> | undefined;
-let current: FlameState = { light: false, selected: "", marks: [] };
-const api: FlameApi = {
+let current: IFlameState = { light: false, selected: "", marks: [] };
+const api: IFlameApi = {
 	mount: (data, callbacks) => {
 		api.dispose();
 		const token = revision;
 		void ready.then(runtime => {
 			if (revision !== token) return;
-			active = mount(runtime,data,callbacks);
+			active = mount(runtime, data, callbacks);
 			active.setState(current);
 		}).catch(() => {
 			if (revision === token) host.textContent = "时间轴加载失败，请重新读取工作台";

@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Catalog, Changes, Detail, Page, Snapshot } from "../packages/engine/protocol.js";
+import type { ICatalog, TChanges, IDetail, IPage, ISnapshot } from "../packages/engine/protocol.js";
 
 const primary = "123e4567-e89b-42d3-a456-426614174000";
 const other = "123e4567-e89b-42d3-a456-426614174001";
@@ -179,7 +179,7 @@ async function workbench(t: TestContext) {
 	/** 等待所有插件独立完成发现，核验没有回退到真实用户资料 */
 	async function catalog() {
 		for (let attempt = 0; attempt < 200; attempt++) {
-			const data = await api<Catalog>("catalog");
+			const data = await api<ICatalog>("catalog");
 			if (data.plugins.some(item => item.status === "loading")) {
 				await delay(30);
 				continue;
@@ -209,10 +209,10 @@ test("Codex 更新只取决于当前会话与关联子代理的实际内容", { 
 	try {
 		// 保持写连接打开，让无关写入只改变共享写前日志
 		db.exec("PRAGMA journal_mode=WAL; CREATE TABLE threads(id TEXT, rollout_path TEXT); CREATE TABLE other(value INTEGER)");
-		const { id: snapshot } = await api<Snapshot>("open", { entry });
+		const { id: snapshot } = await api<ISnapshot>("open", { entry });
 
 		/** 始终用首次打开的快照检查变化，验证重扫和重复轮询不会重置比较基准 */
-		const changes = () => api<Changes>("changes", { snapshot });
+		const changes = () => api<TChanges>("changes", { snapshot });
 		assert.deepEqual(await changes(), { changed: false });
 		db.exec("INSERT INTO other VALUES (1)");
 		assert.deepEqual(await changes(), { changed: false });
@@ -268,7 +268,7 @@ test("UED 共享窗口只按所选宿主会话的协议记录提示更新", asyn
 	const { root, api, catalog } = await workbench(t);
 	const entry = (await catalog()).find(s => s.id === "claude~" + primary)?.entries[0]?.id;
 	assert.ok(entry);
-	const { id: snapshot } = await api<Snapshot>("open", { entry });
+	const { id: snapshot } = await api<ISnapshot>("open", { entry });
 	const log = join(root, "ued", "logs", "20261210T100000", "window-1", "acpProtocol.log");
 
 	/**
@@ -282,9 +282,9 @@ test("UED 共享窗口只按所选宿主会话的协议记录提示更新", asyn
 	}
 
 	append(other);
-	assert.deepEqual(await api<Changes>("changes", { snapshot }), { changed: false });
+	assert.deepEqual(await api<TChanges>("changes", { snapshot }), { changed: false });
 	append(primary);
-	assert.ok((await api<Changes>("changes", { snapshot })).changed);
+	assert.ok((await api<TChanges>("changes", { snapshot })).changed);
 });
 
 test("打包应用共享目录、双向关联、来源证据与跨快照隔离", { timeout: 45_000 }, async t => {
@@ -297,7 +297,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	 */
 	async function detail(snapshot: string, entity: string) {
 		for (let attempt = 0; attempt < 200; attempt++) {
-			const result = await api<Detail>("inspect", { snapshot, entity });
+			const result = await api<IDetail>("inspect", { snapshot, entity });
 			if (!result.pending) return result;
 			await delay(30);
 		}
@@ -324,8 +324,8 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	async function open(id: string) {
 		const entry = sessions.find(item => item.id === id)?.entries[0]?.id;
 		assert.ok(entry, id);
-		const snapshot = await api<Snapshot>("open", { entry });
-		const page = await api<Page>("events", { snapshot: snapshot.id });
+		const snapshot = await api<ISnapshot>("open", { entry });
+		const page = await api<IPage>("events", { snapshot: snapshot.id });
 		const calls = page.items.filter(item => item.kind === "tool");
 		assert.equal(calls.length, 1);
 		return { snapshot: snapshot.id, entity: calls[0]!.id, items: page.items };
@@ -333,7 +333,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 
 	// 只打开原生会话，即可发现三个窗口的宿主展示；反向核验同一执行及证据
 	const first = await open("D--demo/" + primary);
-	const pending = await api<Detail>("inspect", { snapshot: first.snapshot, entity: first.entity });
+	const pending = await api<IDetail>("inspect", { snapshot: first.snapshot, entity: first.entity });
 	assert.equal(pending.pending, true);
 	const result = await detail(first.snapshot, first.entity);
 	assert.deepEqual(result.related.map(item => item.entity.phase).sort(), ["live", "replay", "replay"]);
@@ -383,7 +383,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	assert.equal((await open(local)).items.filter(item => item.kind === "message.user").length, 1);
 
 	// 替换会话材料并刷新目录后，旧对象仍可检查但不得读到新版本的展示
-	assert.ok((await api<Changes>("changes", { snapshot: first.snapshot })).changed);
+	assert.ok((await api<TChanges>("changes", { snapshot: first.snapshot })).changed);
 	const renewed = await open("D--demo/" + primary);
 	assert.notEqual(renewed.snapshot, first.snapshot);
 	const fresh = await detail(renewed.snapshot, renewed.entity);

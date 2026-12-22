@@ -2,54 +2,56 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EntryPoint, SessionDescriptor } from "@agent-insights/sdk";
+import type { IEntryPoint, ISessionDescriptor } from "@agent-insights/sdk";
 import { validateSessions } from "./contract.js";
 import { identity, IndexStore, readings, safe } from "./index-store.js";
-import { changed, editorLocation, type Stamps } from "./resources.js";
-import { run, type Installation, type Manifest, type Report } from "./process.js";
-import type { Catalog, Changes, Detail, Overview, PluginInfo, SessionRow, Snapshot } from "./protocol.js";
+import { changed, editorLocation, type TStamps } from "./resources.js";
+import { run, type IInstallation, type IManifest, type IReport } from "./process.js";
+import type { ICatalog, TChanges, IDetail, IOverview, IPluginInfo, ISessionRow, ISnapshot } from "./protocol.js";
 
 /** 已启用插件的本次发现结果 */
-interface Source {
+interface ISource {
 	/** 安装位置及根目录 */
-	config: Installation;
+	config: IInstallation;
 
 	/** 可公开状态 */
-	info: PluginInfo;
+	info: IPluginInfo;
 
 	/** 已核对的能力 */
-	meta?: Manifest;
+	meta?: IManifest;
 
 	/** 原始会话及发现它的数据根，绝对路径仅供宿主定位 */
-	sessions: Map<SessionDescriptor, string>;
+	sessions: Map<ISessionDescriptor, string>;
 }
+
 /** 浏览器可用的入口对应的私有解析参数 */
-interface Target {
+interface ITarget {
 	/** 来源实例 */
-	source: Source;
+	source: ISource;
 
 	/** 该入口的只读数据根，解析和打开证据时使用同一目录 */
 	root: string;
 
 	/** 所属逻辑会话 */
-	session: SessionDescriptor;
+	session: ISessionDescriptor;
 
 	/** 原生分支 */
-	entry: EntryPoint;
+	entry: IEntryPoint;
 
 	/** 跨进程稳定的公开入口标识 */
 	key: string;
 }
+
 /** 已发布且仍可查询的版本 */
-interface Cached {
+interface ICached {
 	/** 公开版本 */
-	snap: Snapshot;
+	snap: ISnapshot;
 
 	/** 查询连接 */
 	store: IndexStore;
 
 	/** 发布时的资源版本，证据定位和跨来源关联始终使用原始记录 */
-	stamps: Stamps;
+	stamps: TStamps;
 
 	/** 发布时的会话内容摘要 */
 	version: string;
@@ -57,17 +59,17 @@ interface Cached {
 	/** 最近一次成功核对的依赖和结论，包含打开后才出现的分支 */
 	checked: {
 		/** 目录提供的解析入口 */
-		entry: EntryPoint;
+		entry: IEntryPoint;
 
 		/** 本次核对实际访问的资源版本 */
-		stamps: Stamps;
+		stamps: TStamps;
 
 		/** 相对发布时内容的变化 */
-		result: Changes;
+		result: TChanges;
 	};
 
 	/** 共享同一快照的并发检查 */
-	checking?: Promise<Changes>;
+	checking?: Promise<TChanges>;
 
 	/** 临时文件位置 */
 	file: string;
@@ -85,15 +87,16 @@ interface Cached {
 	readers: number;
 
 	/** 每个独立分析器的结果，尚在运行时为 undefined */
-	analyses: Map<string, Report["analysis"]>;
+	analyses: Map<string, IReport["analysis"]>;
 }
+
 /** 同一入口共享的构建任务 */
-interface Task {
+interface ITask {
 	/** 最后一位消费者取消时终止解析 */
 	controller: AbortController;
 
 	/** 原子发布后才兑现的结果 */
-	promise: Promise<Snapshot>;
+	promise: Promise<ISnapshot>;
 
 	/** 仍在等候的请求数 */
 	active: number;
@@ -105,7 +108,7 @@ interface Task {
  * @param b 另一端插件
  * @param name 命名空间
  */
-function supports(a: Manifest, b: Manifest, name: string) {
+function supports(a: IManifest, b: IManifest, name: string) {
 	return (a.provides?.includes(name) && b.consumes?.includes(name))
 		|| (a.consumes?.includes(name) && b.provides?.includes(name));
 }
@@ -116,25 +119,25 @@ export class Workspace {
 	private readonly folder = mkdtempSync(join(tmpdir(), "agent-insights-"));
 
 	/** 包含可回看的旧版本 */
-	private readonly cache = new Map<string,Cached>();
+	private readonly cache = new Map<string, ICached>();
 
 	/** 各入口最近发布的版本 */
-	private readonly latest = new Map<string,Cached>();
+	private readonly latest = new Map<string, ICached>();
 
 	/** 正在构建的快照 */
-	private readonly builds = new Map<string,Task>();
+	private readonly builds = new Map<string, ITask>();
 
 	/** 本轮无法打开的关联方，防止不断重试 */
 	private readonly failures = new Set<string>();
 
 	/** 当前可打开的入口 */
-	private readonly targets = new Map<string,Target>();
+	private readonly targets = new Map<string, ITarget>();
 
 	/** 按完整发现键查找可能关联的原生或宿主入口 */
-	private readonly peers = new Map<string,Target[]>();
+	private readonly peers = new Map<string, ITarget[]>();
 
 	/** 各插件独立的发现进度 */
-	private sources: Source[] = [];
+	private sources: ISource[] = [];
 
 	/** 当前目录的取消信号 */
 	private controller = new AbortController();
@@ -143,13 +146,13 @@ export class Workspace {
 	private generation = 0;
 
 	/** 可立即读取的目录投影 */
-	private catalog: Catalog = { plugins: [], sessions: [] };
+	private catalog: ICatalog = { plugins: [], sessions: [] };
 
 	/**
 	 * 启动并行发现，不让慢插件阻塞其他来源
 	 * @param configs 本机明确启用的插件
 	 */
-	constructor(private readonly configs: Installation[]) {
+	constructor(private readonly configs: IInstallation[]) {
 		this.refresh();
 	}
 
@@ -175,7 +178,7 @@ export class Workspace {
 	refresh() {
 		this.stop();
 		const { signal } = this.controller = new AbortController();
-		this.sources = this.configs.map((config,i) => {
+		this.sources = this.configs.map((config, i) => {
 			const id = config.id ?? "dev-" + i;
 			return { config, sessions: new Map(), info: { id, name: id, version: "", status: "loading" } };
 		});
@@ -221,7 +224,7 @@ export class Workspace {
 	private project() {
 		this.targets.clear();
 		this.peers.clear();
-		const sessions: SessionRow[] = [];
+		const sessions: ISessionRow[] = [];
 		const origins = new Map<string, Set<string>>();
 		for (const source of this.sources) for (const session of source.sessions.keys()) {
 			if (!session.origin) continue;
@@ -234,7 +237,7 @@ export class Workspace {
 		}
 		for (const source of this.sources) for (const [session, root] of source.sessions) {
 			const { entries, keys, preferred, origin, originKeys, ...row } = session;
-			const listed: SessionRow = { ...row, plugin: source.info.id, agent: source.info.name, entries: [] };
+			const listed: ISessionRow = { ...row, plugin: source.info.id, agent: source.info.name, entries: [] };
 			const verified = new Set(keys?.flatMap(k => source.meta?.provides?.includes(k.namespace) ? [...origins.get(identity(k)) ?? []] : []));
 			if (verified.size === 1) listed.client = [...verified][0];
 			for (const entry of entries) {
@@ -253,12 +256,12 @@ export class Workspace {
 			}
 			sessions.push(listed);
 		}
-		sessions.sort((a,b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+		sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 		this.catalog = safe({ sessions, plugins: this.sources.map(s => s.info) });
 	}
 
 	/** 返回只含公开键的目录 */
-	list(): Catalog { return this.catalog; }
+	list(): ICatalog { return this.catalog; }
 
 	/**
 	 * 获取一个已发布版本，已淘汰版本由 HTTP 层报告为失效
@@ -274,7 +277,7 @@ export class Workspace {
 	 * 核验旧快照，不给历史快照注入当前材料
 	 * @param cached 要检查的已发布版本
 	 */
-	stale(cached: Cached) {
+	stale(cached: ICached) {
 		return cached.generation !== this.generation || this.latest.get(cached.snap.entry) !== cached || changed(cached.stamps);
 	}
 
@@ -282,7 +285,7 @@ export class Workspace {
 	 * 仅在依赖或入口变化后重新还原会话，按实际内容判断是否提示更新
 	 * @param cached 页面正在阅读的快照
 	 */
-	async changes(cached: Cached): Promise<Changes> {
+	async changes(cached: ICached): Promise<TChanges> {
 		if (cached.checking) return cached.checking;
 		const target = this.targets.get(cached.snap.entry);
 		const { checked } = cached;
@@ -295,7 +298,7 @@ export class Workspace {
 		const { root, entry } = target;
 		cached.checking = run({ ...target.source.config, root, entry }, this.controller.signal).then(({ version, stamps }) => {
 			if (!version) throw new Error("无法核对会话内容");
-			const result: Changes = version === cached.version ? { changed: false } : {
+			const result: TChanges = version === cached.version ? { changed: false } : {
 				changed: true, version: createHash("sha256").update(cached.snap.id).update(version).digest("base64url")
 			};
 			cached.checked = { entry, stamps, result };
@@ -310,20 +313,20 @@ export class Workspace {
 	 * @param id 选中的实体
 	 * @param index 从 0 开始的证据下标
 	 */
-	editor(cached: Cached, id: string, index: number) {
+	editor(cached: ICached, id: string, index: number) {
 		const target = this.targets.get(cached.snap.entry);
 		const evidence = cached.store.entity(id)?.evidence[index];
 		if (!target || !evidence || this.stale(cached)) return;
-		return editorLocation(target.root,cached.stamps,evidence.path,evidence.line);
+		return editorLocation(target.root, cached.stamps, evidence.path, evidence.line);
 	}
 
 	/**
 	 * 按最近访问时间回收大索引，保留最近使用的快照供页面继续翻阅
 	 * @param current 刚发布的索引
 	 */
-	private prune(current: Cached) {
-		const ordered = [...this.cache.values()].sort((a,b) => a.used - b.used);
-		let bytes = ordered.reduce((n,c) => n + c.bytes, 0);
+	private prune(current: ICached) {
+		const ordered = [...this.cache.values()].sort((a, b) => a.used - b.used);
+		let bytes = ordered.reduce((n, c) => n + c.bytes, 0);
 		for (const item of ordered) {
 			if (bytes < 512 * 1024 * 1024 && this.cache.size <= 32) break;
 			if (item === current || item.readers > 0 || Date.now() - item.used < 15_000) continue;
@@ -340,7 +343,7 @@ export class Workspace {
 	 * @param target 私有解析入口
 	 * @param signal 当前任务的取消信号
 	 */
-	private async build(target: Target, signal: AbortSignal) {
+	private async build(target: ITarget, signal: AbortSignal) {
 		const start = performance.now();
 		const id = randomUUID();
 		const file = join(this.folder, id + ".sqlite");
@@ -348,7 +351,7 @@ export class Workspace {
 		signal.throwIfAborted();
 		if (!version) throw new Error("数据根已失效");
 		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size };
-		const cached: Cached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
+		const cached: ICached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
 			version, checked: { entry: target.entry, stamps, result: { changed: false } },
 			generation: this.generation, readers: 0, analyses: new Map() };
 		this.latest.set(target.key, cached);
@@ -362,19 +365,19 @@ export class Workspace {
 	 * 首次查询时按快照派发独立分析，故障作为局部诊断返回
 	 * @param cached 读取中的版本
 	 */
-	summary(cached: Cached): Overview {
+	summary(cached: ICached): IOverview {
 		const result = cached.store.summary();
 		const current = () => this.latest.get(cached.snap.entry) === cached && cached.generation === this.generation;
 		if (current()) {
 			result.pending = this.sources.some(s => s.info.status === "loading");
 			for (const { config, meta } of this.sources) {
 				if (!meta?.analyzer || cached.analyses.has(meta.id)) continue;
-				cached.analyses.set(meta.id,undefined);
+				cached.analyses.set(meta.id, undefined);
 				cached.readers++;
-				void run({ ...config, input: cached.file },this.controller.signal).then(report => {
-					if (current()) cached.analyses.set(meta.id,report.analysis ?? {});
+				void run({ ...config, input: cached.file }, this.controller.signal).then(report => {
+					if (current()) cached.analyses.set(meta.id, report.analysis ?? {});
 				}).catch(() => {
-					if (current()) cached.analyses.set(meta.id,{ diagnostics: [{ message: meta.id + " 分析失败", severity:"warning" }] });
+					if (current()) cached.analyses.set(meta.id, { diagnostics: [{ message: meta.id + " 分析失败", severity: "warning" }] });
 				}).finally(() => { cached.readers--; });
 			}
 		}
@@ -424,10 +427,10 @@ export class Workspace {
 	 * @param id 对象标识
 	 * @param before 是否检查执行前的状态
 	 */
-	inspect(cached: Cached, id: string, before: boolean): Detail | undefined {
+	inspect(cached: ICached, id: string, before: boolean): IDetail | undefined {
 		const entity = cached.store.entity(id);
 		if (!entity) return;
-		const result: Detail = { entity, state: cached.store.state(entity,before), related: [], pending: false };
+		const result: IDetail = { entity, state: cached.store.state(entity, before), related: [], pending: false };
 		const local = this.targets.get(cached.snap.entry);
 		const keys = cached.store.keys(id);
 		if (!keys.length) return result;
@@ -437,7 +440,7 @@ export class Workspace {
 		let executions = 0;
 		for (const peer of candidates) {
 			if (peer.source === local.source) continue;
-			const usable = keys.filter(k => supports(local.source.meta!,peer.source.meta!,JSON.parse(k)[0]));
+			const usable = keys.filter(k => supports(local.source.meta!, peer.source.meta!, JSON.parse(k)[0]));
 			if (!usable.length) continue;
 			if (this.failures.has(peer.key)) {
 				result.notice = "部分关联来源读取失败，可刷新目录重试";

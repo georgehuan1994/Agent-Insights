@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Entity, TraceBatch } from "@agent-insights/sdk";
+import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
 import { linkPeers, rememberPeer } from "./peers.js";
 
 /**
  * 构造主会话、两名同级代理和一名下级代理，所有派发关系已在上游确认
  * @param events 待核验的协作活动
  */
-function links(events: Entity[]) {
+function links(events: IEntity[]) {
 	const parents = new Map([["a", "main"], ["b", "main"], ["c", "b"]]);
-	const actors = ["main", ...parents.keys()].map((id, sequence): Entity => ({
+	const actors = ["main", ...parents.keys()].map((id, sequence): IEntity => ({
 		id, actor: id, type: "event", title: "相同的显示名", kind: id === "main" ? "session" : "agent", sequence, evidence: []
 	}));
-	const trace: Required<TraceBatch> = { actors: [], entities: [...actors, ...events], relations: [],
+	const trace: Required<ITraceBatch> = { actors: [], entities: [...actors, ...events], relations: [],
 		artifacts: [], revisions: [], diagnostics: [], measurements: [] };
 	linkPeers(trace, parents);
 	assert.ok(trace.relations.every(r => r.kind === "references" && r.confidence === "confirmed"));
@@ -25,15 +25,15 @@ function links(events: Entity[]) {
  * @param actor 发起请求的执行流
  * @param fields 接收方、请求类别等原生参数
  */
-function send(id: string, actor: string, fields: Record<string, unknown>): Entity {
+function send(id: string, actor: string, fields: Record<string, unknown>): IEntity {
 	return { id, actor, type: "span", kind: "tool", title: "SendMessage", sequence: 5, evidence: [],
 		attributes: { input: { type: "message", message: "询问 b", ...fields } } };
 }
 
 test("队列消息、直接交付与发送工具仅引用已核实的对端，主线和子流可双向协作", () => {
-	const queued: Entity = { id: "queue", actor: "main", type: "event", kind: "claude.attachment", title: "排队同伴消息",
+	const queued: IEntity = { id: "queue", actor: "main", type: "event", kind: "claude.attachment", title: "排队同伴消息",
 		sequence: 4, evidence: [], attributes: { sourceType: "queued_command", origin: "peer", senderTaskId: "a" } };
-	const direct: Entity = { ...queued, id: "direct", kind: "context", actor: "a",
+	const direct: IEntity = { ...queued, id: "direct", kind: "context", actor: "a",
 		attributes: { sourceType: "user", origin: "peer", senderTaskId: "b" } };
 	const request = send("child", "main", { recipient: "a", to: "a" });
 	assert.deepEqual(links([queued, direct, request, send("sibling", "a", { to: "b" }), send("parent", "c", { recipient: "b" })]),
@@ -42,7 +42,7 @@ test("队列消息、直接交付与发送工具仅引用已核实的对端，�
 });
 
 test("接收方矛盾、角色别名、未确认的派发、跨级和同名代理不产生猜测关系", () => {
-	const queued: Entity = { id: "queue", actor: "main", type: "event", kind: "claude.attachment", title: "队列",
+	const queued: IEntity = { id: "queue", actor: "main", type: "event", kind: "claude.attachment", title: "队列",
 		sequence: 4, evidence: [], attributes: { sourceType: "queued_command", origin: "peer", senderTaskId: "a" } };
 	assert.deepEqual(links([
 		send("conflict", "main", { recipient: "a", to: "b" }), send("role", "a", { to: "parent" }),
@@ -60,9 +60,9 @@ test("双向消息按派发、收发双方与完整内容唯一核对，交付�
 	const call = send("go", "main", { recipient: "a" });
 	const reply = send("return", "a", { recipient: "main" });
 	call.outcome = reply.outcome = "success";
-	const direct: Entity = { id: "direct", actor: "a", type: "event", kind: "context", title: "协调者消息",
+	const direct: IEntity = { id: "direct", actor: "a", type: "event", kind: "context", title: "协调者消息",
 		sequence: 4, evidence: [], attributes: { sourceType: "user", origin: "coordinator" } };
-	const queued: Entity = { ...direct, id: "queue", actor: "main", kind: "claude.attachment",
+	const queued: IEntity = { ...direct, id: "queue", actor: "main", kind: "claude.attachment",
 		attributes: { sourceType: "queued_command", origin: "peer", senderTaskId: "a" } };
 
 	// 直接交付带客户端固定包装，排队返回则有独立的原始正文字段
@@ -85,7 +85,7 @@ test("同文多发、重复交付、时序冲突、交回工作或失败发送�
 	call.outcome = "success";
 	call.start = 10;
 	rememberPeer(call, { input: { message: "库存" } });
-	const queued: Entity = { id: "queue", actor: "main", kind: "claude.attachment", type: "event", title: "同伴消息",
+	const queued: IEntity = { id: "queue", actor: "main", kind: "claude.attachment", type: "event", title: "同伴消息",
 		sequence: 4, evidence: [], attributes: { sourceType: "queued_command", origin: "peer", senderTaskId: "a" } };
 	const other = { ...queued, id: "other" };
 	const repeat = { ...call, id: "repeat" };

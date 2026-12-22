@@ -6,60 +6,60 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Catalog, Overview, Snapshot } from "../packages/engine/protocol.js";
+import type { ICatalog, IOverview, ISnapshot } from "../packages/engine/protocol.js";
 
 const cli = resolve("dist/cli.mjs");
 
 test("外部来源可独立打开，分析器失败不阻塞其他分析或主快照", { timeout: 30_000 }, async t => {
 	const { cwd, options, invoke } = fixture(t);
-	for (const id of ["local-test","counter","broken"]) {
+	for (const id of ["local-test", "counter", "broken"]) {
 		if (id !== "local-test") {
-			assert.equal(invoke("create",id).status,0);
+			assert.equal(invoke("create", id).status, 0);
 			const body = id === "counter" ? 'return { diagnostics:[{ message:"计数 " + trace.entities.length }] }' : 'throw new Error("private_failure")';
-			writeFileSync(join(cwd,id,"index.ts"),`export default {
+			writeFileSync(join(cwd, id, "index.ts"), `export default {
 				id:"${id}",name:"${id}",apiVersion:1,version:"1.0.0",async analyze(trace) { ${body} }
 			}`);
 		}
-		assert.equal(invoke("install","./"+id).status,0);
-		assert.equal(invoke("enable",id,"--trust").status,0);
+		assert.equal(invoke("install", "./" + id).status, 0);
+		assert.equal(invoke("enable", id, "--trust").status, 0);
 	}
 
 	// 隔离真实用户目录，只验证已安装的样本及两个独立的分析插件
-	const none = join(cwd,"missing");
-	const child = spawn(process.execPath,[cli,"--no-open","--port","0"],{
-		...options, stdio:["ignore","pipe","pipe","ipc"],
-		env:{ ...options.env, CODEX_HOME:none, CLAUDE_CONFIG_DIR:none, UED_HOME:none, COPILOT_HOME:none, VSCODE_USER_HOME:none },
+	const none = join(cwd, "missing");
+	const child = spawn(process.execPath, [cli, "--no-open", "--port", "0"], {
+		...options, stdio: ["ignore", "pipe", "pipe", "ipc"],
+		env: { ...options.env, CODEX_HOME: none, CLAUDE_CONFIG_DIR: none, UED_HOME: none, COPILOT_HOME: none, VSCODE_USER_HOME: none },
 	});
 	try {
-		const [line] = await once(child.stdout!,"data");
+		const [line] = await once(child.stdout!, "data");
 		const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(String(line))?.[0];
 		assert.ok(url);
 		const api = async <T>(route: string): Promise<T> => {
-			const res = await fetch(url+"api/"+route,{headers:{"x-agent-insights":"1"}});
-			assert.equal(res.status,200);
+			const res = await fetch(url + "api/" + route, { headers: { "x-agent-insights": "1" } });
+			assert.equal(res.status, 200);
 			return res.json() as Promise<T>;
 		};
-		let data = await api<Catalog>("catalog");
-		for (let n=0; n<100 && !data.sessions.length; n++) {
+		let data = await api<ICatalog>("catalog");
+		for (let n = 0; n < 100 && !data.sessions.length; n++) {
 			await delay(80);
-			data = await api<Catalog>("catalog");
+			data = await api<ICatalog>("catalog");
 		}
 		const entry = data.sessions[0]?.entries[0];
 		assert.ok(entry && !entry.resource && !entry.data);
-		const snap = await api<Snapshot>("open?entry="+entry.id);
-		assert.equal(snap.count,16);
-		let info = await api<Overview>("summary?snapshot="+snap.id);
+		const snap = await api<ISnapshot>("open?entry=" + entry.id);
+		assert.equal(snap.count, 16);
+		let info = await api<IOverview>("summary?snapshot=" + snap.id);
 		assert.ok(info.pending);
-		for (let n=0; n<100 && info.pending; n++) {
+		for (let n = 0; n < 100 && info.pending; n++) {
 			await delay(80);
-			info = await api<Overview>("summary?snapshot="+snap.id);
+			info = await api<IOverview>("summary?snapshot=" + snap.id);
 		}
-		assert.equal(info.pending,false);
-		assert.deepEqual(info.diagnostics.map(d=>d.message).sort(),["broken 分析失败","计数 16"]);
-		assert.doesNotMatch(JSON.stringify(info),/private_failure/);
+		assert.equal(info.pending, false);
+		assert.deepEqual(info.diagnostics.map(d => d.message).sort(), ["broken 分析失败", "计数 16"]);
+		assert.doesNotMatch(JSON.stringify(info), /private_failure/);
 	} finally {
 		if (child.connected) {
-			const stopped = once(child,"exit");
+			const stopped = once(child, "exit");
 			child.disconnect();
 			await stopped;
 		}

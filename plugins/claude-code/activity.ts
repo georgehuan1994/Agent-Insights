@@ -1,4 +1,4 @@
-import type { Field, Inspector } from "@agent-insights/sdk";
+import type { IField, IInspector } from "@agent-insights/sdk";
 
 /**
  * 保留非空字符串，避免把结构化载荷拼接进标题和预览
@@ -491,12 +491,12 @@ export function recordActivity(row: any) {
 }
 
 // 详情字段和分组共用一份定义，避免字段名与插件声明不一致
-const fields: Field[] = [
+const fields: IField[] = [
 	{ id: "model", type: "string", title: "模型", searchable: true },
 	{ id: "path", type: "string", title: "文件路径", searchable: true },
 	{ id: "samples", type: "string", title: "用量采样" }
 ];
-const inspectors: Inspector[] = [];
+const inspectors: IInspector[] = [];
 
 /**
  * 注册同组的标量字段和对应的属性面板
@@ -504,7 +504,7 @@ const inspectors: Inspector[] = [];
  * @param title 面板名称
  * @param items 依次给出属性键、中文名和可选类型，缺省为字符串
  */
-function group(id: string, title: string, items: [string, string, Field["type"]?][]) {
+function group(id: string, title: string, items: [string, string, IField["type"]?][]) {
 	for (const [id, title, type = "string"] of items) fields.push({ id, title, type });
 	inspectors.push({ id, title, type: "properties", fields: items.map(([key]) => key) });
 }

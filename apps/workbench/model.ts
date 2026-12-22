@@ -1,17 +1,17 @@
 import { create } from "zustand";
 import { useEffect, useState } from "react";
-import type { Catalog, Changes, Detail, Overview, Page, Row, SessionRow, Snapshot } from "../../packages/engine/protocol.ts";
-import type { Measurement } from "@agent-insights/sdk";
-import { conversation, type Conversation } from "./conversation.ts";
+import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
+import type { IMeasurement } from "@agent-insights/sdk";
+import { conversation, type IConversation } from "./conversation.ts";
 
 /** 分析页面的主视图 */
 export const views = ["对话", "事件", "文件", "统计"] as const;
 /** 检查器视图 */
 export const inspectors = ["详情", "状态", "关联", "证据"] as const;
 /** 绝对毫秒、独立时钟毫秒或顺序轴下标的范围 */
-export type Interval = [number, number];
+export type TInterval = [number, number];
 /** 一次可回到的定位，除对象标识外均只在浏览器内存中保留 */
-interface Location {
+interface ILocation {
 	/** 稳定入口 */
 	entry: string;
 
@@ -31,7 +31,7 @@ interface Location {
 	record: number;
 
 	/** 检查执行状态时采用的事件边界 */
-	side: "before"|"after";
+	side: "before" | "after";
 
 	/** 同一操作包含多个文件时，定位其中一个具体版本 */
 	version?: string;
@@ -46,10 +46,10 @@ interface Location {
 	clock?: string;
 
 	/** 概览可见范围 */
-	window?: Interval;
+	window?: TInterval;
 
 	/** 参与分析的范围 */
-	range?: Interval;
+	range?: TInterval;
 
 	/** 当前折叠的层级 */
 	folded: Set<string>;
@@ -61,7 +61,7 @@ interface Location {
 	reading?: string;
 
 	/** 对话段的展开状态，未操作的段不登记，以便区分默认折叠和手动收起 */
-	expanded: ReadonlyMap<string,boolean>;
+	expanded: ReadonlyMap<string, boolean>;
 
 	/** 主动定位的次数，重复跳到同一条异常也应重新滚入视口 */
 	jump?: number;
@@ -77,28 +77,28 @@ interface Location {
 }
 
 /** 只读快照中的索引 */
-export interface Loaded {
+export interface ILoaded {
 	/** 快照版本 */
-	snap: Snapshot;
+	snap: ISnapshot;
 
 	/** 轻量活动摘要 */
-	rows: Row[];
+	rows: IRow[];
 
 	/** 关系、文件及计量 */
-	info: Overview;
+	info: IOverview;
 
 	/** 按标识访问活动的索引 */
-	byId: Map<string, Row>;
+	byId: Map<string, IRow>;
 
 	/** 已确认归属的展示父级 */
 	parent: Map<string, string>;
 
 	/** 未经筛选的主线发言与执行段 */
-	chat: Conversation;
+	chat: IConversation;
 }
 
 /** 两个并列显示的对象保持各自快照身份 */
-export interface Baseline {
+export interface IBaseline {
 	/** 固定版本 */
 	snapshot: string;
 
@@ -106,17 +106,17 @@ export interface Baseline {
 	entry: string;
 
 	/** 固定对象 */
-	detail: Detail;
+	detail: IDetail;
 
 	/** 固定对象的计量 */
-	measurements: Measurement[];
+	measurements: IMeasurement[];
 
 	/** 固定时的状态边界 */
-	side: Location["side"];
+	side: ILocation["side"];
 }
 
 /** 当前快照的后台提示，关闭后保留至对应状态发生变化 */
-interface SnapshotNotice {
+interface ISnapshotNotice {
 	/** 提示文案 */
 	message: string;
 
@@ -131,33 +131,33 @@ interface SnapshotNotice {
 }
 
 /** 应用状态 */
-interface State {
+interface IState {
 	/** 页面定位 */
-	at: Location;
+	at: ILocation;
 
 	/** 会话与插件 */
-	catalog: Catalog;
+	catalog: ICatalog;
 
 	/** 正在展示的完整索引 */
-	data?: Loaded;
+	data?: ILoaded;
 
 	/** 尚有数据在加载 */
 	busy: boolean;
 
 	/** 当前快照最近一次确认的来源更新 */
-	change?: SnapshotNotice;
+	change?: ISnapshotNotice;
 
 	/** 检查来源时遇到的故障，与已确认的更新分别保留 */
-	checkError?: SnapshotNotice;
+	checkError?: ISnapshotNotice;
 
 	/** 独立分析结果的读取故障 */
-	summaryError?: SnapshotNotice;
+	summaryError?: ISnapshotNotice;
 
 	/** 打开失败提示 */
 	error?: string;
 
 	/** 比较基准 */
-	base?: Baseline;
+	base?: IBaseline;
 
 	/** 窄屏临时打开的会话、插件或检查器面板 */
 	drawer?: "nav" | "plugin" | "inspect";
@@ -173,39 +173,39 @@ interface State {
  * 生成可独立持久化的入口及对象地址，排除搜索词和本地路径
  * @param at 定位状态
  */
-export function link(at: Location): string {
+export function link(at: ILocation): string {
 	const params = new URLSearchParams({ entry: at.entry, entity: at.selected, tab: at.view, inspect: at.panel, ref: String(at.record) });
-	if (at.side==="before") params.set("side",at.side);
-	if (at.anchor) params.set("anchor",at.anchor);
+	if (at.side === "before") params.set("side", at.side);
+	if (at.anchor) params.set("anchor", at.anchor);
 	return "#" + params;
 }
 
 /** 恢复由地址栏提供的定位 */
-function initial(): Location {
+function initial(): ILocation {
 	const params = new URLSearchParams(location.hash.slice(1));
 	return {
-		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions:false,
-		anchor:params.get("anchor") ?? undefined,
+		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions: false,
+		anchor: params.get("anchor") ?? undefined,
 		panel: inspectors.find(x => x === params.get("inspect")) ?? "详情",
 		view: views.find(x => x === params.get("tab")) ?? "对话",
-		side: params.get("side")==="before" ? "before" : "after",
+		side: params.get("side") === "before" ? "before" : "after",
 		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true
 	};
 }
 
-export const useApp = create<State>(() => ({
+export const useApp = create<IState>(() => ({
 	at: initial(), catalog: { sessions: [], plugins: [] }, busy: true
 }));
 export const update = useApp.setState;
 const current = useApp.getState;
 
 // 时间轴平移和缩放不改变筛选区间，只有画布需要逐帧重绘
-export const useViewport = create<Interval | undefined>(()=>undefined);
+export const useViewport = create<TInterval | undefined>(() => undefined);
 
 /** 历史条目保留同一任务内的两个独立滚动位置 */
-interface Place {
+interface IPlace {
 	/** 离开时的选择 */
-	at: Location;
+	at: ILocation;
 
 	/** 中间面板滚动位置 */
 	scroll?: number;
@@ -213,8 +213,8 @@ interface Place {
 	/** 详情滚动位置 */
 	inspector?: number;
 }
-const places = new Map<string, Place>();
-let restore: Place | undefined;
+const places = new Map<string, IPlace>();
+let restore: IPlace | undefined;
 let activeKey: string | undefined = history.state?.key;
 
 /**
@@ -222,8 +222,8 @@ let activeKey: string | undefined = history.state?.key;
  * @param key 当前浏览器历史项
  * @param at 即将离开的定位
  */
-function savePlace(key: string, at: Location) {
-	places.set(key,{ at:{ ...at,reading:undefined,window:useViewport.getState() }, scroll: document.getElementById("events")?.scrollTop, inspector: document.getElementById("detail")?.scrollTop });
+function savePlace(key: string, at: ILocation) {
+	places.set(key, { at: { ...at, reading: undefined, window: useViewport.getState() }, scroll: document.getElementById("events")?.scrollTop, inspector: document.getElementById("detail")?.scrollTop });
 	if (places.size > 100) places.delete(places.keys().next().value!);
 }
 
@@ -232,37 +232,37 @@ function savePlace(key: string, at: Location) {
  * @param selected 当前检查器对应的活动标识
  * @returns 真实活动标识及是否临时展示了筛选外目标，没有可读正文时省略
  */
-function readingPosition(selected:string) {
-	const list=document.getElementById("events");
+function readingPosition(selected: string) {
+	const list = document.getElementById("events");
 	if (!list) return;
 
 	// 固定祖先会遮住正文，虚拟列表在视口两端还会预先挂载若干行
-	const bounds=list.getBoundingClientRect();
-	const bottom=bounds.top+list.clientHeight;
-	let top=bounds.top;
-	for (const item of list.querySelectorAll(".event.sticky")) top=Math.max(top,item.getBoundingClientRect().bottom);
+	const bounds = list.getBoundingClientRect();
+	const bottom = bounds.top + list.clientHeight;
+	let top = bounds.top;
+	for (const item of list.querySelectorAll(".event.sticky")) top = Math.max(top, item.getBoundingClientRect().bottom);
 
 	// 只在切页时检查屏幕附近的行，普通滚动不测量整棵树或改变选择
-	let first:string | undefined;
+	let first: string | undefined;
 	for (const item of list.querySelectorAll<HTMLElement>("[data-reading]")) {
-		const rect=item.getBoundingClientRect();
-		if (rect.bottom<=top || rect.top>=bottom) continue;
-		if (item.dataset.reading===selected) return {reading:selected,reveal:item.hasAttribute("data-revealed")};
-		first??=item.dataset.reading;
+		const rect = item.getBoundingClientRect();
+		if (rect.bottom <= top || rect.top >= bottom) continue;
+		if (item.dataset.reading === selected) return { reading: selected, reveal: item.hasAttribute("data-revealed") };
+		first ??= item.dataset.reading;
 	}
-	return {reading:first,reveal:false};
+	return { reading: first, reveal: false };
 }
 
 /**
  * 在对话和事件之间接着当前段落阅读，其他页签沿用原有的选中项定位
  * @param view 标签、快捷键或命令面板指定的目标视图
  */
-export function switchView(view:Location["view"]) {
-	const at=current().at;
-	if (at.view===view) return;
-	const follow=at.view==="对话" && view==="事件" || at.view==="事件" && view==="对话";
-	const position=follow ? readingPosition(at.selected) : undefined;
-	move({view,reading:position?.reading,reveal:!follow || !!position?.reveal},true);
+export function switchView(view: ILocation["view"]) {
+	const at = current().at;
+	if (at.view === view) return;
+	const follow = at.view === "对话" && view === "事件" || at.view === "事件" && view === "对话";
+	const position = follow ? readingPosition(at.selected) : undefined;
+	move({ view, reading: position?.reading, reveal: !follow || !!position?.reveal }, true);
 }
 
 /**
@@ -270,31 +270,31 @@ export function switchView(view:Location["view"]) {
  * @param patch 新的页面定位
  * @param push 是否增加历史项
  */
-export function move(patch: Partial<Location>, push = false) {
+export function move(patch: Partial<ILocation>, push = false) {
 	const before = current().at;
-	const at = { ...before, reading:undefined, ...patch };
+	const at = { ...before, reading: undefined, ...patch };
 	const data = current().data;
-	if (data && at.entry===data.snap.entry) {
-		at.anchor=data.byId.get(at.selected)?.anchor;
+	if (data && at.entry === data.snap.entry) {
+		at.anchor = data.byId.get(at.selected)?.anchor;
 
 		// 明确跳转可打开目标段，普通切页只为屏内选择展开尚未操作过的段
-		const segment = at.view==="对话" && (at.reveal || at.reading===at.selected) && data.chat.owner.get(at.selected);
+		const segment = at.view === "对话" && (at.reveal || at.reading === at.selected) && data.chat.owner.get(at.selected);
 		if (segment && !at.expanded.get(segment) && (at.reveal || !at.expanded.has(segment))) {
-			at.expanded=new Map(at.expanded).set(segment,true);
+			at.expanded = new Map(at.expanded).set(segment, true);
 		}
 	}
-	else if (before.entry!==at.entry) at.anchor=undefined;
-	const hash=link(at);
-	if (push && (link(before) !== hash || at.version!==before.version)) {
+	else if (before.entry !== at.entry) at.anchor = undefined;
+	const hash = link(at);
+	if (push && (link(before) !== hash || at.version !== before.version)) {
 		if (!activeKey) {
-			activeKey=crypto.randomUUID();
-			history.replaceState({ key:activeKey }, "", link(before));
+			activeKey = crypto.randomUUID();
+			history.replaceState({ key: activeKey }, "", link(before));
 		}
-		savePlace(activeKey,before);
-		activeKey=crypto.randomUUID();
-		history.pushState({ key:activeKey }, "", hash);
-	} else if (at.entry && hash!==location.hash) history.replaceState(history.state, "", hash);
-	if (Object.hasOwn(patch,"window")) useViewport.setState(patch.window,true);
+		savePlace(activeKey, before);
+		activeKey = crypto.randomUUID();
+		history.pushState({ key: activeKey }, "", hash);
+	} else if (at.entry && hash !== location.hash) history.replaceState(history.state, "", hash);
+	if (Object.hasOwn(patch, "window")) useViewport.setState(patch.window, true);
 	update({ at });
 }
 
@@ -315,10 +315,10 @@ export function restored(area: "scroll" | "inspector") {
  * @param reveal 是否从其他位置跳入
  * @param patch 同时调整检查器或证据
  */
-export function select(id: string, reveal = false, patch: Partial<Location> = {}) {
+export function select(id: string, reveal = false, patch: Partial<ILocation> = {}) {
 	restore = undefined;
-	const jump=(current().at.jump ?? 0)+1;
-	move({ selected: id, record: 0, version:undefined, reveal, jump, ...patch }, true);
+	const jump = (current().at.jump ?? 0) + 1;
+	move({ selected: id, record: 0, version: undefined, reveal, jump, ...patch }, true);
 }
 
 /** 显式查看当前对象，避免方向键浏览或切换文件版本时遮住列表 */
@@ -349,9 +349,9 @@ export async function api<T>(endpoint: string, params: Record<string, string>, s
  * @param signal 翻页期间切换任务时停止读取
  */
 async function pages(snapshot: string, q: string, signal: AbortSignal) {
-	const rows: Row[] = [];
+	const rows: IRow[] = [];
 	while (!signal.aborted) {
-		const batch = await api<Page>("events", { snapshot, q, offset: String(rows.length), limit: "2000" }, signal);
+		const batch = await api<IPage>("events", { snapshot, q, offset: String(rows.length), limit: "2000" }, signal);
 		rows.push(...batch.items);
 		if (!batch.items.length || rows.length >= batch.total) break;
 	}
@@ -366,7 +366,7 @@ let loadController: AbortController | undefined;
  * @param location 可选的定位上下文
  * @param checked 已经核对过跨来源关系的精确版本
  */
-export async function load(entry: string, location?: Location, checked?: Snapshot) {
+export async function load(entry: string, location?: ILocation, checked?: ISnapshot) {
 	loadController?.abort();
 	const controller = loadController = new AbortController();
 	const { signal } = controller;
@@ -377,8 +377,8 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 	if (!preserve) update({ data: undefined, change: undefined });
 	update({ busy: true, error: undefined, checkError: undefined, summaryError: undefined });
 	try {
-		const snap = checked ?? await api<Snapshot>("open", { entry }, signal);
-		const [rows, info] = await Promise.all([pages(snap.id, "", signal), api<Overview>("summary", { snapshot: snap.id }, signal)]);
+		const snap = checked ?? await api<ISnapshot>("open", { entry }, signal);
+		const [rows, info] = await Promise.all([pages(snap.id, "", signal), api<IOverview>("summary", { snapshot: snap.id }, signal)]);
 		if (signal.aborted || entry !== current().at.entry) return;
 
 		// 同一活动有多个确定归属时保留在根层级，关系面板列出全部依据
@@ -397,31 +397,31 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 		for (const start of parent.keys()) {
 			if (visited.has(start)) continue;
 			const path = new Set<string>();
-			let step: string|undefined = start;
+			let step: string | undefined = start;
 			while (step && !visited.has(step)) {
 				if (path.has(step)) {
 					for (const key of path) parent.delete(key);
 					break;
 				}
 				path.add(step);
-				step=parent.get(step);
+				step = parent.get(step);
 			}
 			for (const key of path) visited.add(key);
 		}
 
 		// 默认打开时略过会话元数据，避免首条提问前的过程因选中首行而自动展开
-		const chat = conversation(rows,byId,parent);
+		const chat = conversation(rows, byId, parent);
 		const at = location ?? current().at;
-		const view = at.view==="对话" && !chat.messages.length ? "事件" : at.view;
-		const selected = at.selected || (view==="对话" ? chat.messages[0]?.id : rows[0]?.id) || "";
-		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor!==at.anchor);
+		const view = at.view === "对话" && !chat.messages.length ? "事件" : at.view;
+		const selected = at.selected || (view === "对话" ? chat.messages[0]?.id : rows[0]?.id) || "";
+		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor !== at.anchor);
 
 		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
 		const drawer = current().drawer;
-		update({ busy: false, drawer:location && drawer===origin && drawer!=="plugin" ? undefined : drawer, data: { snap, rows, info, parent, byId, chat }, change:undefined,
+		update({ busy: false, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data: { snap, rows, info, parent, byId, chat }, change: undefined,
 			notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
-		move({ ...at, view, window:location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
-			record:lost ? 0 : at.record, version:lost ? undefined : at.version });
+		move({ ...at, view, window: location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
+			record: lost ? 0 : at.record, version: lost ? undefined : at.version });
 	} catch (e) {
 		if (!signal.aborted) update({ busy: false, error: String((e as Error).message) });
 	}
@@ -433,11 +433,11 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
  * @param selected 要定位的实体
  * @param checked 可选的已确认快照，禁止以更新后的同名对象替代
  */
-export function open(entry: string, selected = "", checked?: Snapshot) {
+export function open(entry: string, selected = "", checked?: ISnapshot) {
 	restore = undefined;
-	const next: Location = {
-		entry, selected, query: "", exceptions:false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true,
-		side:"after", version:undefined, collapsed:undefined,
+	const next: ILocation = {
+		entry, selected, query: "", exceptions: false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true,
+		side: "after", version: undefined, collapsed: undefined,
 		range: undefined, window: undefined, clock: undefined
 	};
 	move(next, true);
@@ -465,36 +465,36 @@ function pollFailure(field: "checkError" | "summaryError", cause: unknown) {
  * @param snapshot 正在查看的快照
  * @param pending 是否还有分析器未完成
  */
-export function useSummary(snapshot:string,pending?:boolean) {
-	const paused = useApp(s=>s.busy || !!s.checkError?.reload);
-	useEffect(()=>{
+export function useSummary(snapshot: string, pending?: boolean) {
+	const paused = useApp(s => s.busy || !!s.checkError?.reload);
+	useEffect(() => {
 		if (!pending || paused) return;
-		const c=new AbortController();
+		const c = new AbortController();
 
 		/** 仅更新仍在查看的快照，并在分析未结束时继续轮询 */
-		const tick=async()=>{
+		const tick = async() => {
 			try {
-				const info=await api<Overview>("summary",{snapshot},c.signal);
-				const data=current().data;
-				if (c.signal.aborted || snapshot!==data?.snap.id) return;
-				update({data:{...data,info},summaryError:undefined});
-				if (info.pending) timer=window.setTimeout(tick,1000);
+				const info = await api<IOverview>("summary", { snapshot }, c.signal);
+				const data = current().data;
+				if (c.signal.aborted || snapshot !== data?.snap.id) return;
+				update({ data: { ...data, info }, summaryError: undefined });
+				if (info.pending) timer = window.setTimeout(tick, 1000);
 			} catch (cause) {
-				if (c.signal.aborted || current().data?.snap.id!==snapshot) return;
-				pollFailure("summaryError",cause);
-				if (!(cause instanceof ExpiredSnapshot)) timer=window.setTimeout(tick,5000);
+				if (c.signal.aborted || current().data?.snap.id !== snapshot) return;
+				pollFailure("summaryError", cause);
+				if (!(cause instanceof ExpiredSnapshot)) timer = window.setTimeout(tick, 5000);
 			}
 		};
-		let timer=window.setTimeout(tick,1000);
-		return ()=>{clearTimeout(timer);c.abort();};
-	},[snapshot,pending,paused]);
+		let timer = window.setTimeout(tick, 1000);
+		return () => {clearTimeout(timer); c.abort();};
+	}, [snapshot, pending, paused]);
 }
 
 /**
  * 定位一个会话的首选入口
  * @param row 目录行
  */
-export function preferred(row: SessionRow) {
+export function preferred(row: ISessionRow) {
 	return row.entries.find(e => e.id === row.preferred) ?? row.entries[0];
 }
 
@@ -503,32 +503,32 @@ let discovery = 0;
  * 加载插件状态和目录，独立于当前入口
  * @param refresh 是否主动扫描目录
  */
-export async function discover(refresh=false) {
+export async function discover(refresh = false) {
 	const token = ++discovery;
 	try {
-		const catalog = await api<Catalog>("catalog", refresh ? {refresh:"1"} : {});
+		const catalog = await api<ICatalog>("catalog", refresh ? { refresh: "1" } : {});
 		if (token !== discovery) return;
 
 		// 扫描期间保留尚未返回的插件条目，避免重置会话列表和详情布局
-		const pending = new Set(catalog.plugins.filter(p=>p.status==="loading").map(p=>p.id));
+		const pending = new Set(catalog.plugins.filter(p => p.status === "loading").map(p => p.id));
 		const previous = current().catalog;
-		const seen = new Set(catalog.sessions.map(s=>s.plugin+"\0"+s.id));
-		const missing = previous.sessions.filter(s=>pending.has(s.plugin) && !seen.has(s.plugin+"\0"+s.id));
+		const seen = new Set(catalog.sessions.map(s => s.plugin + "\0" + s.id));
+		const missing = previous.sessions.filter(s => pending.has(s.plugin) && !seen.has(s.plugin + "\0" + s.id));
 
 		// 扫描中的响应缺少完整名称和扩展声明，沿用最近确认的内容，避免已打开的轨道和检查器闪烁
-		const plugins = catalog.plugins.map(plugin=>{
+		const plugins = catalog.plugins.map(plugin => {
 			if (!pending.has(plugin.id)) return plugin;
-			const last = previous.plugins.find(p=>p.id===plugin.id);
-			return last ? {...last,status:plugin.status,message:undefined} : plugin;
+			const last = previous.plugins.find(p => p.id === plugin.id);
+			return last ? { ...last, status: plugin.status, message: undefined } : plugin;
 		});
-		update({catalog:{plugins,sessions:missing.length ? [...catalog.sessions,...missing] : catalog.sessions}});
+		update({ catalog: { plugins, sessions: missing.length ? [...catalog.sessions, ...missing] : catalog.sessions } });
 		if (pending.size) {
 			window.setTimeout(() => token === discovery && void discover(), 1100);
 		}
 		const { at } = current();
 		if (!current().data && !loadController) {
 			if (at.entry) {
-				if (!pending.size || catalog.sessions.some(s=>s.entries.some(e=>e.id===at.entry))) void load(at.entry);
+				if (!pending.size || catalog.sessions.some(s => s.entries.some(e => e.id === at.entry))) void load(at.entry);
 			}
 			else {
 				const entry = catalog.sessions.find(s => !s.diagnostic && !s.parent && !s.archived && preferred(s));
@@ -546,16 +546,16 @@ export async function discover(refresh=false) {
 /** 注册浏览器历史及快照更新检查 */
 export function boot() {
 	window.addEventListener("popstate", () => {
-		if (activeKey) savePlace(activeKey,current().at);
-		activeKey=history.state?.key;
+		if (activeKey) savePlace(activeKey, current().at);
+		activeKey = history.state?.key;
 		const target = activeKey ? places.get(activeKey) : undefined;
 		const at = target?.at ?? initial();
-		restore = target && {...target};
+		restore = target && { ...target };
 		if (!at.entry) return;
-		useViewport.setState(at.window,true);
-		const data=current().data;
-		if (at.entry===data?.snap.entry && at.anchor && data.byId.get(at.selected)?.anchor!==at.anchor) {
-			update({at:{ ...at,selected:"",record:0,version:undefined,anchor:undefined },drawer:undefined,notice:"定位失效，原对象已变化或不存在"});
+		useViewport.setState(at.window, true);
+		const data = current().data;
+		if (at.entry === data?.snap.entry && at.anchor && data.byId.get(at.selected)?.anchor !== at.anchor) {
+			update({ at: { ...at, selected: "", record: 0, version: undefined, anchor: undefined }, drawer: undefined, notice: "定位失效，原对象已变化或不存在" });
 			return;
 		}
 		update({ at, drawer: undefined });
@@ -570,7 +570,7 @@ export function boot() {
 		if (!data || busy || current().checkError?.reload || document.hidden || !signal || checking === signal) return;
 		checking = signal;
 		try {
-			const result = await api<Changes>("changes", { snapshot:data.snap.id }, signal);
+			const result = await api<TChanges>("changes", { snapshot: data.snap.id }, signal);
 			if (signal.aborted || current().checkError?.reload) return;
 
 			// 缺少版本的响应无法确认更新，也不能据此清除已关闭的版本
@@ -582,10 +582,10 @@ export function boot() {
 			const { change, checkError } = current();
 			const version = result.changed ? result.version : undefined;
 			if (change?.version !== version) {
-				update({checkError:undefined,change:version ? { version, message:"来源已更新，当前仍显示原快照", reload:true } : undefined});
-			} else if (checkError) update({checkError:undefined});
+				update({ checkError: undefined, change: version ? { version, message: "来源已更新，当前仍显示原快照", reload: true } : undefined });
+			} else if (checkError) update({ checkError: undefined });
 		} catch (cause) {
-			if (!signal.aborted && !current().checkError?.reload) pollFailure("checkError",cause);
+			if (!signal.aborted && !current().checkError?.reload) pollFailure("checkError", cause);
 		} finally {
 			if (checking === signal) checking = undefined;
 		}
@@ -599,7 +599,7 @@ export function boot() {
  * @param query 搜索词
  */
 export function useMatches(snapshot: string, query: string) {
-	const [matches, set] = useState<[string,string,Set<string>]>();
+	const [matches, set] = useState<[string, string, Set<string>]>();
 	useEffect(() => {
 		if (!query.trim()) {
 			set(undefined);
@@ -608,10 +608,10 @@ export function useMatches(snapshot: string, query: string) {
 		const c = new AbortController();
 		const timer = setTimeout(() => {
 			void pages(snapshot, query.trim(), c.signal).then(rows => {
-				if (!c.signal.aborted) set([snapshot,query,new Set(rows.map(r => r.id))]);
+				if (!c.signal.aborted) set([snapshot, query, new Set(rows.map(r => r.id))]);
 			}).catch(() => {
 				if (!c.signal.aborted) {
-					set([snapshot,query,new Set()]);
+					set([snapshot, query, new Set()]);
 					update({ notice: "筛选查询失败" });
 				}
 			});
@@ -620,6 +620,6 @@ export function useMatches(snapshot: string, query: string) {
 	}, [snapshot, query]);
 
 	// 同名查询在新快照内也要重新定位，避免沿用上一会话的命中标识
-	const active = matches?.[0]===snapshot ? matches : undefined;
-	return {matches:query.trim() ? active?.[2] : undefined,searching:!!query.trim() && active?.[1]!==query};
+	const active = matches?.[0] === snapshot ? matches : undefined;
+	return { matches: query.trim() ? active?.[2] : undefined, searching: !!query.trim() && active?.[1] !== query };
 }

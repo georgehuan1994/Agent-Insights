@@ -1,13 +1,13 @@
-import type { Diagnostic, EvidenceRef } from "@agent-insights/sdk";
+import type { IDiagnostic, IEvidenceRef } from "@agent-insights/sdk";
 
 /** 工作台存储的无固定模式对象，仅在逐项校验后解释字段 */
-export type RecordData = Record<string, any>;
+export type TRecordData = Record<string, any>;
 
 /** 工作台操作路径中的对象字段或从 0 开始的数组下标，如 `["requests", 0, "response"]` 中的各段 */
-type Key = string | number;
+type TKey = string | number;
 
 /** 单次有效写入引起的字段变化，响应状态和队列长度默认使用数值 */
-export interface StateChange<T = number> {
+export interface IStateChange<T = number> {
 	/** 写入前的读数、标记或标题 */
 	previousValue: T;
 
@@ -15,11 +15,11 @@ export interface StateChange<T = number> {
 	currentValue: T;
 
 	/** 触发变化的日志行和字段位置，如 `/v/value` */
-	ref: EvidenceRef;
+	ref: IEvidenceRef;
 }
 
 /** 待处理队列的长度变化，只保留可核对的投递方式 */
-export interface QueueChange extends StateChange {
+export interface IQueueChange extends IStateChange {
 	/** 增减的条目是否全部标记为补充输入，如 `steering`，混合修改时省略 */
 	delivery?: "steering";
 }
@@ -29,7 +29,7 @@ export interface QueueChange extends StateChange {
  * @param value 已解析的 JSON 值
  * @returns 原始对象，其他输入返回空对象
  */
-export function record(value: unknown): RecordData {
+export function record(value: unknown): TRecordData {
 	return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
@@ -54,7 +54,7 @@ export function count(value: unknown): number | undefined {
  * 从允许展示的字段中排除界面生成的解释和分类，证据仅包含来源记录的投影
  * @param attributes 已限定范围的活动字段
  */
-export function projected(attributes: RecordData) {
+export function projected(attributes: TRecordData) {
 	const { displayName, sourceType, explanation, preview, track, masked, confirmationLabel, responseStatus, reviewStatus,
 		inputSource, outputSource, parameterSource, availability, editCount, editGroups, callEntity, timingEntity,
 		questionCount, responseCount, buttonCount, progressCount, workspaceEditCount, oldResourceCount, newResourceCount,
@@ -67,41 +67,41 @@ export function projected(attributes: RecordData) {
  * @param base 最近一次整体赋值的路径
  * @param key 相对该路径的字段或从 0 开始的数组下标
  */
-function child(base: EvidenceRef, key: Key): EvidenceRef {
+function child(base: IEvidenceRef, key: TKey): IEvidenceRef {
 	return { ...base, pointer: (base.pointer ?? "") + "/" + String(key).replaceAll("~", "~0").replaceAll("/", "~1") };
 }
 
 /** 还原本地工作台快照，同时跟踪当前值在原始操作中的位置 */
 export class Replay {
 	/** 最后一条有效操作之后的状态 */
-	public state?: RecordData;
+	public state?: TRecordData;
 
 	/** 最早的无效操作，后续操作不再执行 */
-	public issue?: Diagnostic;
+	public issue?: IDiagnostic;
 
 	/** 会话级待处理请求数量的变化，不保存队列里的输入内容 */
-	public readonly queue: QueueChange[] = [];
+	public readonly queue: IQueueChange[] = [];
 
 	/** 工作台待处理编辑标记的切换，不据此判定审阅结果 */
-	public readonly pendingEdits: StateChange<boolean>[] = [];
+	public readonly pendingEdits: IStateChange<boolean>[] = [];
 
 	/** 明确写入或清除的会话标题，省略表示无标题 */
-	public readonly titles: StateChange<string | undefined>[] = [];
+	public readonly titles: IStateChange<string | undefined>[] = [];
 
 	/** 按最终请求对象查找其等待和恢复历史，已被替换的请求不再参与回放 */
-	public readonly transitions = new WeakMap<object, StateChange[]>();
+	public readonly transitions = new WeakMap<object, IStateChange[]>();
 
 	/** 原地更换标识后需要先读到新请求的初始状态，不能拿旧状态推断恢复 */
 	private readonly reset = new WeakSet<object>();
 
 	/** 初始快照证据 */
-	private base: EvidenceRef;
+	private base: IEvidenceRef;
 
 	/** 每个对象字段最后一次替换的位置 */
-	private locations = new WeakMap<object, Map<Key, EvidenceRef>>();
+	private locations = new WeakMap<object, Map<TKey, IEvidenceRef>>();
 
 	/** 保留同一张卡片或提问的较早位置，区分首次出现与交互后的重写 */
-	private history = new WeakMap<object, EvidenceRef[]>();
+	private history = new WeakMap<object, IEvidenceRef[]>();
 
 	/**
 	 * 依次执行 JSONL 操作或读取一次性的 JSON 对象
@@ -127,7 +127,7 @@ export class Replay {
 		for (let start = 0; start < raw.length;) {
 			const end = raw.indexOf("\n", start);
 			const row = raw.slice(start, end < 0 ? raw.length : end);
-			const ref: EvidenceRef = { path, line: ++line, offset, pointer: "/v" };
+			const ref: IEvidenceRef = { path, line: ++line, offset, pointer: "/v" };
 
 			// CRLF 中的回车已计入行内容，只有找到换行符时才额外计入一个字节
 			offset += Buffer.byteLength(row) + (end < 0 ? 0 : 1);
@@ -154,7 +154,7 @@ export class Replay {
 	 * @param op 一条 Set、Push 或 Delete
 	 * @param ref 当前操作的 v 值位置
 	 */
-	private apply(op: RecordData, ref: EvidenceRef): void {
+	private apply(op: TRecordData, ref: IEvidenceRef): void {
 		const keys = op.k;
 		if (!this.state || !Array.isArray(keys) || !keys.length || ![1, 2, 3].includes(op.kind)) throw new Error();
 		let node = this.state;
@@ -166,7 +166,7 @@ export class Replay {
 			} else if (node !== record(node) || typeof key !== "string" || ["__proto__", "prototype", "constructor"].includes(key)) {
 				throw new Error();
 			}
-			const old = Object.hasOwn(node, key) ? (node as RecordData)[key] : undefined;
+			const old = Object.hasOwn(node, key) ? (node as TRecordData)[key] : undefined;
 			const source = this.locations.get(node)?.get(key) ?? child(location, key);
 			if (pos < keys.length - 1) {
 				node = old;
@@ -214,7 +214,7 @@ export class Replay {
 					this.set(target, at, value, child(ref, offset), before);
 				}
 				target.length = keep + values.length;
-				(node as RecordData)[key] = target;
+				(node as TRecordData)[key] = target;
 			}
 		}
 	}
@@ -226,7 +226,7 @@ export class Replay {
 	 * @param value 即将写入的完整值
 	 * @param ref 写入值在原始日志中的位置
 	 */
-	private observe(keys: Key[], old: any, value: any, ref: EvidenceRef): void {
+	private observe(keys: TKey[], old: any, value: any, ref: IEvidenceRef): void {
 		const [root, row, field, leaf] = keys;
 		if (root === "pendingRequests" && keys.length === 1 && Array.isArray(old) && Array.isArray(value)) {
 			this.queueChange(old.length, value.length, ref);
@@ -264,7 +264,7 @@ export class Replay {
 	 * @param next 新请求，追加或改用其他请求时从当前状态开始
 	 * @param ref 新请求的写入位置
 	 */
-	private replaceRequest(old: any, next: any, ref: EvidenceRef): void {
+	private replaceRequest(old: any, next: any, ref: IEvidenceRef): void {
 		if (typeof old?.requestId !== "string" || !old.requestId || old.requestId !== next?.requestId
 			|| old.timestamp !== undefined && next.timestamp !== undefined && old.timestamp !== next.timestamp) return;
 		if (this.reset.has(old)) return;
@@ -280,7 +280,7 @@ export class Replay {
 	 * @param currentValue 新状态编号
 	 * @param ref 新状态编号的写入位置
 	 */
-	private transition(request: RecordData, previousValue: unknown, currentValue: unknown, ref: EvidenceRef): void {
+	private transition(request: TRecordData, previousValue: unknown, currentValue: unknown, ref: IEvidenceRef): void {
 		if (this.reset.delete(request)) return;
 		if (typeof previousValue !== "number" || typeof currentValue !== "number" || previousValue === currentValue) return;
 		if (previousValue !== 4 && currentValue !== 4) return;
@@ -297,9 +297,9 @@ export class Replay {
 	 * @param ref 队列操作的证据位置
 	 * @param changed 单向追加或移除的条目，仅检查投递标记，不保留输入内容
 	 */
-	private queueChange(previousValue: number, currentValue: number, ref: EvidenceRef, changed?: unknown[]): void {
+	private queueChange(previousValue: number, currentValue: number, ref: IEvidenceRef, changed?: unknown[]): void {
 		if (previousValue === currentValue) return;
-		const change: QueueChange = { previousValue, currentValue, ref };
+		const change: IQueueChange = { previousValue, currentValue, ref };
 		if (changed?.length && changed.every(item => record(item).kind === "steering")) change.delivery = "steering";
 		this.queue.push(change);
 	}
@@ -312,7 +312,7 @@ export class Replay {
 	 * @param ref 新值来源
 	 * @param before 旧值来源
 	 */
-	private set(node: RecordData, key: Key, value: any, ref: EvidenceRef, before: EvidenceRef): void {
+	private set(node: TRecordData, key: TKey, value: any, ref: IEvidenceRef, before: IEvidenceRef): void {
 		const old = node[key];
 		const card = value?.kind === "toolInvocationSerialized" && value.toolCallId && old?.toolCallId === value.toolCallId && old.toolId === value.toolId;
 
@@ -325,7 +325,7 @@ export class Replay {
 			previous.push({ ...before, label: question ? "较早的提问" : "已替换的卡片" });
 			this.history.set(value, previous);
 		}
-		const fields = this.locations.get(node) ?? new Map<Key, EvidenceRef>();
+		const fields = this.locations.get(node) ?? new Map<TKey, IEvidenceRef>();
 		fields.set(key, ref);
 		this.locations.set(node, fields);
 		node[key] = value;
@@ -337,7 +337,7 @@ export class Replay {
 	 * @param projection 限定字段后的安全正文，省略时仅记录位置
 	 * @returns 最终赋值位置，以及字段更新与被替换卡片或提问的证据
 	 */
-	public evidence(keys: Key[], projection?: unknown): EvidenceRef[] {
+	public evidence(keys: TKey[], projection?: unknown): IEvidenceRef[] {
 		// 逐层进入最终对象，遇到单独写入的字段时切换到该操作的来源
 		let node: any = this.state;
 		let ref = this.base;
@@ -345,7 +345,7 @@ export class Replay {
 			ref = this.locations.get(node)?.get(key) ?? child(ref, key);
 			node = node?.[key];
 		}
-		const result: EvidenceRef[] = [{ ...ref, projected: true, raw: JSON.stringify(projection) }];
+		const result: IEvidenceRef[] = [{ ...ref, projected: true, raw: JSON.stringify(projection) }];
 		if (node && typeof node === "object") {
 			for (const value of this.locations.get(node)?.values() ?? []) result.push(value);
 			result.push(...this.history.get(node) ?? []);

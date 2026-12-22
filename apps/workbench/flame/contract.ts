@@ -1,8 +1,8 @@
 /** 同一时钟内的起止毫秒或从 1 开始的顺序轴编号 */
-export type FlameInterval = [number, number];
+export type TFlameInterval = [number, number];
 
 /** 火焰图显示的活动摘要，不传入原始证据或完整消息 */
-export interface FlameEntry {
+export interface IFlameEntry {
 	/** 当前快照内的活动标识，如 `check-2` */
 	id: string;
 
@@ -26,7 +26,7 @@ export interface FlameEntry {
 }
 
 /** 同类活动共用一条轨道，重叠区间在轨道内分层 */
-export interface FlameTrack {
+export interface IFlameTrack {
 	/** 轨道语义键，插件如 `ext.tests` */
 	key: string;
 
@@ -34,23 +34,23 @@ export interface FlameTrack {
 	title: string;
 
 	/** 按开始时间升序排列的活动 */
-	entries: FlameEntry[];
+	entries: IFlameEntry[];
 }
 
 /** 仅当快照、时钟或轨道排列变化时重新传入的数据 */
-export interface FlameData {
+export interface IFlameData {
 	/** 当前可见的有序轨道 */
-	tracks: FlameTrack[];
+	tracks: IFlameTrack[];
 
 	/** 可浏览的完整区间 */
-	full: FlameInterval;
+	full: TFlameInterval;
 
 	/** 是否使用顺序轴 */
 	sequence: boolean;
 }
 
 /** 无须重建活动索引的显示状态 */
-export interface FlameState {
+export interface IFlameState {
 	/** 是否使用浅色主题 */
 	light: boolean;
 
@@ -61,17 +61,17 @@ export interface FlameState {
 	locate?: number;
 
 	/** 分析区间，缺省时不框选 */
-	range?: FlameInterval;
+	range?: TFlameInterval;
 
 	/** 可见视窗，缺省时显示全局 */
-	window?: FlameInterval;
+	window?: TFlameInterval;
 
 	/** 已标记活动的标识 */
 	marks: string[];
 }
 
 /** 同源子页面向工作台回传的交互 */
-export interface FlameCallbacks {
+export interface IFlameCallbacks {
 	/** 定位单个活动 */
 	select: (id: string) => void;
 
@@ -79,10 +79,10 @@ export interface FlameCallbacks {
 	cluster: (ids: string[]) => void;
 
 	/** 更新可见视窗 */
-	window: (value: FlameInterval) => void;
+	window: (value: TFlameInterval) => void;
 
 	/** 更新或取消分析区间 */
-	range: (value: FlameInterval | undefined) => void;
+	range: (value: TFlameInterval | undefined) => void;
 
 	/** 按活动标识在工作台查询脱敏预览，移出活动时传入空值 */
 	hover: (id?: string) => void;
@@ -92,19 +92,19 @@ export interface FlameCallbacks {
 }
 
 /** 隔离页面提供的火焰图控制接口 */
-export interface FlameApi {
+export interface IFlameApi {
 	/** 替换轨道数据和事件回调 */
-	mount: (data: FlameData, callbacks: FlameCallbacks) => void;
+	mount: (data: IFlameData, callbacks: IFlameCallbacks) => void;
 
 	/** 同步选择、视窗和主题 */
-	setState: (state: FlameState) => void;
+	setState: (state: IFlameState) => void;
 
 	/** 释放当前实例的监听和活动数据 */
 	dispose: () => void;
 }
 
 /** 已完成初始化的同源火焰图页面 */
-export type FlameWindow = Window & {
+export type TFlameWindow = Window & {
 	/** 独立于主页面 DOM 的图表实例接口 */
-	flame: FlameApi;
+	flame: IFlameApi;
 };

@@ -1,10 +1,10 @@
-import { visible, type Context } from "./context.js";
+import { visible, type IContext } from "./context.js";
 
 /** 状态对象，键来自日志，只有通过白名单的路径可进入投影 */
-type State = Record<string, unknown>;
+type TState = Record<string, unknown>;
 
 /** 允许展示和比较的一项状态 */
-interface Fact {
+interface IFact {
 	/** 界面显示的字段名 */
 	label: string;
 
@@ -16,7 +16,7 @@ interface Fact {
 }
 
 /** 一条状态记录中的单项变化 */
-interface Delta {
+interface IDelta {
 	/** 对应的协议路径，如 `command_sessions.sessions.1234` */
 	path: string;
 
@@ -27,10 +27,10 @@ interface Delta {
 	action: "add" | "remove" | "change" | "record" | "snapshot";
 
 	/** 变更前的可见值，缺少基线或新增时省略 */
-	before?: Fact["value"];
+	before?: IFact["value"];
 
 	/** 变更后的可见值，删除时省略 */
-	after?: Fact["value"];
+	after?: IFact["value"];
 }
 
 /** 可在旧版平铺状态和嵌套运行配置中直接读取的字段 */
@@ -45,7 +45,7 @@ const settings = new Map([
  * 判断字段是否为可继续应用合并补丁的对象
  * @param value 当前层级的状态
  */
-function object(value: unknown): value is State {
+function object(value: unknown): value is TState {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -55,8 +55,8 @@ function object(value: unknown): value is State {
  * @param patch 本次状态更新
  * @param depth 当前对象深度，超过展示路径限制的深层内容不展开
  */
-function merge(previous: unknown, patch: State, depth = 0): State {
-	const next: State = Object.assign(Object.create(null), object(previous) ? previous : {});
+function merge(previous: unknown, patch: TState, depth = 0): TState {
+	const next: TState = Object.assign(Object.create(null), object(previous) ? previous : {});
 	for (const [key, value] of Object.entries(patch)) {
 		if (value === null) delete next[key];
 		else if (object(value) && depth < 8) next[key] = merge(next[key], value, depth + 1);
@@ -77,7 +77,7 @@ function toolName(name: string) {
  * 取出两种工具表，快照按组计数，更新按工具名对照
  * @param state 快照或补丁
  */
-function tools(state: State) {
+function tools(state: TState) {
 	return [
 		["tools", "按需工具组", state.tools],
 		["top_level_tools.tools", "已注册的工具及命名空间", object(state.top_level_tools) ? state.top_level_tools.tools : undefined]
@@ -89,8 +89,8 @@ function tools(state: State) {
  * @param state 快照、局部更新或已恢复的状态
  * @param patch 仅比较本次补丁点名的工具，省略时以快照方式计数
  */
-function facts(state: State, patch?: State) {
-	const result = new Map<string, Fact>();
+function facts(state: TState, patch?: TState) {
+	const result = new Map<string, IFact>();
 
 	/**
 	 * 从白名单路径取出值，空补丁保留删除语义
@@ -111,7 +111,7 @@ function facts(state: State, patch?: State) {
 	 * @param prefix 当前位置的路径前缀，非空时包含末尾的点
 	 * @param depth 旧版运行配置的嵌套深度
 	 */
-	function config(source: State, prefix = "", depth = 0) {
+	function config(source: TState, prefix = "", depth = 0) {
 		for (const [key, value] of Object.entries(source)) {
 			const label = settings.get(key);
 			if (label) put(prefix + key, label, value);
@@ -133,7 +133,7 @@ function facts(state: State, patch?: State) {
 	if (object(state.permissions) && Array.isArray(state.permissions.approved_command_prefixes)) {
 		put("permissions.approved_command_prefixes", "已批准的命令前缀", state.permissions.approved_command_prefixes.length + " 条");
 	}
-	for (const [key, label] of [["host_skills","宿主技能"],["cloud_skills","云端技能"],["skills","本地技能"]] as const) {
+	for (const [key, label] of [["host_skills", "宿主技能"], ["cloud_skills", "云端技能"], ["skills", "本地技能"]] as const) {
 		const skills = state[key];
 		if (object(skills) && object(skills.entries)) put(key + ".entries", label, Object.keys(skills.entries).length + " 项");
 	}
@@ -203,11 +203,11 @@ function facts(state: State, patch?: State) {
  * 提取本次明确删除的路径，只有白名单字段和已知集合可以向界面披露
  * @param patch 原始合并补丁
  */
-function deletions(patch: State) {
+function deletions(patch: TState) {
 	const removed = new Map<string, string>();
 	for (const [key, label] of settings) if (patch[key] === null) removed.set(key, label);
-	for (const [key, label] of [["additional_context","附加上下文"],["agents_md","AGENTS.md"],
-		["environments","运行环境"],["command_sessions","命令会话"],["multi_agent_usage_hint","多代理使用提示"]] as const) {
+	for (const [key, label] of [["additional_context", "附加上下文"], ["agents_md", "AGENTS.md"],
+		["environments", "运行环境"], ["command_sessions", "命令会话"], ["multi_agent_usage_hint", "多代理使用提示"]] as const) {
 		if (patch[key] === null) removed.set(key, label);
 	}
 	if (object(patch.command_sessions) && object(patch.command_sessions.sessions)) {
@@ -230,8 +230,8 @@ function deletions(patch: State) {
  * @param prior 上一次已恢复的状态
  * @param current 应用本次补丁后的状态
  */
-function compare(prior: Map<string, Fact>, current: Map<string, Fact>): Delta[] {
-	const changes: Delta[] = [];
+function compare(prior: Map<string, IFact>, current: Map<string, IFact>): IDelta[] {
+	const changes: IDelta[] = [];
 	for (const path of new Set([...current.keys(), ...prior.keys()])) {
 		const old = prior.get(path), next = current.get(path);
 		if (old?.value === next?.value && old?.original === next?.original) continue;
@@ -260,7 +260,7 @@ function compare(prior: Map<string, Fact>, current: Map<string, Fact>): Delta[] 
  * @param rows 本条记录的有序变化
  * @param full 是否为替换基线的快照
  */
-function summary(rows: Delta[], full: boolean): string {
+function summary(rows: IDelta[], full: boolean): string {
 	if (!rows.length) return full ? "没有可展示的快照字段" : "没有可确认的公开字段变化";
 	const sessions = new Map<string, string[]>();
 	const rest: string[] = [];
@@ -289,19 +289,19 @@ function summary(rows: Delta[], full: boolean): string {
 	});
 	const parts = [...messages, ...rest];
 	const prefix = full ? rows.length + " 项 · " : !sessions.size && rows.every(row => row.action === "add") ? "新增 " : "";
-	return (prefix + parts.slice(0,3).join("，") + (parts.length > 3 ? " 等" : "")).slice(0,200);
+	return (prefix + parts.slice(0, 3).join("，") + (parts.length > 3 ? " 等" : "")).slice(0, 200);
 }
 
 /** 在单个线程的读取周期内恢复 world_state，只向工作台发送允许展示的变化 */
 export class WorldState {
 	/** 最近一次有效快照及随后合并的补丁，遇到无法确定语义的记录时清空 */
-	private current?: State;
+	private current?: TState;
 
 	/**
 	 * 读取一条完整快照或局部更新并生成可核对的展示数据
 	 * @param payload 原始记录的 payload，full 为 true 时替换基线，为 false 时合并
 	 */
-	read(payload: State): Context {
+	read(payload: TState): IContext {
 		const full = typeof payload.full === "boolean" ? payload.full : undefined;
 		const patch = payload.state;
 		const title = full === true ? "环境状态快照" : full === false ? "环境状态更新" : "环境状态";
@@ -315,11 +315,11 @@ export class WorldState {
 
 		// 只保存本行可核对的投影，推导出的前后值另存，不能当作原始证据
 		const direct = facts(patch, full ? undefined : patch);
-		const state: State = Object.fromEntries(Array.from(direct, ([path, fact]) => [path, fact.value]));
+		const state: TState = Object.fromEntries(Array.from(direct, ([path, fact]) => [path, fact.value]));
 		const removed = full ? new Map<string, string>() : deletions(patch);
 		for (const path of removed.keys()) state[path] = null;
 
-		let stateDelta: Delta[];
+		let stateDelta: IDelta[];
 		let explanation: string;
 		if (full || !this.current) {
 			stateDelta = Array.from(direct, ([path, fact]) => ({

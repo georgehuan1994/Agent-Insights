@@ -1,4 +1,4 @@
-import { record, type RecordData } from "./replay.js";
+import { record, type TRecordData } from "./replay.js";
 import { visible } from "./sdk-display.js";
 
 /**
@@ -53,7 +53,7 @@ function resolvedName(value: unknown): string | undefined {
  * @param attrs 当前活动的可展示字段，未知片段保持原样
  * @returns 是否识别了片段类型
  */
-export function describePart(part: RecordData, attrs: RecordData): boolean {
+export function describePart(part: TRecordData, attrs: TRecordData): boolean {
 	switch (part.kind) {
 		case "progressTaskSerialized":
 		case "progressMessage": {

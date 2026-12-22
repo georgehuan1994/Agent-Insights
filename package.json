@@ -13,6 +13,7 @@
     "check": "tsc --noEmit && eslint apps packages plugins examples tests scripts --max-warnings 0"
   },
   "devDependencies": {
+    "@stylistic/eslint-plugin": "^6.1.0",
     "@types/node": "^22.19.0",
     "eslint": "^10.0.0",
     "playwright-core": "^1.66.0",

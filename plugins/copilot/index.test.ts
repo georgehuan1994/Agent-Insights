@@ -7,7 +7,7 @@ import { context, readPlugin } from "@agent-insights/testing";
 import plugin from "./index.js";
 
 /** 合成日志的单条 SDK 事件，第三项为可选的子代理实例标识 */
-type Sample = [type: string, data: Record<string, unknown>, agentId?: string];
+type TSample = [type: string, data: Record<string, unknown>, agentId?: string];
 
 const session = "123e4567-e89b-42d3-a456-426614174000";
 
@@ -28,11 +28,11 @@ function workspace(t: TestContext) {
  * @param producer 写入 SDK 日志的软件
  * @param id 物理目录名
  */
-function write(root: string, events: Sample[], producer = "copilot-agent", id = session) {
+function write(root: string, events: TSample[], producer = "copilot-agent", id = session) {
 	const directory = join(root, "session-state", id);
 	mkdirSync(directory, { recursive: true });
 	const startTime = "2026-01-02T03:04:05.000Z";
-	const head: Sample = ["session.start", { sessionId: id, producer, version: 1, startTime, copilotVersion: "0.0.0",
+	const head: TSample = ["session.start", { sessionId: id, producer, version: 1, startTime, copilotVersion: "0.0.0",
 		selectedModel: "demo", context: { cwd: "D:\\demo" } }];
 	const lines = [head, ...events].map(([type, data, agentId], i) => JSON.stringify({ id: "e" + i, type, data, agentId,
 		timestamp: new Date(Date.parse(startTime) + 100 * i).toISOString(), parentId: i ? "e" + (i - 1) : null }));

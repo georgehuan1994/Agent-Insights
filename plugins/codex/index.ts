@@ -1,13 +1,13 @@
-import { definePlugin, type Entity, type EntryPoint, type EvidenceRef, type PluginContext, type TraceBatch } from "@agent-insights/sdk";
-import { activeChild, catalog, history, string, type Segment } from "./catalog.js";
-import { messageParts, settingsContext, toolContext, type Context } from "./context.js";
+import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
+import { activeChild, catalog, history, string, type ISegment } from "./catalog.js";
+import { messageParts, settingsContext, toolContext, type IContext } from "./context.js";
 import { WorldState } from "./world.js";
 
 /** 同一次打开操作内共享的追踪数据 */
-type Trace = Required<TraceBatch>;
+type TTrace = Required<ITraceBatch>;
 
 /** 单线程关联索引，每个键保留所有候选 */
-type Candidates = Map<string, Entity[]>;
+type TCandidates = Map<string, IEntity[]>;
 
 /**
  * 将一个对象加入关联候选集合
@@ -15,7 +15,7 @@ type Candidates = Map<string, Entity[]>;
  * @param key 原生关联键
  * @param entity 具有该键的活动
  */
-function add(index: Candidates, key: string, entity: Entity) {
+function add(index: TCandidates, key: string, entity: IEntity) {
 	const values = index.get(key) ?? [];
 	values.push(entity);
 	index.set(key, values);
@@ -26,7 +26,7 @@ function add(index: Candidates, key: string, entity: Entity) {
  * @param ref 原始行
  * @param projection 可公开的结构字段
  */
-function project(ref: EvidenceRef, projection: unknown): EvidenceRef {
+function project(ref: IEvidenceRef, projection: unknown): IEvidenceRef {
 	return { ...ref, raw: JSON.stringify(projection), projected: true };
 }
 
@@ -39,9 +39,9 @@ function number(value: unknown) {
 }
 
 /** 两类用户消息的相邻双写候选，遇到任意其他记录即失效 */
-interface NearbyMessage {
+interface INearbyMessage {
 	/** 已写入的用户消息 */
-	entity: Entity;
+	entity: IEntity;
 
 	/** 是否来自已完成的条目 */
 	item: boolean;
@@ -167,7 +167,7 @@ function args(input: unknown) {
  * 解析执行条目的结果及原生计时，起点未知时不以日志写入时间补齐
  * @param payload 条目完成通知
  */
-function execution(payload: any): Partial<Entity> {
+function execution(payload: any): Partial<IEntity> {
 	const item = payload.item;
 	const start = number(payload.started_at_ms);
 	const end = number(payload.completed_at_ms);
@@ -188,7 +188,7 @@ function execution(payload: any): Partial<Entity> {
  * @param changes 按路径组织的变更映射
  * @param artifacts 已登记文件路径
  */
-function revisions(trace: Trace, entity: Entity, changes: any, artifacts: Set<string>) {
+function revisions(trace: TTrace, entity: IEntity, changes: any, artifacts: Set<string>) {
 	if (!changes || typeof changes !== "object") return;
 	for (const [path, change] of Object.entries<any>(changes)) {
 		if (!path || !change) continue;
@@ -215,7 +215,7 @@ function revisions(trace: Trace, entity: Entity, changes: any, artifacts: Set<st
  * @param artifacts 已登记文件路径
  * @param parent 已核实的直属父代理活动
  */
-function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof history>>, artifacts: Set<string>, parent?: Entity) {
+function parse(trace: TTrace, segment: ISegment, data: Awaited<ReturnType<typeof history>>, artifacts: Set<string>, parent?: IEntity) {
 	const { rows, header } = data;
 	const thread = segment.thread;
 	const meta = header.value.payload;
@@ -228,7 +228,7 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 		fork: meta.forked_from_id, history: meta.history_base, inheritedUntil: meta.subagent_history_start_ordinal,
 		workspace: meta.cwd, version: meta.cli_version, originator: meta.originator, agent: actor
 	};
-	const root: Entity = {
+	const root: IEntity = {
 		id: thread, actor: thread, type: "event", kind: parent ? "agent" : "session",
 		title: actor + " · " + rows.length + " 条记录", sequence: trace.entities.length,
 		attributes, evidence: [project(header.ref, attributes)]
@@ -243,21 +243,21 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 		boundary = 0;
 	}
 
-	const calls: Candidates = new Map();
-	const results: Candidates = new Map();
-	const pending = new Map<Entity, Set<string>>();
-	const children: Candidates = new Map();
-	const turns: Candidates = new Map();
+	const calls: TCandidates = new Map();
+	const results: TCandidates = new Map();
+	const pending = new Map<IEntity, Set<string>>();
+	const children: TCandidates = new Map();
+	const turns: TCandidates = new Map();
 	const open = new Set<string>();
-	const roots = new Map<Entity, Set<string>>();
-	const models = new Map<string, Entity>();
-	const messages = new Map<string, Entity>();
-	const owners = new Map<Entity, Entity>();
-	const usage = new Map<string, Entity>();
+	const roots = new Map<IEntity, Set<string>>();
+	const models = new Map<string, IEntity>();
+	const messages = new Map<string, IEntity>();
+	const owners = new Map<IEntity, IEntity>();
+	const usage = new Map<string, IEntity>();
 
 	// 先核验唯一性，再按日志顺序跟踪相邻输入和环境基线
 	const { starts, ends, duplicates, seen, inputs } = boundaries(rows, thread, boundary);
-	let previous: NearbyMessage | undefined;
+	let previous: INearbyMessage | undefined;
 	const world = new WorldState();
 	for (const [i, row] of rows.entries()) {
 		const adjacent = previous;
@@ -285,8 +285,8 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 		 * @param extra 来源提供的可见内容、关联键与证据
 		 * @param owner 已确认的上级，缺省使用当前轮次或线程
 		 */
-		function emit(kind: string, title: string, extra: Partial<Entity> = {}, owner = turn ?? root): Entity {
-			const entity: Entity = { id, sequence: trace.entities.length, actor: thread, type: "event", kind, title, start: time, evidence: [ref], ...extra };
+		function emit(kind: string, title: string, extra: Partial<IEntity> = {}, owner = turn ?? root): IEntity {
+			const entity: IEntity = { id, sequence: trace.entities.length, actor: thread, type: "event", kind, title, start: time, evidence: [ref], ...extra };
 			trace.entities.push(entity);
 			owners.set(entity, owner);
 			return entity;
@@ -304,7 +304,7 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
 		 * @param entry 可展示内容
 		 * @param separate 是否为同一行的附属块
 		 */
-		function context(entry: Context, separate = false) {
+		function context(entry: IContext, separate = false) {
 			const sourceType = item?.type ?? event ?? response ?? value.type;
 			const nativeRole = messageRole(value) ?? p.role;
 			const sourceRole = ["user", "assistant", "developer", "system"].includes(nativeRole) ? nativeRole : undefined;
@@ -552,14 +552,14 @@ function parse(trace: Trace, segment: Segment, data: Awaited<ReturnType<typeof h
  * @param ctx 插件资源服务
  * @param entry 用户选择的物理日志
  */
-async function* open(ctx: PluginContext, entry: EntryPoint) {
+async function* open(ctx: IPluginContext, entry: IEntryPoint) {
 	const index = await catalog(ctx, false);
 	const segment = index.files.get(entry.id);
 	if (!segment || segment.key !== entry.resource) throw new Error("入口已失效或存在多个物理候选");
-	const trace: Trace = { actors: [], entities: [], relations: [], diagnostics: [], measurements: [], artifacts: [], revisions: [] };
+	const trace: TTrace = { actors: [], entities: [], relations: [], diagnostics: [], measurements: [], artifacts: [], revisions: [] };
 	const artifacts = new Set<string>();
-	const visited = new Map<string, Entity>();
-	const top: Candidates = new Map();
+	const visited = new Map<string, IEntity>();
+	const top: TCandidates = new Map();
 
 	/**
 	 * 将一个线程及可验证的子线程附加到追踪
@@ -567,7 +567,7 @@ async function* open(ctx: PluginContext, entry: EntryPoint) {
 	 * @param parent 上级线程的执行主体
 	 * @param activity 上级线程中的派发活动
 	 */
-	async function visit(file: Segment, parent?: Entity, activity?: Entity) {
+	async function visit(file: ISegment, parent?: IEntity, activity?: IEntity) {
 		ctx.signal.throwIfAborted();
 		const data = await history(ctx, index.files, file);
 		if (parent && data.header.value.payload.parent_thread_id !== parent.id) return;

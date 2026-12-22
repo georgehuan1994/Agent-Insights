@@ -172,24 +172,24 @@ Actor          Main Agent
 
 `Activity` 保留为 Event 和 Span 等执行对象的通用查询视图。
 
-以下为核心接口的设计形态，正式实现采用严格的判别联合与类型化标识。
+本章的接口示意分别描述事件、区间和观察。[公开 SDK](../../packages/sdk/index.ts) 用 `IEntity` 表示一条活动记录，通过 `type` 区分这三种形态。
 
 ```typescript
-interface TraceEntity {
+interface ITraceEntity {
     id: EntityId
     kind: string
     actor?: ActorId
-    evidence: EvidenceRef[]
+    evidence: IEvidenceRef[]
     attributes?: Attributes
 }
 
-interface Event extends TraceEntity {
+interface IEvent extends ITraceEntity {
     type: "event"
     position: Position
     time?: TimePoint
 }
 
-interface Span extends TraceEntity {
+interface ISpan extends ITraceEntity {
     type: "span"
     start?: TimePoint
     end?: TimePoint
@@ -197,7 +197,7 @@ interface Span extends TraceEntity {
     outcome?: Outcome
 }
 
-interface Observation extends TraceEntity {
+interface IObservation extends ITraceEntity {
     type: "observation"
     observer: ActorId
     phase: "live" | "replay" | "restore" | "unknown"
@@ -279,16 +279,15 @@ Observation: Session Load 2
 | `summarizes` | 摘要覆盖的历史 |
 | `supersedes` | 替换先前状态 |
 
-关系独立保存关联依据。
+关系通过标识连接活动或文件，可以附带独立的关联依据。
 
 ```typescript
-interface Relation {
-    id: RelationId
-    from: EntityId
-    to: EntityId
-    kind: RelationKind
+interface IRelation {
+    from: string
+    to: string
+    kind: string
     confidence: "confirmed" | "inferred"
-    evidence: EvidenceRef[]
+    evidence?: IEvidenceRef[]
 }
 ```
 
@@ -358,15 +357,15 @@ State Engine 根据指定事件边界及检查点还原可以确认的状态。�
 所有统计数据都需要给出明确的计量语义。
 
 ```typescript
-interface Measurement {
-    metric: MetricId
-    subject: EntityId
+interface IMeasurement {
+    metric: string
+    subject: string
     value: number
-    unit: Unit
+    unit: string
     mode: "delta" | "cumulative" | "gauge" | "estimate"
-    scope: MeasurementScope
+    scope: string
     deduplicationKey?: string
-    evidence: EvidenceRef[]
+    evidence?: IEvidenceRef[]
 }
 ```
 
@@ -415,15 +414,15 @@ Plugin
 核心接口围绕发现和打开两个操作建立。
 
 ```typescript
-interface SourceProvider {
+interface ISourceProvider {
     discover(
-        ctx: DiscoveryContext
-    ): AsyncIterable<SessionDescriptor>
+        ctx: IPluginContext
+    ): AsyncIterable<ISessionDescriptor>
 
     open(
-        ctx: OpenContext,
-        entry: EntryPoint
-    ): AsyncIterable<TraceBatch>
+        ctx: IPluginContext,
+        entry: IEntryPoint
+    ): AsyncIterable<ITraceBatch>
 }
 ```
 
@@ -432,16 +431,14 @@ interface SourceProvider {
 `open` 负责根据选定入口加载需要的全部资源，完成原生数据的还原。
 
 ```typescript
-interface TraceBatch {
-    actors?: Actor[]
-    events?: Event[]
-    spans?: Span[]
-    observations?: Observation[]
-    relations?: Relation[]
-    artifacts?: Artifact[]
-    revisions?: Revision[]
-    measurements?: Measurement[]
-    diagnostics?: Diagnostic[]
+interface ITraceBatch {
+    actors?: IActor[]
+    entities?: IEntity[]
+    relations?: IRelation[]
+    artifacts?: IArtifact[]
+    revisions?: IRevision[]
+    measurements?: IMeasurement[]
+    diagnostics?: IDiagnostic[]
 }
 ```
 
@@ -569,11 +566,11 @@ Publish Snapshot
 插件通过公开的关联键协作。
 
 ```typescript
-interface CorrelationKey {
+interface ICorrelationKey {
     namespace: string
-    version: number
     scope: string
     value: string
+    version?: number
 }
 ```
 
@@ -976,7 +973,7 @@ File State
 工作台需要独立维护以下状态。
 
 ```typescript
-interface WorkbenchState {
+interface IWorkbenchState {
     workspace: WorkspaceState
     viewport: ViewportState
     analysisRange: AnalysisRange

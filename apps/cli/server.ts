@@ -45,7 +45,7 @@ function asset(path: string, response: ServerResponse) {
  */
 function size(raw: string | null, fallback: number, max: number) {
 	const value = Number(raw ?? fallback);
-	return Number.isSafeInteger(value) && value >= 0 ? Math.min(value,max) : fallback;
+	return Number.isSafeInteger(value) && value >= 0 ? Math.min(value, max) : fallback;
 }
 
 /**
@@ -80,15 +80,15 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 			response.once("close", () => request.abort());
 			cached.readers++;
 			try {
-				return await store.page(params.get("q") ?? "", size(params.get("offset"),0,1e9), size(params.get("limit"),500,2000),request.signal);
+				return await store.page(params.get("q") ?? "", size(params.get("offset"), 0, 1e9), size(params.get("limit"), 500, 2000), request.signal);
 			} finally {
 				cached.readers--;
 			}
 		}
-		case "inspect": return workspace.inspect(cached,params.get("entity") ?? "",params.get("side") === "before");
+		case "inspect": return workspace.inspect(cached, params.get("entity") ?? "", params.get("side") === "before");
 		case "revision": return store.revision(params.get("id") ?? "");
 		case "editor": {
-			const uri = workspace.editor(cached,params.get("entity") ?? "",Number(params.get("index")));
+			const uri = workspace.editor(cached, params.get("entity") ?? "", Number(params.get("index")));
 			if (!uri) response.statusCode = 409;
 			return { uri };
 		}
@@ -100,7 +100,7 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
  * @param workspace 当前进程的会话工作区
  */
 export function server(workspace: Workspace) {
-	return createServer(async (req,res) => {
+	return createServer(async (req, res) => {
 		res.setHeader("Content-Security-Policy", policy + "frame-ancestors 'none'");
 		res.setHeader("X-Content-Type-Options", "nosniff");
 		res.setHeader("Referrer-Policy", "no-referrer");
@@ -121,7 +121,7 @@ export function server(workspace: Workspace) {
 				return;
 			}
 			if (!url.pathname.startsWith("/api/")) {
-				asset(url.pathname,res);
+				asset(url.pathname, res);
 				return;
 			}
 			if (req.headers["x-agent-insights"] !== "1") {
@@ -129,7 +129,7 @@ export function server(workspace: Workspace) {
 				return;
 			}
 			res.setHeader("Content-Type", "application/json; charset=utf-8");
-			const data = await query(workspace,url,res);
+			const data = await query(workspace, url, res);
 			if (data === undefined) res.statusCode = 404;
 			res.end(JSON.stringify(data ?? { error: "未知对象" }));
 		} catch {

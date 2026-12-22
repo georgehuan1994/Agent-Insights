@@ -1,18 +1,45 @@
+import stylistic from "@stylistic/eslint-plugin";
 import tseslint from "typescript-eslint";
+import interfaceSpacing from "./scripts/interface-spacing.mjs";
+
+// PascalCase 检查允许空串，要求去掉前缀后仍有名称
+const typeName = { format: ["PascalCase"], custom: { regex: ".+", match: true } };
 
 export default [
 	{ ignores: ["**/dist/**", "**/node_modules/**"] },
 	{
 		files: ["**/*.ts", "**/*.tsx", "**/*.mjs"],
 		languageOptions: { parser: tseslint.parser, ecmaVersion: "latest", sourceType: "module" },
-		plugins: { "@typescript-eslint": tseslint.plugin },
+		plugins: { "@stylistic": stylistic, "@typescript-eslint": tseslint.plugin },
 		rules: {
+			"@stylistic/comma-spacing": ["error", { before: false, after: true }],
+			"@stylistic/semi-spacing": ["error", { before: false, after: true }],
+			"@stylistic/key-spacing": "error",
+			"@stylistic/type-annotation-spacing": "error",
+			"@stylistic/space-infix-ops": "error",
+			"@stylistic/arrow-spacing": "error",
+
+			// 保留多行对象的属性分组，当前 @stylistic/list-style 还会强制调整换行
+			"object-curly-spacing": ["error", "always"],
 			"no-debugger": "error",
 			"no-duplicate-imports": "error",
 			"no-fallthrough": "error",
 			"no-constant-binary-expression": "error",
 			"no-unsafe-finally": "error",
 			"@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }],
+		},
+	},
+	{
+		files: ["**/*.ts", "**/*.tsx"],
+		plugins: { local: { rules: { "interface-spacing": interfaceSpacing } } },
+		rules: {
+			"@typescript-eslint/naming-convention": [
+				"error",
+				{ selector: "interface", prefix: ["I"], ...typeName },
+				{ selector: "typeAlias", prefix: ["T"], ...typeName },
+				{ selector: "enum", prefix: ["E"], ...typeName },
+			],
+			"local/interface-spacing": "error",
 		},
 	},
 	{

@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversation, type Trace } from "./conversation.js";
+import { conversation, type TTrace } from "./conversation.js";
 import { describePart } from "./local-parts.js";
-import { Replay, type RecordData } from "./replay.js";
+import { Replay, type TRecordData } from "./replay.js";
 
 /**
  * 在内存中回放含指定工作台响应的合成请求，核对活动和原始证据的展示边界
  * @param response 同一请求最终保存的响应片段
  */
-function replay(response: RecordData[]): Trace {
+function replay(response: TRecordData[]): TTrace {
 	const requests = [{ requestId: "demo", response }];
 	const log = new Replay("chatSessions/demo.json", JSON.stringify({ version: 3, requests }));
-	const trace: Trace = { actors: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
+	const trace: TTrace = { actors: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
 	conversation(trace, log);
 	return trace;
 }

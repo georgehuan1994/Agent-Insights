@@ -1,11 +1,11 @@
-import type { Entity, EntryPoint, EvidenceRef, PluginContext, SourceLine, TraceBatch } from "@agent-insights/sdk";
+import type { IEntity, IEntryPoint, IEvidenceRef, IPluginContext, ISourceLine, ITraceBatch } from "@agent-insights/sdk";
 import { argumentsOf, describe, visible } from "./sdk-display.js";
 
 /** 一份 SDK 日志还原的活动、关系和证据 */
-type Trace = Required<TraceBatch>;
+type TTrace = Required<ITraceBatch>;
 
 /** 已校验外层结构的 SDK 事件，具体字段按事件种类读取 */
-interface Event {
+interface IEvent {
 	/** 日志内稳定的事件标识 */
 	id: string;
 
@@ -55,8 +55,8 @@ function tokens(value: unknown): number | undefined {
  * @param line 当前物理行
  * @param fields 该事件允许展示的业务字段
  */
-function evidence(line: SourceLine, fields: Record<string, unknown>): EvidenceRef {
-	const { id, type, timestamp, occurredAt, agentId } = line.value as Event;
+function evidence(line: ISourceLine, fields: Record<string, unknown>): IEvidenceRef {
+	const { id, type, timestamp, occurredAt, agentId } = line.value as IEvent;
 	const raw = JSON.stringify({ id, type, timestamp: string(timestamp), occurredAt: string(occurredAt), agentId: string(agentId), data: fields });
 	return { ...line.ref, projected: true, raw, masked: raw.includes("〔内容已遮盖〕") || undefined };
 }
@@ -70,7 +70,7 @@ function evidence(line: SourceLine, fields: Record<string, unknown>): EvidenceRe
  * @param event 与起点配对的完成事件
  * @param ref 完成事件的来源
  */
-function finish(trace: Trace, item: Entity, end: number | undefined, outcome: Entity["outcome"], event: Event, ref: EvidenceRef) {
+function finish(trace: TTrace, item: IEntity, end: number | undefined, outcome: IEntity["outcome"], event: IEvent, ref: IEvidenceRef) {
 	item.evidence.push(ref);
 	item.outcome = outcome;
 	Object.assign(item.attributes!, { endSourceType: event.type, endEventId: event.id });
@@ -83,7 +83,7 @@ function finish(trace: Trace, item: Entity, end: number | undefined, outcome: En
  * 按权限决定、取消原因和实际进程退出码判定完成状态
  * @param event 工具、子代理或权限请求的结束事件
  */
-function outcome(event: Event): Entity["outcome"] {
+function outcome(event: IEvent): IEntity["outcome"] {
 	const { type, data } = event;
 	if (type === "permission.completed") {
 		const decision = string(data.result?.kind);
@@ -112,7 +112,7 @@ function outcome(event: Event): Entity["outcome"] {
  * @param edits 完成事件中的文件变更列表
  * @param ref 完成事件的证据
  */
-function recordEdits(trace: Trace, files: Set<string>, item: Entity, edits: unknown, ref: EvidenceRef) {
+function recordEdits(trace: TTrace, files: Set<string>, item: IEntity, edits: unknown, ref: IEvidenceRef) {
 	if (!Array.isArray(edits)) return;
 	for (const [i, edit] of edits.entries()) {
 		const path = string(edit?.path);
@@ -133,16 +133,16 @@ function recordEdits(trace: Trace, files: Set<string>, item: Entity, edits: unkn
  * @param ctx 当前快照的只读资源服务
  * @param entry 由会话目录枚举得到的日志入口
  */
-export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerator<TraceBatch> {
+export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
 	const path = await ctx.files.resolve(entry);
-	const trace: Trace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+	const trace: TTrace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	const seen = new Set<string>();
 	const files = new Set<string>();
 	const actors = new Map<string, string>();
-	const users = new Map<string, Entity>();
-	const turns = new Map<string, Entity>();
-	const agents = new Map<string, Entity>();
-	const pending = new Map<string, Entity | null>();
+	const users = new Map<string, IEntity>();
+	const turns = new Map<string, IEntity>();
+	const agents = new Map<string, IEntity>();
+	const pending = new Map<string, IEntity | null>();
 	let model: string | undefined;
 	let verified = false;
 
@@ -151,7 +151,7 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 	 * @param item 已结束或无法唯一识别的派发活动
 	 * @param key 派发调用标识
 	 */
-	function releaseAgent(item: Entity, key: string) {
+	function releaseAgent(item: IEntity, key: string) {
 		// 只移除本次派发的引用，避免覆盖之后复用代理标识的其他任务
 		for (const alias of ["call:" + key, item.actor]) {
 			if (!alias || agents.get(alias) !== item) continue;
@@ -166,7 +166,7 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 	}
 
 	for await (const line of ctx.jsonl(path)) {
-		const event: Event = line.value;
+		const event: IEvent = line.value;
 		const location = { ...line.ref, raw: undefined };
 
 		// 发现与打开之间文件可能被替换，遇到另一个会话的头部时停止读取
@@ -206,13 +206,13 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		 * @param fields 选取的 SDK 证据字段
 		 * @param owner 从当前执行上下文确定的上级
 		 */
-		function add(kind: string, title: string, fields: Record<string, unknown>, owner?: Entity): Entity {
+		function add(kind: string, title: string, fields: Record<string, unknown>, owner?: IEntity): IEntity {
 			// 仅登记已识别事件的执行者，不从未知载荷中的同名字段推断身份
 			if (!actors.has(actor)) actors.set(actor, agents.get(actor)?.title ?? agentId ?? "Copilot");
 
 			// 消息正文单独渲染，避免再将全文复制到属性表和检索字段
 			const { content, ...attributes } = fields;
-			const item: Entity = { id, type: "event", kind, title, sequence: line.ref.line!, start, actor,
+			const item: IEntity = { id, type: "event", kind, title, sequence: line.ref.line!, start, actor,
 				text: string(content), attributes: { sourceType: type, eventId: id, agentId, ...attributes }, evidence: [evidence(line, fields)] };
 			trace.entities.push(item);
 			if (owner) trace.relations.push({ from: owner.id, to: id, kind: "contains", confidence: "confirmed" });

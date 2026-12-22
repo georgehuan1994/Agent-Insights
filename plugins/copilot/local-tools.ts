@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { resource } from "./edits.js";
-import { list, record, type RecordData } from "./replay.js";
+import { list, record, type TRecordData } from "./replay.js";
 import { visible } from "./sdk-display.js";
 
 /**
@@ -51,7 +51,7 @@ export function confirmationLabel(value: unknown): string | undefined {
  * @param input 模型参数或卡片中保存的工具输入
  * @param data 卡片专用数据，不从展示文案猜测模型参数
  */
-export function parameters(input: unknown, data: RecordData = {}) {
+export function parameters(input: unknown, data: TRecordData = {}) {
 	const args = record(input);
 	const path = args.filePath ?? args.path ?? data.filePath ?? data.path;
 	const start = args.startLine ?? data.startLine;
@@ -84,7 +84,7 @@ function masked(value: unknown): boolean {
  * @param proposal 模型工具提议的属性
  * @returns 不可配对的原因，双方已知参数一致时返回 undefined
  */
-export function mismatch(card: RecordData, proposal: RecordData): string | undefined {
+export function mismatch(card: TRecordData, proposal: TRecordData): string | undefined {
 	const conflict = "工具提议与卡片参数冲突";
 	const args = record(proposal.input);
 	if (masked(card.input) || masked(proposal.input)) return protectedReason;
@@ -139,7 +139,7 @@ function files(values: unknown[]): string | undefined {
  * @param args 本次调用的受保护参数
  * @param path 已验证的单个目标路径
  */
-function target(tool: string, args: RecordData, path?: string): string | undefined {
+function target(tool: string, args: TRecordData, path?: string): string | undefined {
 	switch (tool) {
 		case "runtask": {
 			// 任务标识包含任务类型，保留完整标识，避免同名任务在不同工作区难以区分
@@ -200,7 +200,7 @@ function hint(title: string, tool?: string): string {
  * @param proposal 是否为模型提议，提议本身不能证明执行
  * @param fallback 卡片提供的展示文字，缺少结构化参数时使用
  */
-export function describeTool(attrs: RecordData, proposal: boolean, fallback?: string): void {
+export function describeTool(attrs: TRecordData, proposal: boolean, fallback?: string): void {
 	const original = typeof attrs.toolId === "string" ? attrs.toolId : undefined;
 	const tool = toolName(original);
 	const name = names.get(tool);

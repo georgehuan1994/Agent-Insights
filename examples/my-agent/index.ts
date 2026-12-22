@@ -1,4 +1,4 @@
-import { definePlugin, type Entity, type TraceBatch } from "@agent-insights/sdk";
+import { definePlugin, type IEntity, type ITraceBatch } from "@agent-insights/sdk";
 
 export default definePlugin({
 	id: "my-agent", name: "My Agent", version: "0.1.0", apiVersion: 1,
@@ -29,12 +29,12 @@ export default definePlugin({
 			for await (const { value, ref } of ctx.jsonl(path)) {
 				const { id, title, text, actor, kind, time, duration, outcome, parent, stage, file, model } = value;
 				const start = 1767348000000 + time;
-				const item: Entity = {
+				const item: IEntity = {
 					id, title, text, kind, type: duration == null ? "event" : "span",
 					start, end: duration == null ? undefined : start + duration, duration,
 					actor: actor ?? "main", sequence: ref.line!, outcome, attributes: { stage, path: file, model }, evidence: [ref],
 				};
-				const batch: TraceBatch = { entities: [item] };
+				const batch: ITraceBatch = { entities: [item] };
 				if (parent) batch.relations = [{ from: parent, to: id, kind: "contains", confidence: "confirmed" }];
 				if (file) {
 					batch.artifacts = [{ id: file, path: file }];

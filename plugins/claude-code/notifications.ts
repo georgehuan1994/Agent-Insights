@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import type { Entity, TraceBatch } from "@agent-insights/sdk";
+import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
 import { preview, string } from "./activity.js";
 
 /** 已通过来源和通知头核验的任务通知，正文、附件及输出地址不进入追踪 */
-interface Notice {
+interface INotice {
 	/** 本地后台任务或子代理标识，如 `agent123` */
 	taskId: string;
 
@@ -18,22 +18,22 @@ interface Notice {
 }
 
 /** 已在同一执行流核对的后台调用和启动回执 */
-interface Launch {
+interface ILaunch {
 	/** 原始工具声明 */
-	call: Entity;
+	call: IEntity;
 
 	/** 工具返回的启动提示，时间范围只覆盖工具派发 */
-	result: Entity;
+	result: IEntity;
 
 	/** 经委派关系确认的子代理，后台命令没有此字段 */
-	agent?: Entity;
+	agent?: IEntity;
 }
 
 /** 任务通知暂存到各自的活动，待全部执行流完成配对后统一核验 */
-const notices = new WeakMap<Entity, Notice>();
+const notices = new WeakMap<IEntity, INotice>();
 
 /** 同一执行流下的唯一调用或任务，空值表示标识重复 */
-type Index = Map<string, Entity | null>;
+type TIndex = Map<string, IEntity | null>;
 
 const labels = new Map([["completed", "已完成"], ["failed", "失败"], ["killed", "已终止"], ["stopped", "已停止"]]);
 const header = /^<task-notification>\r?\n<task-id>([\w-]{1,96})<\/task-id>\r?\n(?:<tool-use-id>([\w-]{1,160})<\/tool-use-id>\r?\n)?<output-file>([^<>\r\n]{1,4096})<\/output-file>\r?\n<status>(completed|failed|killed|stopped)<\/status>\r?\n<summary>/;
@@ -51,7 +51,7 @@ function digest(value: string) {
  * @param entity 已投影为排队附件或内部消息的活动
  * @param row 客户端原始交付记录
  */
-export function rememberNotification(entity: Entity, row: any) {
+export function rememberNotification(entity: IEntity, row: any) {
 	const queued = row.type === "attachment";
 	const item = queued ? row.attachment : row;
 	if (item?.origin?.kind !== "task-notification" || item.origin.producer !== "session-task" || row.isMeta || item.isMeta) return;
@@ -73,7 +73,7 @@ export function rememberNotification(entity: Entity, row: any) {
  * @param item 调用、通知或状态快照
  * @param id 对应的调用或任务标识
  */
-function key(item: Entity, id: unknown) {
+function key(item: IEntity, id: unknown) {
 	return JSON.stringify([item.actor, id]);
 }
 
@@ -83,7 +83,7 @@ function key(item: Entity, id: unknown) {
  * @param id 已限定范围的索引键
  * @param item 候选活动
  */
-function unique(index: Index, id: string, item: Entity) {
+function unique(index: TIndex, id: string, item: IEntity) {
 	index.set(id, index.has(id) ? null : item);
 }
 
@@ -92,7 +92,7 @@ function unique(index: Index, id: string, item: Entity) {
  * @param launch 已唯一配对的声明和结果
  * @param notice 来自同一执行流的客户端通知
  */
-function matchesTextReceipt(launch: Launch, notice: Notice): boolean {
+function matchesTextReceipt(launch: ILaunch, notice: INotice): boolean {
 	const { call, result } = launch;
 	const output = string(result.attributes?.output);
 	if (!output || result.attributes?.receipt || result.outcome !== "success" || !call.attributes?.uuid
@@ -110,7 +110,7 @@ function matchesTextReceipt(launch: Launch, notice: Notice): boolean {
  * @param notice 已与任务核对的通知头
  * @param launch 唯一的启动回执与调用
  */
-function connect(trace: Required<TraceBatch>, event: Entity, notice: Notice, launch: Launch) {
+function connect(trace: Required<ITraceBatch>, event: IEntity, notice: INotice, launch: ILaunch) {
 	const { call, agent } = launch;
 	const { taskId, callId, status } = notice;
 	const attrs = event.attributes!;
@@ -135,7 +135,7 @@ function connect(trace: Required<TraceBatch>, event: Entity, notice: Notice, lau
  * @param launch 已验证的后台调用
  * @param events 同一后台任务的所有可信交付通知
  */
-function finish(trace: Required<TraceBatch>, launch: Launch, events: Entity[]) {
+function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]) {
 	const { call, result, agent } = launch;
 	const final = events.find(item => item.attributes?.callId) ?? events[0]!;
 	const status = notices.get(final)!.status;
@@ -166,8 +166,8 @@ function finish(trace: Required<TraceBatch>, launch: Launch, events: Entity[]) {
  * 在全部工具与代理配对完成后核对本流的后台任务、状态快照和终态通知
  * @param trace 同一主会话下的所有已核验执行流
  */
-export function linkNotifications(trace: Required<TraceBatch>) {
-	const calls: Index = new Map(), tasks: Index = new Map(), results: Index = new Map(), agents: Index = new Map();
+export function linkNotifications(trace: Required<ITraceBatch>) {
+	const calls: TIndex = new Map(), tasks: TIndex = new Map(), results: TIndex = new Map(), agents: TIndex = new Map();
 	const byId = new Map(trace.entities.map(item => [item.id, item]));
 	for (const item of trace.entities) {
 		const attrs = item.attributes;
@@ -184,7 +184,7 @@ export function linkNotifications(trace: Required<TraceBatch>) {
 		if (link.kind === "contains" && target?.kind === "agent") unique(agents, link.from, target);
 	}
 
-	const matched = new Map<Entity, Entity[]>();
+	const matched = new Map<IEntity, IEntity[]>();
 	for (const event of trace.entities) {
 		const attrs = event.attributes;
 

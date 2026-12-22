@@ -1,33 +1,33 @@
-import { definePlugin, type Entity, type EntryPoint, type EvidenceRef, type PluginContext, type TraceBatch } from "@agent-insights/sdk";
+import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
 import { linkNotifications, rememberNotification } from "./notifications.js";
 import { linkPeers, rememberPeer } from "./peers.js";
 import { attachmentActivity, count, fields, flag, hidden, inspectors, preview, queueActivity, recordActivity, string, taskKey, taskStates, toolActivity, toolInput } from "./activity.js";
 
 /** 一个主会话和其已核验子代理共同构成的追踪 */
-type Trace = Required<TraceBatch>;
+type TTrace = Required<ITraceBatch>;
 
 /** 原生标识对应的所有候选对象 */
-type Candidates = Map<string, Entity[]>;
+type TCandidates = Map<string, IEntity[]>;
 
 /** 同一主会话下各执行流共享的排队交付索引 */
-interface QueueIndex {
+interface IQueueIndex {
 	/** 已确认来源的人工补充、任务通知或同伴消息，按命令和交付批次组合索引 */
-	deliveries: Candidates;
+	deliveries: TCandidates;
 
 	/** 具有完整组合键的移除操作 */
-	removals: Candidates;
+	removals: TCandidates;
 }
 
 /** 一条执行流中的工具调用、结果和文件证据 */
-interface Stream {
+interface IStream {
 	/** 按原生调用标识保留的全部候选 */
-	calls: Candidates;
+	calls: TCandidates;
 
 	/** 明确指向本地代理的任务状态快照及其目标标识 */
-	tasks: Map<Entity, string>;
+	tasks: Map<IEntity, string>;
 
 	/** 当前执行流对应的代理 */
-	agent: Entity;
+	agent: IEntity;
 
 	/** 子代理元数据中的派发键 */
 	tool?: string;
@@ -86,7 +86,7 @@ function belongs(row: any, session: string, agentId?: string): boolean {
  * 从各个项目下的主文件构造目录，子代理在打开主会话时展开
  * @param ctx 插件资源服务
  */
-async function* discover(ctx: PluginContext) {
+async function* discover(ctx: IPluginContext) {
 	for await (const file of ctx.files.glob("projects/*/*.jsonl")) {
 		const id = sessionFile.exec(file.key)?.[1];
 		if (!id) continue;
@@ -131,7 +131,7 @@ async function* discover(ctx: PluginContext) {
  * @param key 原生标识
  * @param entity 对应实体
  */
-function add(index: Candidates, key: unknown, entity: Entity) {
+function add(index: TCandidates, key: unknown, entity: IEntity) {
 	if (!string(key)) return;
 	const values = index.get(String(key)) ?? [];
 	values.push(entity);
@@ -144,7 +144,7 @@ function add(index: Candidates, key: unknown, entity: Entity) {
  * @param value 当前块的公开字段
  * @param block 原数组内从零开始的下标
  */
-function project(ref: EvidenceRef, value: unknown, block?: number): EvidenceRef {
+function project(ref: IEvidenceRef, value: unknown, block?: number): IEvidenceRef {
 	return { ...ref, projected: true, block, raw: JSON.stringify(value), pointer: block === undefined ? undefined : "/message/content/" + block };
 }
 
@@ -163,7 +163,7 @@ function reading(value: unknown) {
  * @param evidence 只投影结束标记和来源的证据
  * @param at 结束记录的时间戳，单位为毫秒
  */
-function observeEnd(turn: Entity, reason: "end_turn" | "stop_sequence" | "user_interrupt", evidence: EvidenceRef, at?: number) {
+function observeEnd(turn: IEntity, reason: "end_turn" | "stop_sequence" | "user_interrupt", evidence: IEvidenceRef, at?: number) {
 	// 后续通知或重复标记不能开启新的结束记录
 	const attributes = turn.attributes!;
 	if (attributes.turnEndReason) return;
@@ -182,7 +182,7 @@ function observeEnd(turn: Entity, reason: "end_turn" | "stop_sequence" | "user_i
  * @param queues 具有完整组合键的交付和移除记录
  * @param parents 由唯一派发关系确认的子代理和上级执行者
  */
-function linkQueue(trace: Trace, queues: QueueIndex, parents: Map<string, string>) {
+function linkQueue(trace: TTrace, queues: IQueueIndex, parents: Map<string, string>) {
 	for (const [key, inputs] of queues.deliveries) {
 		const candidates = queues.removals.get(key);
 		if (!candidates) continue;
@@ -318,7 +318,7 @@ function toolReceipt(value: any) {
  * @param result 唯一匹配的返回活动
  * @param receipt 提取自返回行的可公开字段
  */
-function describeReceipt(call: Entity, result: Entity, receipt: NonNullable<ReturnType<typeof toolReceipt>>) {
+function describeReceipt(call: IEntity, result: IEntity, receipt: NonNullable<ReturnType<typeof toolReceipt>>) {
 	let fields: Record<string, unknown>;
 	let summary: string | undefined;
 	switch (call.title) {
@@ -408,7 +408,7 @@ function describeReceipt(call: Entity, result: Entity, receipt: NonNullable<Retu
  * @param trace 本次追踪
  * @param model 同一 message.id 的模型活动
  */
-function measure(trace: Trace, model: Entity) {
+function measure(trace: TTrace, model: IEntity) {
 	const samples = model.attributes!.samples as any[];
 	if (!samples.length) return;
 	const value = samples.findLast(sample => sample.stop) ?? samples.at(-1);
@@ -440,7 +440,7 @@ function measure(trace: Trace, model: Entity) {
  * @param backup 备份名称和版本
  * @param checkpoint 检查点 ID
  */
-async function backupRevision(ctx: PluginContext, trace: Trace, session: string, entity: Entity, path: string, backup: any, checkpoint: string) {
+async function backupRevision(ctx: IPluginContext, trace: TTrace, session: string, entity: IEntity, path: string, backup: any, checkpoint: string) {
 	const name = string(backup?.backupFileName);
 	const evidence = [...entity.evidence];
 	let before: string | undefined;
@@ -482,11 +482,11 @@ function historyPath(path: string, cwd?: string) {
  * @param trace 本次追踪，工具配对及变更版本已经建立
  * @param owners 本执行流中的活动及其直接归属
  */
-function linkFileHistory(trace: Trace, owners: Map<Entity, Entity>) {
-	const history = new Map<string, Entity>();
-	const edits: Candidates = new Map();
+function linkFileHistory(trace: TTrace, owners: Map<IEntity, IEntity>) {
+	const history = new Map<string, IEntity>();
+	const edits: TCandidates = new Map();
 	const paths = new Set<string>();
-	const turns: Candidates = new Map();
+	const turns: TCandidates = new Map();
 	const written = new Map(trace.revisions.map(revision => [revision.entity, revision.artifact]));
 	for (const [entity] of owners) {
 		if (entity.kind === "file") history.set(entity.id, entity);
@@ -543,7 +543,7 @@ function patchText(hunks: ReturnType<typeof patchHunks>) {
  * @param launched 已收到后台启动回执的工具
  * @param stops 停止调用、回执和双方一致的任务标识
  */
-function linkStops(trace: Trace, launched: Candidates, stops: [Entity, Entity, string][]) {
+function linkStops(trace: TTrace, launched: TCandidates, stops: [IEntity, IEntity, string][]) {
 	for (const [call, result, key] of stops) {
 		const targets = launched.get(key);
 		const target = targets?.[0];
@@ -563,9 +563,9 @@ function linkStops(trace: Trace, launched: Candidates, stops: [Entity, Entity, s
  * @param results 返回索引
  * @param owners 内容块所属对象
  */
-function pair(trace: Trace, calls: Candidates, results: Candidates, owners: Map<Entity, Entity>) {
-	const launched: Candidates = new Map();
-	const stops: [Entity, Entity, string][] = [];
+function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: Map<IEntity, IEntity>) {
+	const launched: TCandidates = new Map();
+	const stops: [IEntity, IEntity, string][] = [];
 	for (const [key, outputs] of results) {
 		const candidates = calls.get(key) ?? [];
 		const call = candidates[0];
@@ -675,9 +675,9 @@ function pair(trace: Trace, calls: Candidates, results: Candidates, owners: Map<
  * @param queues 本次主会话共享的排队交付索引
  * @param agentId 子代理 ID，主流省略
  */
-async function stream(ctx: PluginContext, trace: Trace, session: string, path: string, queues: QueueIndex, agentId?: string): Promise<Stream> {
+async function stream(ctx: IPluginContext, trace: TTrace, session: string, path: string, queues: IQueueIndex, agentId?: string): Promise<IStream> {
 	const scope = agentId ?? session;
-	const evidence: EvidenceRef[] = [{ path }];
+	const evidence: IEvidenceRef[] = [{ path }];
 	let meta;
 	if (agentId) {
 		const key = path.replace(/\.jsonl$/, ".meta.json");
@@ -691,7 +691,7 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 		}
 	}
 	const title = agentId ? (string(meta?.agentType) ?? "Agent") + " · " + agentId : "Claude Code";
-	const agent: Entity = { id: scope, actor: scope, kind: agentId ? "agent" : "session", title, type: "event",
+	const agent: IEntity = { id: scope, actor: scope, kind: agentId ? "agent" : "session", title, type: "event",
 		attributes: agentId ? { sessionId: session, agentId, displayName: "子代理", callId: meta?.toolUseId, agentType: meta?.agentType,
 			parentAgentId: meta?.parentAgentId, stoppedByUser: meta?.stoppedByUser, spawnDepth: meta?.spawnDepth,
 			description: meta?.description, preview: preview(meta?.agentType, meta?.description ?? agentId),
@@ -702,19 +702,19 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 	trace.entities.push(agent);
 
 	// 工具和消息标识仅在一条执行流内配对
-	const calls: Candidates = new Map();
-	const results: Candidates = new Map();
-	const uuids: Candidates = new Map();
-	const snapshots: Candidates = new Map();
-	const summaries: Candidates = new Map();
-	const models = new Map<string, Entity>();
-	const replies: Entity[] = [];
-	const owners = new Map<Entity, Entity>();
-	const links: Array<[Entity, Candidates, string, string]> = [];
-	const decisions: Entity[] = [];
-	const tasks = new Map<Entity, string>();
-	let turn: Entity | undefined;
-	let closingModel: Entity | undefined;
+	const calls: TCandidates = new Map();
+	const results: TCandidates = new Map();
+	const uuids: TCandidates = new Map();
+	const snapshots: TCandidates = new Map();
+	const summaries: TCandidates = new Map();
+	const models = new Map<string, IEntity>();
+	const replies: IEntity[] = [];
+	const owners = new Map<IEntity, IEntity>();
+	const links: Array<[IEntity, TCandidates, string, string]> = [];
+	const decisions: IEntity[] = [];
+	const tasks = new Map<IEntity, string>();
+	let turn: IEntity | undefined;
+	let closingModel: IEntity | undefined;
 
 	for await (const { value: row, ref } of ctx.jsonl(path)) {
 		if (!belongs(row, session, agentId)) {
@@ -744,8 +744,8 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 		 * @param extra 状态、结构化属性和关联标识
 		 * @param owner 已确认的上级活动，缺省归入当前轮次或执行流
 		 */
-		const emit = (kind: string, title: string, ev: EvidenceRef, extra: Partial<Entity> = {}, owner = turn ?? agent): Entity => {
-			const entity: Entity = { id: base + "/" + kind + "/" + (ev.block ?? ""), actor: scope, kind, type: "event", title,
+		const emit = (kind: string, title: string, ev: IEvidenceRef, extra: Partial<IEntity> = {}, owner = turn ?? agent): IEntity => {
+			const entity: IEntity = { id: base + "/" + kind + "/" + (ev.block ?? ""), actor: scope, kind, type: "event", title,
 				start, sequence: trace.entities.length, evidence: [ev], ...extra };
 			trace.entities.push(entity);
 			owners.set(entity, owner);
@@ -926,7 +926,7 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 		}
 
 		// 停止原因可能单独写在没有用量的末行，不应丢失之前的有效采样
-		let model: Entity | undefined;
+		let model: IEntity | undefined;
 		if (assistant) {
 			const messageId = string(msg?.id);
 			const reference = project(ref, { id: messageId, model: msg?.model, usage: msg?.usage, stop: msg?.stop_reason, uuid: row.uuid });
@@ -986,7 +986,7 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 					const facts = block.type === "text" && parts.length === 1 ? { type: block.type, text: block.text } : { type: block.type };
 					return [project(ref, facts, Array.isArray(content) ? i : undefined)];
 				});
-				const ev = evidence.find((item: EvidenceRef) => item.block === first) ?? evidence[0]!;
+				const ev = evidence.find((item: IEvidenceRef) => item.block === first) ?? evidence[0]!;
 				const entity = emit("message.user", title, ev, { attributes, text: body || undefined, evidence });
 				add(uuids, row.uuid, entity);
 			}
@@ -1090,14 +1090,14 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
  * @param ctx 插件资源服务
  * @param entry 选定的主会话
  */
-async function* open(ctx: PluginContext, entry: EntryPoint) {
+async function* open(ctx: IPluginContext, entry: IEntryPoint) {
 	const path = await ctx.files.resolve(entry);
 	const session = sessionFile.exec(path)?.[1];
 	if (!session || entry.id !== session) throw new Error("Claude Code 主会话路径或身份无效");
-	const trace: Trace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
-	const queues: QueueIndex = { deliveries: new Map(), removals: new Map() };
+	const trace: TTrace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+	const queues: IQueueIndex = { deliveries: new Map(), removals: new Map() };
 	const main = await stream(ctx, trace, session, path, queues);
-	const streams = new Map<string, Stream>([[session, main]]);
+	const streams = new Map<string, IStream>([[session, main]]);
 	const prefix = path.slice(0, -6) + "/subagents/";
 	for await (const file of ctx.files.glob(prefix + "agent-*.jsonl")) {
 		const agent = /^agent-([\w-]+)\.jsonl$/.exec(file.name)?.[1];
@@ -1106,7 +1106,7 @@ async function* open(ctx: PluginContext, entry: EntryPoint) {
 	}
 
 	// 先登记全部候选，再将一对一且无循环的执行流挂到派发工具下
-	const targets = new Map<Entity, Entity[]>();
+	const targets = new Map<IEntity, IEntity[]>();
 	for (const [id, child] of streams) {
 		if (child === main) continue;
 		const parent = streams.get(child.parent ?? session);
