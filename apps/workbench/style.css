@@ -119,7 +119,7 @@ small { white-space: nowrap; }
 /* 页签与工具栏的激活样式相互独立 */
 .tab-root, .tab-body { display: contents; }
 .tabs { padding-inline: 6px; gap: 2px; }
-.tabs [role=tablist] { display: flex; height: 100%; align-items: stretch; }
+.tabs [role=tablist] { display: flex; height: 100%; align-items: stretch; margin-right: auto; }
 .tabs [role=tab] {
 	height: 100%; position: relative; padding: 0 10px; border-radius: 0;
 	color: var(--muted); font-weight: 500; background: transparent;
@@ -188,12 +188,11 @@ footer button { height: 21px; padding-inline: 6px; border-radius: 0; }
 /* 时间轴 */
 .timeline { display: flex; flex-direction: column; height: 100%; container-type: inline-size; }
 .overview-title { font-weight: 600; padding: 0 4px 0 0; gap: 4px; }
-.timeline .clock { border: none; color: var(--muted); max-width: 140px; font-size: 12px; padding-inline: 5px; gap: 2px; }
-.clock [data-radix-select-viewport], .clock span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.clocks [role=option] { display: flex; align-items: center; height: 26px; gap: 4px; padding: 0 8px; cursor: pointer; border-radius: 3px; }
-.clocks [role=option][data-highlighted] { background: var(--hover); outline: 0; }
-.clocks [role=option][data-state=checked] { color: var(--accent); }
-.timeline .range { color: var(--accent); background: var(--choose); max-width: 200px; flex-shrink: 1; min-width: 30px; }
+/* 多个独立时钟可横向滚动，底部留出页签选中线覆盖边框的空间 */
+.timeline [role=tablist] { overflow-x: auto; scrollbar-width: none; height: auto; align-self: stretch; margin-bottom: -1px; padding-bottom: 1px; }
+.timeline [role=tab] { max-width: 140px; }
+.range-slot { flex: 1; min-width: 24px; container-type: inline-size; }
+.timeline .range { color: var(--accent); background: var(--choose); max-width: min(100%, 200px); }
 .chart-tools { gap: 2px; flex: none; }
 .rule { height: 15px; width: 1px; background: var(--edge); margin-inline: 5px; }
 .flame-wrap { position: relative; flex: 1; min-height: 0; }
@@ -204,7 +203,21 @@ footer button { height: 21px; padding-inline: 6px; border-radius: 0; }
 	.overview-title span { display: none; }
 	.chart-tools { gap: 0; }
 	.chart-tools .rule { margin-inline: 1px; }
-	.timeline .clock { max-width: 82px; }
+	.timeline .tabs [role=tab] { max-width: 82px; padding-inline: 6px; }
+	.timeline .range { padding-inline: 4px; gap: 2px; }
+}
+@container (max-width: 360px) {
+	.chart-tools button.square { width: 24px; }
+}
+@container (max-width: 320px) {
+	.timeline .tabs { padding-inline: 2px; gap: 0; }
+	.timeline .tabs [role=tab] { padding-inline: 2px; }
+	.overview-title { padding: 0; }
+	.chart-tools .rule { display: none; }
+}
+/* 区间过窄时只显示清除按钮，悬停仍能查看完整起止值 */
+@container (max-width: 48px) {
+	.timeline .range span { display: none; }
 }
 
 /* Radix 的门户统一挂在工作台主题内部 */

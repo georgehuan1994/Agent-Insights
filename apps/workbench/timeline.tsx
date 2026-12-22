@@ -1,11 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Checkbox, Select, Toolbar } from "radix-ui";
+import { Checkbox, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Minus, Plus, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
 import type { IContributions } from "@agent-insights/sdk";
 import type { IRow } from "../../packages/engine/protocol.ts";
 import { ActivityCaption } from "./chat.tsx";
 import { activityLabel, messageLabel, messageRole } from "./conversation.ts";
-import { Dialog, duration, group, IconButton, Popup, portal, pref, save, Status } from "./display.tsx";
+import { Dialog, duration, group, IconButton, Popup, pref, save, Status, Tabs } from "./display.tsx";
 import { move, select, useApp, useViewport, type TInterval, type ILoaded } from "./model.ts";
 import type { IFlameApi, IFlameData, IFlameTrack, TFlameWindow } from "./flame/contract.ts";
 
@@ -20,7 +20,7 @@ export interface IAxis {
 	/** 轴类型 */
 	name: string;
 
-	/** 可切换的其它时钟 */
+	/** 按页签顺序排列的全部时钟域，最后一项为顺序轴 */
 	clocks: string[];
 
 	/** 当前所有可比较的坐标 */
@@ -301,6 +301,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 	 * @param n 时钟坐标或从 1 开始的活动序号
 	 */
 	const fmt = (n: number) => sequence ? "#" + Math.round(n) : duration(n - axis.full[0]);
+	const rangeLabel = range && fmt(range[0]) + " – " + fmt(range[1]);
 
 	/**
 	 * 以最近一次滚动后的实际视窗为中心缩放
@@ -332,25 +333,23 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 	};
 
 	return <section className={"timeline" + (collapsed ? " collapsed" : "")}>
-		<div className="bar">
-			<button className="overview-title" aria-expanded={!collapsed} aria-label={collapsed ? "展开时间轴" : "收起时间轴"} onClick={toggle}>
+		<Tabs items={axis.clocks} value={axis.name} label="时钟域" onChange={clock => move({ clock, range: undefined, window: undefined })}
+			leading={<button className="overview-title" aria-expanded={!collapsed} aria-label={collapsed ? "展开时间轴" : "收起时间轴"} onClick={toggle}>
 				{collapsed ? <CaretRight/> : <CaretDown/>}<span>执行概览</span>
-			</button>
-			<Select.Root value={axis.name} onValueChange={clock => move({ clock, range: undefined, window: undefined })}>
-				<Select.Trigger aria-label="时钟域" className="clock"><Select.Value/><CaretDown/></Select.Trigger>
-				<Select.Portal container={portal()}>
-					<Select.Content className="popup clocks" position="popper" align="start" sideOffset={4} collisionPadding={6}>
-						<Select.Viewport>{axis.clocks.map(name => <Select.Item key={name} value={name}>
-							<Select.ItemText>{name === "sequence" ? "顺序轴" : name === "unix" ? "时间轴" : name}</Select.ItemText>
-							<i/><Select.ItemIndicator><Check/></Select.ItemIndicator>
-						</Select.Item>)}</Select.Viewport>
-					</Select.Content>
-				</Select.Portal>
-			</Select.Root>
-			{range && <button className="range" aria-label="清除分析区间" title="清除分析区间" onClick={() => move({ range: undefined })}>
-				<span className="mono truncate">{fmt(range[0])} – {fmt(range[1])}</span><X/>
 			</button>}
-			<i/>
+			renderItem={name => name === "sequence" ? "顺序轴" : name === "unix" ? "时间轴" : <span className="truncate" title={name}>{name}</span>}
+			content={<div className="flame-wrap">
+				<iframe title="执行轨道" src="/flame/index.html" onLoad={e => {
+					const next = (e.currentTarget.contentWindow as TFlameWindow | null)?.flame;
+					setApi(next); setError(!next);
+				}}/>
+				{(error || !source.tracks.length) && <div className="empty">{error ? "时间轴加载失败，仍可在下方浏览活动" : all.length ? "请在管理轨道中显示轨道" : "当前时钟没有活动"}</div>}
+			</div>}>
+			{rangeLabel && <div className="range-slot">
+				<button className="range" aria-label="清除分析区间" title={"清除分析区间 · " + rangeLabel} onClick={() => move({ range: undefined })}>
+					<span className="mono truncate">{rangeLabel}</span><X/>
+				</button>
+			</div>}
 			<Toolbar.Root className="row chart-tools" aria-label="时间轴工具">
 				<Toolbar.Button asChild><IconButton label="标记当前活动" icon={Bookmark} active={marks.includes(selected)} disabled={!point}
 					onClick={() => setMarks(marks.includes(selected) ? marks.filter(x => x !== selected) : [...marks, selected])}/></Toolbar.Button>
@@ -377,14 +376,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 				<Toolbar.Button asChild><IconButton label="聚焦当前对象" icon={Focus} disabled={!point || collapsed} onClick={focus}/></Toolbar.Button>
 				<Toolbar.Button asChild><IconButton label="返回全局" icon={FitTimeline} disabled={collapsed} onClick={() => useViewport.setState(undefined, true)}/></Toolbar.Button>
 			</Toolbar.Root>
-		</div>
-		<div className="flame-wrap">
-			<iframe title="执行轨道" src="/flame/index.html" onLoad={e => {
-				const next = (e.currentTarget.contentWindow as TFlameWindow | null)?.flame;
-				setApi(next); setError(!next);
-			}}/>
-			{(error || !source.tracks.length) && <div className="empty">{error ? "时间轴加载失败，仍可在下方浏览活动" : all.length ? "请在管理轨道中显示轨道" : "当前时钟没有活动"}</div>}
-		</div>
+		</Tabs>
 		<div className="chart-hint truncate" title={gestures}>{hover && (hover.kind === "context" || hover.attributes?.sourceType) ? <ActivityCaption row={hover} chat={data.chat}/>
 			: hover ? timelineLabel(data, hover, true) : selected && !point && !sequence
 			? "所选活动在当前时钟下没有时间坐标，可切换到顺序轴定位"

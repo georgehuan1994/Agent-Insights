@@ -199,6 +199,12 @@ interface ITabs<T extends string> {
 	/** 页签组的无障碍名称 */
 	label: string;
 
+	/** 页签组左侧的独立控件 */
+	leading?: ReactNode;
+
+	/** 自定义页签标题，省略时直接显示视图名称 */
+	renderItem?: (item: T) => ReactNode;
+
 	/** 需要提示新内容的视图 */
 	dot?: T;
 
@@ -213,13 +219,16 @@ interface ITabs<T extends string> {
  * 使用 Radix 管理页签焦点与阅读区域的关联
  * @param props 当前选择、页签和面板操作
  */
-export function Tabs<T extends string>({ items, value, onChange, label, dot, children, content }: ITabs<T>) {
+export function Tabs<T extends string>({ items, value, onChange, label, leading, renderItem, dot, children, content }: ITabs<T>) {
 	return <Tab.Root className="tab-root" value={value} onValueChange={v => onChange(v as T)}>
 		<div className="bar tabs">
+			{leading}
 			<Tab.List aria-label={label}>
-				{items.map(item => <Tab.Trigger key={item} value={item}>{item}{item === dot && <span className="dot"/>}</Tab.Trigger>)}
+				{items.map(item => <Tab.Trigger key={item} value={item}>
+					{renderItem ? renderItem(item) : item}{item === dot && <span className="dot"/>}
+				</Tab.Trigger>)}
 			</Tab.List>
-			<i/>{children}
+			{children}
 		</div>
 		<Tab.Content className="tab-body" value={value} tabIndex={-1}>{content}</Tab.Content>
 	</Tab.Root>;

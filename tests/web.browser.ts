@@ -80,7 +80,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	});
 
 	/**
-	 * 按可访问名称选择中央视图或检查器标签
+	 * 按可访问名称选择时钟域、分析视图或检查器页签
 	 * @param name 标签文字
 	 */
 	const tab = (name: string) => page.getByRole("tab", { name, exact: true });
@@ -488,8 +488,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 	await page.waitForFunction(() => document.querySelector("#overview")!.clientHeight > 200);
 	await page.locator(".library").waitFor();
 	await page.locator(".shell.light").waitFor();
-	await page.getByRole("combobox", { name: "时钟域" }).click();
-	await page.getByRole("option", { name: "顺序轴" }).click();
+	await tab("顺序轴").click();
 	await frame.getByText("测试命令", { exact: true }).first().waitFor();
 
 	// 窄屏浏览时方向键只改变选择，显式打开检查器后 Esc 返回事件树
@@ -549,7 +548,7 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 	const bar = frame.getByRole("scrollbar", { name: "水平平移" });
 	const thumb = bar.locator("span");
 	const range = page.getByRole("button", { name: "清除分析区间" });
-	const clock = page.getByRole("combobox", { name: "时钟域" });
+	const clocks = page.getByRole("tablist", { name: "时钟域" });
 	const fit = page.getByRole("button", { name: "返回全局" });
 	await canvas.waitFor();
 	const chart = page.frames().find(f => f.url().endsWith("/flame/index.html"))!;
@@ -561,12 +560,13 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 	const analysis = async () => [await range.innerText(), await page.locator(".match-count").innerText(), await page.locator(".exceptions").innerText()];
 	for (const sequence of [false, true]) {
 		if (sequence) {
-			// 上一轮保留局部视窗和框选，切轴后两者都应重置
-			await clock.click();
-			await page.getByRole("option", { name: "顺序轴" }).click();
+			// 用方向键切换页签后，上一轮保留的局部视窗和框选都应重置
+			await clocks.getByRole("tab", { name: "时间轴", selected: true }).press("ArrowRight");
 			await range.waitFor({ state: "detached" });
 			await frame.getByText("测试命令", { exact: true }).and(frame.locator("span")).waitFor();
 		}
+		const active = clocks.getByRole("tab", { name: sequence ? "顺序轴" : "时间轴", selected: true });
+		await active.waitFor();
 		await frame.locator('#scrollbar[aria-disabled="true"]').waitFor();
 		const box = (await canvas.boundingBox())!;
 		const track = (await bar.boundingBox())!;
@@ -656,8 +656,19 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 		assert.deepEqual(await analysis(), before);
 		assert.equal((await thumb.boundingBox())!.width, track.width);
 		await page.getByRole("button", { name: "放大", exact: true }).click();
+
+		// 重复点击当前页签应保留缩放和分析区间
+		await active.click();
 		assert.ok((await thumb.boundingBox())!.width < track.width);
+		assert.deepEqual(await analysis(), before);
 	}
+
+	// 窄屏下同时显示框选区间和工具栏时，两个轴页签仍应完整可见
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.locator(".library").waitFor({ state: "detached" });
+	assert.ok(await clocks.evaluate(el => el.scrollWidth <= el.clientWidth));
+	await page.setViewportSize({ width: 1366, height: 768 });
+	await page.locator(".library").waitFor();
 
 	// 清除分析区间只解除范围限制，搜索词与异常开关仍由各自的控件维护
 	await page.locator("#query").fill("type:command");
@@ -1358,11 +1369,7 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	}
 
 	// 顺序轴覆盖没有时刻的命令、代理和工作台索引
-	const clock = page.getByRole("combobox", { name: "时钟域" });
-	if (!(await clock.innerText()).includes("顺序轴")) {
-		await clock.click();
-		await page.getByRole("option", { name: "顺序轴" }).click();
-	}
+	await page.getByRole("tab", { name: "顺序轴", exact: true }).click();
 	const tracks = page.frameLocator('iframe[title="执行轨道"]').locator("aside");
 	for (const label of ["观察", "工具", "命令", "代理", "事件"]) await tracks.getByText(label, { exact: true }).waitFor();
 
@@ -1836,13 +1843,10 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await page.locator(".chart-hint").filter({ hasText: "顺序轴" }).waitFor();
 
 	// 缺少时刻的回复在顺序轴仍有单独的坐标，切换时钟不应换成相邻的命令
-	const clock = page.getByRole("combobox", { name: "时钟域" });
-	await clock.click();
-	await page.getByRole("option", { name: "顺序轴" }).click();
+	await page.getByRole("tab", { name: "顺序轴", exact: true }).click();
 	await frame.locator("#overlays .current").waitFor();
 	await selected(ids.answer).waitFor();
-	await clock.click();
-	await page.getByRole("option", { name: "时间轴" }).click();
+	await page.getByRole("tab", { name: "时间轴", exact: true }).click();
 
 	// 从搜索结果跳到长段末尾，正文按需读取，筛选不应把目标切回事件树
 	await query.fill("last-marker");
