@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowRight, Alert, Extensions, Info, Moon, IconContext, icon
 import { boot, load, move, open, select, switchView, update, useApp, useSummary, views, type Loaded } from "./model.ts";
 import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "./display.tsx";
 import { Timeline, axisFor, eventWindow } from "./timeline.tsx";
+import { failuresIn } from "./conversation.ts";
 import { Inspector } from "./inspector.tsx";
 import { Browser } from "./events.tsx";
 import { Commands, Library, Plugins, useDirectory } from "./library.tsx";
@@ -329,7 +330,9 @@ function App() {
 	</nav>;
 	const inspector=data && <Inspector data={data} extensions={extensions} large={large} toggle={()=>setLarge(!large)} onClose={closeInspector}/>;
 	const diagnostics=data?.info.diagnostics ?? [];
-	const failures=useMemo(()=>data?.rows.reduce((n,r)=>n+Number(r.outcome==="failed" || r.outcome==="denied"),0)??0,[data?.rows]);
+	const notes=diagnostics.filter(d=>d.severity==="info").length;
+	const issues=diagnostics.length-notes;
+	const failures=useMemo(()=>failuresIn(data?.rows ?? []),[data?.rows]);
 
 	// 提示仅显示图标名称，移向相邻按钮时立即释放上一项的悬停区域
 	return <Tooltip.Provider delayDuration={450} disableHoverableContent>
@@ -373,8 +376,8 @@ function App() {
 			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer==="inspect"?inspector:library}{notification}</Drawer>}
 			<footer className="row"><span>本机只读</span>
 				{data && <><span>{data.rows.length.toLocaleString()} 项活动</span><span>{data.info.actors.length} 位执行者</span>
-					{failures>0 && <span title="当前会话的全部失败及拒绝活动">{failures} 项异常</span>}
-					<button onClick={()=>move({view:"统计"},true)}>{diagnostics.length>0 && <Warning className="warn"/>}{diagnostics.length} 条诊断</button>
+					{failures.count>0 && <span title="同一次调用的失败和返回合并计数，筛选时保留全部证据">{failures.label}</span>}
+					<button onClick={()=>move({view:"统计"},true)}>{issues>0 && <Warning className="warn"/>}{issues} 条诊断{notes>0 && " · "+notes.toLocaleString()+" 条提示"}</button>
 					<i/><span className="mono truncate" title={data.snap.id}>快照 {data.snap.id.slice(0,8)} · {duration(data.snap.elapsed)}</span></>}
 				{busy && <span>加载中…</span>}
 				{data?.info.pending && <span>分析中…</span>}

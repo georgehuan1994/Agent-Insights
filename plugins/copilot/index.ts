@@ -2,6 +2,7 @@ import { definePlugin, type EntryPoint, type PluginContext, type SessionDescript
 import { caption } from "./caption.js";
 import { open as openSdk, string } from "./events.js";
 import { discoverLocal, openLocal } from "./local.js";
+import { visible } from "./sdk-display.js";
 
 /**
  * 按原始文件发现 SDK 与 VS Code 本地会话，同一份 SDK 日志只列一次
@@ -28,8 +29,13 @@ async function* discover(ctx: PluginContext): AsyncGenerator<SessionDescriptor> 
 					producer = string(event.data.producer);
 					workspace = string(event.data.context?.cwd);
 				} else if (event?.type === "session.start") break;
-				if (event?.type === "session.title_changed") title = caption(event.data?.title);
-				if (event?.type === "user.message" && !event.agentId) prompt ??= caption(event.data?.content);
+
+				// 派发给子代理的输入和改名只属于子流，用户插话也不能代替主线首问
+				if (string(event?.agentId) || string(event?.data?.parentToolCallId)) continue;
+
+				// 先检查完整文本，目录截断后的片段无法判断原值是否含有受保护字段
+				if (event?.type === "session.title_changed") title = safeCaption(event.data?.title);
+				if (event?.type === "user.message" && event.data?.delivery !== "steering") prompt ??= safeCaption(event.data?.content);
 			}
 		} catch {
 			ctx.signal.throwIfAborted();
@@ -46,6 +52,15 @@ async function* discover(ctx: PluginContext): AsyncGenerator<SessionDescriptor> 
 }
 
 /**
+ * 仅从可公开的 SDK 标题或首条提问生成目录名称
+ * @param value 未截断的改名记录或用户正文
+ */
+function safeCaption(value: unknown) {
+	const text = visible(value);
+	return text === value ? caption(text) : undefined;
+}
+
+/**
  * 按发现时登记的资源路径选择回放格式
  * @param ctx 会话所在数据根的只读服务
  * @param entry 已核对的会话入口
@@ -57,12 +72,16 @@ function open(ctx: PluginContext, entry: EntryPoint) {
 export default definePlugin({
 	id: "copilot", name: "GitHub Copilot", apiVersion: 1, version: "1.0.0", source: { discover, open },
 	contributes: {
-		fields: ["toolName", "toolCallId", "model", "turnId", "requestId", "eventId", "agentId", "producer",
-			"toolId", "roundId", "responseKind", "subAgentInvocationId", "mode"]
-			.map(id => ({ id, title: id, type: "string", searchable: true })),
+		fields: Object.entries({
+			toolName: "工具名称", toolCallId: "工具调用 ID", model: "模型", turnId: "轮次 ID", requestId: "请求 ID",
+			eventId: "事件 ID", endEventId: "结束事件 ID", agentId: "代理 ID", parentId: "父代理 ID",
+			messageId: "消息 ID", apiCallId: "API 调用 ID", producer: "写入来源", toolId: "工具标识", roundId: "模型轮次 ID",
+			responseKind: "响应类型", subAgentInvocationId: "子代理调用 ID", mode: "模式"
+		}).map(([id, title]) => ({ id, title, type: "string", searchable: true })),
 		columns: [{ id: "tool", title: "工具", field: "toolName" }],
 		inspectors: [
-			{ id: "source", title: "Copilot 标识", type: "properties", fields: ["eventId", "turnId", "toolCallId", "requestId", "agentId"] },
+			{ id: "source", title: "Copilot 标识", type: "properties",
+				fields: ["eventId", "endEventId", "turnId", "toolCallId", "requestId", "agentId", "parentId", "messageId", "apiCallId"] },
 			{ id: "local", title: "VS Code 工作台", type: "properties", fields: ["toolId", "responseKind", "roundId", "subAgentInvocationId"] },
 		],
 		metrics: [

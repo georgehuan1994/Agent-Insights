@@ -1,4 +1,5 @@
 import type { Entity, EntryPoint, EvidenceRef, PluginContext, SourceLine, TraceBatch } from "@agent-insights/sdk";
+import { argumentsOf, describe, visible } from "./sdk-display.js";
 
 /** 一份 SDK 日志还原的活动、关系和证据 */
 type Trace = Required<TraceBatch>;
@@ -42,13 +43,22 @@ function time(value: unknown) {
 }
 
 /**
+ * 保留有效 Token 读数，区分零消耗和未报告
+ * @param value 模型接口或消息报告的读数
+ */
+function tokens(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
  * 仅发布已解释的字段，保留原始行号和偏移，排除系统指令、附件和私有推理
  * @param line 当前物理行
  * @param fields 该事件允许展示的业务字段
  */
 function evidence(line: SourceLine, fields: Record<string, unknown>): EvidenceRef {
 	const { id, type, timestamp, occurredAt, agentId } = line.value as Event;
-	return { ...line.ref, projected: true, raw: JSON.stringify({ id, type, timestamp, occurredAt, agentId, data: fields }) };
+	const raw = JSON.stringify({ id, type, timestamp: string(timestamp), occurredAt: string(occurredAt), agentId: string(agentId), data: fields });
+	return { ...line.ref, projected: true, raw, masked: raw.includes("〔内容已遮盖〕") || undefined };
 }
 
 /**
@@ -57,11 +67,13 @@ function evidence(line: SourceLine, fields: Record<string, unknown>): EvidenceRe
  * @param item 已打开的区间
  * @param end 结束时间，单位为毫秒
  * @param outcome 本次执行的明确结果
+ * @param event 与起点配对的完成事件
  * @param ref 完成事件的来源
  */
-function finish(trace: Trace, item: Entity, end: number | undefined, outcome: Entity["outcome"], ref: EvidenceRef) {
+function finish(trace: Trace, item: Entity, end: number | undefined, outcome: Entity["outcome"], event: Event, ref: EvidenceRef) {
 	item.evidence.push(ref);
 	item.outcome = outcome;
+	Object.assign(item.attributes!, { endSourceType: event.type, endEventId: event.id });
 	if (item.start !== undefined && end !== undefined && end < item.start) {
 		trace.diagnostics.push({ message: "完成时间早于开始时间，耗时未知", entity: item.id, evidence: [ref] });
 	} else item.end = end;
@@ -104,7 +116,7 @@ function recordEdits(trace: Trace, files: Set<string>, item: Entity, edits: unkn
 	if (!Array.isArray(edits)) return;
 	for (const [i, edit] of edits.entries()) {
 		const path = string(edit?.path);
-		if (!path) continue;
+		if (!path || path.includes("〔内容已遮盖〕")) continue;
 		if (!files.has(path)) {
 			files.add(path);
 			trace.artifacts.push({ id: path, path });
@@ -133,6 +145,25 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 	const pending = new Map<string, Entity | null>();
 	let model: string | undefined;
 	let verified = false;
+
+	/**
+	 * 按派发时登记的标识解除关联，结束记录可能省略代理标识
+	 * @param item 已结束或无法唯一识别的派发活动
+	 * @param key 派发调用标识
+	 */
+	function releaseAgent(item: Entity, key: string) {
+		// 只移除本次派发的引用，避免覆盖之后复用代理标识的其他任务
+		for (const alias of ["call:" + key, item.actor]) {
+			if (!alias || agents.get(alias) !== item) continue;
+			agents.delete(alias);
+			users.delete(alias);
+
+			// 派发已结束时，缺少轮次结束记录也不能沿用旧轮次或借派发时间补齐耗时
+			const turn = turns.get(alias);
+			if (turn?.outcome === "pending") turn.outcome = "unknown";
+			turns.delete(alias);
+		}
+	}
 
 	for await (const line of ctx.jsonl(path)) {
 		const event: Event = line.value;
@@ -167,7 +198,6 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		const toolCallId = string(data.toolCallId);
 		const requestId = string(data.requestId);
 		const parent = turn ?? users.get(actor) ?? agents.get(actor);
-		if (!actors.has(actor)) actors.set(actor, agents.get(actor)?.title ?? agentId ?? "Copilot");
 
 		/**
 		 * 添加当前事件对应的活动，保留稳定 ID 及物理顺序
@@ -177,24 +207,44 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		 * @param owner 从当前执行上下文确定的上级
 		 */
 		function add(kind: string, title: string, fields: Record<string, unknown>, owner?: Entity): Entity {
+			// 仅登记已识别事件的执行者，不从未知载荷中的同名字段推断身份
+			if (!actors.has(actor)) actors.set(actor, agents.get(actor)?.title ?? agentId ?? "Copilot");
+
 			// 消息正文单独渲染，避免再将全文复制到属性表和检索字段
 			const { content, ...attributes } = fields;
 			const item: Entity = { id, type: "event", kind, title, sequence: line.ref.line!, start, actor,
-				text: string(content), attributes: { eventId: id, agentId, ...attributes }, evidence: [evidence(line, fields)] };
+				text: string(content), attributes: { sourceType: type, eventId: id, agentId, ...attributes }, evidence: [evidence(line, fields)] };
 			trace.entities.push(item);
 			if (owner) trace.relations.push({ from: owner.id, to: id, kind: "contains", confidence: "confirmed" });
 			return item;
 		}
 
+		// 目录只看文件前缀，回放逐项保留后续改名，不将标题当作新的用户消息
+		if (type === "session.title_changed") {
+			const item = add("copilot.session.title_changed", "会话标题变更", { title: visible(data.title) });
+			item.type = "observation";
+			continue;
+		}
 		if (type === "session.start" || type === "session.resume" || type === "session.model_change") {
-			model = string(data.newModel) ?? string(data.selectedModel) ?? model;
+			const previous = model;
+			const selectedModel = visible(data.selectedModel);
+			const newModel = visible(data.newModel);
+			const cwd = visible(data.context?.cwd);
+			model = newModel ?? selectedModel ?? model;
 			const item = add("copilot." + type, type === "session.start" ? "会话开始" : type === "session.resume" ? "恢复会话" : "切换模型",
-				{ sessionId: data.sessionId, producer: data.producer, copilotVersion: data.copilotVersion, version: data.version,
-					context: data.context && { cwd: string(data.context.cwd) }, selectedModel: data.selectedModel, newModel: data.newModel });
+				{ sessionId: string(data.sessionId), producer: visible(data.producer), copilotVersion: visible(data.copilotVersion),
+					version: typeof data.version === "number" ? data.version : visible(data.version),
+					context: cwd ? { cwd } : undefined, selectedModel, newModel,
+					continuePendingWork: typeof data.continuePendingWork === "boolean" ? data.continuePendingWork : undefined,
+					sessionWasActive: typeof data.sessionWasActive === "boolean" ? data.sessionWasActive : undefined });
 			item.type = "observation";
 
+			// 历史模型来自此前记录，仅作为展示说明，不能写入当前行的原始证据
+			if (type === "session.model_change") item.attributes!.previousModel = previous;
+			if (cwd) item.attributes!.cwd = cwd;
+
 			// 冷恢复中断旧配对，保留实际结果未知的事实，不用恢复时间代替结束时间
-			if (type === "session.resume" && !data.continuePendingWork && !data.sessionWasActive) {
+			if (type === "session.resume" && !item.attributes!.continuePendingWork && !item.attributes!.sessionWasActive) {
 				for (const active of [...turns.values(), ...pending.values()]) {
 					if (active?.outcome !== "pending") continue;
 					active.outcome = "unknown";
@@ -210,8 +260,8 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		if (type === "user.message") {
 			// 运行中插入的补充说明属于当前轮次，不能截断正在进行的工具及助手响应
 			const steering = data.delivery === "steering";
-			const item = add("message.user", "用户", { content: string(data.content), messageId: data.messageId,
-				delivery: data.delivery }, steering ? parent : agents.get(actor));
+			const item = add("message.user", "用户", { content: visible(data.content), messageId: string(data.messageId),
+				delivery: string(data.delivery) }, steering ? parent : agents.get(actor));
 			item.actor = "user";
 			actors.set("user", "用户");
 			if (!steering) {
@@ -223,8 +273,9 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 
 		// 同一份 VS Code 迁移日志内多次出现 turnId 为 0 的轮次，逐次匹配起止事件
 		if (type === "assistant.turn_start") {
-			const current = string(data.model) ?? model;
-			const item = add("turn", current ?? "助手轮次", { turnId, model: current, parentToolCallId: caller }, users.get(actor) ?? agents.get(actor));
+			const current = visible(data.model) ?? model;
+			const item = add("turn", current ?? "助手轮次", { turnId, model: visible(data.model), parentToolCallId: caller }, users.get(actor) ?? agents.get(actor));
+			item.attributes!.model = current;
 			item.type = "span";
 			item.outcome = "pending";
 			if (turn) trace.diagnostics.push({ message: "上一轮缺少结束事件", entity: turn.id });
@@ -233,15 +284,20 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		}
 		if (type === "assistant.turn_end") {
 			if (turn && turnId === turn.attributes?.turnId) {
-				finish(trace, turn, start, turn.outcome === "pending" ? "success" : turn.outcome, evidence(line, { turnId }));
+				finish(trace, turn, start, turn.outcome === "pending" ? "success" : turn.outcome, event, evidence(line, { turnId }));
 				turns.delete(actor);
-			} else trace.diagnostics.push({ message: "未找到对应的助手轮次", evidence: [location] });
+			} else {
+				// 轮次号不匹配时，不能挂到碰巧仍在进行中的另一轮
+				const item = add("copilot.turnEnd", "未配对的轮次结束", { turnId }, agents.get(actor));
+				trace.diagnostics.push({ message: "未找到对应的助手轮次", entity: id, evidence: item.evidence });
+			}
 			continue;
 		}
 		if (type === "abort" || type === "session.error") {
 			const item = add("copilot." + type, type === "abort" ? "中止响应" : "会话错误",
-				{ reason: data.reason, errorType: data.errorType, message: string(data.message), originatingMessageId: data.originatingMessageId }, parent);
-			item.text = string(data.message) ?? string(data.reason);
+				{ turnId, reason: visible(data.reason), errorType: visible(data.errorType), message: visible(data.message),
+					originatingMessageId: string(data.originatingMessageId) }, turn && turnId && turnId !== turn.attributes?.turnId ? agents.get(actor) : parent);
+			item.text = visible(data.message) ?? visible(data.reason);
 			item.outcome = type === "abort" ? "cancelled" : "failed";
 			if (turn && (!turnId || turnId === turn.attributes?.turnId)) turn.outcome = item.outcome;
 			continue;
@@ -250,18 +306,19 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		// 工具提议保留在助手记录里，只有执行事件才产生工具区间
 		if (type === "assistant.message" || type === "assistant.usage") {
 			const usage = type === "assistant.usage";
-			const text = string(data.content);
-			const requests = Array.isArray(data.toolRequests) ? data.toolRequests.map(tool => ({
-				name: string(tool?.name), toolCallId: string(tool?.toolCallId) })) : undefined;
+			const text = usage ? undefined : visible(data.content);
+			const requests = !usage && Array.isArray(data.toolRequests) ? data.toolRequests.map(tool => ({
+				name: visible(tool?.name), toolCallId: string(tool?.toolCallId) })) : undefined;
 			const item = add(text ? "message.assistant" : "model", text ? "Copilot" : usage ? "模型用量" : requests?.length ? "请求工具" : "模型响应",
-				{ content: text, toolRequests: requests, model: string(data.model) ?? turn?.attributes?.model ?? model,
-					messageId: data.messageId, apiCallId: data.apiCallId, inputTokens: data.inputTokens,
-					outputTokens: data.outputTokens, cacheReadTokens: data.cacheReadTokens }, parent);
+				{ content: text, toolRequests: requests, model: visible(data.model), messageId: string(data.messageId),
+					apiCallId: string(data.apiCallId), inputTokens: tokens(data.inputTokens), outputTokens: tokens(data.outputTokens),
+					cacheReadTokens: tokens(data.cacheReadTokens) }, parent);
+			item.attributes!.model ??= turn?.attributes?.model ?? model;
 
 			// 消息记录的是回放上下文增量，不能与接口用量混加，分块响应按调用 ID 去重
 			for (const [field, metric] of [["inputTokens", "tokens.input"], ["outputTokens", "tokens.output"], ["cacheReadTokens", "tokens.cached"]] as const) {
-				const value = data[field];
-				if ((usage || field === "outputTokens") && typeof value === "number" && Number.isFinite(value) && value >= 0) {
+				const value = item.attributes![field];
+				if ((usage || field === "outputTokens") && typeof value === "number") {
 					trace.measurements.push({ metric: usage ? metric : "copilot.contextOutput", value, unit: "token", mode: "delta", scope: entry.id, subject: id,
 						deduplicationKey: string(data.apiCallId) ?? id, evidence: item.evidence });
 				}
@@ -272,25 +329,35 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		// 分别以执行、权限和子代理的原生标识配对，不能按最近出现的活动或行号配对
 		const permission = type === "permission.requested" || type === "permission.completed";
 		const agent = type === "subagent.started" || type === "subagent.completed" || type === "subagent.failed";
-		if (!permission && !agent && type !== "tool.execution_start" && type !== "tool.execution_complete") continue;
+		if (!permission && !agent && type !== "tool.execution_start" && type !== "tool.execution_complete") {
+			// 未核实的事件只保留协议名及原始位置，不读取同名业务字段或推断执行关系
+			const sourceType = /^[a-z][\w.:-]{0,127}$/i.test(type) ? type : undefined;
+			trace.entities.push({ id, kind: "copilot.record", type: "observation", title: "未识别的 SDK 事件",
+				sequence: line.ref.line!, attributes: { sourceType, explanation: "仅保留可识别的事件类型和日志位置" },
+				evidence: [{ ...location, projected: true, raw: JSON.stringify({ type: sourceType }) }] });
+			continue;
+		}
 		const key = permission ? requestId : toolCallId;
 		const kind = permission ? "permission" : agent ? "agent" : "tool";
 		const token = JSON.stringify([kind, agent ? "" : actor, key]);
 		if (type === "tool.execution_start" || type === "permission.requested" || type === "subagent.started") {
-			const name = string(data.toolName);
-			const command = string(data.shellToolInfo?.displayCommand) ?? string(data.arguments?.command);
+			const name = visible(data.toolName);
+			const command = visible(data.shellToolInfo?.displayCommand) ?? visible(data.arguments?.command);
 			const shell = !!data.shellToolInfo || /^(bash|powershell|shell|run_in_terminal|execute_command)$/i.test(name ?? "");
-			const label = string(data.agentDisplayName) ?? string(data.agentName) ?? "子代理";
-			const title = permission ? "权限 · " + (string(data.permissionRequest?.kind) ?? "请求")
-				: agent ? label : (shell ? command : undefined) ?? string(data.toolTitle) ?? name ?? "工具";
-			const fields = permission ? { requestId, permissionRequest: { kind: data.permissionRequest?.kind }, commandSummary: data.commandSummary }
-				: agent ? { toolCallId, agentName: data.agentName, agentDisplayName: data.agentDisplayName, model: data.model, parentId: data.parentId }
-				: { toolName: name, toolCallId, arguments: data.arguments, command, turnId };
+			const label = visible(data.agentDisplayName) ?? visible(data.agentName) ?? "子代理";
+			const permissionKind = visible(data.permissionRequest?.kind);
+			const title = permission ? "权限 · " + (permissionKind ?? "请求")
+				: agent ? label : (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? "工具";
+			const fields = permission ? { requestId, toolCallId, permissionRequest: { kind: permissionKind }, commandSummary: visible(data.commandSummary) }
+				: agent ? { toolCallId, agentName: visible(data.agentName), agentDisplayName: visible(data.agentDisplayName),
+					model: visible(data.model), parentId: string(data.parentId) }
+				: { toolName: name, toolCallId, arguments: argumentsOf(data.arguments), command, turnId };
 
 			// 子代理启动数据中的 parentId 指向派发者，与外层事件前驱的含义不同
 			const owner = string(data.parentId) ? "agent:" + data.parentId : "copilot";
 			const source = agent ? turns.get(owner) ?? agents.get(owner) ?? users.get(owner) : parent;
 			const item = add(!permission && !agent && shell ? "command" : kind, title, fields, source);
+			if (permission) item.attributes!.permissionKind = permissionKind;
 			item.type = "span";
 			item.outcome = "pending";
 
@@ -299,6 +366,7 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 				trace.diagnostics.push({ message: "执行标识缺失或存在多个未完成的同名调用", entity: id });
 				const previous = pending.get(token);
 				if (previous) previous.outcome = "unknown";
+				if (agent && previous && key) releaseAgent(previous, key);
 				item.outcome = "unknown";
 				if (key) pending.set(token, null);
 			} else {
@@ -315,36 +383,47 @@ export async function* open(ctx: PluginContext, entry: EntryPoint): AsyncGenerat
 		}
 
 		// 优先显示面向界面的完整结果，保留模型摘要的原字段名以便核对
-		const decision = string(data.result?.kind);
-		const error = string(data.error?.message) ?? string(data.error);
-		const content = string(data.result?.content);
-		const detailedContent = string(data.result?.detailedContent);
-		const exitCode = data.shellExecution?.exitCode;
+		const decision = permission ? visible(data.result?.kind) : undefined;
+		const error = visible(data.error?.message) ?? visible(data.error);
+		const errorCode = visible(data.error?.code);
+		const content = !permission && !agent ? visible(data.result?.content) : undefined;
+		const detailedContent = !permission && !agent ? visible(data.result?.detailedContent) : undefined;
+		const exitCode = !permission && !agent && Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : undefined;
+
+		// 数组保留原始位置，防止路径缺失时其余文件的证据错位
+		const fileEdits = !permission && !agent && Array.isArray(data.fileEdits) ? data.fileEdits.map(edit => ({
+			path: visible(edit?.path), kind: visible(edit?.kind), type: visible(edit?.type)
+		})) : undefined;
+		const cancelled = typeof data.cancelled === "boolean" ? data.cancelled : undefined;
 		const fields = permission ? { requestId, toolCallId, result: { kind: decision } }
-			: agent ? { toolCallId, cancelled: data.cancelled, error }
-			: { toolCallId, success: data.success, result: data.result && { content, detailedContent },
-				error: data.error && { message: error, code: data.error.code },
-				shellExecution: data.shellExecution && { exitCode }, fileEdits: data.fileEdits };
+			: agent ? { toolCallId, cancelled, error }
+			: { toolCallId, cancelled, success: typeof data.success === "boolean" ? data.success : undefined,
+				result: data.result && { content, detailedContent }, error: data.error && { message: error, code: errorCode },
+				shellExecution: data.shellExecution && { exitCode }, fileEdits };
 		const ref = evidence(line, fields);
 		let item = pending.get(token);
-		if (item) {
-			finish(trace, item, start, outcome(event), ref);
+
+		// 兼容只写派发调用标识的旧记录，两端都给出代理标识时必须一致
+		const startedBy = string(item?.attributes?.agentId);
+		const conflict = agent && agentId && startedBy && agentId !== startedBy;
+		if (item && !conflict) {
+			finish(trace, item, start, outcome(event), event, ref);
 			pending.delete(token);
-			if (agent && key) {
-				agents.delete("call:" + key);
-				if (agentId) agents.delete(actor);
-			}
+			if (agent && key) releaseAgent(item, key);
 		} else {
-			// 缺失开始事件的结果仍可排查，但不能伪造执行时长
-			item = add(kind, permission ? "权限结果" : agent ? "子代理结果" : "工具结果", fields, parent);
+			// 冲突结果独立保留，不能挂到另一位代理或消耗仍待配对的起点
+			item = add(kind, permission ? "权限结果" : agent ? "子代理结果" : "工具结果", fields, conflict ? undefined : parent);
 			item.outcome = outcome(event);
-			trace.diagnostics.push({ message: "未找到唯一的开始事件", entity: item.id });
+			trace.diagnostics.push({ message: conflict ? "子代理起止标识不一致" : "未找到唯一的开始事件", entity: item.id });
 		}
 		item.text = [error, detailedContent ?? content].filter(Boolean).join("\n") || undefined;
-		Object.assign(item.attributes!, { decision, exitCode, fileEdits: data.fileEdits });
-		if (type === "tool.execution_complete") recordEdits(trace, files, item, data.fileEdits, ref);
+		Object.assign(item.attributes!, { decision, exitCode, fileEdits, errorCode, cancelled });
+		if (permission) item.attributes!.toolCallId ??= toolCallId;
+		if (type === "tool.execution_complete") recordEdits(trace, files, item, fileEdits, ref);
 	}
 
+	// 先核对完整区间及冷恢复边界，最后生成活动摘要和用途说明
+	for (const item of trace.entities) describe(item);
 	if (!verified && !trace.diagnostics.length) trace.diagnostics.push({ message: "SDK 事件日志为空", severity: "error" });
 	for (const [id, name] of actors) trace.actors.push({ id, name, role: id === "user" ? "user" : "agent" });
 	yield trace;

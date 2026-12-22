@@ -9,6 +9,12 @@ import { Dialog, duration, group, IconButton, Popup, portal, pref, save, Status 
 import { move, select, useApp, useViewport, type Interval, type Loaded } from "./model.ts";
 import type { FlameApi, FlameData, FlameTrack, FlameWindow } from "./flame/contract.ts";
 
+// 操作日志中的历史变化只能按写入位置定位，不影响会话初次打开时的时钟选择
+const untimedHistory = new Set([
+	"copilot.modelState","copilot.pendingRequests","copilot.hasPendingEdits",
+	"copilot.editedFileEvents","copilot.customTitle","copilot.toolInputRetry"
+]);
+
 /** 单个时钟域内的坐标及事件索引 */
 export interface Axis {
 	/** 轴类型 */
@@ -34,13 +40,17 @@ export interface Axis {
  */
 export function axisFor(data: Loaded, clock?: string): Axis {
 	const domains = new Map<string, number>();
+	let candidates = 0;
 	for (const row of data.rows) {
+		// 中间状态只有操作顺序，保存次数不应影响原会话的默认时钟
+		if (row.start===undefined && untimedHistory.has(row.kind)) continue;
+		candidates++;
 		const key = row.clock ?? "unix";
 		if (row.start !== undefined) domains.set(key, (domains.get(key) ?? 0) + 1);
 	}
 	const clocks = [...domains].sort((a,b) => b[1]-a[1]).map(([key]) => key);
 	const primary = clocks[0] ?? "";
-	const preferred = (domains.get(primary) ?? 0) >= data.rows.length * 0.5 && primary ? primary : "sequence";
+	const preferred = (domains.get(primary) ?? 0) >= candidates * 0.5 && primary ? primary : "sequence";
 	clocks.push("sequence");
 	const name = clock && clocks.includes(clock) ? clock : preferred;
 	const points = new Map<string, Interval>();
@@ -375,7 +385,7 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 			}}/>
 			{(error || !source.tracks.length) && <div className="empty">{error?"时间轴加载失败，仍可在下方浏览活动":all.length?"请在管理轨道中显示轨道":"当前时钟没有活动"}</div>}
 		</div>
-		<div className="chart-hint truncate" title={gestures}>{hover?.kind==="context" ? <ActivityCaption row={hover} chat={data.chat}/>
+		<div className="chart-hint truncate" title={gestures}>{hover && (hover.kind==="context" || hover.attributes?.sourceType) ? <ActivityCaption row={hover} chat={data.chat}/>
 			: hover ? timelineLabel(data,hover,true) : selected && !point && !sequence
 			? "所选活动在当前时钟下没有时间坐标，可切换到顺序轴定位"
 			: <>{axis.points.size.toLocaleString()} 项

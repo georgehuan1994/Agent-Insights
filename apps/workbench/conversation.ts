@@ -1,5 +1,43 @@
 import type { Row } from "../../packages/engine/protocol.ts";
 
+/**
+ * 优先使用插件解释的活动名称，保留配对和统计依赖的原始标题
+ * @param row 已脱敏的活动摘要或完整活动
+ */
+export function activityTitle(row: Pick<Row,"title" | "attributes">): string {
+	const name = row.attributes?.displayName;
+	return typeof name==="string" && name.trim() ? name : row.title;
+}
+
+/**
+ * 用已确认配对的调用作为异常标识，未关联的活动按各自标识保留
+ * @param row 当前活动，无需依赖原生调用名或其顺序
+ */
+export function failureKey(row: Row): string {
+	const owner = row.attributes?.callEntity;
+	return typeof owner==="string" && owner ? owner : row.id;
+}
+
+/**
+ * 同一次失败只产生一个跳转目标，保留全部命中活动供筛选和查看证据
+ * @param rows 当前范围内按执行顺序排列的活动
+ */
+export function failuresIn(rows: Row[]) {
+	const matched: Row[] = [];
+	const targets = new Map<string,Row>();
+	for (const row of rows) {
+		if (row.outcome!=="failed" && row.outcome!=="denied") continue;
+		matched.push(row);
+
+		// 仅命中回执时仍能跳转，调用本身可见时优先定位调用
+		const key = failureKey(row);
+		if (!targets.has(key) || key===row.id) targets.set(key,row);
+	}
+	const count = targets.size;
+	const label = count===matched.length ? count+" 项异常" : count+" 次异常 · "+matched.length+" 条记录";
+	return {matched, targets:[...targets.values()], count, label};
+}
+
 /** 两次发言之间可独立展开的一段执行记录 */
 export interface ProcessGroup {
 	/** 第一条活动的标识，仅用于保存展开状态 */
@@ -76,7 +114,7 @@ export function messageLabel(row: Row): string {
 				case "final_answer": return "助手 · 最终答复";
 				default: return "助手";
 			}
-		default: return row.title;
+		default: return activityTitle(row);
 	}
 }
 
@@ -98,7 +136,7 @@ export function activityParts(row: Row, chat?: Conversation) {
 	const role = messageRole(row);
 	const child = !!role && chat?.delegated.has(row.id);
 
-	// Codex 工具调用将函数调用类型保存在 protocol，其余上下文使用原始记录类别
+	// 兼容 Codex 工具的 protocol 和各插件提供的原始记录类别
 	const protocol = a?.sourceType ?? (row.kind==="tool" ? a?.protocol : undefined);
 	const source = typeof protocol==="string" ? oneLine(protocol) : "";
 	let title = oneLine(messageLabel(row));
@@ -106,7 +144,7 @@ export function activityParts(row: Row, chat?: Conversation) {
 	let preview = typeof value==="string" ? oneLine(value) : "";
 
 	// 命令常同时用作标题和参数，保留更完整的那份文本，避免重复占用有限的列宽
-	if (row.kind==="command" && a?.command && title && preview.startsWith(title)) title = "命令执行";
+	if (row.kind==="command" && !a?.displayName && a?.command && title && preview.startsWith(title)) title = "命令执行";
 	if (!role && title.includes(preview)) preview = "";
 
 	// 环境状态只在详情说明字段遮盖范围，列表为可核对的变更摘要留出空间
@@ -137,19 +175,30 @@ export function processSummary(rows: Row[]): string {
 	const agents = new Set<string>();
 	const other = new Set<string>();
 	for (const row of rows) {
-		const title = oneLine(row.title);
+		// 返回活动会沿用对应命令或代理的轨道，折叠摘要只统计一次调用
+		if (row.kind==="tool.result" || row.kind==="copilot.editBoundary" || row.kind==="copilot.messageFragment") continue;
+		const title = oneLine(activityTitle(row));
 		const a = row.attributes;
-		if (row.kind==="command") actions.add(oneLine(String(a?.command ?? title)));
+		if (row.kind==="command" || a?.track==="command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
 		else if (row.kind==="file") actions.add(a?.path ? "文件 · "+oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);
-		else if (row.kind==="tool" && (a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
+		else if (row.kind==="copilot.textEditGroup" || row.kind==="copilot.notebookEditGroup") {
+			const file = typeof a?.resource==="string" ? oneLine(a.resource).split(/[\\/]/).at(-1) : undefined;
+			actions.add([title,file,typeof a?.editCount==="number" ? a.editCount+" 处修改" : undefined].filter(Boolean).join(" · "));
+		}
+		else if (row.kind==="agent" || a?.track==="agent") {
+			if (agents.size<2) agents.add(a?.activity==="started" ? "派发子代理" : title);
+		} else if (row.kind==="tool" && (a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
 			// 折叠后优先指出操作对象，展开时再展示调用协议
 			const {preview} = activityParts(row);
 			actions.add(preview ? title+" "+preview : title);
-		} else if (row.kind==="agent" && agents.size<2) agents.add(a?.activity==="started" ? "派发子代理" : title);
-		else if (other.size<3 && !["session","turn","tool.result"].includes(row.kind)) {
-			// 上下文仅在有独立协议名时使用原名，普通 message 仍按用途区分
+		} else if (other.size<3 && !["session","turn"].includes(row.kind)) {
+			// 有中文用途的队列和状态记录按操作区分，保留 Codex 上下文原有的分组名称
 			const source = a?.sourceType;
-			other.add(row.kind==="context" && typeof source==="string" && source!=="message" ? oneLine(source) : title);
+			if (row.kind==="context" && !a?.displayName) other.add(typeof source==="string" && source!=="message" ? oneLine(source) : title);
+			else {
+				const preview = typeof a?.preview==="string" ? oneLine(a.preview) : "";
+				other.add(preview && !title.includes(preview) ? title+" · "+preview : title);
+			}
 		}
 		if (actions.size>=3) break;
 	}
@@ -158,8 +207,8 @@ export function processSummary(rows: Row[]): string {
 	const names = [...actions];
 	if (agents.size) names.splice(1,0, ...Array.from(agents));
 	if (!names.length) names.push(...other);
-	return names.length ? names.slice(0,2).map(s=>s.length>48?s.slice(0,47)+"…":s).join("、")+(names.length>2?" 等":"") :
-		oneLine(rows.at(-1)?.title ?? "执行过程");
+	if (!names.length) return rows.length ? oneLine(activityTitle(rows.at(-1)!)) : "执行过程";
+	return names.slice(0,2).map(s=>s.length>48?s.slice(0,47)+"…":s).join("、")+(names.length>2?" 等":"");
 }
 
 /** 按已确认的包含关系继承的执行范围 */
@@ -246,7 +295,11 @@ export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<st
 		let scope: Scope = current ? scopes.get(current.id)! : {source:path.at(-1)?.actor};
 		for (const part of path.reverse()) {
 			if (part.kind==="session") scope = {source:part.id,session:part,agent:scope.agent};
-			else if (part.kind==="agent" && !scope.agent) scope = {...scope,agent:part.id};
+			else if (part.kind==="agent" && !scope.agent) {
+				// Claude 的子代理日志独立追加在主流之后，沿已确认的包含关系回到派发工具所在的执行段
+				const dispatch = byId.get(parent.get(part.id) ?? "");
+				scope = {...scope,agent:dispatch?.kind==="tool" ? dispatch.id : part.id};
+			}
 			else if (part.kind==="turn") scope = {...scope,turn:part};
 			else if (!scope.turn && messageRole(part)==="user" && !isSupplement(part)) scope = {...scope,question:part};
 			scopes.set(part.id,scope);

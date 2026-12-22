@@ -187,6 +187,39 @@ test("先遮盖完整正文再生成预览，详情与全文检索保留安全�
 	assert.equal((await db.page("hidden_", 0, 10)).total, 0);
 });
 
+test("长工具预览先遮盖再压缩，中文名称、原始类型与完整查询可独立匹配", async t => {
+	let db: IndexStore;
+	t.after(() => db?.close());
+	const path = join(directory(t), "preview.sqlite");
+	const trace = emptyTrace();
+
+	// 在截断边界两侧放入同一合成凭据，提前截取会把部分值误当作可见内容
+	const query = "可见内容".repeat(80) + "查找末尾";
+	const token = "x".repeat(149) + "sk-synthetic_hidden_credential" + "z".repeat(260);
+	trace.entities = [
+		{ ...event(0), kind:"tool", title:"Grep", attributes:{
+			displayName:"搜索内容", sourceType:"Grep", preview:query, input:{pattern:query}
+		} },
+		{ ...event(1), kind:"tool", title:"WebSearch", attributes:{preview:token,input:{query:token}} },
+		{ ...event(2), kind:"tool", title:"检索", attributes:{
+			preview:"file:///demo.ts?token=hidden_uri", query:"token=hidden_query",
+			input:{token:34, draft:"hidden_draft", attachments:[{text:"hidden_attachment"}], reasoningText:"hidden_reasoning"}
+		}, evidence:[{path:"sample.jsonl",line:3,raw:JSON.stringify({input:JSON.stringify({inputState:"hidden_state"})})}] },
+		{ ...event(3), text:"检查文件\ntoken=hidden_line\n保留文字" }
+	];
+	publish(path, trace);
+	db = new IndexStore(path);
+	const page = await db.page("",0,10);
+	assert.equal(page.items[0]!.attributes?.preview,query.slice(0,159)+"…");
+	assert.equal(page.items[1]!.attributes?.preview,"〔内容已遮盖〕");
+	assert.equal(page.items[2]!.attributes?.preview,"〔内容已遮盖〕");
+	assert.equal((db.entity("id2")?.attributes?.input as Record<string,unknown>).token,34);
+	assert.equal(page.items[3]!.text,"检查文件\n〔内容已遮盖〕\n保留文字");
+	assert.equal((await db.page("hidden_",0,10)).total,0);
+	for (const term of ["搜索内容","Grep","查找末尾"]) assert.equal((await db.page(term,0,10)).items[0]?.id,"id0");
+	assert.doesNotMatch(readFileSync(path).toString("utf8"),/sk-synthe|hidden_/);
+});
+
 test("相同对象重建索引可恢复定位，投影升级或来源替换会使旧校验值失效", async t => {
 	const root = directory(t);
 

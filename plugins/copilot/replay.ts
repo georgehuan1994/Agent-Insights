@@ -6,6 +6,24 @@ export type RecordData = Record<string, any>;
 /** 工作台操作路径中的对象字段或从 0 开始的数组下标，如 `["requests", 0, "response"]` 中的各段 */
 type Key = string | number;
 
+/** 单次有效写入引起的字段变化，响应状态和队列长度默认使用数值 */
+export interface StateChange<T = number> {
+	/** 写入前的读数、标记或标题 */
+	previousValue: T;
+
+	/** 写入后的读数、标记或标题 */
+	currentValue: T;
+
+	/** 触发变化的日志行和字段位置，如 `/v/value` */
+	ref: EvidenceRef;
+}
+
+/** 待处理队列的长度变化，只保留可核对的投递方式 */
+export interface QueueChange extends StateChange {
+	/** 增减的条目是否全部标记为补充输入，如 `steering`，混合修改时省略 */
+	delivery?: "steering";
+}
+
 /**
  * 读取任意工作台对象，避免把数组当作结构化字段
  * @param value 已解析的 JSON 值
@@ -33,6 +51,18 @@ export function count(value: unknown): number | undefined {
 }
 
 /**
+ * 从允许展示的字段中排除界面生成的解释和分类，证据仅包含来源记录的投影
+ * @param attributes 已限定范围的活动字段
+ */
+export function projected(attributes: RecordData) {
+	const { displayName, sourceType, explanation, preview, track, masked, confirmationLabel, responseStatus, reviewStatus,
+		inputSource, outputSource, parameterSource, availability, editCount, editGroups, callEntity, timingEntity,
+		questionCount, responseCount, buttonCount, progressCount, workspaceEditCount, oldResourceCount, newResourceCount,
+		timingSource, undoCheckpointId, nextCheckpointId, ...fields } = attributes;
+	return fields;
+}
+
+/**
  * 将 JSON Pointer 的一段附到已知证据之后
  * @param base 最近一次整体赋值的路径
  * @param key 相对该路径的字段或从 0 开始的数组下标
@@ -49,13 +79,28 @@ export class Replay {
 	/** 最早的无效操作，后续操作不再执行 */
 	public issue?: Diagnostic;
 
+	/** 会话级待处理请求数量的变化，不保存队列里的输入内容 */
+	public readonly queue: QueueChange[] = [];
+
+	/** 工作台待处理编辑标记的切换，不据此判定审阅结果 */
+	public readonly pendingEdits: StateChange<boolean>[] = [];
+
+	/** 明确写入或清除的会话标题，省略表示无标题 */
+	public readonly titles: StateChange<string | undefined>[] = [];
+
+	/** 按最终请求对象查找其等待和恢复历史，已被替换的请求不再参与回放 */
+	public readonly transitions = new WeakMap<object, StateChange[]>();
+
+	/** 原地更换标识后需要先读到新请求的初始状态，不能拿旧状态推断恢复 */
+	private readonly reset = new WeakSet<object>();
+
 	/** 初始快照证据 */
 	private base: EvidenceRef;
 
 	/** 每个对象字段最后一次替换的位置 */
 	private locations = new WeakMap<object, Map<Key, EvidenceRef>>();
 
-	/** 保留同一张卡片的较早版本，排查进度更新和结果覆盖 */
+	/** 保留同一张卡片或提问的较早位置，区分首次出现与交互后的重写 */
 	private history = new WeakMap<object, EvidenceRef[]>();
 
 	/**
@@ -131,11 +176,21 @@ export class Replay {
 
 			// 删除数组元素保持后续槽位稳定，删除对象属性不影响同名继承属性
 			if (op.kind === 3) {
+				if (keys.length === 3 && keys[0] === "requests" && key === "requestId") {
+					this.transitions.delete(node);
+					this.reset.add(node);
+				}
+
+				// 清除标题没有写入值，将证据定位到要删除的字段名
+				if (keys.length === 1 && key === "customTitle" && typeof old === "string" && old.trim()) {
+					this.titles.push({ previousValue: old, currentValue: undefined, ref: { ...ref, pointer: "/k/0" } });
+				}
 				if (Array.isArray(node)) node[key] = null;
 				else delete node[key];
 				this.locations.get(node)?.delete(key);
 			} else if (op.kind === 1) {
 				if (!Object.hasOwn(op, "v")) throw new Error();
+				this.observe(keys, old, op.v, ref);
 				this.set(node, key, op.v, ref, source);
 			} else {
 				// Push 中的 i 是保留长度，省略时从数组末尾追加，省略 v 时只截短数组
@@ -144,10 +199,18 @@ export class Replay {
 				const values = Object.hasOwn(op, "v") ? op.v : [];
 				if (!Array.isArray(target) || !Array.isArray(values) || !Number.isSafeInteger(keep) || keep < 0 || keep > target.length) throw new Error();
 
+				// 仅记录能证实的长度差，单纯截短时指向保留长度而非缺省的追加值
+				if (keys.length === 1 && key === "pendingRequests") {
+					// 只在纯追加或纯截短时核对增减条目，不能把混合替换误作一种投递
+					const changed = keep === target.length ? values : !values.length ? target.slice(keep) : undefined;
+					this.queueChange(target.length, keep + values.length, values.length ? ref : { ...ref, pointer: "/i" }, changed);
+				}
+
 				// 先对照旧槽位追踪卡片被覆盖前的证据，再丢弃多余的尾部
 				for (const [offset, value] of values.entries()) {
 					const at = keep + offset;
 					const before = this.locations.get(target)?.get(at) ?? child(source, at);
+					if (keys.length === 1 && key === "requests") this.replaceRequest(target[at], value, child(ref, offset));
 					this.set(target, at, value, child(ref, offset), before);
 				}
 				target.length = keep + values.length;
@@ -157,7 +220,92 @@ export class Replay {
 	}
 
 	/**
-	 * 原位替换完整值，只为同槽位且标识不变的卡片保留旧证据
+	 * 捕获会话改名、整段替换和局部赋值中的状态变化，跳过不可比的读数
+	 * @param keys 操作目标，如 `["requests", 0, "modelState", "value"]`
+	 * @param old 目标字段的旧值
+	 * @param value 即将写入的完整值
+	 * @param ref 写入值在原始日志中的位置
+	 */
+	private observe(keys: Key[], old: any, value: any, ref: EvidenceRef): void {
+		const [root, row, field, leaf] = keys;
+		if (root === "pendingRequests" && keys.length === 1 && Array.isArray(old) && Array.isArray(value)) {
+			this.queueChange(old.length, value.length, ref);
+		}
+		if (root === "hasPendingEdits" && keys.length === 1 && typeof old === "boolean" && typeof value === "boolean" && old !== value) {
+			this.pendingEdits.push({ previousValue: old, currentValue: value, ref });
+		}
+		if (root === "customTitle" && keys.length === 1 && (typeof value === "string" || value === null)) {
+			const previousValue = typeof old === "string" && old.trim() ? old : undefined;
+			const currentValue = value?.trim() ? value : undefined;
+			if (previousValue !== currentValue) this.titles.push({ previousValue, currentValue, ref });
+		}
+		if (root !== "requests") return;
+
+		// 整份数组和单个槽位替换都需要重新核对身份，不能把同位置当作同一请求
+		if (keys.length === 1) {
+			for (const [i, request] of list(value).entries()) this.replaceRequest(old?.[i], request, child(ref, i));
+		} else if (keys.length === 2) {
+			this.replaceRequest(old, value, ref);
+		} else if (typeof row === "number") {
+			const request = this.state?.requests?.[row];
+			if (field === "requestId" && keys.length === 3 && old !== value) {
+				this.transitions.delete(request);
+				this.reset.add(request);
+			}
+			if (field !== "modelState") return;
+			if (keys.length === 3) this.transition(request, old?.value, value?.value, child(ref, "value"));
+			if (keys.length === 4 && leaf === "value") this.transition(request, old, value, ref);
+		}
+	}
+
+	/**
+	 * 仅在相同请求标识且时间不冲突时将同槽位的历史转交给新对象
+	 * @param old 替换前的请求
+	 * @param next 新请求，追加或改用其他请求时从当前状态开始
+	 * @param ref 新请求的写入位置
+	 */
+	private replaceRequest(old: any, next: any, ref: EvidenceRef): void {
+		if (typeof old?.requestId !== "string" || !old.requestId || old.requestId !== next?.requestId
+			|| old.timestamp !== undefined && next.timestamp !== undefined && old.timestamp !== next.timestamp) return;
+		if (this.reset.has(old)) return;
+		const history = this.transitions.get(old);
+		if (history) this.transitions.set(next, history);
+		this.transition(next, old.modelState?.value, next.modelState?.value, child(child(ref, "modelState"), "value"));
+	}
+
+	/**
+	 * 保留出入等待状态的明确切换，工作台可能在已完成请求上再次写入等待
+	 * @param request 当前槽位的请求对象
+	 * @param previousValue 原状态编号，0 为进行中，4 为等待输入
+	 * @param currentValue 新状态编号
+	 * @param ref 新状态编号的写入位置
+	 */
+	private transition(request: RecordData, previousValue: unknown, currentValue: unknown, ref: EvidenceRef): void {
+		if (this.reset.delete(request)) return;
+		if (typeof previousValue !== "number" || typeof currentValue !== "number" || previousValue === currentValue) return;
+		if (previousValue !== 4 && currentValue !== 4) return;
+		if (![previousValue, currentValue].every(value => Number.isInteger(value) && value >= 0 && value <= 4)) return;
+		const history = this.transitions.get(request) ?? [];
+		history.push({ previousValue, currentValue, ref });
+		this.transitions.set(request, history);
+	}
+
+	/**
+	 * 记录队列数量变化，忽略同长度的内容替换
+	 * @param previousValue 操作前的请求数量
+	 * @param currentValue 操作后的请求数量
+	 * @param ref 队列操作的证据位置
+	 * @param changed 单向追加或移除的条目，仅检查投递标记，不保留输入内容
+	 */
+	private queueChange(previousValue: number, currentValue: number, ref: EvidenceRef, changed?: unknown[]): void {
+		if (previousValue === currentValue) return;
+		const change: QueueChange = { previousValue, currentValue, ref };
+		if (changed?.length && changed.every(item => record(item).kind === "steering")) change.delivery = "steering";
+		this.queue.push(change);
+	}
+
+	/**
+	 * 原位替换完整值，只为同槽位且标识不变的卡片和提问保留旧证据
 	 * @param node 父对象
 	 * @param key 目标键
 	 * @param value 新值
@@ -166,9 +314,15 @@ export class Replay {
 	 */
 	private set(node: RecordData, key: Key, value: any, ref: EvidenceRef, before: EvidenceRef): void {
 		const old = node[key];
-		if (value?.kind === "toolInvocationSerialized" && value.toolCallId && old?.toolCallId === value.toolCallId && old.toolId === value.toolId) {
+		const card = value?.kind === "toolInvocationSerialized" && value.toolCallId && old?.toolCallId === value.toolCallId && old.toolId === value.toolId;
+
+		// 回答后工作台会重写整组问题，只有同一执行者的非空交互标识能用于追溯
+		const question = value?.kind === "questionCarousel" && old?.kind === value.kind
+			&& typeof value.resolveId === "string" && value.resolveId && value.resolveId === old.resolveId
+			&& old.subAgentInvocationId === value.subAgentInvocationId;
+		if (card || question) {
 			const previous = this.history.get(old) ?? [];
-			previous.push({ ...before, label: "已替换的卡片" });
+			previous.push({ ...before, label: question ? "较早的提问" : "已替换的卡片" });
 			this.history.set(value, previous);
 		}
 		const fields = this.locations.get(node) ?? new Map<Key, EvidenceRef>();
@@ -181,7 +335,7 @@ export class Replay {
 	 * 定位最终值对应的原操作，正文仅附加当前字段的可展示投影
 	 * @param keys 最终快照内的访问路径，如 `["requests", 0, "message"]`
 	 * @param projection 限定字段后的安全正文，省略时仅记录位置
-	 * @returns 最终赋值位置，以及字段更新与被替换卡片的证据
+	 * @returns 最终赋值位置，以及字段更新与被替换卡片或提问的证据
 	 */
 	public evidence(keys: Key[], projection?: unknown): EvidenceRef[] {
 		// 逐层进入最终对象，遇到单独写入的字段时切换到该操作的来源

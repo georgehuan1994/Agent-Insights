@@ -9,21 +9,26 @@ import type { Entity } from "@agent-insights/sdk";
 export const outcomes = { success: "成功", failed: "失败", pending: "等待", cancelled: "取消", denied: "拒绝", unknown: "未知" };
 
 /**
- * 用语义类别分配图标和轨道，观察记录独立显示
+ * 用插件明确标记的操作用途分配图标和轨道，缺省时沿用事实类型和活动类别
  * @param row 当前活动
  */
-export function group(row: Pick<Entity, "type" | "kind">): string {
+export function group(row: Pick<Entity, "type" | "kind" | "attributes">): string {
+	// VS Code 的工具卡片仍是观察记录，展示用途不会改变原始类型或计时
+	const track = row.attributes?.track;
+	if (typeof track==="string" && Object.hasOwn(groups,track)) return track;
 	if (row.type === "observation") return "observation";
 	const kind = row.kind.toLowerCase().split(/[.:/]/)[0]!;
 	return Object.hasOwn(groups, kind) ? kind : "event";
 }
 
 /**
- * 按活动明确给出的时间计算时长
+ * 返回列表与详情标题使用的耗时，已区分工具计时来源时与时间轴保持一致
  * @param row 当前活动
  */
-export function elapsed(row: Pick<Entity, "duration" | "start" | "end">) {
-	return row.duration ?? (row.start !== undefined && row.end !== undefined && row.end >= row.start ? row.end - row.start : undefined);
+export function elapsed(row: Pick<Entity, "duration" | "start" | "end" | "attributes">) {
+	// 调用至返回包含调度和等待，工具回执中的独立执行耗时仍可在详情查看
+	const span = row.start!==undefined && row.end!==undefined && row.end>=row.start ? row.end-row.start : undefined;
+	return typeof row.attributes?.wallDuration==="number" ? span ?? row.duration : row.duration ?? span;
 }
 
 /**

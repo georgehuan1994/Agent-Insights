@@ -1,9 +1,10 @@
 import { fileURLToPath } from "node:url";
 import type { EntryPoint, PluginContext, Resource, SessionDescriptor, TraceBatch } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
-import { conversation, type Trace } from "./conversation.js";
+import { conversation, responseStatus, type Trace } from "./conversation.js";
 import { edits, resource } from "./edits.js";
 import { count, list, record, Replay, type RecordData } from "./replay.js";
+import { visible } from "./sdk-display.js";
 
 /** 同一 VS Code 工作区或空窗口下的本地会话文件 */
 interface Workspace {
@@ -110,8 +111,8 @@ export async function* discoverLocal(ctx: PluginContext): AsyncGenerator<Session
 
 			// 沿用工作台标题和最近消息时间，缺失时只用可展示的正文和已知的时间戳
 			const first = requests.find(item => item && !item.isSystemInitiated)?.message;
-			const indexedTitle = caption(row?.title);
-			const title = indexedTitle ?? caption(state?.customTitle) ?? caption(first?.text ?? first) ?? session;
+			const indexedTitle = caption(visible(row?.title));
+			const title = indexedTitle ?? caption(visible(state?.customTitle)) ?? caption(visible(first?.text ?? first)) ?? session;
 			const updatedAt = count(row?.lastMessageDate) ?? count(row?.timing?.lastRequestStarted)
 				?? (complete ? count(requests.at(-1)?.timestamp) : undefined) ?? file.mtime;
 			const index = row && { sessionId: session, title: indexedTitle, timing: row.timing,
@@ -146,7 +147,13 @@ export async function* openLocal(ctx: PluginContext, entry: EntryPoint): AsyncGe
 
 	// 保留用于发现该会话的索引投影，响应、工具与用量均以重放后的请求为准
 	if (index) {
-		trace.entities.push({ id: "index", type: "observation", kind: "copilot.index", title: "工作台索引", attributes: index, sequence: 0,
+		const status = responseStatus(index.lastResponseState);
+		const preview = [status && "索引记录的响应状态为" + status,
+			index.hasPendingEdits === true ? "有待处理编辑" : index.hasPendingEdits === false ? "无待处理编辑" : undefined];
+		const attributes = { ...index, sourceType: "chat.ChatSessionStore.index", responseStatus: status,
+			preview: preview.filter(Boolean).join(" · ") || index.title,
+			explanation: "这是 VS Code 用于排列会话的索引快照。索引中的完成状态不能证明工具全部成功，无待处理编辑也不能证明修改已接受" };
+		trace.entities.push({ id: "index", type: "observation", kind: "copilot.index", title: "工作台索引", attributes, sequence: 0,
 			evidence: [{ path: database, pointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] });
 	}
 	if (log.state?.version !== 3) trace.diagnostics.push({ message: "工作台快照版本与已验证格式不同，仅解释已知字段" });
@@ -155,7 +162,7 @@ export async function* openLocal(ctx: PluginContext, entry: EntryPoint): AsyncGe
 	// 编辑状态损坏时仍保留对话和工具证据
 	if (edit) {
 		try {
-			await edits(trace, ctx, edit);
+			await edits(trace, ctx, edit, log);
 		} catch {
 			ctx.signal.throwIfAborted();
 			trace.diagnostics.push({ message: "无法还原编辑状态", evidence: [{ path: edit }] });

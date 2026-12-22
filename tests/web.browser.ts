@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { chromium, type Locator } from "playwright-core";
 import type { Catalog, Changes } from "../packages/engine/protocol.js";
@@ -926,11 +927,14 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	]);
 	write("copilot/session-state/"+copilot+"/events.jsonl",[
 		{id:"start",type:"session.start",timestamp:"2026-01-02T03:04:05Z",
-			data:{sessionId:copilot,producer:"vscode-copilot-migration",context:{cwd}}}
+			data:{sessionId:copilot,producer:"vscode-copilot-migration",context:{cwd}}},
+		{id:"rename",type:"session.title_changed",timestamp:"2026-01-02T03:04:06Z",data:{title:"demo 标题变更"}}
 	]);
 
 	// 用 UED 创建记录核验 Claude 会话的客户端，用相同工具标识关联两侧的读取操作
 	write("claude/projects/D--demo/"+sessionId+".jsonl",[
+		{sessionId,type:"queue-operation",operation:"enqueue",timestamp:"2026-01-02T03:04:01Z"},
+		{sessionId,type:"queue-operation",operation:"dequeue",timestamp:"2026-01-02T03:04:02Z"},
 		{sessionId,type:"user",uuid:"user",cwd,message:{content:"检查配置"}},
 		{sessionId,type:"assistant",uuid:"answer",message:{id:"msg",content:[{type:"tool_use",id:"read",name:"Read",input:{}}]}}
 	]);
@@ -995,11 +999,23 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await rows.filter({hasText:"Claude Code"}).locator(".session-action").click();
 	const conversation = page.getByRole("list",{name:"对话内容"});
 	await conversation.getByText(/检查配置/).first().waitFor();
+
+	// 同类队列操作在收起时即可区分，从中文名称定位后仍能核对同一份原始证据
+	await conversation.locator(".process-toggle").filter({hasText:"输入入队、输入出队"}).waitFor();
+	await page.keyboard.press("Control+k");
+	await page.getByPlaceholder("搜索命令、会话、活动和文件").fill("输入出队");
+	await page.locator(".commands [cmdk-item]").filter({hasText:"queue-operation"}).click();
+	await conversation.locator('.process-activity[aria-current=true]').filter({hasText:"输入出队"}).waitFor();
+	await page.locator("#detail").getByText("原始操作",{exact:true}).waitFor();
+	await page.locator("#detail").getByText("dequeue",{exact:true}).waitFor();
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	await page.locator("#detail .proof-address").filter({hasText:/\.jsonl:2\b/}).waitFor();
+	await page.getByRole("tab",{name:"详情",exact:true}).click();
 	await page.getByRole("tab",{name:"事件",exact:true}).click();
 	const read = page.getByRole("treeitem").filter({hasText:"Read"});
 	const toolId = await read.getAttribute("data-entity");
 	assert.ok(toolId);
-	const newTitle = page.locator("#detail h2").filter({hasText:/^会话开始$/});
+	const newTitle = page.locator("#detail h2").filter({hasText:/^session\.start会话开始$/});
 
 	// 只延后一次真实响应的交付，不拦截新会话里并发加载的时间轴模块
 	await page.evaluate(id=>{
@@ -1034,6 +1050,9 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	assert.equal(await page.evaluate(()=>document.documentElement.dataset.oldDetail),"aborted");
 	await canvas.waitFor();
 	assert.ok(await newTitle.isVisible());
+	await page.getByRole("treeitem").filter({hasText:"session.title_changed"}).click();
+	await page.locator("#detail h2").filter({hasText:"会话标题变更"}).waitFor();
+	await page.locator("#detail .context-preview").filter({hasText:"demo 标题变更"}).waitFor();
 	assert.deepEqual(errors,[]);
 	assert.ok(await library.isVisible());
 
@@ -1116,6 +1135,249 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await library.locator('.session-action[aria-current=true]').waitFor();
 	assert.equal(await search.inputValue(),"demo");
 	assert.deepEqual(await selected.allTextContents(),["Codex"]);
+	assert.deepEqual(errors,[]);
+});
+
+test("Claude 同次失败保留两份证据，读取不生成修改版本，累计耗时采用起止区间", {timeout:45_000}, async t=>{
+	assert.ok(executablePath);
+	const root=mkdtempSync(join(tmpdir(),"insights-read-"));
+	const project=join(root,"claude","projects","D--demo");
+	mkdirSync(project,{recursive:true});
+	const sessionId="123e4567-e89b-42d3-a456-426614174002";
+	const filePath="D:\\demo\\price.ts";
+
+	// 两次调用共用声明行，读取成功，搜索失败，回执耗时均短于实际起止间隔
+	const lines=[
+		{type:"user",uuid:"q",message:{content:[{type:"text",text:"核对价格"},{type:"image",source:"遮盖的图片"},
+			{type:"text",text:"检查小数"}]},timestamp:"2026-01-02T03:04:00Z"},
+		{type:"assistant",uuid:"a",timestamp:"2026-01-02T03:04:01Z",message:{id:"response",content:[
+			{type:"tool_use",id:"read",name:"Read",input:{file_path:filePath}},
+			{type:"tool_use",id:"grep",name:"Grep",input:{pattern:"price"}}
+		]}},
+		{type:"user",sourceToolAssistantUUID:"a",timestamp:"2026-01-02T03:04:02Z",
+			toolUseResult:{file:{filePath,startLine:1,numLines:3,totalLines:9},durationMs:700},
+			message:{content:[{type:"tool_result",tool_use_id:"read",content:"读取完成"}]}},
+		{type:"user",sourceToolAssistantUUID:"a",timestamp:"2026-01-02T03:04:03Z",toolUseResult:{durationMs:900},
+			message:{content:[{type:"tool_result",tool_use_id:"grep",content:"搜索中断",is_error:true}]}},
+		{type:"assistant",uuid:"partial",timestamp:"2026-01-02T03:04:04Z",message:{id:"end",usage:{output_tokens:2},content:[]}},
+		{type:"assistant",uuid:"b",timestamp:"2026-01-02T03:04:04Z",message:{id:"end",usage:{output_tokens:4},stop_reason:"end_turn",content:[{type:"text",text:"已读取"}]}}
+	];
+	writeFileSync(join(project,sessionId+".jsonl"),lines.map(row=>JSON.stringify({sessionId,...row})).join("\n")+"\n");
+	const url=await startWorkbench(t,root);
+	const browser=await chromium.launch({executablePath,headless:true});
+	t.after(()=>browser.close());
+	const page=await browser.newPage({viewport:{width:1680,height:980}});
+	page.setDefaultTimeout(8_000);
+	await page.goto(url);
+	await page.locator("footer").filter({hasText:"1 次异常 · 2 条记录"}).waitFor();
+	await page.locator("footer").filter({hasText:"0 条诊断 · 1 条提示"}).waitFor();
+
+	// 图文混排只生成一条用户发言，标题展示数量，正文保留前后两段
+	const question=page.locator("article.message.user");
+	await question.locator(".message-title").getByText("1 张图片",{exact:true}).waitFor();
+	assert.equal(await question.count(),1);
+	assert.match(await question.innerText(),/核对价格\s*检查小数/);
+	assert.doesNotMatch(await question.innerText(),/遮盖的图片/);
+	await page.locator(".process-error").filter({hasText:"1 次异常 · 2 条记录"}).click();
+	await page.locator("#detail h2").filter({hasText:"Grep"}).waitFor();
+
+	// 标题使用调用至返回的时间跨度，两种计时的毫秒值均可核对
+	await page.locator("#detail .identity").getByText("2 s",{exact:true}).waitFor();
+	await page.locator("#detail").getByText("900 ms",{exact:true}).waitFor();
+	await page.locator("#detail").getByText("2000 ms",{exact:true}).waitFor();
+	await page.getByRole("button",{name:"仅看异常"}).click();
+	await page.locator(".match-count").filter({hasText:/^2$/}).waitFor();
+	await page.getByRole("button",{name:"仅看异常"}).click();
+
+	// 选区覆盖两次调用，缩短两端空白区间不应改变累计值
+	await page.getByRole("tab",{name:"统计",exact:true}).click();
+	const total=page.locator(".numbers>div").filter({hasText:"累计耗时"}).locator("b");
+	await total.filter({hasText:/^3 s$/}).waitFor();
+
+	// 同一响应的用量更新折叠为信息提示，展开仍能反查该次采样所属的模型活动
+	const notice=page.locator(".stats details").filter({hasText:"同一响应的用量发生更新"});
+	assert.equal(await notice.getAttribute("open"),null);
+	await notice.locator("summary").click();
+	await notice.getByRole("button",{name:/模型响应/}).waitFor();
+	const canvas=page.frameLocator('iframe[title="执行轨道"]').locator("canvas").first();
+	const box=await canvas.boundingBox();
+	assert.ok(box);
+	await page.mouse.move(box.x+box.width*.1,box.y+35);
+	await page.keyboard.down("Shift");
+	await page.mouse.down();
+	await page.mouse.move(box.x+box.width*.9,box.y+35,{steps:10});
+	await page.mouse.up();
+	await page.keyboard.up("Shift");
+	await page.getByRole("button",{name:"清除分析区间"}).waitFor();
+	assert.equal(await total.innerText(),"3 s");
+	await page.getByRole("tab",{name:"文件",exact:true}).click();
+	const reads=page.getByLabel("读取记录");
+	await reads.getByText("文件共 9 行",{exact:true}).waitFor();
+	await reads.getByText("读取 3 行",{exact:true}).click();
+	await page.locator("#detail h2").filter({hasText:"Read"}).waitFor();
+	assert.equal(await page.locator(".version-tools").count(),0);
+	await page.getByRole("tab",{name:"关联",exact:true}).click();
+	await page.locator(".relation").filter({hasText:"读取文件 · 已确认"}).click();
+	await page.getByRole("button",{name:"定位读取活动"}).click();
+	await page.getByRole("treeitem",{selected:true}).filter({hasText:"读取文件"}).waitFor();
+});
+
+test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以独立定位", {timeout:45_000}, async t=>{
+	assert.ok(executablePath);
+	const root=mkdtempSync(join(tmpdir(),"insights-activity-"));
+	const scope=join(root,"Code","User","workspaceStorage","sample");
+	const chat=join(scope,"chatSessions");
+	mkdirSync(chat,{recursive:true});
+
+	// 工作台索引只说明保存时的状态，不能把最近一次请求的时间作为索引活动的坐标
+	const start=Date.UTC(2026,0,2,3,4,5);
+	const index={sessionId:"demo",title:"活动回放",lastResponseState:1,hasPendingEdits:false,lastMessageDate:start,
+		timing:{created:start-1000,lastRequestStarted:start,lastRequestEnded:start+5000}};
+	const db=new DatabaseSync(join(scope,"state.vscdb"));
+	try {
+		db.exec("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)");
+		db.prepare("INSERT INTO ItemTable VALUES (?,?)").run("chat.ChatSessionStore.index",Buffer.from(JSON.stringify({version:1,entries:{demo:index}})));
+	} finally {
+		db.close();
+	}
+
+	// 同一等待状态写入两次，随后恢复。工具范围来自唯一匹配的提议，命令和代理没有独立计时
+	const request={requestId:"r1",timestamp:start,modelState:{value:0},message:{text:"核对价格"},response:[],promptTokens:120,
+		variableData:{variables:[{kind:"image",isPasted:true,name:"private-image",value:"private-content"}]}};
+	const uri="file:///d:/src/price.ts";
+	const range={startLineNumber:1,startColumn:1,endLineNumber:1,endColumn:1};
+	const edits=[{range,text:'{"token":"synthetic"}'}];
+	const card={kind:"toolInvocationSerialized",toolId:"copilot_readFile",toolCallId:"read",startedAt:start+200,completedAt:start+263};
+	const args={filePath:"src/price.ts",startLine:1,endLine:40};
+	const round={id:"round",timestamp:start+100,toolCalls:[{id:"read__vscode-1",name:"read_file",arguments:JSON.stringify(args)}]};
+	const state=["requests",0,"modelState"];
+	const question={kind:"questionCarousel",resolveId:"ask",questions:[{id:"q",title:"是否继续核对"}]};
+	const ask={kind:"toolInvocationSerialized",toolId:"vscode_askQuestions",toolCallId:"ask"};
+	const rows=[
+		{kind:0,v:{version:3,sessionId:"demo",requests:[request],pendingRequests:[]}},
+		{kind:1,k:state,v:{value:4}},
+		{kind:1,k:state,v:{value:4}},
+		{kind:2,k:["requests",0,"response"],v:[ask,question]},
+		{kind:1,k:state,v:{value:0}},
+		{kind:2,k:["requests",0,"response"],i:0,v:[ask,{...question,isUsed:true,data:{q:{freeformValue:"private-answer"}}}]},
+		{kind:2,k:["pendingRequests"],v:[{kind:"steering",message:{text:"未发送的草稿"}}]},
+		{kind:2,k:["pendingRequests"],i:0},
+		{kind:2,k:["requests",0,"response"],v:[{kind:"mcpServersStarting"},card,
+			{kind:"toolInvocationSerialized",toolId:"run_in_terminal",toolCallId:"run",toolSpecificData:{kind:"terminal",commandLine:{original:"pnpm test"}}},
+			{kind:"toolInvocationSerialized",toolId:"runSubagent",toolCallId:"agent",toolSpecificData:{kind:"subagent",description:"复核价格"}},
+			{value:"查看"},{kind:"inlineReference",inlineReference:{name:"price",location:{uri}}},{value:"示例"},
+			{value:"\n```\n"},{kind:"undoStop",id:"u"},{kind:"codeblockUri",uri,isEdit:true},
+			{kind:"textEditGroup",uri,edits:[edits,[]],done:true},{value:"\n```\n"}]},
+		{kind:1,k:["requests",0,"result"],v:{metadata:{toolCallRounds:[round]}}},
+		{kind:1,k:state,v:{value:1,completedAt:start+5000}}
+	];
+	writeFileSync(join(chat,"demo.jsonl"),rows.map(row=>JSON.stringify(row)).join("\n"));
+
+	// 两次修改后均触发整份文件遮盖，覆盖一侧遮盖和两侧都遮盖的差异展示
+	const edit=join(scope,"chatEditingSessions","demo");
+	mkdirSync(edit,{recursive:true});
+	const timeline={currentEpoch:4,fileBaselines:[[uri+"::r1",{uri,requestId:"r1",epoch:1,content:"原价"}]],
+		operations:[{type:"textEdit",uri,requestId:"r1",epoch:2,edits},
+			{type:"textEdit",uri,requestId:"r1",epoch:3,edits:[{range,text:"新价"}]}]};
+	writeFileSync(join(edit,"state.json"),JSON.stringify({version:2,timeline}));
+	const url=await startWorkbench(t,root);
+	const browser=await chromium.launch({executablePath,headless:true});
+	t.after(()=>browser.close());
+	const page=await browser.newPage({viewport:{width:1680,height:980}});
+	const errors:string[]=[];
+	page.on("pageerror",e=>errors.push(e.message));
+	page.setDefaultTimeout(10_000);
+	await page.goto(url);
+	const conversation=page.getByRole("list",{name:"对话内容"});
+	const detail=page.locator("#detail");
+	await conversation.getByText("核对价格",{exact:true}).first().waitFor();
+	assert.equal(await conversation.locator(".process-activity").count(),0);
+
+	// 行内引用连接前后正文，编辑围栏和续段都不应额外占用助手消息
+	const assistant=conversation.locator("article.message.assistant");
+	await assistant.locator("code").filter({hasText:"price"}).waitFor();
+	assert.equal(await assistant.count(),1);
+	assert.match(await assistant.textContent()??"",/查看price示例/);
+
+	// 通过协议名打开索引，时间使用本地日期，复制仍指向原始毫秒数
+	await page.keyboard.press("Control+k");
+	const search=page.getByPlaceholder("搜索命令、会话、活动和文件");
+	await search.fill("chat.ChatSessionStore.index");
+	await page.locator(".commands [cmdk-item]").filter({hasText:"工作台索引"}).click();
+	await detail.getByText("索引时间 · 本地时间").waitFor();
+	assert.match(await detail.innerText(),/无待处理编辑/);
+	assert.match(await detail.locator('span[title="'+start+'"]').first().innerText(),/2026-01-\d\d \d\d:\d\d:\d\d\.000/);
+
+	// 直接跳转至收起组内的历史活动，原行与下一次恢复保持独立
+	await page.keyboard.press("Control+k");
+	await search.fill("modelState");
+	const transitions=page.locator(".commands [cmdk-item]").filter({hasText:"modelState"});
+	await transitions.first().waitFor();
+	assert.equal(await transitions.count(),2);
+	await transitions.locator(".activity-title").filter({hasText:/^等待输入$/}).click();
+	const selected=conversation.locator('.process-activity[aria-current=true]');
+	await selected.filter({hasText:"等待输入"}).waitFor();
+	const id=await selected.getAttribute("data-entity");
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	await detail.locator(".proof-address").filter({hasText:/demo\.jsonl:2\b/}).waitFor();
+	await page.getByRole("tab",{name:"事件",exact:true}).click();
+	await page.locator('[role=treeitem][aria-selected=true][data-entity="'+id+'"]').waitFor();
+	await page.getByRole("tab",{name:"详情",exact:true}).click();
+	await page.getByRole("treeitem").filter({hasText:"mcpServersStarting"}).click();
+	await detail.locator("h2").filter({hasText:"正在启动 MCP 服务器"}).waitFor();
+	await page.getByRole("treeitem").filter({hasText:"copilot_readFile"}).click();
+	await detail.locator(".context-preview").filter({hasText:"src/price.ts 第 1–40 行"}).waitFor();
+	assert.match(await detail.innerText(),/模型工具提议/);
+	assert.doesNotMatch(await page.locator("#events").innerText(),/未发送的草稿|private-image|private-content|private-answer/);
+
+	// 队列变化只保留数量与投递方式，重写后的提问仍能反查首次出现位置
+	await page.keyboard.press("Control+k");
+	await search.fill("pendingRequests");
+	const queue=page.locator(".commands [cmdk-item]").filter({hasText:"pendingRequests"});
+	await queue.filter({hasText:"请求入队"}).waitFor();
+	assert.equal(await queue.count(),2);
+	await queue.filter({hasText:"待处理请求减少"}).click();
+	await detail.locator(".context-preview").filter({hasText:"补充输入 · 1 → 0"}).waitFor();
+	await page.keyboard.press("Control+k");
+	await search.fill("questionCarousel");
+	await page.locator(".commands [cmdk-item]").filter({hasText:"questionCarousel"}).click();
+	await detail.locator(".context-preview").filter({hasText:"1 条答复记录"}).waitFor();
+	assert.doesNotMatch(await detail.innerText(),/private-answer/);
+	await page.getByRole("tab",{name:"证据",exact:true}).click();
+	await detail.getByRole("button",{name:"下一条证据"}).click();
+	await detail.locator(".proof-address").filter({hasText:/demo\.jsonl:4\b/}).waitFor();
+	await page.getByRole("tab",{name:"详情",exact:true}).click();
+
+	// 图片只保留用途，文件地址与修改数均可通过原始事件名定位
+	for (const [keyword,expected] of [["图片附件","图片附件"],["codeblockUri","编辑目标文件"],["textEditGroup","1 处修改"]] as const) {
+		await page.keyboard.press("Control+k");
+		await search.fill(keyword);
+		await page.locator(".commands [cmdk-item]").filter({hasText:keyword}).first().click();
+		await detail.getByText(expected,{exact:false}).first().waitFor();
+		assert.doesNotMatch(await detail.innerText(),/private-image|private-content/);
+	}
+
+	// 顺序轴覆盖没有时刻的命令、代理和工作台索引
+	const clock=page.getByRole("combobox",{name:"时钟域"});
+	if (!(await clock.innerText()).includes("顺序轴")) {
+		await clock.click();
+		await page.getByRole("option",{name:"顺序轴"}).click();
+	}
+	const tracks=page.frameLocator('iframe[title="执行轨道"]').locator("aside");
+	for (const label of ["观察","工具","命令","代理","事件"]) await tracks.getByText(label,{exact:true}).waitFor();
+
+	// 文件证据仍能打开，切换版本后不能将遮盖占位符当作正文或生成补丁
+	await page.getByRole("tab",{name:"文件",exact:true}).click();
+	const files=page.locator(".file-content");
+	await files.getByText(/文件内容已遮盖，无法比较差异/).waitFor();
+	await page.getByRole("radio",{name:"修改前",exact:true}).click();
+	await files.getByText("原价",{exact:true}).waitFor();
+	await files.getByText("v2",{exact:true}).click();
+	await files.getByText("此版本的文件内容已遮盖。",{exact:true}).waitFor();
+	await page.getByRole("radio",{name:"差异",exact:true}).click();
+	await files.getByText(/文件内容已遮盖，无法比较差异/).waitFor();
+	await files.getByText("文件证据 1",{exact:true}).click();
+	assert.doesNotMatch(await files.innerText(),/内容一致|synthetic/);
 	assert.deepEqual(errors,[]);
 });
 
@@ -1754,6 +2016,9 @@ test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮�
 	const child=events.locator('[data-entity="'+result+'"][aria-selected=true]');
 	await child.waitFor();
 	await page.setViewportSize({width:390,height:844});
+
+	// 等待事件表的尺寸观察器切换到紧凑列，再核对实际留给命令参数的宽度
+	await page.locator('.grid-head [data-column="start"]').waitFor({state:"detached"});
 	await parent.locator(".activity-preview").filter({hasText:"pnpm test labels"}).waitFor();
 	assert.ok(await parent.locator(".activity-preview").evaluate(el=>el.clientWidth>36));
 	assert.equal(await parent.locator('[data-column="outcome"]').innerText(),"未知");

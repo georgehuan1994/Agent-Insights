@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { Entity, TraceBatch } from "@agent-insights/sdk";
-import { count, list, record, type RecordData, type Replay } from "./replay.js";
+import { resource } from "./edits.js";
+import { connectFragments } from "./fragments.js";
+import { historyEvents, requestEvents, retryEvent } from "./local-history.js";
+import { describePart } from "./local-parts.js";
+import { pairTools, type RequestTools } from "./local-pairing.js";
+import { confirmationLabel, describeTool, parameterFields, parameters, toolName } from "./local-tools.js";
+import { toolOutput } from "./local-result.js";
+import { count, list, projected, record, type QueueChange, type RecordData, type Replay } from "./replay.js";
+import { argumentsOf as protectToolData, visible } from "./sdk-display.js";
 
 /** 选定工作台快照的实体与关联 */
 export type Trace = Required<TraceBatch>;
@@ -21,16 +30,27 @@ function index(map: Candidates, value: unknown, entity: Entity): void {
 	map.set(value, candidates);
 }
 
+const privateParts = new Set(["thinking", "redacted_thinking", "reasoning", "image", "input_image", "document", "attachment", "base64", "draft"]);
+
+/**
+ * 独立核对工作台角色和两种内容标记，外层标记优先于内层可见字符串
+ * @param value 待提取正文的工作台容器
+ */
+function protectedPart(value: any): boolean {
+	return value?.role === "system" || value?.role === "developer" || privateParts.has(value?.kind)
+		|| privateParts.has(value?.type) || !!(value?.hidden || value?.isHidden || value?.isPrivate || value?.isThinking);
+}
+
 /**
  * 读取可见的 Markdown 正文，忽略思考、信任设置和未提交草稿
  * @param value Markdown 对象或普通字符串
  * @returns 文字内容，无法识别时返回 undefined
  */
 function markdown(value: any): string | undefined {
-	if (typeof value === "string") return value;
-	if (typeof value?.value === "string") return value.value;
-	if (typeof value?.text === "string") return value.text;
-	return undefined;
+	if (typeof value === "string") return visible(value) ?? value;
+	if (protectedPart(value)) return;
+	const text = typeof value?.value === "string" ? value.value : value?.text;
+	return typeof text === "string" ? visible(text) ?? text : undefined;
 }
 
 /**
@@ -56,15 +76,11 @@ function argumentsOf(value: unknown): any {
 }
 
 /**
- * 统一模型与工作台对同一工具的命名，如 `read_file` 和 `copilot_readFile`
- * @param value 模型工具名或工作台工具标识
+ * 解释工作台保存的响应枚举，未知编号仍由原字段展示
+ * @param value 请求的 modelState.value 或索引的 lastResponseState
  */
-function toolName(value: unknown): string {
-	// 搜索和目录枚举的模型名称与工作台卡片使用不同的词根
-	if (value === "grep_search") return "findtextinfiles";
-	if (value === "file_search") return "findfiles";
-	if (value === "list_dir") return "listdirectory";
-	return String(value ?? "").replace(/^copilot_/, "").replaceAll("_", "").toLowerCase();
+export function responseStatus(value: unknown): string | undefined {
+	if (typeof value === "number" && Number.isInteger(value)) return ["进行中", "完成", "已取消", "失败", "等待输入"][value];
 }
 
 /**
@@ -90,9 +106,9 @@ function card(entity: Entity, part: RecordData): void {
 	const terminal = data.kind === "terminal" || part.toolId === "run_in_terminal";
 	const delegate = data.kind === "subagent" || part.toolId === "runSubagent";
 
-	// 优先展示实际命令或委派说明，普通卡片沿用工作台的调用提示
+	// 原始命令用于核对模型提议，展示文案和编辑版本不能单独证明实际执行的命令
 	entity.kind = terminal ? "command" : delegate ? "agent" : "tool";
-	entity.title = command ?? markdown(data.description) ?? markdown(part.invocationMessage) ?? markdown(part.toolId) ?? "工具卡片";
+	entity.title = command || markdown(data.description) || markdown(part.invocationMessage) || markdown(part.toolId) || "工具卡片";
 
 	// 只保留卡片明确报告的时点，结束时间倒退时仍可定位开始时间
 	entity.start = timestamp(part.startedAt);
@@ -104,14 +120,79 @@ function card(entity: Entity, part: RecordData): void {
 		: part.resultError || details.isError === true || exitCode !== undefined && exitCode !== 0 ? "failed"
 		: exitCode === 0 || details.isError === false ? "success" : part.isComplete === false ? "pending" : "unknown";
 
-	// 工具列沿用 SDK 的 toolName 字段，工作台原始标识仍保留在 toolId 中
-	Object.assign(entity.attributes!, {
+	// 布尔错误标记只记录错误状态，不能当作输出或阻止后续补齐模型工具结果
+	const input = protectToolData(data.prompt ?? argumentsOf(details.input) ?? command);
+	const error = typeof part.resultError === "boolean" ? undefined : protectToolData(part.resultError);
+	const output = protectToolData(data.terminalCommandOutput?.text ?? data.result ?? details.output ?? error);
+	const fields = parameters(input, data);
+	const attrs = entity.attributes!;
+	Object.assign(attrs, {
+		track: entity.kind, confirmationLabel: confirmationLabel(part.isConfirmed),
+		explanation: terminal ? "终端卡片分别记录原始命令、可能的编辑版本和执行结果，显示文本不一定等于实际执行内容"
+			: delegate ? "工作台记录的子代理任务，依据委派标识关联同一请求中的子工具"
+			: "工作台保存的工具卡片，确认方式和卡片结束标记都不能单独证明调用成功",
 		toolId: part.toolId, toolName: part.toolId, toolCallId: part.toolCallId, subAgentInvocationId: part.subAgentInvocationId,
-		confirmation: part.isConfirmed, complete: part.isComplete, error: part.resultError, command, exitCode,
-		input: data.prompt ?? details.input ?? command,
-		output: data.terminalCommandOutput?.text ?? data.result ?? details.output ?? part.resultError,
-		truncated: data.terminalCommandOutput?.truncated, agentName: data.agentName, model: data.modelId ?? data.modelName,
+		confirmation: protectToolData(part.isConfirmed), complete: part.isComplete, error, command, exitCode,
+		resultError: typeof part.resultError === "boolean" ? part.resultError : undefined,
+		userEdited: markdown(data.commandLine?.userEdited), toolEdited: markdown(data.commandLine?.toolEdited),
+		forDisplay: markdown(data.commandLine?.forDisplay), cwd: resource(data.cwd), terminalCommandId: visible(data.terminalCommandId),
+		isBackground: data.isBackground, description: markdown(data.description), pastTenseMessage: markdown(part.pastTenseMessage),
+		input, output, ...fields, inputSource: input != null ? "工作台卡片" : undefined,
+		parameterSource: parameterFields.some(key => fields[key] != null) ? "工作台卡片" : undefined,
+		outputSource: output != null ? "工作台卡片" : undefined,
+		truncated: data.terminalCommandOutput?.truncated, agentName: visible(data.agentName), model: visible(data.modelId ?? data.modelName),
 	});
+	describeTool(attrs, false, entity.title);
+}
+
+/**
+ * 投影文档位置，只读取资源地址和文档选区，输入框的范围与附件正文不参与展示
+ * @param value 直接 URI、带 uri 和 range 的位置对象或文件路径
+ */
+function location(value: any) {
+	const uri = value?.uri ?? value;
+	const path = resource(uri);
+	const range = record(value?.range);
+	const { startLineNumber, startColumn, endLineNumber, endColumn } = range;
+	const valid = [startLineNumber, startColumn, endLineNumber, endColumn].every(n => Number.isSafeInteger(n) && n > 0)
+		&& (startLineNumber < endLineNumber || startLineNumber === endLineNumber && startColumn <= endColumn);
+	return {
+		resource: path, range: valid ? { startLineNumber, startColumn, endLineNumber, endColumn } : undefined,
+		preview: valid && path ? path + " " + startLineNumber + ":" + startColumn + "–" + endLineNumber + ":" + endColumn : path,
+	};
+}
+
+/**
+ * 区分请求附件和响应引用，兼容直接地址、文档选区以及引用变量包装的地址
+ * @param item 附件或引用条目
+ * @param attachment 是否为输入附件
+ */
+function contextFields(item: RecordData, attachment: boolean) {
+	// 图片只发布附件类别和粘贴标记，不传入原图、文件地址或剪贴板内容
+	if (attachment && item.kind === "image") {
+		return { materialKind: "image", sourceType: "variableData.variables", displayName: "图片附件",
+			name: undefined, isPasted: typeof item.isPasted === "boolean" ? item.isPasted : undefined,
+			explanation: "本次请求包含图片，只保留附件位置和已知来源，图像内容已遮盖", masked: true };
+	}
+	const reference = item.reference;
+	const file = ["file", "folder", "directory", "workspace", "promptFile"].includes(item.kind);
+	const value = attachment ? file ? item.value : undefined : reference?.value ?? reference;
+	const name = resource(markdown(item.name) ?? markdown(reference?.variableName));
+	const status = item.options?.status?.kind;
+	const availability = Number.isInteger(status) ? [undefined, "完整", "部分", "省略"][status] : undefined;
+
+	// 粘贴文本、图片和提示文件可能内嵌全文，只允许已确认的地址结构或文件地址字符串
+	const address = typeof value === "string" ? /^(?:file|vscode-remote):\/\//i.test(value) ? value : undefined :
+		value?.uri || typeof value?.path === "string" ? value : undefined;
+	const fields = location(address);
+	return {
+		materialKind: visible(item.kind), name, ...fields, automaticallyAdded: item.automaticallyAdded,
+		sourceType: attachment ? "variableData.variables" : "contentReferences",
+		displayName: attachment ? fields.range ? "输入附件选区" : "输入附件" : "响应引用",
+		explanation: attachment ? "请求携带的上下文材料，仅列出可核实的名称、地址和文档选区"
+			: "响应中报告的资源引用，不能据此判断工具已读取内容或模型获得了完整文件",
+		referenceStatus: status, availability, preview: [fields.preview || name || item.kind, availability].filter(Boolean).join(" · "),
+	};
 }
 
 /**
@@ -129,12 +210,14 @@ function response(trace: Trace, log: Replay, request: RecordData, row: number, t
 	for (const [position, raw] of list(request.response).entries()) {
 		// 工作台可将 Markdown 直接保存为带 value 的对象，省略外层 kind
 		const part = record(raw);
-		const category = part.kind ?? (markdown(raw) !== undefined ? "markdown" : "unknown");
+		const category = typeof part.kind === "string" ? part.kind : markdown(raw) !== undefined ? "markdown" : "unknown";
 		const id = turn.id + "/response/" + position + "/" + fingerprint([category, part.toolCallId ?? part.id ?? markdown(raw)]);
+		const attrs: RecordData = { requestId: request.requestId, responseIndex: position, responseKind: category,
+			sourceType: category, subAgentInvocationId: part.subAgentInvocationId };
 		const entity: Entity = {
 			id, type: "observation", kind: "copilot." + category, title: String(category), actor: turn.actor,
 			sequence: trace.entities.length, evidence: [],
-			attributes: { requestId: request.requestId, responseIndex: position, responseKind: category, subAgentInvocationId: part.subAgentInvocationId },
+			attributes: attrs,
 		};
 		switch (category) {
 			case "toolInvocationSerialized":
@@ -145,41 +228,150 @@ function response(trace: Trace, log: Replay, request: RecordData, row: number, t
 				}
 				break;
 			case "markdown":
-			case "markdownContent":
+			case "markdownContent": {
+				// 先核对外层权限，不能借由 content 回退绕开隐藏标记或产生空白发言
+				const text = protectedPart(part) ? undefined : markdown(raw) ?? markdown(part.content);
+				if (!text?.trim()) {
+					attrs.masked = protectedPart(part) || protectedPart(part.content);
+					attrs.displayName = attrs.masked ? "受保护的响应片段" : "空白响应片段";
+					attrs.explanation = "未发现可展示的正文，仅保留响应位置";
+					break;
+				}
 				entity.type = "event";
 				entity.kind = "message.assistant";
 				entity.title = "Copilot";
-				entity.text = markdown(raw) ?? markdown(part.content);
+				entity.text = text;
+				attrs.explanation = "工作台按响应片段顺序保存的助手发言";
+				break;
+			}
+			case "mcpServersStarting":
+				attrs.displayName = "正在启动 MCP 服务器";
+				attrs.explanation = "工作台记录了 MCP 服务器启动阶段，无法据此判断是否已启动成功";
+				attrs.track = "event";
+				break;
+			case "thinking":
+				attrs.displayName = "思考片段";
+				attrs.explanation = "仅保留片段在响应中的位置，思考内容已遮盖";
+				attrs.masked = true;
 				break;
 			case "undoStop":
 				entity.title = "撤销边界";
-				entity.attributes!.undoStopId = part.id;
+				attrs.undoStopId = part.id;
+				attrs.track = "file";
+				attrs.explanation = "用于关联同一请求的编辑检查点，不能据此判定发生了撤销操作";
 				break;
-			case "inlineReference":
+			case "inlineReference": {
+				// 符号引用把文档范围放在 location 中，普通引用可直接指向 URI
+				const ref = part.inlineReference;
+				// 引用名有时直接使用 URI，加入正文之前同时检查原文和解码后的查询字段
+				const referenceName = resource(visible(part.name) ?? visible(ref?.name));
+				const target = location(ref?.location ?? ref ?? part.uri);
+				Object.assign(attrs, target, {
+					displayName: "行内引用", referenceName, preview: [referenceName, target.preview].filter(Boolean).join(" · "),
+					explanation: "助手正文中的资源位置，不代表执行了读取操作",
+				});
+				break;
+			}
+			case "codeblockUri":
+				Object.assign(attrs, location(part.uri), {
+					displayName: part.isEdit === true ? "编辑目标文件" : "代码块位置", track: "file",
+					isEdit: typeof part.isEdit === "boolean" ? part.isEdit : undefined,
+					explanation: "代码块指向的资源，编辑结果需核对同一请求的编辑组和文件时间线",
+				});
+				break;
 			case "textEditGroup":
-			case "notebookEditGroup":
-				entity.attributes!.resource = part.uri ?? part.inlineReference;
-				entity.attributes!.editGroups = list(part.edits).length;
+			case "notebookEditGroup": {
+				// 完成标记有时附带一个空批次，分别列出原始批次和实际修改条数
+				const batches = Array.isArray(part.edits) && part.edits.every(Array.isArray) ? part.edits : undefined;
+				const editCount = batches?.reduce((sum: number, batch: unknown[]) => sum + batch.length, 0);
+				const target = location(part.uri);
+				Object.assign(attrs, target, {
+					displayName: category === "textEditGroup" ? "文本编辑组" : "笔记本编辑组",
+					track: "file", explanation: "响应中的编辑分组，实际生效范围需核对编辑时间线和当前游标",
+					editGroups: batches?.length, editCount, done: typeof part.done === "boolean" ? part.done : undefined,
+					preview: [editCount === undefined ? undefined : editCount + " 处修改", target.preview].filter(Boolean).join(" · "),
+				});
 				break;
-			case "questionCarousel":
+			}
+			case "questionCarousel": {
 				entity.title = "提问";
-				entity.attributes!.questions = list(part.questions).map(item => item?.title ?? item?.message);
+				attrs.track = "event";
+				attrs.explanation = "工作台展示的问题组，仅核对问题标识和答复条数，已使用标记不能证明每题均已作答";
+				if (protectedPart(part)) {
+					attrs.masked = true;
+					break;
+				}
+
+				// 只列出可见的问题，不读取自由输入、所选值和默认答案
+				const questions = list(part.questions);
+				const ids = new Set(questions.map(item => item?.id).filter(id => typeof id === "string" && id));
+				attrs.questions = questions.filter(item => !protectedPart(item)).map(item => markdown(item?.title) ?? markdown(item?.message)).filter(Boolean);
+				if (Array.isArray(part.questions)) attrs.questionCount = questions.length;
+				if (typeof part.allowSkip === "boolean") attrs.allowSkip = part.allowSkip;
+				if (typeof part.isUsed === "boolean") attrs.isUsed = part.isUsed;
+				if (part.data === record(part.data) && ids.size && ids.size === questions.length) {
+					attrs.responseCount = [...ids].filter(id => Object.hasOwn(part.data, id)).length;
+				}
+				attrs.preview = [attrs.questionCount !== undefined ? attrs.questionCount + " 个问题" : undefined,
+					attrs.responseCount !== undefined ? attrs.responseCount + " 条答复记录" : undefined, attrs.questions[0]].filter(Boolean).join(" · ");
+				break;
+			}
+			case "confirmation": {
+				// 继续执行的确认卡只报告请求的轮次上限，不能由按钮或使用标记推断实际选择
+				const limit = part.data?.copilotRequestedRoundLimit;
+				const roundLimit = Number.isSafeInteger(limit) && limit > 0 && !protectedPart(part) ? limit : undefined;
+				entity.title = roundLimit !== undefined ? "请求继续执行" : "操作确认";
+				attrs.track = "event";
+				attrs.explanation = "工作台保存的确认提示，是否已使用不能说明用户选择了哪个操作";
+				if (protectedPart(part)) {
+					attrs.masked = true;
+					break;
+				}
+				attrs.requestedRoundLimit = roundLimit;
+				if (Array.isArray(part.buttons)) attrs.buttonCount = part.buttons.length;
+				if (typeof part.isUsed === "boolean") attrs.isUsed = part.isUsed;
+				attrs.preview = [roundLimit !== undefined ? "请求上限 " + roundLimit + " 轮" : markdown(part.title),
+					attrs.isUsed === true ? "已使用" : attrs.isUsed === false ? "未使用" : undefined].filter(Boolean).join(" · ");
+				break;
+			}
+			default:
+				if (!describePart(part, attrs)) attrs.explanation = "未识别的工作台响应片段，保留原始类型和保存位置";
 				break;
 		}
 
 		// 只保存展示所需的字段，思考片段保留位置并标记遮盖
 		entity.evidence = log.evidence(["requests", row, "response", position], {
-			...entity.attributes, text: entity.text, startedAt: entity.start, completedAt: entity.end,
+			...projected(attrs), text: entity.text, startedAt: entity.start, completedAt: entity.end,
 		});
-		if (category === "thinking") entity.evidence[0]!.masked = true;
+		if (attrs.masked) entity.evidence[0]!.masked = true;
 		trace.entities.push(entity);
 		parts.push(entity);
 	}
 
+	// 各段的原始证据先独立固定，再恢复跨行内引用的阅读顺序
+	connectFragments(trace, parts);
+
 	// 子工具可能与主代理的工具交错，仅凭最近出现的代理不能确定归属
 	const parents = new Map<string, string>();
 	for (const entity of parts) {
-		const parent = entity.attributes?.subAgentInvocationId;
+		const attrs = entity.attributes!;
+		let parent = attrs.subAgentInvocationId;
+
+		// 提问片段可能没有子代理标记，仅在同一请求中唯一对应提问工具时沿用其归属
+		if (entity.kind === "copilot.questionCarousel" && !attrs.masked) {
+			const resolveId = request.response[attrs.responseIndex as number]?.resolveId;
+			const candidates = typeof resolveId === "string" ? calls.get(resolveId) : undefined;
+			const tool = candidates?.length === 1 ? candidates[0] : undefined;
+			const agent = tool?.attributes?.subAgentInvocationId;
+			if (tool && toolName(tool.attributes?.toolId) === "vscodeaskquestions" && (!parent || parent === agent)) {
+				trace.relations.push({ from: entity.id, to: tool.id, kind: "references", confidence: "confirmed" });
+				if (!parent && typeof agent === "string" && agent) {
+					parent = agent;
+					attrs.explanation += "。子代理归属来自同一交互标识的提问工具";
+					entity.evidence.push({ ...tool.evidence[0]!, label: "子代理归属 · 提问工具" });
+				}
+			}
+		}
 		const agents = typeof parent === "string" ? calls.get(parent)?.filter(item => item.kind === "agent" && item !== entity) ?? [] : [];
 		let owner = turn;
 
@@ -192,7 +384,8 @@ function response(trace: Trace, log: Replay, request: RecordData, row: number, t
 			owner = agents[0]!;
 			parents.set(entity.id, owner.id);
 			entity.actor = owner.id;
-			trace.relations.push({ from: owner.id, to: entity.id, kind: "delegates", confidence: "confirmed" });
+			const indirect = entity.evidence.some(ref => ref.label?.startsWith("子代理归属 · "));
+			trace.relations.push({ from: owner.id, to: entity.id, kind: "delegates", confidence: indirect ? "inferred" : "confirmed" });
 		} else if (parent) {
 			trace.diagnostics.push({ entity: entity.id, message: "子代理调用缺失或不唯一", candidates: agents.map(item => item.id) });
 		}
@@ -202,16 +395,32 @@ function response(trace: Trace, log: Replay, request: RecordData, row: number, t
 }
 
 /**
- * 对照模型调用与工作台卡片，保留每一项模型提议及原标识对应的返回值
+ * 核对单数摘要是否为数组中已有记录的副本，不能仅以摘要边界相同为依据
+ * @param legacy 旧式 metadata.summary，可能只保留文字
+ * @param current 同一请求中 summaries 数组的一项
+ */
+function duplicateSummary(legacy: unknown, current: unknown): boolean {
+	if (isDeepStrictEqual(legacy, current)) return true;
+	const fields = record(legacy);
+	const entry = record(current);
+	if (typeof legacy === "string") return entry.text === legacy;
+	if (typeof fields.text !== "string" || !fields.text || fields.text !== entry.text) return false;
+
+	// 新格式可能补充用量或耗时，双方共有的数据若存在冲突则仍分别展示
+	return Object.entries(fields).every(([key, value]) => !Object.hasOwn(entry, key) || isDeepStrictEqual(value, entry[key]));
+}
+
+/**
+ * 保留每一项模型提议及其完整标识对应的返回值，登记可关联的轮次
  * @param trace 追踪数据
  * @param log 快照及操作证据
  * @param metadata 当前请求的模型元数据
  * @param row 从 0 开始的请求下标
  * @param turn 所属交互
- * @param cards 当前请求内全部卡片
  * @param rounds 会话内轮次候选，用于跨请求摘要
+ * @returns 当前请求的模型提议，按工作台调用标识分组
  */
-function models(trace: Trace, log: Replay, metadata: RecordData, row: number, turn: Entity, cards: Candidates, rounds: Candidates): void {
+function models(trace: Trace, log: Replay, metadata: RecordData, row: number, turn: Entity, rounds: Candidates): Candidates {
 	const root = ["requests", row, "result", "metadata"];
 	const results = record(metadata.toolCallResults);
 	const issued: Candidates = new Map();
@@ -222,24 +431,33 @@ function models(trace: Trace, log: Replay, metadata: RecordData, row: number, tu
 
 		// 轮次只记录一个时点，后续工具调用或下一轮的时间无法证明本轮耗时
 		const roundTimestamp = timestamp(round.timestamp);
-		const attrs = { roundId: round.id, model: round.modelId ?? turn.attributes?.model, output: markdown(round.response), roundTimestamp };
+		const model = round.modelId ?? turn.attributes?.model;
+		const toolCount = Array.isArray(round.toolCalls) ? round.toolCalls.length : undefined;
+		const attrs = { roundId: round.id, model, output: markdown(round.response), roundTimestamp,
+			sourceType: "toolCallRounds", explanation: "模型在本轮生成的响应和工具提议，记录时刻不代表调用持续时间",
+			preview: [model, toolCount === undefined ? undefined : toolCount + " 项工具提议"].filter(Boolean).join(" · ") };
 		const entity: Entity = { id, type: "span", kind: "model", title: "模型轮次 " + (position + 1), actor: turn.actor,
-			start: roundTimestamp, sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, attrs) };
+			start: roundTimestamp, sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, projected(attrs)) };
 		trace.entities.push(entity);
 		index(rounds, round.id, entity);
 		trace.relations.push({ from: turn.id, to: id, kind: "contains", confidence: "confirmed" });
+		retryEvent(trace, log, row, position, entity);
 
 		// 先使用完整标识提取模型返回值，关联工作台卡片时才去掉形如 `__vscode-0` 的后缀
 		for (const [i, call] of list(round.toolCalls).entries()) {
 			if (call !== record(call)) continue;
 			const full = typeof call.id === "string" ? call.id : "";
 			const result = full && Object.hasOwn(results, full) ? results[full] : undefined;
-			const input = argumentsOf(call.arguments);
-			const output = list(result?.content).map(markdown).filter(Boolean).join("\n") || undefined;
-			const info = { toolCallId: full, toolId: call.name, input, output, path: input?.filePath };
+			const input = protectToolData(argumentsOf(call.arguments));
+			const output = toolOutput(result);
+			const info = { toolCallId: full, toolId: call.name, input, output, ...parameters(input),
+				inputSource: input != null ? "模型工具提议" : undefined, outputSource: output != null ? "模型工具结果" : undefined,
+				subAgentInvocationId: call.subAgentInvocationId, track: "model",
+				explanation: "模型提出的工具调用，返回内容按完整调用标识查找，提议本身不代表已执行" };
+			describeTool(info, true);
 			const proposal: Entity = { id: id + "/call/" + i + "/" + fingerprint([full, call.name]), type: "event",
 				kind: "copilot.toolCall", title: markdown(call.name) ?? "模型工具调用", attributes: info, actor: turn.actor,
-				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], info) };
+				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
 			if (result) proposal.evidence.push(...log.evidence([...root, "toolCallResults", full], { output }));
 			trace.entities.push(proposal);
 			trace.relations.push({ from: id, to: proposal.id, kind: "contains", confidence: "confirmed" });
@@ -247,55 +465,46 @@ function models(trace: Trace, log: Replay, metadata: RecordData, row: number, tu
 		}
 	}
 
-	// 同一网页调用可能同时生成 Copilot 卡片和内部抓取卡片，只关联名称吻合的唯一候选
-	for (const [key, proposals] of issued) {
-		const candidates = cards.get(key) ?? [];
-		for (const proposal of proposals) {
-			const name = toolName(proposal.attributes?.toolId);
-			const matched = candidates.filter(item => name && toolName(item.attributes?.toolId) === name);
-			const target = matched[0];
-			const command = record(proposal.attributes?.input).command;
-			if (proposals.length === 1 && matched.length === 1 && target
-				&& (!command || !target.attributes?.command || command === target.attributes.command)) {
-				trace.relations.push({ from: target.id, to: proposal.id, kind: "observes", confidence: "inferred" });
-				target.attributes!.input ??= proposal.attributes?.input;
-				target.attributes!.output ??= proposal.attributes?.output;
-				target.attributes!.path ??= proposal.attributes?.path;
-
-				// 提议没有独立计时，标明复用的卡片，供时间轴和统计识别同一次工具执行
-				if (target.start !== undefined || target.end !== undefined) {
-					proposal.start = target.start;
-					proposal.end = target.end;
-					proposal.attributes!.timingSource = "toolInvocationSerialized";
-					proposal.attributes!.timingEntity = target.id;
-
-					// 开始与完成可能分两次写入，分别定位最终字段，避免复制整张卡片的输出
-					const path = ["requests", row, "response", target.attributes!.responseIndex as number];
-					for (const [field, time] of [["startedAt", target.start], ["completedAt", target.end]] as const) {
-						if (time === undefined) continue;
-						proposal.evidence.push({ ...log.evidence([...path, field], time)[0]!, label: "工具卡片计时 · " + field });
-					}
-				}
-			} else {
-				trace.diagnostics.push({ entity: proposal.id, message: candidates.length ? "候选卡片不唯一或记录冲突" : "未找到对应工具卡片",
-					candidates: candidates.map(item => item.id) });
-			}
-		}
+	// 旧版单数记录可能与数组中的同一份摘要并存，数组内同轮多次摘要仍需分别保留
+	const summaries = list(metadata.summaries);
+	const legacy = metadata.summary;
+	const entries = [...summaries.entries()];
+	if (legacy && !summaries.some(item => duplicateSummary(legacy, item))) {
+		entries.push([-1, legacy]);
 	}
+	const previous = new Map<string, Entity[]>();
+	for (const [i, summary] of entries) {
+		if (!summary || typeof summary !== "string" && summary !== record(summary)) continue;
+		const { toolCallRoundId, source, outcome, summarizationMode, numRounds, numRoundsSinceLastSummarization, usage } = summary;
+		const duration = count(summary.durationMs);
 
-	// 多份摘要可以指向同一轮次，保留各自的统计字段并省略摘要正文
-	for (const [i, summary] of list(metadata.summaries).entries()) {
-		if (!summary) continue;
-		const { toolCallRoundId, source, outcome, summarizationMode, numRounds, usage } = summary;
-		const attrs = { toolCallRoundId, source, outcome, summarizationMode, numRounds, usage };
-		const id = turn.id + "/summary/" + i;
-		trace.entities.push({ id, title: "上下文摘要", type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
-			sequence: trace.entities.length, duration: count(summary.durationMs), evidence: log.evidence([...root, "summaries", i], attrs) });
+		// 同一请求可能再次写入精简副本，只有正文、轮次、耗时和用量都能核对时才标记，保留独立证据
+		const signature = i >= 0 && typeof toolCallRoundId === "string" && toolCallRoundId &&
+			typeof summary.text === "string" && summary.text && duration !== undefined && usage === record(usage)
+			? fingerprint([toolCallRoundId, summary.text, duration]) : undefined;
+		const matches = signature ? previous.get(signature) : undefined;
+		const duplicate = matches?.length === 1 && isDeepStrictEqual(matches[0]!.attributes?.usage, usage) ? matches[0] : undefined;
+		const status = outcome === "success" ? "成功" : outcome === "failed" ? "失败" : undefined;
+		const fields = { toolCallRoundId, source, outcome, summarizationMode, numRounds, numRoundsSinceLastSummarization, usage,
+			model: visible(summary.model), contextLengthBefore: count(summary.contextLengthBefore) };
+		const attrs = { ...fields, sourceType: i < 0 ? "metadata.summary" : "metadata.summaries", track: "model",
+			explanation: "模型为后续请求整理历史上下文，所列用量属于摘要生成过程，摘要正文不展示。仅有耗时的记录不推算起止时刻",
+			preview: [duplicate && "疑似重复记录", source === "foreground" ? "前台" : source === "background" ? "后台" : undefined,
+				count(numRounds) !== undefined ? numRounds + " 轮" : undefined, status].filter(Boolean).join(" · ") || "仅记录摘要位置" };
+		const id = turn.id + "/summary/" + (i < 0 ? "legacy" : i);
+		const ref = i < 0 ? [...root, "summary"] : [...root, "summaries", i];
+		const entity: Entity = { id, title: "上下文摘要", type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
+			sequence: trace.entities.length, duration, evidence: log.evidence(ref, { ...fields, durationMs: duration }) };
+		trace.entities.push(entity);
+		if (signature) index(previous, signature, entity);
+		if (duplicate) trace.relations.push({ from: id, to: duplicate.id, kind: "references", confidence: "inferred" });
 		trace.relations.push({ from: turn.id, to: id, kind: "contains", confidence: "confirmed" });
+		if (!toolCallRoundId) continue;
 		const targets = rounds.get(toolCallRoundId) ?? [];
 		if (targets.length === 1) trace.relations.push({ from: id, to: targets[0]!.id, kind: "summarizes", confidence: "confirmed" });
 		else trace.diagnostics.push({ entity: id, message: "摘要轮次缺失或不唯一", candidates: targets.map(item => item.id) });
 	}
+	return issued;
 }
 
 /**
@@ -327,13 +536,96 @@ function usage(trace: Trace, log: Replay, request: RecordData, row: number, turn
 }
 
 /**
+ * 将一次中间状态变化转换为独立观察，队列变化只属于会话
+ * @param change 经过回放验证的变化
+ * @param turn 发生响应状态变化的原请求，队列变化省略
+ */
+function observation(change: QueueChange, turn?: Entity): Entity {
+	const { previousValue, currentValue, ref } = change;
+	const sourceType = turn ? "modelState" : "pendingRequests";
+	const title = turn ? currentValue === 4 ? "等待输入" : currentValue === 0 ? "恢复执行" : "等待结束" : "待处理请求";
+	const explanation = turn ? "工作台在本次请求中更新了响应状态，记录可能晚于后续请求，未提供该阶段的耗时"
+		: "会话的待处理请求数量发生变化，数量减少不能证明请求已发送或已取消";
+	const preview = turn ? responseStatus(previousValue) + " → " + responseStatus(currentValue)
+		: (change.delivery === "steering" ? "补充输入 · " : "") + previousValue + " → " + currentValue;
+	const displayName = turn ? undefined : currentValue > previousValue ? "请求入队" : "待处理请求减少";
+	const data = { previousValue, currentValue, requestId: turn?.attributes?.requestId, delivery: change.delivery };
+	return {
+		id: (turn ? turn.id + "/" : "") + sourceType + "/" + ref.line,
+		kind: "copilot." + sourceType, title, type: "observation", actor: turn?.actor,
+		// 合并前暂存所属请求和输入消息之后的最早插入位置，避免请求被整体重写后状态先于请求
+		sequence: turn ? turn.sequence + 2 : 0,
+		attributes: { ...data, displayName, sourceType, track: "event", explanation, preview },
+		evidence: [{ ...ref, projected: true, raw: JSON.stringify(data) }],
+	};
+}
+
+/**
+ * 按原始行序插入中间状态，保持最终请求和响应片段的相对次序
+ * @param trace 最终快照中的活动和关系
+ * @param history 已核实归属的请求变化及独立的队列变化
+ */
+function mergeHistory(trace: Trace, history: Entity[]): void {
+	if (!history.length) return;
+	const items = trace.entities;
+	const changes = new Map<number, Entity[]>();
+	history.sort((a, b) => a.evidence[0]!.line! - b.evidence[0]!.line!);
+
+	// 会话事件按当时已出现的请求定位，旧请求迟来的重写不能把队列变化提前到其他轮次
+	const turns = items.filter(item => item.kind === "turn");
+	let cursor = 0;
+	for (const event of history) {
+		const line = event.evidence[0]!.line!;
+		while (cursor < turns.length && turns[cursor]!.evidence[0]!.line! < line) cursor++;
+		const start = event.sequence || (cursor ? turns[cursor - 1]!.sequence + 2 : 0);
+		if (!changes.has(start)) changes.set(start, []);
+		changes.get(start)!.push(event);
+	}
+
+	// 工作台会连同较早的正文整批重写响应，保留原始响应顺序，并以同组后续可核实的首次出现行为上界
+	const lines = new Array<number>(items.length);
+	let bound = Infinity;
+	for (let i = items.length - 1; i >= 0; i--) {
+		const entity = items[i]!;
+		const line = entity.evidence[0]?.line ?? 0;
+		if (entity.attributes?.responseIndex === undefined && entity.kind !== "context" && entity.kind !== "copilot.editedFileEvents") {
+			bound = Infinity;
+			lines[i] = line;
+			continue;
+		}
+		bound = Math.min(bound, line);
+		for (const ref of entity.evidence) {
+			if ((ref.label === "已替换的卡片" || ref.label === "较早的提问") && ref.line !== undefined) bound = Math.min(bound, ref.line);
+		}
+		lines[i] = bound;
+	}
+
+	// 请求状态始终跟随原请求，晚写入的等待也必须留在该请求与下一次发言之间
+	const ordered: Entity[] = [];
+	let pending: Entity[] = [], next = 0;
+	for (let i = 0; i <= items.length; i++) {
+		if (changes.has(i)) {
+			pending = changes.get(i)!;
+			next = 0;
+		}
+		const end = i === items.length || items[i]!.kind === "turn";
+		while (next < pending.length && (end || pending[next]!.evidence[0]!.line! < lines[i]!)) ordered.push(pending[next++]!);
+		if (i < items.length) ordered.push(items[i]!);
+	}
+	for (const [i, entity] of ordered.entries()) entity.sequence = i;
+	trace.entities = ordered;
+}
+
+/**
  * 从已还原状态生成交互、对话、上下文和模型活动
  * @param trace 待填充的追踪
  * @param log 唯一工作台快照
  */
 export function conversation(trace: Trace, log: Replay): void {
 	const rounds: Candidates = new Map();
+	const requests = new Map<number, RequestTools>();
 	const actors = new Set<string>();
+	const history = [...log.queue.map(change => observation(change)), ...historyEvents(log)];
 	for (const [row, request] of list(log.state?.requests).entries()) {
 		// 保持原请求下标，跳过已删除或损坏的槽位
 		if (request !== record(request)) {
@@ -349,28 +641,44 @@ export function conversation(trace: Trace, log: Replay): void {
 		// 同时保留工作台的响应状态、实际耗时和请求时间，避免用时间差覆盖独立读数
 		const id = "request/" + row + "/" + fingerprint([request.requestId, request.timestamp, request.message?.text ?? request.message]);
 		const { requestId, responseId, responseTimestamp, modelId, modeInfo, isSystemInitiated, modelState, timeSpentWaiting,
-			promptTokens, completionTokens, lastCallCompletionTokens, promptTokenDetails, outputBuffer, copilotCredits, modelTotals } = request;
+			promptTokens, completionTokens, lastCallCompletionTokens, cachedTokens, promptTokenDetails, outputBuffer, copilotCredits, modelTotals } = request;
 		const metadata = record(request.result?.metadata);
+		const status = responseStatus(modelState?.value);
 		const attrs = { requestId, responseId, responseTimestamp, model: modelId, mode: modeInfo?.kind, isSystemInitiated,
-			state: modelState?.value, timeSpentWaiting, promptTokens, completionTokens, lastCallCompletionTokens, promptTokenDetails,
+			state: modelState?.value, responseStatus: status, timeSpentWaiting, promptTokens, completionTokens, lastCallCompletionTokens,
+			cachedTokens, promptTokenDetails, sourceType: "requests",
+			explanation: "一次工作台请求可含多轮模型调用。响应记录时间不代表完成时间，实际耗时以工作台的耗时读数为准",
+			preview: [isSystemInitiated ? "系统发起" : undefined, modelId, modeInfo?.kind, status].filter(Boolean).join(" · "),
 			outputBuffer, copilotCredits, modelTotals, latestModelCall: request.latestModelCall, usage: metadata.usage,
-			metadataPromptTokens: count(metadata.promptTokens), metadataCompletionTokens: count(metadata.completionTokens),
+			metadataPromptTokens: count(metadata.promptTokens), metadataCompletionTokens: count(metadata.completionTokens ?? metadata.outputTokens),
 			timings: request.result?.timings, error: request.result?.errorDetails };
 		const statuses = ["pending", "success", "cancelled", "failed", "pending"] as const;
 		const root = ["requests", row];
-		const input = markdown(request.message) ?? list(request.message?.parts).map(markdown).join("");
-		const turn: Entity = { id, type: "span", kind: "turn", actor, title: input.slice(0, 100) || "请求 " + (row + 1),
-			start: count(request.timestamp), end: count(modelState?.completedAt), duration: count(request.elapsedMs),
+		const input = markdown(request.message) ?? visible(list(request.message?.parts).map(markdown).join("")) ?? "";
+
+		// 超长输入只在消息中发布，避免在宿主遮盖前将凭据截成未受保护的标题片段
+		const turn: Entity = { id, type: "span", kind: "turn", actor, title: input && input.length <= 100 ? input : "请求 " + (row + 1),
+			start: timestamp(request.timestamp), end: timestamp(modelState?.completedAt), duration: count(request.elapsedMs),
 			sequence: trace.entities.length, outcome: statuses[modelState?.value as number] ?? "unknown", attributes: attrs,
-			evidence: log.evidence(root, attrs) };
+			evidence: log.evidence(root, projected(attrs)) };
 		trace.entities.push(turn);
 
 		// 系统发起的请求独立标注，避免统计为用户提问
 		const user = id + "/user";
 		trace.entities.push({ id: user, type: "event", kind: isSystemInitiated ? "message.system" : "message.user",
 			title: isSystemInitiated ? "系统发起" : "用户", text: input, start: turn.start, sequence: trace.entities.length,
+			attributes: { requestId, sourceType: "message", isSystemInitiated,
+				explanation: isSystemInitiated ? "由工作台发起的请求，不计为用户提问" : "本次请求中已提交的用户消息" },
 			evidence: log.evidence([...root, "message"], { text: input }) });
 		trace.relations.push({ from: id, to: user, kind: "contains", confidence: "confirmed" });
+		requestEvents(trace, log, row, turn);
+
+		// 只关联最终仍能确认身份的请求，历史不产生新的发言、计时或计量
+		for (const change of log.transitions.get(request) ?? []) {
+			const event = observation(change, turn);
+			history.push(event);
+			trace.relations.push({ from: id, to: event.id, kind: "contains", confidence: "confirmed" });
+		}
 
 		// 区分输入附件和响应引用，正文中不暴露隐含提示或大块文件数据
 		for (const field of ["variables", "contentReferences"]) {
@@ -378,16 +686,23 @@ export function conversation(trace: Trace, log: Replay): void {
 			const items = field === "variables" ? request.variableData?.variables : request.contentReferences;
 			for (const [i, item] of list(items).entries()) {
 				const child = id + "/" + field + "/" + i;
-				const data = { type: item?.kind, name: item?.name, resource: item?.reference?.uri ?? item?.value?.uri ?? item?.value?.path };
-				trace.entities.push({ id: child, type: "event", kind: "context", title: markdown(item?.name) ?? field, attributes: data,
-					sequence: trace.entities.length, evidence: log.evidence([...root, ...keys, i], data) });
+				const data = contextFields(record(item), field === "variables");
+				trace.entities.push({ id: child, type: "event", kind: "context", title: data.name ?? data.displayName, attributes: data,
+					sequence: trace.entities.length, evidence: log.evidence([...root, ...keys, i], projected(data)) });
 				trace.relations.push({ from: id, to: child, kind: "contains", confidence: "confirmed" });
 			}
 		}
 
 		// 先还原最终展示的响应，再核对模型提议与用量
 		const cards = response(trace, log, request, row, turn);
-		models(trace, log, metadata, row, turn, cards, rounds);
+		const last = trace.entities.at(-1);
+		const prompt = last?.kind === "copilot.confirmation" && last.attributes?.requestedRoundLimit ? last : undefined;
+		const issued = models(trace, log, metadata, row, turn, rounds);
+		requests.set(row, { turn, cards, issued, prompt });
 		usage(trace, log, request, row, turn);
 	}
+
+	// 先收齐相邻请求的工具和确认回复，再核对是否存在跨请求执行的末轮卡片
+	for (const [row, request] of requests) pairTools(trace, log, row, request, requests.get(row + 1));
+	mergeHistory(trace, history);
 }

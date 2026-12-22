@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { conversation, type Trace } from "./conversation.js";
+import { toolOutput } from "./local-result.js";
+import { Replay, type RecordData } from "./replay.js";
+
+/**
+ * 按同一请求的卡片、提议和结果构建可在内存中重放的工作台快照
+ * @param response 最终工具卡片
+ * @param toolCalls 模型调用提议
+ * @param toolCallResults 按完整调用标识索引的模型返回内容
+ */
+function replay(response: RecordData[], toolCalls: RecordData[], toolCallResults: RecordData = {}): Trace {
+	const metadata = { toolCallRounds: [{ id: "round", toolCalls }], toolCallResults };
+	const requests = [{ requestId: "r", response, result: { metadata } }];
+	const log = new Replay("chatSessions/demo.json", JSON.stringify({ version: 3, requests }));
+	const trace: Trace = { actors: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
+	conversation(trace, log);
+	return trace;
+}
+
+/**
+ * 生成一张可以单独核对计时的工具卡片
+ * @param toolId 工作台的工具标识，如 `copilot_readFile`
+ * @param toolCallId 同一请求内的调用标识，如 `read`
+ */
+function card(toolId: string, toolCallId: string) {
+	return { kind: "toolInvocationSerialized", toolId, toolCallId, startedAt: 100, completedAt: 150 };
+}
+
+/**
+ * 生成已知结构的工作台文本树，构造器名称模拟生产构建压缩后的短名
+ * @param children 已序列化的文本叶子或文本容器
+ */
+function container(...children: RecordData[]) {
+	return { type: 1, ctor: 2, ctorName: "x", props: {}, children, references: [] };
+}
+
+test("终端只用原始命令核对提议，不按编辑后命令或展示文字配对", () => {
+	const commandLine = { original: "pnpm test", toolEdited: " pnpm test ", forDisplay: " pnpm test " };
+	const cards = ["same", "different"].map(id => ({
+		...card("run_in_terminal", id), toolSpecificData: { kind: "terminal", commandLine, terminalCommandState: { exitCode: 1 } },
+		resultDetails: { input: commandLine.toolEdited, isError: true },
+	}));
+
+	// 第二次提议甚至与展示命令完全一致，仍不能覆盖真实原始命令的冲突
+	const trace = replay(cards, [
+		{ id: "same", name: "run_in_terminal", arguments: { command: commandLine.original } },
+		{ id: "different", name: "run_in_terminal", arguments: { command: commandLine.toolEdited } },
+	]);
+	const calls = trace.entities.filter(item => item.kind === "copilot.toolCall");
+	assert.deepEqual(calls.map(item => item.start), [100, undefined]);
+	assert.equal(trace.relations.filter(item => item.kind === "observes").length, 1);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "command").map(item => item.outcome), ["failed", "failed"]);
+	assert.match(trace.diagnostics[0]!.message, /参数冲突/);
+});
+
+test("结构化返回只取可见叶子，布尔错误标记不会占用工具输出", () => {
+	const node = container({ type: 2, text: "开始" }, container(
+		{ type: 2, text: "完成", lineBreakBefore: true }, { type: 2, text: "修改" },
+	));
+	const trace = replay([{ ...card("copilot_applyPatch", "patch"), resultError: false, invocationMessage: "" }],
+		[{ id: "patch__vscode-1", name: "apply_patch" }],
+		{ "patch__vscode-1": { $mid: 20, content: [{ $mid: 23, value: { node } }] } });
+	const patch = trace.entities.find(item => item.kind === "tool")!;
+	assert.equal(patch.attributes?.resultError, false);
+	assert.equal(patch.attributes?.error, undefined);
+	assert.equal(patch.attributes?.output, "开始\n完成修改");
+	assert.equal(patch.attributes?.outputSource, "模型工具结果");
+	assert.equal(patch.title, "copilot_applyPatch");
+	assert.doesNotMatch(patch.evidence[0]!.raw!, /完成修改/);
+});
+
+test("非文本载荷、隐藏分支和跨节点凭据不会进入渲染结果或证据", () => {
+	const hidden = { type: 2, text: "private-node" };
+	const node = container(
+		{ ...container(hidden), ctorName: "Thinking" }, { ...container(hidden), props: { role: "developer" } },
+		{ ...container(hidden), ctorName: "Env" }, { ...hidden, role: "system" }, { type: 3, children: [hidden] },
+		{ ...container(hidden), isHidden: true }, { ...hidden, isPrivate: true }, { ...hidden, environment: {} },
+		{ type: 2, text: "可见", references: [hidden] },
+	);
+	const result = { $mid: 20, content: [
+		{ $mid: 23, value: { node } }, { $mid: 24, data: "private-image", mimeType: "image/png" },
+		{ kind: "thinking", value: "private-thought" }, { type: "image", text: "private-text" },
+		{ $mid: 23, value: { node: container(hidden), hidden: true } }, { $mid: 21, value: "private-text", isPrivate: true },
+	] };
+	assert.equal(toolOutput(result), "可见");
+	assert.equal(toolOutput({ ...result, isHidden: true }), undefined);
+	assert.equal(toolOutput({ content: [{ $mid: 21, value: "<environment>private-env</environment>" }] }), "〔内容已遮盖〕");
+	assert.equal(toolOutput({ content: [{ value: "pass" }, { value: "word=private-split" }] }), "〔内容已遮盖〕");
+	const split = container({ type: 2, text: "pass" }, { type: 2, text: "word=private-secret" });
+	const trace = replay([card("copilot_readFile", "read")], [{ id: "read", name: "read_file" }],
+		{ read: { content: [{ $mid: 23, value: { node: split } }] } });
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.equal(trace.entities.find(item => item.kind === "tool")?.attributes?.output, "〔内容已遮盖〕");
+});
+
+test("遮盖和孤立错误文本分别提示，不能生成命令执行及计时", () => {
+	const trace = replay([card("copilot_findTextInFiles", "search")], [
+		{ id: "search", name: "grep_search", arguments: { query: "token=private-example" } },
+		{ id: "read", name: "read_file" },
+	], { read: { content: [{ $mid: 21, value: "Error: file not found" }] } });
+	assert.match(trace.diagnostics[0]!.message, /已遮盖/);
+	assert.match(trace.diagnostics[1]!.message, /错误文本.*未找到/);
+	assert.ok(trace.entities.filter(item => item.kind === "copilot.toolCall").every(item => item.start === undefined && !item.outcome));
+	assert.doesNotMatch(JSON.stringify(trace), /private-example/);
+});
+
+test("任务、诊断、待办、图片和记忆在提议与卡片上呈现同一对象，原名仍可查找", () => {
+	const calls = [
+		{ id: "task", name: "run_task", arguments: { id: "shell: build", workspaceFolder: "file:///d%3A/demo" } },
+		{ id: "errors", name: "get_errors", arguments: { filePaths: ["src/a.ts", "src/b.ts", "src/c.ts"] } },
+		{ id: "todo", name: "manage_todo_list", arguments: { todoList: [
+			{ status: "completed", title: "详细任务" }, { status: "in-progress" }, { status: "not-started" },
+		] } },
+		{ id: "image", name: "view_image", arguments: { filePath: "src/demo.png" } },
+		{ id: "memory", name: "memory", arguments: { command: "insert", path: "/memories/demo.md", insert_text: "记忆正文" } },
+	];
+	const ids = ["run_task", "copilot_getErrors", "manage_todo_list", "copilot_viewImage", "copilot_memory"];
+	const trace = replay(calls.map((call, i) => ({
+		...card(ids[i]!, call.id), invocationMessage: "Running \x60task\x60 [](file:///d%3A/demo)",
+	})), calls);
+	const tools = trace.entities.filter(item => item.kind === "tool").map(item => item.attributes!);
+	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall").map(item => item.attributes!);
+	assert.deepEqual(tools.map(item => item.sourceType), ids);
+	assert.deepEqual(tools.map(item => item.displayName), ["运行任务", "检查错误", "管理待办事项", "查看图片", "管理记忆"]);
+	assert.deepEqual(tools.map(item => item.preview), [
+		"shell: build · demo", "a.ts、b.ts 等 3 个文件", "共 3 项 · 已完成 1 · 进行中 1 · 未开始 1", "src/demo.png", "插入 · /memories/demo.md",
+	]);
+	assert.deepEqual(proposals.map(item => item.preview), tools.map(item => item.preview));
+	assert.deepEqual(proposals.map(item => item.displayName), tools.map(item => "提议" + item.displayName));
+	assert.ok([...tools, ...proposals].every(item => item.inputSource === "模型工具提议"));
+});
+
+test("补丁只摘要目标文件，已遮盖的补丁不借用模型参数或输出", () => {
+	const patch = [
+		"*** Begin Patch", "*** Add File: src/price.ts", "+正文", "+*** Delete File: 非文件头",
+		"*** Update File: src/price.ts", "*** Delete File: src/test.ts", "*** End Patch",
+	].join("\r\n");
+	const trace = replay([card("copilot_applyPatch", "ok"), card("copilot_applyPatch", "masked")], [
+		{ id: "ok", name: "apply_patch", arguments: { input: patch } },
+		{ id: "masked", name: "apply_patch", arguments: { input: patch.replace("正文", "token=private-example") } },
+	], { masked: { content: [{ value: "输出" }] } });
+	const tools = trace.entities.filter(item => item.kind === "tool");
+	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
+	assert.equal(tools[0]!.attributes!.preview, "price.ts、test.ts");
+	assert.equal(proposals[0]!.attributes!.preview, "price.ts、test.ts");
+	assert.equal(tools[1]!.attributes!.preview, "参数已遮盖，无法核对");
+	assert.equal(proposals[1]!.attributes!.preview, "参数已遮盖");
+	assert.equal(tools[1]!.attributes!.input, undefined);
+	assert.equal(tools[1]!.attributes!.output, undefined);
+	assert.equal(proposals[1]!.start, undefined);
+	assert.doesNotMatch(JSON.stringify(trace), /private-example/);
+});
+
+test("参数来源与输入独立标记，卡片提示不携带行内代码及文件链接标记", () => {
+	const trace = replay([
+		{ ...card("copilot_readFile", "read"), toolSpecificData: { filePath: "price.ts" } },
+		{ ...card("copilot_readFile", "other"), toolSpecificData: { filePath: "other.ts" } },
+		{ ...card("run_task", "task"), invocationMessage: "Running \x60build\x60 [](file:///d%3A/demo)" },
+		{ ...card("copilot_getErrors", "errors"), invocationMessage: "Checking [](file:///d%3A/demo/price.ts)" },
+	], [{ id: "read", name: "read_file", arguments: { filePath: "price.ts", startLine: 1, endLine: 12 } }]);
+	const tools = trace.entities.filter(item => item.kind === "tool");
+	assert.equal(tools[0]!.attributes!.inputSource, "模型工具提议");
+	assert.equal(tools[0]!.attributes!.parameterSource, "工作台卡片与模型工具提议");
+	assert.equal(tools[0]!.attributes!.preview, "price.ts 第 1–12 行");
+	assert.doesNotMatch(tools[0]!.evidence[0]!.raw!, /parameterSource|模型工具提议|startLine/);
+	assert.equal(tools[1]!.attributes!.parameterSource, "工作台卡片");
+	assert.equal(tools[2]!.attributes!.preview, "Running build demo");
+	assert.equal(tools[3]!.attributes!.preview, "Checking price.ts");
+});

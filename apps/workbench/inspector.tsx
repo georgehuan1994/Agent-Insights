@@ -5,6 +5,8 @@ import { ArrowRight, BracketsCurly, CaretLeft, CaretRight, ExternalLink, fileIco
 import { InspectorCode, previewValue } from "./inspector-code.tsx";
 import { InspectorPatch } from "./inspector-patch.tsx";
 import { records, ToolDeclarations, WorldChanges } from "./context-details.tsx";
+import { activityBlocks, activityFields, ActivityValue, IndexTiming } from "./activity-details.tsx";
+import { activityTitle } from "./conversation.ts";
 import type { Contributions, Entity, EvidenceRef, Inspector as Component, Measurement } from "@agent-insights/sdk";
 import type { Detail, Related, Snapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
@@ -63,9 +65,12 @@ export function useDetail(snapshot: string, entity: string, side = "after", watc
  * 为长文本和嵌套值提供可复制的独立块
  * @param props 标签、内容及展示模式
  */
-function Block({name,value,type,collapsed=false}: {
+function Block({name,label,value,type,collapsed=false}: {
 	/** 字段名称 */
 	name: string;
+
+	/** 原始字段的用途，省略时只显示字段名 */
+	label?: string;
 
 	/** 原值 */
 	value: unknown;
@@ -86,7 +91,7 @@ function Block({name,value,type,collapsed=false}: {
 	return <details open={!collapsed} className="block" data-preview={preview?.kind}>
 		<Summary>
 			{Icon && <Icon className="preview-icon"/>}
-			<span className="truncate" title={name}>{name}</span><i/>
+			<span className="truncate" title={name}>{label && label!==name ? label+" · " : ""}{name}</span><i/>
 			{preview && <button className="preview-toggle" aria-label={"查看"+name+(raw?"预览":"原文")}
 				onClick={e=>{e.preventDefault();setRaw(!raw);}}>{raw?"预览":"原文"}</button>}
 			<CopyButton label={"复制"+name} text={content}/>
@@ -198,7 +203,7 @@ export function Evidence({refData,records,record=0,openSource}: {
  */
 function comparable(entity:Entity,metrics:Measurement[]) {
 	const values=new Map<string,unknown>(Object.entries({
-		名称:entity.title, 类型:entity.kind, 执行者:entity.actor, 耗时:duration(elapsed(entity)),
+		名称:activityTitle(entity), 类型:entity.kind, 执行者:entity.actor, 耗时:duration(elapsed(entity)),
 		结果:entity.outcome ? outcomes[entity.outcome] : "—"
 	}));
 	for (const [k,v] of Object.entries(entity.attributes ?? {})) values.set("属性 · "+k,v);
@@ -308,11 +313,22 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 	const blocks = extensions?.inspectors ?? [];
 	const handled = new Set(blocks.flatMap(b => b.fields));
 	const context = entity.kind==="context";
-	const explanation = context && typeof extra.explanation==="string" ? extra.explanation : undefined;
-	const preview = context && typeof extra.preview==="string" ? extra.preview : undefined;
+	const index = entity.kind==="copilot.index";
+	const described = context || index || typeof extra.sourceType==="string" || typeof extra.displayName==="string";
+	const explanation = described && typeof extra.explanation==="string" ? extra.explanation : undefined;
+	const preview = described && typeof extra.preview==="string" ? extra.preview : undefined;
 	const declarations = context ? records(extra.toolGroups) : undefined;
 	const changes = context && extra.sourceType==="world_state" ? records(extra.stateDelta) : undefined;
-	if (context) handled.add("masked");
+
+	// 用途、轨道和摘要已用于标题或专属说明，保留原始记录类别供复制和核对
+	if (described) {
+		handled.add("masked");
+		handled.add("displayName");
+		handled.add("track");
+	}
+	if (index && extra.lastMessageDate!=null) handled.add("lastMessageDate");
+	if (typeof extra.callEntity==="string") handled.add("callEntity");
+	if (extra.parameterSource && extra.parameterSource===extra.inputSource) handled.add("parameterSource");
 	if (explanation) handled.add("explanation");
 	if (preview) handled.add("preview");
 	if (declarations) {
@@ -325,33 +341,66 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 	}
 	const roundTime=entity.kind==="model" && typeof extra.roundTimestamp==="number";
 	const fromCard=extra.timingSource==="toolInvocationSerialized";
+	const firstRecord=entity.kind==="agent" && typeof extra.firstRecordTime==="number" && extra.firstRecordTime===entity.start;
 
-	// 模型轮次只有记录时点，工具提议的起止来自已匹配的执行卡片
+	// 模型轮次和子代理日志可能只给出记录时点，不能用作运行时长
 	if (roundTime) handled.add("roundTimestamp");
+	if (firstRecord) handled.add("firstRecordTime");
 	if (fromCard) {
 		handled.add("timingSource");
 		handled.add("timingEntity");
 	}
 
 	const versions = data.info.revisions.filter(v => v.entity===entity.id);
+	const read = data.info.relations.some(r=>r.kind==="reads" && r.confidence==="confirmed" && r.from===entity.id);
+	const call = typeof extra.callEntity==="string" ? data.byId.get(extra.callEntity) : undefined;
+	const notification = typeof extra.notificationEntity==="string" ? data.byId.get(extra.notificationEntity) : undefined;
+	if (notification) handled.add("notificationEntity");
+	const delivery = typeof extra.deliveryEntity==="string" ? data.byId.get(extra.deliveryEntity) : undefined;
+	if (delivery) handled.add("deliveryEntity");
 	const actor = data.info.actors.find(a => a.id===entity.actor);
 	const key = group(entity);
 	const terminal=key==="command" || key==="tool";
 
+	// 优先使用插件注册的中文名称，保留既有字段标签和未知字段的原名
+	const request = entity.kind==="turn" && extra.sourceType==="requests";
+	const reference = context && (extra.sourceType==="variableData.variables" || extra.sourceType==="contentReferences");
+	const labeled = described && (!context || reference);
+	const labels = useMemo(() => {
+		const result = new Map(metadata);
+		if (labeled) for (const [key,title] of activityFields) result.set(key,title);
+		if (reference) {
+			result.set("type","材料类型");
+			result.set("name","材料名称");
+		}
+		if (request) result.set("state","响应状态码");
+		for (const field of extensions?.fields ?? []) {
+			if (field.title!==field.id) result.set(field.id,field.title);
+		}
+		return result;
+	},[labeled,reference,request,extensions?.fields]);
+
 	// 将实际命令、输入和输出放在通用属性前，保留插件声明的字段分组及重复参数的原文
 	const fields=Object.entries(extra).filter(([k])=>!handled.has(k) && !primary.includes(k));
-	const compact=fields.filter(([k,v])=>metadata.has(k) && (typeof v==="string" || typeof v==="number" || typeof v==="boolean"));
+	const compact=fields.filter(([k,v])=>labels.has(k) && (typeof v==="string" || typeof v==="number" || typeof v==="boolean"));
+	const blockLabels = labeled ? activityBlocks : undefined;
 	return <>
 		{explanation && <p className="context-explanation">{explanation}</p>}
 		{declarations && <ToolDeclarations groups={declarations}/>}
 		{changes && <WorldChanges entries={changes} full={extra.full===true}/>}
-		{preview && !declarations && !changes && <p className="note context-preview">{preview}</p>}
+		{preview && !declarations && !changes && preview!==extra.command && preview!==entity.text &&
+			<p className="note context-preview">{preview}</p>}
+		{index && <IndexTiming fields={extra}/>}
+		{call && <button className="stretch" onClick={()=>select(call.id,true,{view:"事件",panel:"详情"})}>对应调用 #{call.sequence} · {activityTitle(call)}<i/><ArrowRight/></button>}
+		{notification && <button className="stretch" onClick={()=>select(notification.id,true,{view:"事件",panel:"详情"})}>后续任务通知 #{notification.sequence} · {activityTitle(notification)}<i/><ArrowRight/></button>}
+		{delivery && <button className="stretch" onClick={()=>select(delivery.id,true,{view:"事件",panel:"详情"})}>消息交付记录 #{delivery.sequence} · {activityTitle(delivery)}<i/><ArrowRight/></button>}
+		{read && <button className="stretch" onClick={()=>{select(entity.id,true,{view:"文件"});update({drawer:undefined});}}>{fileIcon}查看文件读取记录<i/><ArrowRight/></button>}
 		{versions.length>0 && <button className="stretch" onClick={() => {move({view:"文件",reveal:true},true);update({drawer:undefined});}}>{fileIcon}{versions.length} 个文件版本<i/><ArrowRight/></button>}
 		{primary.filter(k=>!handled.has(k) && Object.hasOwn(extra,k)).map(k=>{
 			const value=extra[k];
 			const duplicate=(k==="input" || k==="arguments") && typeof extra.command==="string" &&
 				(value===extra.command || value && typeof value==="object" && "command" in value && value.command===extra.command);
-			return <Block key={k} name={k} value={value} collapsed={!!duplicate}/>;
+			return <Block key={k} name={k} label={blockLabels?.get(k)} value={value} collapsed={!!duplicate}/>;
 		})}
 		{entity.text!==undefined && <Block name={terminal ? "执行结果" : "正文"} value={entity.text} type={key==="message" ? "markdown" : terminal ? "terminal" : "code"}/>}
 		<details open>
@@ -360,32 +409,26 @@ function Properties({entity,data,extensions,metrics}: IInspector & {
 				<dt>类型</dt><dd>{entity.kind} · {entity.type}</dd>
 				{entity.phase && <><dt>阶段</dt><dd>{entity.phase}</dd></>}
 				{entity.actor && <><dt>执行者</dt><dd>{actor?.name ?? entity.actor}</dd></>}
-				<dt>{roundTime?"记录时间":"开始"}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd>
+				{!index && <><dt>{roundTime?"记录时间":firstRecord?"首条记录":"开始"}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd></>}
 				{roundTime && <><dt>耗时</dt><dd>只记录了轮次时刻，未提供耗时</dd></>}
 				{fromCard && <><dt>计时来源</dt><dd>关联的 VS Code 工具调用</dd></>}
-				{compact.map(([k,value])=>{
-					const exit=(k==="exitCode" || k==="exit_code") && /^-?\d+$/.test(String(value));
-					return <div className="pair" key={k}><dt title={k}>{metadata.get(k)}</dt>
-						<dd className="field-value mono">
-							<span className={exit?Number(value)===0?"tok-ok":"tok-bad":undefined}>{typeof value==="boolean" ? value?"是":"否" : String(value)}</span>
-							<CopyButton text={String(value)} label={"复制"+k}/>
-						</dd>
-					</div>;
-				})}
-				{metrics.map((m,i) => <div className="pair" key={i}><dt>{m.metric}</dt><dd className="mono">{m.value.toLocaleString()} {m.unit} · {m.mode}</dd></div>)}
+				{compact.map(([k,value])=><ActivityValue key={k} name={k} label={labels.get(k)!} value={value} date={k==="responseTimestamp" || k==="observedEnd" || k==="costStartTime"}/>)}
+				{metrics.map((m,i) => <div className="pair" key={i}>
+					<dt title={m.metric}>{extensions?.metrics?.find(def=>def.id===m.metric && def.unit===m.unit)?.title ?? m.metric}</dt>
+					<dd className="mono">{m.value.toLocaleString()} {m.unit} · {m.mode}</dd>
+				</div>)}
 			</dl>
 		</details>
 		{blocks.map(b => {
 			const fields = b.fields.filter(k => Object.hasOwn(extra,k));
 			if (!fields.length) return null;
 			if (b.type==="properties") return <details open key={b.id}><Summary>{b.title}</Summary>
-				<dl>{fields.map(k => <div className="pair" key={k}><dt title={k}>{metadata.get(k) ?? k}</dt><dd className="field-value">
-					<span>{format(extra[k])}</span><CopyButton text={format(extra[k])} label={"复制"+k}/>
-				</dd></div>)}</dl>
+				<dl>{fields.map(k => <ActivityValue key={k} name={k} label={labels.get(k) ?? k} value={extra[k]} date={k==="observedEnd" || k==="costStartTime"}/>)}</dl>
 			</details>;
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
-		{fields.filter(field=>!compact.includes(field)).map(([k,v]) => <Block key={k}
+		{fields.filter(field=>!compact.includes(field)).map(([k,v]) => <Block key={k} collapsed={index && k==="timing"}
+			label={index && k==="timing" ? "索引时间原值" : blockLabels?.get(k)}
 			name={context && k==="tools" ? "已识别的工具" : context && k==="state" ? "可见状态字段" : k} value={v}/>)}
 		{changes && !!extra.state && Object.keys(extra.state).length>0 && <Block name="本条状态字段" value={extra.state} collapsed/>}
 		<Block name="对象标识" value={entity.id} collapsed/>
@@ -495,9 +538,16 @@ function Relationships({data,detail,recheck}: IInspector & {
 		<h3>执行关系 · {relatives.length}</h3>
 		{relatives.map((r,i) => {
 			const target = data.byId.get(r.from===id ? r.to : r.from);
+			// 已核实的读取关系指向文件，文件标识不属于活动表
+			if (r.kind==="reads" && r.from===id && r.confidence==="confirmed") {
+				const file = data.info.artifacts.find(f=>f.id===r.to);
+				if (file) return <button key={i} className="relation" onClick={()=>select(id,true,{view:"文件",panel:"详情"})}>
+					<small>读取文件 · 已确认</small><div className="row"><span className="truncate">{file.path}</span><i/><ArrowRight/></div>
+				</button>;
+			}
 			return <button className="relation" key={i} disabled={!target} onClick={() => target && select(target.id,true,{view:"事件"})}>
 				<small>{r.from===id ? "下游" : "上游"} · {r.kind} · {r.confidence==="confirmed" ? "已确认" : "推断"}</small>
-				<div className="row"><span className="truncate">{target?.title ?? "目标缺失"}</span><i/><ArrowRight/></div>
+				<div className="row"><span className="truncate">{target ? activityTitle(target) : "目标缺失"}</span><i/><ArrowRight/></div>
 			</button>;
 		})}
 		<h3>跨来源记录 · {detail.related.length}</h3>
@@ -508,7 +558,7 @@ function Relationships({data,detail,recheck}: IInspector & {
 		{detail.related.map(({entity,agent,confidence},i) => <section key={i}>
 			<button className="relation" disabled={checking} onClick={() => void follow(detail.related[i]!)}>
 				<small>{agent} · {confidence==="confirmed" ? "已确认" : "候选"} · {entity.phase ?? entity.type}</small>
-				<div className="row">{entity.title}<i/><ArrowRight/></div>
+				<div className="row">{activityTitle(entity)}<i/><ArrowRight/></div>
 			</button>
 			{entity.text && <Block name="记录" value={entity.text}/>}
 			{entity.evidence.map((ref,j) => <details key={j}><Summary>关联证据 {j+1}</Summary><Evidence refData={ref}/></details>)}
@@ -561,7 +611,9 @@ export function Inspector({data,extensions,large,toggle,onClose}: IInspector & {
 	const canCompare = !!base && !pinned && !!detail;
 	const preview = canCompare && comparing && panel!=="详情";
 	const identity = detail?.entity ?? data.byId.get(selected);
-	const protocol = identity?.kind==="context" && typeof identity.attributes?.sourceType==="string" ? identity.attributes.sourceType : undefined;
+	const name = identity && activityTitle(identity);
+	const source = identity?.attributes?.sourceType;
+	const protocol = typeof source==="string" && source!==name ? source : undefined;
 	useLayoutEffect(() => {
 		previousScroll.current = undefined;
 		setComparing(false);
@@ -582,12 +634,12 @@ export function Inspector({data,extensions,large,toggle,onClose}: IInspector & {
 					<i/>{elapsed(identity)!==undefined && <span className="mono">{duration(elapsed(identity))}</span>}
 					{identity.outcome && <Status value={identity.outcome}/>}
 				</div>
-				{detail ? <h2 title={identity.title}>{protocol && <code className="context-protocol">{protocol}</code>}{identity.title}</h2> :
-					<strong className="truncate">{identity.title}</strong>}
+				{detail ? <h2 title={identity.title}>{protocol && <code className="context-protocol">{protocol}</code>}{name}</h2> :
+					<strong className="truncate">{name}</strong>}
 			</div>}
 			{base && <div className="bar pinned">
 				<Pin aria-hidden/>
-				<span className="truncate" title={base.detail.entity.title+" · "+base.snapshot}>基准 #{base.detail.entity.sequence} · {base.detail.entity.title}</span>
+				<span className="truncate" title={base.detail.entity.title+" · "+base.snapshot}>基准 #{base.detail.entity.sequence} · {activityTitle(base.detail.entity)}</span>
 				{base.snapshot!==data.snap.id && <small title={base.snapshot}>快照 {base.snapshot.slice(0,6)}</small>}
 				{canCompare && panel!=="详情" && <button className="compare-action" aria-pressed={preview} onClick={()=>{
 					if (!preview) previousScroll.current=ref.current?.scrollTop ?? 0;

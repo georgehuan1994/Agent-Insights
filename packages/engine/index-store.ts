@@ -7,11 +7,15 @@ import type { Overview, Page, Row } from "./protocol.js";
 
 const hidden = "〔内容已遮盖〕";
 const protectedTag = /<(?:system(?:-reminder)?|developer(?:_instructions)?|env(?:ironment)?_variables|env|thinking|reasoning|attachment|input_image)\b/i;
-const credentialLine = /^[ \t]*(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|secret)[ \t]*[:=][ \t]*[\w.+/=-]+[ \t]*$/gim;
+const credentialLine = /^[ \t]*(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|token|secret)[ \t]*[:=][ \t]*[\w.+/=-]+[ \t]*$/gim;
 const sensitive = /^(?:token|client[-_]?secret|private[-_]?key|env(?:ironment)?|credentials?|session[-_]?token|auth[-_]?token|id[-_]?token)$/i;
 const serialized = /"(?:type|role)"\s*:\s*"(?:thinking|redacted_thinking|system|developer|base64|input_image|image|document)"|(?:client[-_]?secret|private[-_]?key|auth[-_]?token|session[-_]?token|id[-_]?token|["'](?:token|env|credentials))["']?\s*[:=]/i;
 const privateKey = /^(?:password|secret|cookie|set-cookie|thinking|redacted_thinking|raw_content|encrypted_content|reasoning_content|signature|authorization|x-api-key|api[-_]?key|access[-_]?token|refresh[-_]?token|developer_instructions|base_instructions|creator_(?:account|user)_id)$/i;
-const privateText = /(?:<\|(?:im_start|channel)\|>|<system-reminder>|-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}|(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|secret)["']?\s*[:=]\s*["']?[^\s,}\]"]+|data:image\/[\w+.-]+;base64,|"(?:thinking|raw_content|encrypted_content|signature|developer_instructions|base_instructions)"\s*:|"role"\s*:\s*"(?:system|developer)")/i;
+const privateText = /(?:<\|(?:im_start|channel)\|>|<system-reminder>|-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}|(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|\btoken|secret)["']?\s*[:=]\s*["']?[^\s,}\]"]+|data:image\/[\w+.-]+;base64,|"(?:thinking|raw_content|encrypted_content|signature|developer_instructions|base_instructions)"\s*:|"role"\s*:\s*"(?:system|developer)")/i;
+
+// 工具参数既可能直接嵌套，也可能以 JSON 字符串保存，草稿、附件和模型内部内容不进入公开索引
+const internal = /^(?:draft|input[_-]?state|attachments?|reasoning[_-]?(?:text|content)|transformed[_-]?content)$/i;
+const internalText = /"(?:draft|input[_-]?state|attachments?|reasoning[_-]?(?:text|content)|transformed[_-]?content)"\s*:/i;
 
 /**
  * 将任何将进入缓存或浏览器的内容转换为可公开投影，禁止私密字段参与搜索
@@ -19,10 +23,10 @@ const privateText = /(?:<\|(?:im_start|channel)\|>|<system-reminder>|-----BEGIN 
  */
 export function safe<T>(value: T): T {
 	return JSON.parse(JSON.stringify(value, (key, v) => {
-		if (v != null && (privateKey.test(key) || sensitive.test(key) && typeof v !== "number")) return hidden;
+		if (v != null && (privateKey.test(key) || internal.test(key) || sensitive.test(key) && typeof v !== "number")) return hidden;
 		if (typeof v === "string") {
 			const plain = v.replaceAll('\\"', '"');
-			if (protectedTag.test(plain) || serialized.test(plain)) return hidden;
+			if (protectedTag.test(plain) || serialized.test(plain) || internalText.test(plain)) return hidden;
 			if (privateText.test(plain)) {
 				// 只从正文剔除独占一行的简单凭据，剩余文本再次整体检查，跨行或嵌套内容不能拆开绕过检查
 				if (key === "text" && v.includes("\n")) {
@@ -41,6 +45,17 @@ export function safe<T>(value: T): T {
 }
 
 /**
+ * 将完整字段经宿主遮盖后的可见部分压缩为单行，避免截断凭据后漏过检查
+ * @param value 已脱敏的提示内容
+ * @returns 最多 160 个 UTF-16 码元的文本，空白或非字符串省略
+ */
+function shortPreview(value: unknown): string | undefined {
+	if (typeof value !== "string") return;
+	const text = value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
+	return text.length > 160 ? text.slice(0, 159).replace(/[\ud800-\udbff]$/, "") + "…" : text || undefined;
+}
+
+/**
  * 从已遮盖的工具输入或输出中生成单行提示，不截取未经保护的原始参数
  * @param row 已通过宿主字段检查的活动
  * @returns 首段可见操作或结果，未识别的结构省略提示
@@ -50,9 +65,7 @@ function operationPreview(row: Omit<Entity, "keys" | "evidence">): string | unde
 	const fields = input && typeof input === "object" ? input as Record<string, unknown> : undefined;
 	const value = row.kind === "tool.result" ? row.attributes?.output :
 		fields ? fields.cmd ?? fields.command ?? fields.file_path ?? fields.path : input;
-	if (typeof value !== "string") return;
-	const text = value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
-	return text.length > 160 ? text.slice(0, 159) + "…" : text || undefined;
+	return shortPreview(value);
 }
 
 /**
@@ -141,6 +154,11 @@ export function publish(file: string, trace: Trace): void {
 
 			// 若宿主进一步遮盖了正文，不能沿用插件提前截取的片段，尤其是被截断的凭据
 			if (row.text !== item.text && row.attributes) delete row.attributes.preview;
+
+			// 插件可传入长路径、查询表达式等完整字段，列表只保留遮盖后的短预览
+			if (row.attributes && typeof row.attributes.preview==="string" && row.attributes.preview.length>256) {
+				row.attributes.preview = shortPreview(row.attributes.preview);
+			}
 			const attributes = Object.fromEntries(Object.entries(row.attributes ?? {}).filter(([,v]) => typeof v === "boolean" || typeof v === "number" || (typeof v === "string" && v.length <= 256)));
 
 			// 提示只进入列表摘要，避免重复存储大段正文或改变活动的定位校验值

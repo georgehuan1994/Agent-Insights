@@ -54,7 +54,8 @@ test("工作台按窗口匹配会话索引，忽略空白聊天、外部来源�
 	writeFileSync(join(chat, "other.json"), JSON.stringify({ requests: [{ agent: { id: "example.other" } }] }));
 
 	// 索引以字节保存，sent 刚发送首条请求，空白标记还未更新
-	const entries = { demo: { sessionId: "demo", title: "书店结算", lastMessageDate: 30, timing: { lastRequestEnded: 90 } },
+	const entries = { demo: { sessionId: "demo", title: "书店结算", lastMessageDate: 30, timing: { lastRequestEnded: 90 },
+		lastResponseState: 1, hasPendingEdits: false },
 		draft: { isEmpty: true }, sent: { isEmpty: true }, external: { isExternal: true }, lost: { title: "无正文" }, "copilotcli:/sdk": { isExternal: true } };
 	const db = new DatabaseSync(join(scope, "state.vscdb"));
 	try {
@@ -69,6 +70,10 @@ test("工作台按窗口匹配会话索引，忽略空白聊天、外部来源�
 		["globalStorage/demo", "空窗口", "核对运费", "VS Code"],
 	]);
 	assert.equal(sessions[0]?.updatedAt, 30);
+	const index = trace.entities.find(item => item.kind === "copilot.index")!;
+	assert.equal(index.attributes?.preview, "索引记录的响应状态为完成 · 无待处理编辑");
+	assert.equal(index.start, undefined);
+	assert.doesNotMatch(index.evidence[0]!.raw!, /preview|explanation/);
 	assert.equal(trace.entities.find(e => e.kind === "message.assistant")?.text, "已核对");
 	assert.deepEqual(trace.diagnostics, []);
 });
@@ -194,6 +199,37 @@ test("卡片和提议有歧义、命令冲突或跨请求复用标识时不共�
 	assert.ok(!trace.relations.some(item => item.kind === "observes"));
 });
 
+test("同号委派任务不一致或搜索参数已遮盖时，卡片不能借用提议结果和计时", async t => {
+	const { root, chat } = workspace(t);
+	const card = { kind: "toolInvocationSerialized", startedAt: 100, completedAt: 150 };
+	const delegate = { ...card, toolId: "runSubagent", toolSpecificData: { kind: "subagent", prompt: "任务 A" } };
+
+	// 两项委派只有一项与提议中的任务完全一致，搜索词和自定义工具的参数则在两侧都被遮盖
+	const cards = [
+		{ ...delegate, toolCallId: "different" }, { ...delegate, toolCallId: "same" },
+		{ ...card, toolId: "copilot_findTextInFiles", toolCallId: "search", toolSpecificData: { query: "token=private-first" } },
+		{ ...card, toolId: "custom", toolCallId: "custom", resultDetails: { input: { options: ["token=private-first"] } } },
+	];
+	const toolCalls = [
+		{ id: "different", name: "run_subagent", arguments: { prompt: "任务 B" } },
+		{ id: "same", name: "run_subagent", arguments: JSON.stringify({ prompt: "任务 A" }) },
+		{ id: "search", name: "grep_search", arguments: { query: "token=private-second" } },
+		{ id: "custom", name: "custom", arguments: { options: ["token=private-second"] } },
+	];
+	const toolCallResults = Object.fromEntries(toolCalls.map(call => [call.id, { content: [{ value: "结果 " + call.id }] }]));
+	const request = { response: cards, result: { metadata: { toolCallRounds: [{ toolCalls }], toolCallResults } } };
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const actual = trace.entities.filter(item => item.kind === "agent" || item.kind === "tool");
+	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
+	assert.deepEqual(actual.map(item => item.attributes?.output), [undefined, "结果 same", undefined, undefined]);
+	assert.deepEqual(proposals.map(item => item.attributes?.timingEntity), [undefined, actual[1]!.id, undefined, undefined]);
+	assert.deepEqual(proposals.map(item => item.start), [undefined, 100, undefined, undefined]);
+	assert.equal(trace.relations.filter(item => item.kind === "observes").length, 1);
+	assert.equal(trace.diagnostics.length, 3);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+});
+
 test("操作重放按最终数组计数，910 个响应片段、463 张卡片和 169 项模型提议独立保留", async t => {
 	const { root, chat } = workspace(t);
 
@@ -286,6 +322,9 @@ test("请求基线、两次游标边界及撤销停止点，内容按原始字�
 		const { trace } = await readPlugin(plugin, root, entry);
 		assert.equal(trace.diagnostics.length, 0);
 		assert.equal(trace.artifacts.length, 1);
+		assert.equal(trace.entities.find(item => item.kind === "copilot.fileBaseline")?.attributes?.epoch, 2);
+		assert.equal(trace.entities.find(item => item.attributes?.sourceType === "recentSnapshot")?.attributes?.reviewStatus, "已修改，待审阅");
+		assert.equal(trace.revisions.length, 3);
 		const change = trace.revisions.find(item => item.epoch === 3)!;
 		assert.deepEqual([change.before, change.after, change.active, change.checkpoint], [before, after, cursor === 5, "cp-2"]);
 		assert.equal(trace.revisions.at(-1)?.after, after);
@@ -383,4 +422,277 @@ test("循环委派停止展开，未出现的调用不会成为默认父工具",
 	assert.equal(trace.relations.filter(item => item.kind === "delegates").length, 1);
 	assert.ok(trace.diagnostics.some(item => item.message.includes("循环")));
 	assert.ok(trace.diagnostics.some(item => item.message.includes("缺失")));
+});
+
+test("等待、恢复和队列变化按写入顺序独立定位，重写与损坏后缀不重复产生历史", async t => {
+	const { root, chat } = workspace(t);
+	const request = { requestId: "r", message: "检查文件", modelState: { value: 0 }, response: [] };
+	const state = ["requests", 0, "modelState"];
+	const pending = ["pendingRequests"];
+
+	// 等待状态和队列内容分别重复写入，截短未提供 v 字段，证据应定位到 i
+	const ops = [
+		{ kind: 0, v: { ...initial.v, pendingRequests: [], requests: [request] } },
+		{ kind: 2, k: response, v: [{ kind: "questionCarousel", questions: [{ title: "继续吗" }] }] },
+		{ kind: 1, k: state, v: { value: 4 } },
+		{ kind: 1, k: [...state, "value"], v: 4 },
+		{ kind: 2, k: pending, v: [{ message: "private-queued" }] },
+		{ kind: 1, k: pending, v: [{ message: "private-replaced" }] },
+		{ kind: 1, k: [...state, "value"], v: 0 },
+		{ kind: 2, k: pending, i: 0 },
+		{ kind: 2, k: response, v: [{ value: "已完成" }] },
+		{ kind: 1, k: state, v: { value: 1, completedAt: 500 } },
+		{ kind: 2, k: pending, i: 2 },
+		{ kind: 2, k: pending, v: [{ message: "private-invalid" }] },
+	];
+	writeFileSync(join(chat, "demo.jsonl"), lines(ops));
+	const { trace } = await readPlugin(plugin, root, entry);
+	assert.deepEqual(trace.entities.map(item => item.title), ["检查文件", "用户", "提问", "等待输入", "待处理请求", "恢复执行", "待处理请求", "Copilot"]);
+	const history = trace.entities.slice(3, 7);
+	assert.deepEqual(history.map(item => [item.evidence[0]!.line, item.evidence[0]!.pointer, item.attributes?.preview]), [
+		[3, "/v/value", "进行中 → 等待输入"], [5, "/v", "0 → 1"], [7, "/v", "等待输入 → 进行中"], [8, "/i", "1 → 0"],
+	]);
+	assert.equal(trace.diagnostics[0]?.evidence?.[0]?.line, 11);
+	assert.equal(trace.entities[0]!.outcome, "success");
+	assert.ok(trace.entities.every((item, i) => item.sequence === i));
+	assert.ok(history.every(item => item.start === undefined && item.duration === undefined && item.attributes?.track === "event"));
+	assert.deepEqual(history.map(item => trace.relations.some(r => r.to === item.id)), [true, false, true, false]);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+
+	// 再次打开同一份日志应能使用完全相同的定位标识
+	const again = await readPlugin(plugin, root, entry);
+	assert.deepEqual(again.trace.entities.map(item => item.id), trace.entities.map(item => item.id));
+});
+
+test("请求整体替换时核对身份，旧槽位和单份快照都不能补造状态切换", async t => {
+	const { root, chat } = workspace(t);
+	const first = { requestId: "first", modelState: { value: 0 } };
+	const second = { requestId: "second", modelState: { value: 0 } };
+	const waiting = { value: 4 };
+	const state = ["requests", 0, "modelState"];
+	const ops = [
+		{ kind: 0, v: { ...initial.v, requests: [first] } },
+		{ kind: 1, k: state, v: waiting },
+		{ kind: 2, k: ["requests"], i: 0, v: [second] },
+		{ kind: 1, k: ["requests", 0], v: { ...second, modelState: waiting } },
+		{ kind: 1, k: ["requests"], v: [second] },
+	];
+	writeFileSync(join(chat, "demo.jsonl"), lines(ops));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const history = trace.entities.filter(e => e.kind === "copilot.modelState");
+	assert.deepEqual(history.map(item => [item.title, item.attributes?.requestId, item.evidence[0]!.line]),
+		[["等待输入", "second", 4], ["恢复执行", "second", 5]]);
+	assert.equal(trace.entities[0]!.kind, "turn");
+	assert.equal(trace.entities[1]!.kind, "message.user");
+	const snapshot = new Replay("demo.json", JSON.stringify({ requests: [{ ...first, modelState: waiting }], pendingRequests: [{}] }));
+	assert.deepEqual(snapshot.queue, []);
+	assert.equal(snapshot.transitions.get(snapshot.state?.requests[0]), undefined);
+
+	// 同一对象若原地改写请求标识，之后的第一次状态赋值也不能和上一请求配对
+	const switched = new Replay("demo.jsonl", lines([...ops.slice(0, 2),
+		{ kind: 1, k: ["requests", 0, "requestId"], v: "replacement" },
+		{ kind: 1, k: state, v: { value: 0 } },
+	]));
+	assert.equal(switched.transitions.get(switched.state?.requests[0]), undefined);
+});
+
+test("附件、变量引用、MCP 和未知响应只展示各自可核实的投影", async t => {
+	const { root, chat } = workspace(t);
+	const uri = { scheme: "file", path: "/d:/src/price.ts" };
+	const range = { startLineNumber: 1, startColumn: 2, endLineNumber: 4, endColumn: 6 };
+	const request = {
+		variableData: { variables: [{ kind: "file", value: { uri, range }, range: { start: 0, endExclusive: 5 } },
+			{ kind: "paste", value: "private-pasted" }] },
+		contentReferences: [{ reference: uri }, { reference: { variableName: "price.ts", value: uri }, options: { status: { kind: 2 } } }],
+		response: [{ kind: "mcpServersStarting" }, { kind: "inlineReference", inlineReference: { uri, range } },
+			{ kind: "textEditGroup", uri, edits: [[], []] }, { kind: "unknown-part", value: "private-response" },
+			{ kind: "thinking", value: "private-thought" }],
+	};
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const contexts = trace.entities.filter(item => item.kind === "context");
+	assert.equal(contexts.length, 4);
+	assert.deepEqual(contexts[0]?.attributes?.range, range);
+	assert.equal(contexts[2]?.attributes?.resource, "file:///d:/src/price.ts");
+	assert.equal(contexts[3]?.attributes?.resource, contexts[2]?.attributes?.resource);
+	assert.equal(contexts[3]?.attributes?.availability, "部分");
+	assert.equal(contexts[2]?.attributes?.availability, undefined);
+	const mcp = trace.entities.find(item => item.kind === "copilot.mcpServersStarting")!;
+	assert.equal(mcp.attributes?.displayName, "正在启动 MCP 服务器");
+	assert.equal(mcp.outcome, undefined);
+	assert.equal(trace.entities.find(item => item.kind === "copilot.textEditGroup")!.attributes?.editGroups, 2);
+	assert.ok(trace.entities.at(-1)?.evidence[0]?.masked);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+});
+
+test("编辑围栏只保留为事件，嵌套引用两侧的正文按原顺序合并，来源可单独核对", async t => {
+	const { root, chat } = workspace(t);
+	const uri = { scheme: "file", path: "/d:/src/price.ts" };
+	const range = { startLineNumber: 3, startColumn: 2, endLineNumber: 4, endColumn: 5 };
+	const group = { kind: "textEditGroup", uri, done: true, edits: [[{ range, text: "2" }], []] };
+	const response = [
+		{ value: "请看" }, { kind: "inlineReference", inlineReference: { name: "price", location: { uri, range } } },
+		{ value: "和" }, { kind: "inlineReference", name: "单价", inlineReference: uri }, { value: "。" },
+		{ value: "\n```\n" }, { kind: "undoStop", id: "edit" }, { kind: "codeblockUri", uri, isEdit: true }, group,
+		{ value: "\n```\n\n```\n" }, group, { value: "\n```\n" },
+		{ value: "普通围栏" }, { value: "```" },
+	];
+	const request = { requestId: "r1", response, message: { text: "展开单价" },
+		variableData: { variables: [{ kind: "image", isPasted: true, name: "private-image-name", value: "private-image" }] } };
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const parts = trace.entities.filter(item => item.attributes?.responseIndex !== undefined);
+	assert.equal(parts.length, response.length);
+	assert.deepEqual(parts.map(item => item.attributes?.responseIndex), response.map((_, i) => i));
+	assert.deepEqual(parts.filter(item => item.kind === "message.assistant").map(item => item.text),
+		["请看`price`和`单价`。", "普通围栏", "```"]);
+	assert.equal(parts[0]?.evidence.length, 5);
+	assert.equal(parts[1]?.attributes?.resource, "file:///d:/src/price.ts");
+	assert.deepEqual(parts[1]?.attributes?.range, range);
+	assert.equal(parts[2]?.kind, "copilot.messageFragment");
+	assert.equal(parts[2]?.evidence[0]?.pointer, "/requests/0/response/2");
+	assert.equal(parts.filter(item => item.kind === "copilot.editBoundary").length, 3);
+	assert.equal(parts[7]?.attributes?.displayName, "编辑目标文件");
+	assert.equal(parts[7]?.attributes?.track, "file");
+	assert.equal(parts[8]?.attributes?.editCount, 1);
+	assert.equal(parts[8]?.attributes?.editGroups, 2);
+	assert.equal(trace.entities.find(item => item.kind === "context")?.attributes?.displayName, "图片附件");
+	assert.doesNotMatch(JSON.stringify(trace), /private-image/);
+});
+
+test("行内引用不能跨请求、子代理或执行活动连接助手正文", async t => {
+	const { root, chat } = workspace(t);
+	const ref = { kind: "inlineReference", inlineReference: { uri: "file:///d:/demo.ts" } };
+	const main = { requestId: "main", response: [{ value: "上文" }, ref, { value: "其他执行者", subAgentInvocationId: "job" },
+		ref, { kind: "mcpServersStarting" }, { value: "下文" }, ref] };
+	const next = { requestId: "next", response: [{ value: "下一轮" }] };
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [main, next] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["上文","其他执行者","下文","下一轮"]);
+});
+
+test("引用名称的编码查询不进入合并正文，外部代理的编辑不能改变主线消息归属", async t => {
+	const { root, chat } = workspace(t);
+	const uri = "file:///d:/demo.ts?token%3Dprivate-synthetic";
+	const response = [
+		{ value: "开始" }, { kind: "inlineReference", name: uri, inlineReference: uri }, { value: "结束" },
+		{ value: "```" }, { kind: "textEditGroup", subAgentInvocationId: "job", edits: [] }, { value: "```" }
+	];
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [{ requestId: "main", response }] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	assert.doesNotMatch(JSON.stringify(trace), /private-synthetic/);
+	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["开始〔行内引用〕结束", "```", "```"]);
+});
+
+test("受保护的 Markdown 外层或内层均不能借行内引用进入主线发言", async t => {
+	const { root, chat } = workspace(t);
+	const response = [
+		{ value: "可见正文" }, { kind: "inlineReference", name: "item", inlineReference: "file:///d:/demo.ts" },
+		{ kind: "markdownContent", type: "thinking", value: "private-thinking" },
+		{ kind: "markdownContent", role: "system", content: "private-system" },
+		{ kind: "markdownContent", content: { role: "developer", value: "private-developer" } },
+		{ kind: "markdownContent", type: "image", value: "private-image" }
+	];
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [{ requestId: "main", response }] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["可见正文"]);
+	assert.equal(trace.entities.filter(e => e.evidence[0]?.masked).length, 4);
+});
+
+test("模型提议只为一致的卡片补参数，保留确认、命令展示和输出来源", async t => {
+	const { root, chat } = workspace(t);
+	const read = { kind: "toolInvocationSerialized", toolId: "copilot_readFile", toolCallId: "read", isComplete: true };
+	const file = { filePath: "src/price.ts", startLine: 1, endLine: 40 };
+	const request = {
+		response: [
+			read, { ...read, toolCallId: "conflict", resultDetails: { input: { ...file, endLine: 30 } } },
+			{ ...read, toolCallId: "hint", invocationMessage: "Reading [](file:///d%3A/src/price.ts)" },
+			{ ...read, toolId: "run_in_terminal", toolCallId: "test", isConfirmed: { type: 4 }, toolSpecificData: {
+				kind: "terminal", commandLine: { original: "npm test", forDisplay: "测试", userEdited: "npm test -- price" },
+				terminalCommandOutput: { text: "FAIL", truncated: true }, terminalCommandState: { exitCode: 1 },
+			} },
+		],
+		result: { metadata: { toolCallRounds: [{ toolCalls: ["read", "conflict"].map(id => ({ id, name: "read_file", arguments: file })) }] } },
+	};
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	const [matched, conflict, hint] = trace.entities.filter(item => item.kind === "tool");
+	assert.equal(matched!.attributes?.displayName, "读取文件");
+	assert.equal(matched!.attributes?.preview, "src/price.ts 第 1–40 行");
+	assert.equal(matched!.attributes?.inputSource, "模型工具提议");
+	assert.equal(matched!.outcome, "unknown");
+	assert.equal(conflict!.attributes?.preview, "src/price.ts 第 1–30 行");
+	assert.equal(hint!.attributes?.preview, "file:///d:/src/price.ts");
+	assert.equal(trace.relations.filter(r => r.kind === "observes").length, 1);
+	const command = trace.entities.find(item => item.kind === "command")!;
+	assert.equal(command.attributes?.track, "command");
+	assert.equal(command.attributes?.confirmationLabel, "用户操作");
+	assert.equal(command.attributes?.preview, "npm test");
+	assert.equal(command.attributes?.truncated, true);
+	assert.equal(command.outcome, "failed");
+	assert.ok(trace.entities.every(item => item.evidence.every(ref => !/"(preview|displayName|explanation|track)"/.test(ref.raw ?? ""))));
+});
+
+test("旧版摘要只补独立记录，同轮摘要不按轮次标识合并", async t => {
+	const { root, chat } = workspace(t);
+	const legacy = { toolCallRoundId: "r", text: "private-legacy", numRounds: 1 };
+	const requests = [
+		{ result: { metadata: { toolCallRounds: [{ id: "r", summary: legacy.text }], summary: legacy } } },
+		{ result: { metadata: { summary: legacy, summaries: [{ ...legacy, durationMs: 12 }, { ...legacy, text: "private-new" }] } } },
+	];
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "compaction").map(item => item.attributes?.sourceType),
+		["metadata.summary", "metadata.summaries", "metadata.summaries"]);
+	assert.equal(trace.relations.filter(r => r.kind === "summarizes").length, 3);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+});
+
+test("超长凭据和受保护的工具字段不会出现在本地活动及证据中", async t => {
+	const { root, chat } = workspace(t);
+	// 让凭据跨过旧标题和列表预览的截断点，同时保留能够安全核对的搜索条件
+	const secret = "x".repeat(80) + " password=private-" + "a".repeat(150);
+	const command = { kind: "toolInvocationSerialized", toolId: "run_in_terminal", toolCallId: "shell",
+		toolSpecificData: { commandLine: { original: secret } } };
+	const search = { kind: "toolInvocationSerialized", toolId: "copilot_findTextInFiles", toolCallId: "grep" };
+	const call = { id: "grep", name: "grep_search", arguments: {
+		query: "shippingFee", includePattern: "src/**/*.ts", isRegexp: false, env: { KEY: "private-env" }, attachments: ["private-file"],
+	} };
+	const result = { content: [{ kind: "thinking", text: "private-thought" }, { value: "src/price.ts" }] };
+	const metadata = { toolCallRounds: [{ toolCalls: [call] }], toolCallResults: { grep: result } };
+	const request = { message: secret, response: [command, search], result: { metadata } };
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	const tool = trace.entities.find(item => item.kind === "tool")!;
+	assert.equal(tool.attributes!.preview, "shippingFee · src/**/*.ts");
+	assert.equal(tool.attributes!.isRegexp, false);
+	assert.equal(tool.attributes!.output, "src/price.ts");
+});
+
+test("粘贴内容、带换行的地址和携带凭据的工具字段都不会进入预览或证据", async t => {
+	const { root, chat } = workspace(t);
+	const uri = "file:///demo.ts";
+	// 粘贴内容和图片载荷即使伪装为单行文件地址，也不能按文件附件解析
+	const variables = [
+		{ kind: "paste", value: uri + "\nsynthetic-pasted-text" },
+		{ kind: "paste", value: uri + "/synthetic-paste" },
+		{ kind: "image", value: { uri: uri + "/synthetic-image" } },
+		{ kind: "file", value: uri + "\nsynthetic-line" },
+		{ kind: "file", value: uri + "%0Asynthetic-encoded" },
+		{ kind: "file", value: { uri: { scheme: "file", path: "/demo.ts%00synthetic-null" } } },
+		{ kind: "file", value: "file:///d%3A/src/demo.ts" },
+	];
+	const request = { variableData: { variables }, response: [
+		{ kind: "inlineReference", inlineReference: uri + "?token=synthetic-secret" },
+		{ kind: "inlineReference", inlineReference: uri + "%3Ftoken%3Dsynthetic-encoded-secret" },
+		{ kind: "toolInvocationSerialized", toolId: "copilot_findTextInFiles",
+			toolSpecificData: { query: "token=synthetic-test", includePattern: "password=synthetic-pattern", filePath: uri + "?token=synthetic-path" } },
+	] };
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
+	const { trace } = await readPlugin(plugin, root, entry);
+	assert.doesNotMatch(JSON.stringify(trace), /synthetic-/);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "context").map(item => item.attributes?.resource).filter(Boolean),
+		["file:///d:/src/demo.ts"]);
 });

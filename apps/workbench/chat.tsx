@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Row } from "../../packages/engine/protocol.ts";
-import { activityLabel, activityParts, messageLabel, messageRole, oneLine, processSummary, visibleLines, type Conversation, type ProcessGroup } from "./conversation.ts";
+import { activityLabel, activityParts, failureKey, failuresIn, messageLabel, messageRole, oneLine, processSummary, visibleLines, type Conversation, type ProcessGroup } from "./conversation.ts";
 import { Dialog, duration, elapsed, group, Markdown, Status, time } from "./display.tsx";
 import { Alert, CaretDown, CaretRight, FlatList, groups, Robot, Search, User } from "./icons.ts";
 import { useDetail } from "./inspector.tsx";
@@ -51,6 +51,11 @@ const Message = memo(function Message({row,current,snapshot}: {
 	const body = full?.entity.text ?? row.text;
 	const user = messageRole(row)==="user";
 	const phase = row.attributes?.phase;
+	const {imageCount,documentCount} = row.attributes ?? {};
+	const attachments = [
+		typeof imageCount==="number" && imageCount>0 && imageCount+" 张图片",
+		typeof documentCount==="number" && documentCount>0 && documentCount+" 份文档"
+	].filter(Boolean).join("、");
 	const tone = user ? "user" : phase==="final_answer" ? "final" : phase==="commentary" ? "commentary" : "assistant";
 	return <article className={"message "+tone} aria-current={current} data-entity={row.id} onClick={e=>{
 		// 复制正文时不移动焦点，也不切换右侧详情
@@ -60,7 +65,8 @@ const Message = memo(function Message({row,current,snapshot}: {
 	}}>
 		<div className="row message-title">
 			{user ? <User weight="fill"/> : <Robot weight="fill"/>}
-			<b>{messageLabel(row)}</b><i/>
+			<b>{messageLabel(row)}</b>
+			{user && attachments && <small>{attachments}</small>}<i/>
 			{row.outcome && <Status value={row.outcome}/>}<small className="mono">{time(row)}</small>
 		</div>
 		{body && <Markdown text={body}/>}
@@ -97,12 +103,14 @@ function Process({block,open,toggle,hits,chat,selected}: {
 		const rows = block.activities.filter(row=>hits.has(row.id));
 		return {
 			count:rows.length, summary:processSummary(rows.length ? rows : block.activities),
-			errors:rows.filter(row=>row.outcome==="failed" || row.outcome==="denied")
+			errors:failuresIn(rows)
 		};
 	},[block,hits]);
 
 	// 从当前选中项继续循环定位本段异常
-	const next = errors.length ? errors[(errors.findIndex(row=>row.id===selected)+1)%errors.length] : undefined;
+	const current = errors.matched.find(row=>row.id===selected);
+	const previous = current ? errors.targets.findIndex(row=>failureKey(row)===failureKey(current)) : -1;
+	const next = errors.count ? errors.targets[(previous+1)%errors.count] : undefined;
 
 	// 展开时由真实活动声明当前位置，组头只保留归属提示
 	return <div className="process" data-current={!!selected}>
@@ -117,7 +125,7 @@ function Process({block,open,toggle,hits,chat,selected}: {
 		}}>
 			<Alert weight="fill"/><ActivityCaption row={next} chat={chat}/>
 			<span>{next.outcome==="denied"?"被拒绝":"失败"}</span>
-			{errors.length>1 && <span>{errors.length} 项异常，定位下一项</span>}
+			{errors.matched.length>1 && <span>{errors.label}{errors.count>1 && "，定位下一项"}</span>}
 		</button>}
 	</div>;
 }

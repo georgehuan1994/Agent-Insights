@@ -6,7 +6,7 @@ import { Check, CaretDown, CaretRight, CaretUp, Alert, Columns, FlatList, Hierar
 import type { Row } from "../../packages/engine/protocol.ts";
 import { duration, elapsed, group, IconButton, Popup, pref, ROW_HEIGHT, save, Status, Tabs, time } from "./display.tsx";
 import { ActivityCaption, Chat, MessageDirectory } from "./chat.tsx";
-import { activityLabel, messageRole, type ReadingContext } from "./conversation.ts";
+import { activityLabel, activityTitle, failureKey, failuresIn, messageRole, type ReadingContext } from "./conversation.ts";
 import { inspect, move, restored, select, switchView, useApp, useMatches, views, type Loaded } from "./model.ts";
 import { eventSections, ReadingBar, SectionToggle, type EventSection } from "./reading.tsx";
 import { Files, Stats, type IView } from "./views.tsx";
@@ -53,6 +53,7 @@ interface OutlineItem {
  */
 function value(item:Row,column:string) {
 	if (column.startsWith("$")) return item.attributes?.[column.slice(1)];
+	if (column==="title") return activityTitle(item);
 	if (column==="duration") return elapsed(item);
 	return item[column as keyof Row];
 }
@@ -612,8 +613,9 @@ export function Browser(props: Omit<IView,"rows"> & {
 			return point && point[0]<=at.range[1] && point[1]>=at.range[0];
 		});
 	},[data.rows,matches,axis,at.range]);
-	const bad = useMemo(()=>matching.filter(r=>r.outcome==="failed" || r.outcome==="denied"),[matching]);
-	const rows = at.exceptions ? bad : matching;
+	const failures = useMemo(()=>failuresIn(matching),[matching]);
+	const bad = failures.targets;
+	const rows = at.exceptions ? failures.matched : matching;
 	const hits = useMemo(()=>new Set(rows.map(row=>row.id)),[rows]);
 	const outside = !searching && !!at.selected && !hits.has(at.selected);
 	const browser=useRef<HTMLElement>(null);
@@ -633,7 +635,8 @@ export function Browser(props: Omit<IView,"rows"> & {
 	 * @param back 是否向前查找
 	 */
 	function exception(back:boolean) {
-		const index = bad.findIndex(r=>r.id===at.selected);
+		const current = data.byId.get(at.selected);
+		const index = current ? bad.findIndex(r=>failureKey(r)===failureKey(current)) : -1;
 		const sequence = data.byId.get(at.selected)?.sequence ?? -Infinity;
 		const next = index>=0 ? bad[(index+(back?-1:1)+bad.length)%bad.length] :
 			back ? bad.findLast(r=>r.sequence<sequence) ?? bad.at(-1) : bad.find(r=>r.sequence>sequence) ?? bad[0];
@@ -681,7 +684,7 @@ export function Browser(props: Omit<IView,"rows"> & {
 				</div>
 				<datalist id="syntax">{targets.map(v=><option key={v} value={v}/>)}</datalist>
 				<small className="mono match-count" title="当前范围匹配数" role="status">{searching?"…":rows.length.toLocaleString()}</small>
-				<button className="exceptions" aria-label="仅看异常" aria-pressed={at.exceptions} title="仅看异常（失败或拒绝）"
+				<button className="exceptions" aria-label="仅看异常" aria-pressed={at.exceptions} title={"仅看异常（失败或拒绝） · "+failures.label}
 					onClick={()=>move({exceptions:!at.exceptions,reveal:false})}>
 					<Alert className={bad.length && !searching ? "failed" : ""}/>异常 {searching?"…":bad.length.toLocaleString()}
 				</button>

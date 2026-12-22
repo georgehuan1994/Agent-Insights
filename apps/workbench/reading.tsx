@@ -1,5 +1,5 @@
 import type { Row } from "../../packages/engine/protocol.ts";
-import { activityLabel, messageLabel, oneLine, type Conversation, type ReadingContext } from "./conversation.ts";
+import { activityLabel, failureKey, messageLabel, oneLine, type Conversation, type ReadingContext } from "./conversation.ts";
 import { Alert, CaretDown, CaretRight, Robot, User } from "./icons.ts";
 import { select } from "./model.ts";
 
@@ -14,7 +14,7 @@ export interface EventSection {
 	/** 命中筛选的活动数，包含已收起的后代 */
 	count: number;
 
-	/** 命中筛选的失败和拒绝活动数 */
+	/** 命中筛选并按已知调用去重的异常数 */
 	errors: number;
 }
 
@@ -35,11 +35,13 @@ export function eventSections(chat:Conversation,hits:ReadonlySet<string>) {
 		const context=chat.context.get(message.id);
 		if (!context || context!==chat.context.get(block.id)) continue;
 		const section={id:block.id,message,count:0,errors:0};
+		const failures = new Set<string>();
 		for (const row of block.activities) {
 			if (!hits.has(row.id)) continue;
 			section.count++;
-			if (row.outcome==="failed" || row.outcome==="denied") section.errors++;
+			if (row.outcome==="failed" || row.outcome==="denied") failures.add(failureKey(row));
 		}
+		section.errors=failures.size;
 		if (section.count) {
 			byMessage.set(message.id,section);
 			byGroup.set(block.id,section);

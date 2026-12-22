@@ -129,10 +129,41 @@ test("插话不重置主轮次，嵌套代理使用派发关系，同名工具�
 	assert.deepEqual(trace.diagnostics, []);
 	const parents = new Map(trace.relations.map(r => [r.to, r.from]));
 	assert.deepEqual(["e4", "e5", "e6", "e7", "e8", "e14"].map(id => parents.get(id)), ["e2", "e4", "e5", "e6", "e2", "e2"]);
+	assert.equal(trace.entities.find(e => e.id === "e8")?.attributes?.displayName, "用户补充");
 	const tools = trace.entities.filter(e => e.kind === "tool");
 	assert.equal(tools[0]?.text, "完整内容");
 	assert.match(tools[0]!.evidence[1]!.raw!, /"detailedContent":"完整内容"/);
 	assert.deepEqual(tools.map(e => e.outcome), ["success", "failed"]);
+});
+
+test("代理标识冲突时单列结果，缺少结束代理标识时按唯一派发匹配并清理归属", async t => {
+	const root = workspace(t);
+	write(root, [
+		["subagent.started", { toolCallId: "a" }, "worker1"],
+		["subagent.started", { toolCallId: "b" }, "worker2"],
+		["subagent.completed", { toolCallId: "a" }, "worker2"],
+		["assistant.message", { content: "继续审查" }, "worker1"],
+		["assistant.message", { content: "继续复核" }, "worker2"],
+		["user.message", { content: "补查用量" }, "worker1"],
+		["assistant.turn_start", { turnId: "0", parentToolCallId: "a" }],
+		["subagent.failed", { toolCallId: "a", error: "执行失败" }],
+		["assistant.message", { content: "后续独立消息" }, "worker1"],
+		["assistant.message", { content: "结束后抵达", parentToolCallId: "a" }],
+		["subagent.completed", { toolCallId: "b" }, "worker2"],
+	]);
+	const { trace } = await readPlugin(plugin, root);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "agent").map(item =>
+		[item.type, item.outcome, item.evidence.map(ref => ref.line)]), [
+		["span", "failed", [2, 9]], ["span", "success", [3, 12]], ["event", "success", [4]],
+	]);
+	assert.deepEqual(trace.diagnostics.map(d => d.entity), ["e3"]);
+	assert.match(trace.diagnostics[0]!.message, /代理起止标识不一致/);
+
+	// 误报结束后两个代理均继续工作，正确结束后按代理或派发标识都不会挂回旧任务
+	assert.deepEqual(trace.relations.map(r => [r.from, r.to]), [["e1", "e4"], ["e2", "e5"], ["e1", "e6"], ["e1", "e7"]]);
+	const turn = trace.entities.find(item => item.kind === "turn");
+	assert.equal(turn?.outcome, "unknown");
+	assert.equal(turn?.end, undefined);
 });
 
 test("第二个客户端加入时沿用进行中的执行，冷恢复不把新的同名工具接到旧记录上", async t => {
@@ -195,4 +226,174 @@ test("忽略空白聊天与无正文的 SDK 目录，拒绝身份冲突并在打
 	const refreshed = await readPlugin(plugin, root);
 	assert.equal(refreshed.sessions[0]?.entries.length, 0);
 	assert.match(refreshed.sessions[0]!.notice!, /标识/);
+});
+
+test("目录标题只采用主线改名或首问，子代理消息和插话仍保留在回放中", async t => {
+	const root = workspace(t);
+	write(root, [
+		["user.message", { content: "子代理提问" }, "worker"],
+		["user.message", { content: "派发内容", parentToolCallId: "a" }],
+		["user.message", { content: "插话", delivery: "steering" }],
+		["user.message", { content: "主线首问" }],
+		["session.title_changed", { title: "代理标题" }, "worker"],
+		["session.title_changed", { title: "派发标题", parentToolCallId: "a" }],
+	]);
+	const { sessions, trace } = await readPlugin(plugin, root);
+	assert.equal(sessions[0]?.title, "主线首问");
+	assert.deepEqual(trace.entities.filter(e => e.kind === "message.user").map(e => e.text), ["子代理提问", "派发内容", "插话", "主线首问"]);
+	assert.equal(trace.entities.filter(e => e.attributes?.sourceType === "session.title_changed").length, 2);
+});
+
+test("目录保留最新标题，逐次改名、恢复和模型切换可回到各自证据", async t => {
+	const root = workspace(t);
+	write(root, [
+		["session.title_changed", { title: "检查配置" }],
+		["session.title_changed", { title: "修复配置" }],
+		["session.model_change", { newModel: "demo-2" }],
+		["session.resume", { continuePendingWork: true }],
+		["session.resume", { sessionWasActive: false }],
+		["assistant.turn_start", { turnId: "0" }],
+		["assistant.turn_end", { turnId: "0" }],
+	], "copilot-cli");
+	const { sessions, trace } = await readPlugin(plugin, root, session);
+	assert.equal(sessions[0]?.title, "修复配置");
+	assert.equal(trace.entities[0]?.attributes?.preview, "copilot-cli · demo · D:\\demo");
+	assert.deepEqual(trace.entities.filter(e => e.attributes?.sourceType === "session.title_changed").map(e =>
+		[e.title, e.attributes?.preview, e.evidence[0]?.line]), [["会话标题变更", "检查配置", 2], ["会话标题变更", "修复配置", 3]]);
+	assert.deepEqual(trace.entities.slice(3, 6).map(e => e.attributes?.preview), ["demo → demo-2", "延续已有工作", "冷恢复"]);
+	assert.equal(trace.entities[3]?.attributes?.track, "model");
+
+	// 上一条选择和继承模型只用于说明，不能伪装成当前物理行的原始字段
+	assert.doesNotMatch(trace.entities[3]!.evidence[0]!.raw!, /previousModel/);
+	const turn = trace.entities.at(-1)!;
+	assert.equal(turn.attributes?.model, "demo-2");
+	assert.doesNotMatch(turn.evidence[0]!.raw!, /demo-2/);
+	assert.equal(turn.attributes?.endSourceType, "assistant.turn_end");
+	assert.equal(turn.attributes?.endEventId, "e7");
+	assert.deepEqual(turn.evidence.map(ref => ref.line), [7, 8]);
+});
+
+test("工具提议、上下文输出和分块接口用量分别说明，零读数保留", async t => {
+	const root = workspace(t);
+	write(root, [
+		["assistant.message", { toolRequests: [{ toolCallId: "read", name: "view" }], apiCallId: "call", outputTokens: 10 }],
+		["assistant.usage", { apiCallId: "call", inputTokens: 12, outputTokens: 0, cacheReadTokens: 0 }],
+		["assistant.usage", { apiCallId: "call", outputTokens: 14 }],
+		["assistant.message", { content: "已完成", toolRequests: [{ name: "grep" }] }],
+	]);
+	const { trace } = await readPlugin(plugin, root);
+	const [request, usage, update, reply] = trace.entities.slice(1);
+	assert.equal(request?.kind, "model");
+	assert.match(String(request?.attributes?.preview), /view · 1 项提议/);
+	assert.match(String(request?.attributes?.explanation), /工具提议/);
+	assert.equal(usage?.attributes?.preview, "demo · 输入 12 · 输出 0 · 缓存命中 0");
+	assert.equal(update?.attributes?.preview, "demo · 输出 14");
+	assert.equal(reply?.kind, "message.assistant");
+	assert.equal(trace.entities.some(e => e.kind === "tool"), false);
+
+	// 两份输出读数交给宿主按调用标识取末次，消息读数使用独立指标
+	assert.deepEqual(trace.measurements.map(m => [m.metric, m.value, m.deduplicationKey]), [
+		["copilot.contextOutput", 10, "call"], ["tokens.input", 12, "call"], ["tokens.output", 0, "call"],
+		["tokens.cached", 0, "call"], ["tokens.output", 14, "call"]
+	]);
+});
+
+test("授权与执行分开，失败命令保留已写入的文件，工具参数能说明操作范围", async t => {
+	const root = workspace(t);
+	write(root, [
+		["permission.requested", { requestId: "p", permissionRequest: { kind: "shell" }, commandSummary: "pnpm test" }],
+		["permission.completed", { requestId: "p", toolCallId: "s", result: { kind: "approved-once" } }],
+		["tool.execution_start", { toolName: "bash", toolCallId: "s", arguments: { command: "pnpm test", cwd: "D:\\demo" } }],
+		["tool.execution_complete", { toolCallId: "s", success: true, shellExecution: { exitCode: 3 },
+			fileEdits: [{ kind: "unknown" }, { kind: "edit", path: "summary.txt" }] }],
+		["tool.execution_start", { toolName: "view", toolCallId: "v", arguments: { path: "src/demo.ts", view_range: [4, 10] } }],
+		["tool.execution_complete", { toolCallId: "v", success: true }],
+		["tool.execution_start", { toolName: "grep", toolCallId: "g", arguments: { pattern: "Config", path: "src" } }],
+	]);
+	const { trace } = await readPlugin(plugin, root);
+	const [permission, command, read, grep] = trace.entities.slice(1);
+	assert.equal(permission?.attributes?.preview, "shell · 已批准 · pnpm test");
+	assert.equal(permission?.attributes?.toolCallId, "s");
+	assert.equal(command?.title, "pnpm test");
+	assert.equal(command?.attributes?.displayName, "执行命令");
+	assert.equal(command?.attributes?.preview, "pnpm test · summary.txt · 退出码 3 · 1 项文件变更");
+	assert.equal(command?.attributes?.cwd, "D:\\demo");
+	assert.equal(command?.outcome, "failed");
+	assert.equal(trace.revisions[0]?.evidence?.[0]?.pointer, "/data/fileEdits/1");
+	assert.equal(read?.attributes?.preview, "view · src/demo.ts · 第 4–10 行");
+	assert.equal(grep?.attributes?.preview, "grep · Config · src");
+	assert.equal(grep?.outcome, "pending");
+});
+
+test("子代理取消、孤立结果和会话错误各自保留依据，不为缺失的轮次补时", async t => {
+	const root = workspace(t);
+	write(root, [
+		["assistant.turn_start", { turnId: "one" }],
+		["subagent.started", { toolCallId: "a", agentName: "review", model: "demo-2" }, "worker"],
+		["subagent.failed", { toolCallId: "a", cancelled: true, error: "已停止" }, "worker"],
+		["assistant.turn_end", { turnId: "two" }],
+		["permission.completed", { requestId: "p", result: { kind: "denied-by-rules" } }],
+		["session.error", { turnId: "one", errorType: "network", message: "服务不可用" }],
+		["assistant.turn_end", { turnId: "one" }],
+	]);
+	const { trace } = await readPlugin(plugin, root);
+	const [turn, agent, end, permission, error] = trace.entities.slice(1);
+	assert.equal(agent?.attributes?.preview, "review · demo-2 · 已停止");
+	assert.equal(agent?.outcome, "cancelled");
+	assert.equal(turn?.outcome, "failed");
+	assert.deepEqual(turn?.evidence.map(ref => ref.line), [2, 8]);
+	assert.equal(error?.attributes?.preview, "network · 服务不可用");
+	assert.equal(permission?.outcome, "denied");
+	assert.match(String(permission?.attributes?.explanation), /没有唯一的开始记录/);
+	for (const item of [permission, end]) {
+		assert.equal(item?.type, "event");
+		assert.equal(item?.duration, undefined);
+		assert.equal(item?.end, undefined);
+		assert.equal(item?.evidence.length, 1);
+	}
+});
+
+test("先保护完整标题、参数和输出，未知 SDK 载荷只保留类型和位置", async t => {
+	const root = workspace(t);
+
+	// 长凭据跨过目录和活动的预览长度，截断后的开头已不足以识别完整凭据
+	const secret = "x".repeat(94) + "sk-private-" + "x".repeat(180);
+	write(root, [
+		["user.message", { content: "公开提问", attachments: [{ text: "private-attachment" }] }],
+		["session.title_changed", { title: secret }],
+		["tool.execution_start", { toolName: "bash", toolCallId: "a", arguments: {
+			command: secret, env: { NAME: "private-env" }, reasoningText: "private-thought", attachments: ["private-data"]
+		} }],
+		["tool.execution_complete", { toolCallId: "a", result: { content: "首段\npassword=private-key\n可见尾段" },
+			fileEdits: [{ path: "demo.txt", kind: "edit", content: "private-file" }] }],
+		["future.operation", { parentToolCallId: "private-call", content: "private-payload", command: "private-command" }],
+	]);
+	const { sessions, trace } = await readPlugin(plugin, root);
+	assert.equal(sessions[0]?.title, "公开提问");
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	const [, title, command, other] = trace.entities.slice(1);
+	assert.equal(title?.attributes?.masked, true);
+	assert.equal(command?.attributes?.masked, true);
+	assert.equal(command?.text, "首段\n〔内容已遮盖〕\n可见尾段");
+	assert.ok(command?.evidence.every(ref => ref.masked));
+	assert.equal(other?.attributes?.sourceType, "future.operation");
+	assert.equal(other?.evidence[0]?.line, 6);
+	assert.deepEqual(JSON.parse(other!.evidence[0]!.raw!), { type: "future.operation" });
+});
+
+test("自定义工具的嵌套参数保留空值和数组位置，受保护字段不进入详情和证据", async t => {
+	const root = workspace(t);
+	const filters = { labels: ["demo", ""], enabled: false, offset: 0, cursor: null };
+	write(root, [
+		["tool.execution_start", { toolName: "lookup", toolCallId: "a", arguments: {
+			options: { filters, credentials: { name: "private-name" }, accessToken: "private-token" },
+			parts: [{ type: "document", data: "private-document" }, { type: "text", text: "可见" }]
+		} }],
+	]);
+	const { trace } = await readPlugin(plugin, root);
+	const tool = trace.entities[1]!;
+	const expected = { options: { filters }, parts: ["〔内容已遮盖〕", { type: "text", text: "可见" }] };
+	assert.deepEqual(tool.attributes?.arguments, expected);
+	assert.deepEqual(JSON.parse(tool.evidence[0]!.raw!).data.arguments, expected);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
 });

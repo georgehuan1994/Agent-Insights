@@ -1,4 +1,7 @@
 import { definePlugin, type Entity, type EntryPoint, type EvidenceRef, type PluginContext, type TraceBatch } from "@agent-insights/sdk";
+import { linkNotifications, rememberNotification } from "./notifications.js";
+import { linkPeers, rememberPeer } from "./peers.js";
+import { attachmentActivity, count, fields, flag, hidden, inspectors, preview, queueActivity, recordActivity, string, taskKey, taskStates, toolActivity, toolInput } from "./activity.js";
 
 /** 一个主会话和其已核验子代理共同构成的追踪 */
 type Trace = Required<TraceBatch>;
@@ -6,10 +9,22 @@ type Trace = Required<TraceBatch>;
 /** 原生标识对应的所有候选对象 */
 type Candidates = Map<string, Entity[]>;
 
+/** 同一主会话下各执行流共享的排队交付索引 */
+interface QueueIndex {
+	/** 已确认来源的人工补充、任务通知或同伴消息，按命令和交付批次组合索引 */
+	deliveries: Candidates;
+
+	/** 具有完整组合键的移除操作 */
+	removals: Candidates;
+}
+
 /** 一条执行流中的工具调用、结果和文件证据 */
 interface Stream {
 	/** 按原生调用标识保留的全部候选 */
 	calls: Candidates;
+
+	/** 明确指向本地代理的任务状态快照及其目标标识 */
+	tasks: Map<Entity, string>;
 
 	/** 当前执行流对应的代理 */
 	agent: Entity;
@@ -28,14 +43,6 @@ const clients = new Map([
 ]);
 
 /**
- * 保留非空字符串
- * @param value 记录字段
- */
-function string(value: unknown): string | undefined {
-	return typeof value === "string" && value ? value : undefined;
-}
-
-/**
  * 提取纯文本，跳过图片和思考块
  * @param content 消息正文或工具返回
  */
@@ -50,7 +57,7 @@ function text(content: unknown): string {
  */
 function caption(value: unknown) {
 	const title = string(value)?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
-	if (!title || /(?:api[_-]?key|password|access_token|authorization|cookie)["']?\s*[:=]|(?:sk|ghp|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{16,}|PRIVATE KEY/i.test(title)) return;
+	if (!title || /(?:api[_-]?key|password|access_token|refresh_token|authorization|cookie|secret)["']?\s*[:=]|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}|PRIVATE KEY/i.test(title)) return;
 	return title.length > 100 ? title.slice(0, 99) + "…" : title;
 }
 
@@ -65,6 +72,17 @@ function human(row: any) {
 }
 
 /**
+ * 按目录预览与完整回放共用的规则核验记录归属，主流排除子代理和旁支
+ * @param row 原始记录
+ * @param session 主会话文件名中的会话标识
+ * @param agentId 子代理文件名中的代理标识，主流省略
+ */
+function belongs(row: any, session: string, agentId?: string): boolean {
+	return !!row && (!row.sessionId || row.sessionId === session) && (!row.agentId || row.agentId === agentId)
+		&& (!!agentId || !row.isSidechain);
+}
+
+/**
  * 从各个项目下的主文件构造目录，子代理在打开主会话时展开
  * @param ctx 插件资源服务
  */
@@ -74,19 +92,29 @@ async function* discover(ctx: PluginContext) {
 		if (!id) continue;
 		let custom, auto, prompt, client, workspace;
 		try {
-			const head = await ctx.files.text(file.key, 128 * 1024);
-			for (const raw of head.split("\n")) {
-				if (!raw.trim()) continue;
-				const row = JSON.parse(raw);
-				if (!row || (row.sessionId && row.sessionId !== id) || row.isSidechain) continue;
-				client ??= clients.get(row.entrypoint);
-				workspace ??= string(row.cwd)?.replace(/^\\\\\?\\/, "");
-				if (row.type === "custom-title") custom = caption(row.customTitle) ?? custom;
-				if (row.type === "ai-title") auto = caption(row.aiTitle) ?? auto;
-				if (row.type === "user" && human(row)) prompt ??= caption(text(row.message?.content));
+			// 首条提问前可能含大图，仅在短预览没有人工标题时扩大采样，仍限制目录读取量
+			let offset = 0;
+			for (const limit of [128 * 1024, 1024 * 1024]) {
+				const head = await ctx.files.text(file.key, limit);
+				const end = file.size <= limit ? head.length : head.lastIndexOf("\n") + 1;
+
+				// 第二次从上次截断行的起点重新读取，损坏行不能遮住后续有效标题
+				for (const raw of head.slice(offset, end).split("\n")) {
+					if (!raw.trim()) continue;
+					let row;
+					try { row = JSON.parse(raw); } catch { continue; }
+					if (!belongs(row, id)) continue;
+					client ??= clients.get(row.entrypoint);
+					workspace ??= string(row.cwd)?.replace(/^\\\\\?\\/, "");
+					if (row.type === "custom-title") custom = caption(row.customTitle) ?? custom;
+					if (row.type === "ai-title") auto = caption(row.aiTitle) ?? auto;
+					if (row.type === "user" && human(row)) prompt ??= caption(text(row.message?.content));
+				}
+				if (file.size <= limit || custom && client && workspace) break;
+				offset = end;
 			}
 		} catch {
-			// 采样可能截断正在写入的行，不影响目录中已确认的字段
+			// 读取失败不影响目录中已确认的字段
 			ctx.signal.throwIfAborted();
 		}
 		yield {
@@ -121,6 +149,261 @@ function project(ref: EvidenceRef, value: unknown, block?: number): EvidenceRef 
 }
 
 /**
+ * 保留非负的耗时或费用估算，包括小数和明确记录的零值
+ * @param value 原始数值
+ */
+function reading(value: unknown) {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * 保留本轮结束的直接依据，不用记录之间的间隔推断执行耗时
+ * @param turn 同一执行流中归属已核对的轮次
+ * @param reason 助手结束标记或用户中断
+ * @param evidence 只投影结束标记和来源的证据
+ * @param at 结束记录的时间戳，单位为毫秒
+ */
+function observeEnd(turn: Entity, reason: "end_turn" | "stop_sequence" | "user_interrupt", evidence: EvidenceRef, at?: number) {
+	// 后续通知或重复标记不能开启新的结束记录
+	const attributes = turn.attributes!;
+	if (attributes.turnEndReason) return;
+	attributes.turnEndReason = reason;
+	if (at !== undefined && (turn.start === undefined || at >= turn.start)) attributes.observedEnd = at;
+	turn.evidence.push({ ...evidence, label: "轮次结束依据" });
+
+	// 正常结束只表明助手停止本轮响应，不能据此判断用户任务是否完成
+	if (reason === "user_interrupt") turn.outcome = "cancelled";
+	attributes.explanation += reason === "user_interrupt" ? "，收到用户中断标记" : "，助手以 " + reason + " 标记停止响应";
+}
+
+/**
+ * 在主会话范围核对唯一的排队交付和移除记录，两者可以按任意顺序写入
+ * @param trace 本次追踪
+ * @param queues 具有完整组合键的交付和移除记录
+ * @param parents 由唯一派发关系确认的子代理和上级执行者
+ */
+function linkQueue(trace: Trace, queues: QueueIndex, parents: Map<string, string>) {
+	for (const [key, inputs] of queues.deliveries) {
+		const candidates = queues.removals.get(key);
+		if (!candidates) continue;
+		const input = inputs[0]!;
+		const removal = candidates[0]!;
+		if (inputs.length !== 1 || candidates.length !== 1) {
+			trace.diagnostics.push({ message: "排队交付与移除记录无法唯一对应", entity: input.id,
+				candidates: [...inputs, ...candidates].map(item => item.id) });
+			continue;
+		}
+
+		// 部分子代理的任务通知由上级队列移除，人工补充和同伴消息始终要求同流
+		const task = input.attributes?.origin === "task-notification";
+		if (input.actor !== removal.actor && (!task || parents.get(input.actor!) !== removal.actor)) continue;
+		const kind = task ? "任务通知" : input.kind === "message.user" ? "人工补充" : "同伴消息";
+		removal.attributes!.explanation = "通过命令标识和交付批次确认此操作对应一条" + kind;
+		removal.attributes!.preview = preview(kind, string(removal.attributes?.preview));
+		input.evidence.push({ ...removal.evidence[0]!, label: "队列移除" });
+		trace.relations.push({ from: input.id, to: removal.id, kind: "references", confidence: "confirmed" });
+	}
+}
+
+/**
+ * 提取编辑工具和终端文件差异共用的行范围及补丁正文
+ * @param hunks 客户端记录的结构化补丁
+ */
+function patchHunks(hunks: unknown) {
+	return Array.isArray(hunks) ? hunks.flatMap((hunk: any) => {
+		if (![hunk?.oldStart, hunk?.oldLines, hunk?.newStart, hunk?.newLines].every(n => count(n) !== undefined)
+			|| !Array.isArray(hunk.lines) || !hunk.lines.every((line: unknown) => typeof line === "string")) return [];
+		const { oldStart, oldLines, newStart, newLines, lines } = hunk;
+
+		// 范围必须与上下文、增删行相符，保留首行从零开始的创建或删除补丁
+		let removed = 0, added = 0;
+		for (const line of lines) {
+			if (line.startsWith(" ")) { removed++; added++; }
+			else if (line.startsWith("-")) removed++;
+			else if (line.startsWith("+")) added++;
+			else if (!line.startsWith("\\ ")) return [];
+		}
+		if (!lines.length || removed !== oldLines || added !== newLines) return [];
+		return [{ oldStart, oldLines, newStart, newLines, lines }];
+	}) : undefined;
+}
+
+/**
+ * 提取已通过工具参数保护的文件路径，遮盖占位符不能充当文件标识
+ * @param value 原始文件路径
+ */
+function receiptKey(value: unknown) {
+	const key = string(toolInput(string(value)));
+	return key === hidden ? undefined : key;
+}
+
+/**
+ * 仅采纳任务清单的已知状态，避免将任务说明拼接进结果预览
+ * @param value 任务当前状态或更新前后的状态
+ */
+function itemStatus(value: unknown) {
+	return typeof value === "string" && taskStates.has(value) ? value : undefined;
+}
+
+/**
+ * 核对命令回执中明确报告的变更文件，未返回差异的路径仅保留定位
+ * @param diff 终端工具的 `bashEditDiff`
+ */
+function bashChanges(diff: any) {
+	if (!diff || typeof diff !== "object") return;
+	const unavailable = flag(diff.unavailable);
+	const paths = new Set<string>();
+	const patches = new Map<string, ReturnType<typeof patchHunks>>();
+	if (!unavailable) {
+		for (const value of Array.isArray(diff.changedFiles) ? diff.changedFiles : []) {
+			const path = receiptKey(value);
+			if (path) paths.add(path);
+		}
+
+		// 同一路径出现多份候选补丁时不拼接，避免重复或冲突的内容冒充单份变更
+		for (const file of Array.isArray(diff.files) ? diff.files : []) {
+			const path = receiptKey(file?.filePath);
+			if (!path) continue;
+			paths.add(path);
+			patches.set(path, patches.has(path) ? undefined : patchHunks(file.hunks));
+		}
+	}
+	return { unavailable, files: [...paths].map(path => ({ path, hunks: patches.get(path) })) };
+}
+
+/**
+ * 只保留可归到单次调用的状态、终端输出、派发和文件回执，避免带入附件或内部草稿
+ * @param value 唯一结果块所在行的 `toolUseResult`
+ * @returns 缺少结构化回执时返回空值，输出仍可来自结果块本身
+ */
+function toolReceipt(value: any) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return;
+
+	// 只有带文件操作和路径的写入回执才能提供实际落盘文本，避免误用搜索结果或网页正文
+	const fileOperation = value.type === "create" || value.type === "update" ? string(value.type) : undefined;
+	const changedPath = fileOperation || Array.isArray(value.structuredPatch) ? receiptKey(value.filePath) : undefined;
+	const written = fileOperation && changedPath && typeof value.content === "string" ? toolInput(value.content) : undefined;
+
+	// 读取、检索和网页回执只保留结构化范围及统计值，避免重复复制文件原文、命中列表或网页内容
+	const file = value.file;
+	const filePath = string(toolInput(string(file?.filePath)));
+	return {
+		status: string(value.status), interrupted: flag(value.interrupted),
+		success: flag(value.success), backgroundTaskId: taskKey(value.backgroundTaskId),
+		persistedOutputSize: count(value.persistedOutputSize), timedOutAfterMs: count(value.timedOutAfterMs),
+		bashEditDiff: bashChanges(value.bashEditDiff), stoppedTaskId: taskKey(value.task_id),
+		exitCode: Number.isSafeInteger(value.exitCode) ? value.exitCode : undefined,
+		durationMs: reading(value.durationMs), totalDurationMs: reading(value.totalDurationMs), durationSeconds: reading(value.durationSeconds),
+		stdout: value.isImage ? undefined : string(value.stdout), stderr: string(value.stderr),
+		agentId: string(value.agentId), agentType: string(value.agentType), totalToolUseCount: count(value.totalToolUseCount),
+		file: file && typeof file === "object" ? { filePath, startLine: count(file.startLine), numLines: count(file.numLines),
+			totalLines: count(file.totalLines) } : undefined,
+		numFiles: count(value.numFiles), numLines: count(value.numLines), totalLines: count(value.totalLines),
+		truncated: flag(value.truncated), totalMatches: count(value.totalMatches), countIsComplete: flag(value.countIsComplete),
+		code: count(value.code), bytes: count(value.bytes), searchCount: count(value.searchCount),
+		questionCount: Array.isArray(value.questions) ? value.questions.length : undefined,
+		answerCount: value.answers && typeof value.answers === "object" && !Array.isArray(value.answers) ? Object.keys(value.answers).length : undefined,
+		storedTaskCount: Array.isArray(value.tasks) ? value.tasks.length : undefined,
+		taskItemId: taskKey(value.task?.id ?? value.taskId), taskStatus: itemStatus(value.statusChange?.to ?? value.task?.status),
+		previousTaskStatus: itemStatus(value.statusChange?.from), updatedFieldCount: Array.isArray(value.updatedFields) ? value.updatedFields.length : undefined,
+		unchanged: value.type === "file_unchanged" ? true : undefined, fileOperation, changedPath,
+		written: typeof written === "string" ? written : undefined,
+		structuredPatch: patchHunks(value.structuredPatch), originalFile: typeof value.originalFile === "string" ? value.originalFile : undefined
+	};
+}
+
+/**
+ * 将已配对的回执细节同时显示在调用和返回上，仅在返回活动概括实际结果
+ * @param call 工具请求，保留原始参数和请求的范围
+ * @param result 唯一匹配的返回活动
+ * @param receipt 提取自返回行的可公开字段
+ */
+function describeReceipt(call: Entity, result: Entity, receipt: NonNullable<ReturnType<typeof toolReceipt>>) {
+	let fields: Record<string, unknown>;
+	let summary: string | undefined;
+	switch (call.title) {
+		case "Bash": {
+			const { persistedOutputSize, timedOutAfterMs, bashEditDiff } = receipt;
+			const changedFileCount = bashEditDiff?.unavailable ? undefined : bashEditDiff?.files.length;
+			const patchFileCount = bashEditDiff?.unavailable ? undefined : bashEditDiff?.files.filter(file => file.hunks?.length).length;
+			fields = { persistedOutputSize, timedOutAfterMs, changedFileCount, patchFileCount, diffUnavailable: bashEditDiff?.unavailable };
+			summary = preview(persistedOutputSize === undefined ? undefined : "另存输出 " + persistedOutputSize + " 字节",
+				bashEditDiff?.unavailable ? "文件差异不可用" : changedFileCount === undefined ? undefined : "变更 " + changedFileCount + " 个文件");
+			break;
+		}
+		case "TaskCreate":
+		case "TaskUpdate":
+		case "TaskGet":
+		case "TaskList": {
+			const { taskItemId, taskStatus, previousTaskStatus, updatedFieldCount, storedTaskCount } = receipt;
+			fields = { taskStatus, previousTaskStatus, updatedFieldCount, storedTaskCount };
+			if (taskItemId) fields.taskItemId = taskItemId;
+			const previous = previousTaskStatus && taskStates.get(previousTaskStatus);
+			const current = taskStatus && taskStates.get(taskStatus);
+			summary = preview(taskItemId ? "任务 " + taskItemId : undefined,
+				storedTaskCount === undefined ? undefined : storedTaskCount + " 项任务",
+				previous && current ? previous + " → " + current : current,
+				updatedFieldCount === undefined ? undefined : "更新 " + updatedFieldCount + " 个字段");
+			break;
+		}
+		case "Edit":
+		case "MultiEdit":
+		case "Write":
+			fields = { fileOperation: receipt.fileOperation };
+			summary = receipt.fileOperation === "create" ? "创建文件" : receipt.fileOperation === "update" ? "更新文件" : undefined;
+			break;
+		case "Read": {
+			if (receipt.unchanged) {
+				fields = { fileOperation: "file_unchanged", readPath: receipt.file?.filePath };
+				summary = "文件未变化，回执未重复返回文件内容";
+				break;
+			}
+
+			// 行号从 1 开始，读到 0 行时保留读数，不构造倒置的起止范围
+			if (!receipt.file) return;
+			const { filePath, startLine, numLines, totalLines } = receipt.file;
+			const last = startLine && numLines ? count(startLine + numLines - 1) : undefined;
+			const range = last !== undefined && (totalLines === undefined || last <= totalLines)
+				? last === startLine ? "第 " + last + " 行" : "第 " + startLine + "–" + last + " 行"
+				: numLines === undefined ? undefined : "读取 " + numLines + " 行";
+			fields = { readPath: filePath, readStartLine: startLine, readLineCount: numLines, totalLines };
+			summary = preview(range, totalLines === undefined ? undefined : "文件共 " + totalLines + " 行");
+			if (range) call.attributes!.preview = preview(filePath ?? string(call.attributes?.path), range);
+			break;
+		}
+		case "Glob":
+		case "Grep": {
+			const { numFiles, numLines, totalLines, truncated, totalMatches, countIsComplete } = receipt;
+			fields = { numFiles, matchLines: numLines, totalMatchLines: totalLines, truncated, totalMatches, countIsComplete };
+			summary = preview(numLines === undefined ? undefined : "返回 " + numLines + " 行",
+				totalMatches !== undefined ? "匹配 " + totalMatches + " 项" : numLines === undefined && numFiles !== undefined ? "返回 " + numFiles + " 个文件" : undefined,
+				truncated ? "已截断" : undefined, countIsComplete === false ? "计数不完整" : undefined);
+			break;
+		}
+		case "WebFetch": {
+			const { code, bytes } = receipt;
+			const httpStatus = code !== undefined && code >= 100 && code <= 599 ? code : undefined;
+			fields = { httpStatus, bytes };
+			summary = preview(httpStatus === undefined ? undefined : "HTTP " + httpStatus, bytes === undefined ? undefined : bytes + " 字节");
+			break;
+		}
+		case "WebSearch":
+			fields = { searchCount: receipt.searchCount };
+			summary = receipt.searchCount === undefined ? undefined : "回执记录 " + receipt.searchCount + " 次搜索";
+			break;
+		case "AskUserQuestion":
+			fields = { questionCount: receipt.questionCount, answerCount: receipt.answerCount };
+			summary = receipt.answerCount === undefined ? undefined : "收到 " + receipt.answerCount + " 项答复";
+			break;
+		default:
+			return;
+	}
+	Object.assign(call.attributes!, fields);
+	Object.assign(result.attributes!, fields);
+	if (summary) result.attributes!.preview = summary;
+}
+
+/**
  * 按消息聚合本地报告的用量，保留每次采样，变化时优先采用带停止原因的末次读数
  * @param trace 本次追踪
  * @param model 同一 message.id 的模型活动
@@ -136,14 +419,13 @@ function measure(trace: Trace, model: Entity) {
 	if (changed) trace.diagnostics.push({ entity: model.id, severity: "info", message: "同一响应的用量发生更新，保留所有采样并只计一次" });
 
 	// Claude 的普通输入、缓存读取和缓存写入互不重叠
-	const valid = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-	const input = [usage.input_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].filter(valid);
+	const input = [usage.input_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(count).filter(n => n !== undefined);
 	const values = new Map([
 		["tokens.input", input.length ? input.reduce((a, b) => a + b, 0) : undefined], ["tokens.output", usage.output_tokens],
 		["tokens.cached", usage.cache_read_input_tokens], ["tokens.created", usage.cache_creation_input_tokens]
 	]);
-	for (const [metric, count] of values) if (valid(count)) {
-		trace.measurements.push({ metric, mode: "delta", unit: "token", scope: model.actor!, subject: model.id, value: count,
+	for (const [metric, amount] of values) if (count(amount) !== undefined) {
+		trace.measurements.push({ metric, mode: "delta", unit: "token", scope: model.actor!, subject: model.id, value: amount,
 			deduplicationKey: model.id + "/" + metric, evidence: [model.evidence[value.evidence]!] });
 	}
 }
@@ -177,6 +459,104 @@ async function backupRevision(ctx: PluginContext, trace: Trace, session: string,
 }
 
 /**
+ * 按轮次目录核对目标文件，将同一 Windows 盘符绝对路径统一为反斜杠表示
+ * @param path 文件历史中的相对路径或工具回执中的路径
+ * @param cwd 已核实检查点对应的工作目录，省略时只接受绝对路径
+ */
+function historyPath(path: string, cwd?: string) {
+	// 仅对 Windows 盘符路径转换分隔符，不解析驱动器相对路径、共享目录或上级目录
+	const prefix = /^\\\\\?\\/;
+	const windows = /^[a-z]:[\\/]/i;
+	const base = cwd?.replace(prefix, "");
+	const name = path.replace(prefix, "");
+	const absolute = windows.test(name) || name.startsWith("/");
+	if (!absolute && (!base || !windows.test(base) && !base.startsWith("/") || /^[a-z]:|^\\/i.test(name))) return;
+	const full = absolute ? name : base!.replace(/[\\/]$/, "") + "/" + name;
+	const normalized = windows.test(full) ? full.replaceAll("\\", "/") : full;
+	if (normalized.includes("//") || normalized.split("/").some(segment => segment === "." || segment === "..")) return;
+	return windows.test(normalized) ? normalized.replaceAll("/", "\\") : normalized;
+}
+
+/**
+ * 按检查点、声明和路径核实同一执行流的文件历史，保留原始记录和版本键
+ * @param trace 本次追踪，工具配对及变更版本已经建立
+ * @param owners 本执行流中的活动及其直接归属
+ */
+function linkFileHistory(trace: Trace, owners: Map<Entity, Entity>) {
+	const history = new Map<string, Entity>();
+	const edits: Candidates = new Map();
+	const paths = new Set<string>();
+	const turns: Candidates = new Map();
+	const written = new Map(trace.revisions.map(revision => [revision.entity, revision.artifact]));
+	for (const [entity] of owners) {
+		if (entity.kind === "file") history.set(entity.id, entity);
+		if (entity.kind === "turn") add(turns, entity.attributes?.uuid, entity);
+		if (entity.kind !== "tool" || entity.outcome !== "success" || !["Edit", "Write", "MultiEdit", "Read"].includes(entity.title)) continue;
+		const read = string(entity.attributes?.readPath ?? entity.attributes?.path);
+		const path = entity.title === "Read" ? read : written.get(entity.id);
+		const absolute = path && historyPath(path);
+		if (absolute) paths.add(absolute);
+		if (entity.title !== "Read") add(edits, entity.attributes?.uuid, entity);
+	}
+	if (!history.size) return;
+
+	// 增量可以先于声明写入，必须在整条流读取后按声明标识和目标文件双重核实
+	const replaced = new Set<string>();
+	for (const revision of trace.revisions) {
+		const file = history.get(revision.entity);
+		const turn = file && owners.get(file);
+		if (!file || !turn || !revision.checkpoint || turns.get(revision.checkpoint)?.length !== 1
+			|| turn.attributes?.uuid !== revision.checkpoint) continue;
+		const target = historyPath(revision.artifact, string(turn.attributes?.cwd));
+		if (!target || !paths.has(target)) continue;
+		if (file.attributes?.sourceType === "file-history-delta") {
+			const key = string(file.attributes.fileMessageId);
+			const matches = key && edits.get(key)?.filter(call => written.get(call.id) === target && owners.get(owners.get(call)!) === turn);
+			if (!matches || matches.length !== 1) continue;
+			trace.relations.push({ from: file.id, to: matches[0]!.id, kind: "references", confidence: "confirmed" });
+		}
+		if (revision.artifact === target) continue;
+		replaced.add(revision.artifact);
+		revision.artifact = target;
+	}
+
+	// 旧路径仍可能承载其他未确认的版本或读取，不可直接删除
+	if (!replaced.size) return;
+	for (const revision of trace.revisions) replaced.delete(revision.artifact);
+	for (const relation of trace.relations) replaced.delete(relation.to);
+	trace.artifacts = trace.artifacts.filter(item => !replaced.has(item.id));
+}
+
+/**
+ * 将原生差异块转为统一补丁，未提供差异时保留空值
+ * @param hunks 已核对字段的文件差异块
+ */
+function patchText(hunks: ReturnType<typeof patchHunks>) {
+	if (!hunks?.length) return;
+	const headers = hunks.map(hunk => "@@ -" + hunk.oldStart + "," + hunk.oldLines + " +" + hunk.newStart + "," + hunk.newLines + " @@");
+	return { range: headers.join("、"), text: hunks.map((hunk, i) => headers[i] + "\n" + hunk.lines.join("\n")).join("\n") };
+}
+
+/**
+ * 关联已收到停止回执的唯一同流后台任务，不根据请求本身改写后台任务终态
+ * @param trace 本次追踪
+ * @param launched 已收到后台启动回执的工具
+ * @param stops 停止调用、回执和双方一致的任务标识
+ */
+function linkStops(trace: Trace, launched: Candidates, stops: [Entity, Entity, string][]) {
+	for (const [call, result, key] of stops) {
+		const targets = launched.get(key);
+		const target = targets?.[0];
+		if (!target || targets?.length !== 1 || target.sequence >= call.sequence) continue;
+		const started = target.evidence[1]?.line;
+		const requested = call.evidence[0]?.line;
+		if (!started || !requested || started >= requested) continue;
+		for (const entity of [call, result]) Object.assign(entity.attributes!, { taskId: key, status: "stopped" });
+		trace.relations.push({ from: call.id, to: target.id, kind: "references", confidence: "confirmed" });
+	}
+}
+
+/**
  * 校验工具声明和返回的唯一性，结合结构化回执还原工具及文件操作
  * @param trace 本次追踪
  * @param calls 声明索引
@@ -184,6 +564,8 @@ async function backupRevision(ctx: PluginContext, trace: Trace, session: string,
  * @param owners 内容块所属对象
  */
 function pair(trace: Trace, calls: Candidates, results: Candidates, owners: Map<Entity, Entity>) {
+	const launched: Candidates = new Map();
+	const stops: [Entity, Entity, string][] = [];
 	for (const [key, outputs] of results) {
 		const candidates = calls.get(key) ?? [];
 		const call = candidates[0];
@@ -198,30 +580,90 @@ function pair(trace: Trace, calls: Candidates, results: Candidates, owners: Map<
 		owners.set(result, call);
 		call.evidence.push(...result.evidence);
 		const attr = call.attributes!;
-		const receipt = result.attributes?.receipt as any;
+		const receipt = result.attributes?.receipt as ReturnType<typeof toolReceipt>;
 		const input = attr.input as any;
 		attr.output = result.attributes?.output;
-		attr.agentId = string(receipt?.agentId);
+		attr.agentId = receipt?.agentId;
+		attr.agentType ??= receipt?.agentType;
+		attr.totalToolUseCount = receipt?.totalToolUseCount;
 		attr.exitCode = receipt?.exitCode;
 		attr.status = receipt?.status;
-		call.end = result.start;
-		const duration = receipt?.durationMs ?? receipt?.totalDurationMs;
-		if (Number.isFinite(duration) && duration >= 0) call.duration = duration;
-		call.outcome = result.attributes?.denied ? "denied" : receipt?.interrupted ? "cancelled"
-			: result.attributes?.error || receipt?.status === "failed" || (typeof attr.exitCode === "number" && attr.exitCode !== 0) ? "failed"
-			: receipt?.status === "async_launched" ? "pending" : "success";
-		result.outcome = call.outcome;
+		attr.interrupted = result.attributes?.interrupted;
+		attr.denialKind = result.attributes?.denialKind;
+		if (receipt?.stdout && receipt.stdout !== attr.output) attr.stdout = receipt.stdout;
+		if (receipt?.stderr && receipt.stderr !== attr.output) attr.stderr = receipt.stderr;
+		if (receipt) describeReceipt(call, result, receipt);
 
-		// 只记录有结果的实际文件操作，不把提议中的修改或当前工作树当作历史
-		const path = string(input?.file_path);
-		if (call.outcome !== "success" || !path || !["Read", "Edit", "Write", "MultiEdit"].includes(call.title)) continue;
+		// 采用包含执行流、物理行号和块下标的活动标识，避免同名工具或复用的原生标识合并异常
+		result.attributes!.callEntity = call.id;
+		result.attributes!.displayName = (attr.displayName ?? call.title) + "结果";
+		if (attr.track) result.attributes!.track = attr.track;
+
+		// 工具回执优先采用明确的毫秒字段，WebSearch 的秒数换算后再次排除溢出
+		const seconds = receipt?.durationSeconds;
+		call.duration = receipt?.durationMs ?? receipt?.totalDurationMs ?? (seconds === undefined ? undefined : reading(seconds * 1000));
+		attr.reportedDuration = call.duration;
+
+		// 消息时间戳只说明从调用到收到结果的跨度，倒序时间不能用于构造执行区间
+		if (result.start !== undefined && call.start !== undefined && result.start >= call.start) {
+			call.end = result.start;
+			attr.wallDuration = result.start - call.start;
+		}
+		// 终端可在运行一段时间后才切到后台，以真实启动回执为准，不能凭请求参数判断
+		const backgroundTaskId = call.title === "Bash" ? receipt?.backgroundTaskId : undefined;
+		const background = receipt?.status === "async_launched" || backgroundTaskId && !receipt?.status;
+		call.outcome = result.attributes?.denied ? "denied" : attr.interrupted ? "cancelled"
+			: result.attributes?.error || receipt?.success === false || receipt?.status === "failed"
+				|| (typeof attr.exitCode === "number" && attr.exitCode !== 0) ? "failed"
+			: background ? "pending" : "success";
+		result.outcome = call.outcome;
+		if (call.outcome === "pending") {
+			for (const entity of [call, result]) Object.assign(entity.attributes!, {
+				backgroundTask: true, backgroundTaskId, status: "async_launched", agentId: receipt?.agentId
+			});
+			result.attributes!.preview = preview("已在后台启动", string(result.attributes?.preview));
+			add(launched, backgroundTaskId ?? receipt?.agentId, call);
+		}
+		if (call.outcome !== "success") continue;
+
+		// 停止请求需要独立回执中的任务标识，禁止用命令行或相邻事件反推关联
+		if (call.title === "TaskStop" && receipt?.stoppedTaskId && receipt.stoppedTaskId === input?.task_id) {
+			stops.push([call, result, receipt.stoppedTaskId]);
+		}
+
+		// 终端仅采纳明确列出的变更路径，缺少补丁时不从工作区读取或推断新旧内容
+		if (call.title === "Bash" && receipt?.bashEditDiff) {
+			for (const [i, change] of receipt.bashEditDiff.files.entries()) {
+				const path = historyPath(change.path) ?? change.path;
+				if (!trace.artifacts.some(artifact => artifact.path === path)) trace.artifacts.push({ id: path, path });
+				trace.revisions.push({ id: call.id + "/file/" + i, entity: call.id, artifact: path, epoch: result.sequence,
+					evidence: call.evidence, patch: patchText(change.hunks)?.text });
+			}
+			continue;
+		}
+
+		// 只记录有结果的实际文件操作，遮盖占位符不能充当文件路径或修改后的内容
+		const rawPath = call.title === "Read" ? receipt?.file?.filePath ?? string(input?.file_path) : receipt?.changedPath ?? string(input?.file_path);
+		if (!rawPath || rawPath === hidden || !["Read", "Edit", "Write", "MultiEdit"].includes(call.title)) continue;
+		const path = historyPath(rawPath) ?? rawPath;
 		if (!trace.artifacts.some(artifact => artifact.path === path)) trace.artifacts.push({ id: path, path });
-		const patch = Array.isArray(receipt?.structuredPatch) ? receipt.structuredPatch.map((hunk: any) =>
-			"@@ -" + hunk.oldStart + "," + hunk.oldLines + " +" + hunk.newStart + "," + hunk.newLines + " @@\n" + (hunk.lines ?? []).join("\n")).join("\n") : undefined;
-		trace.revisions.push({ id: call.id, entity: call.id, artifact: path, epoch: result.sequence, evidence: call.evidence, patch,
+
+		// 读取保留到文件的关联和证据，只有实际编辑才生成修改版本
+		if (call.title === "Read") {
+			trace.relations.push({ from: call.id, to: path, kind: "reads", confidence: "confirmed" });
+			continue;
+		}
+
+		// 写入回执可能带有客户端补充的内容，优先采用实际回执，同路径缺少回执正文时才保留请求文本
+		const patch = patchText(receipt?.structuredPatch);
+		if (patch) attr.patchRange = patch.range;
+		const written = receipt?.written ?? (rawPath === input?.file_path ? input?.content : undefined);
+		trace.revisions.push({ id: call.id, entity: call.id, artifact: path, epoch: result.sequence, evidence: call.evidence, patch: patch?.text,
 			before: typeof receipt?.originalFile === "string" ? receipt.originalFile : undefined,
-			after: call.title === "Write" && typeof input.content === "string" ? input.content : undefined });
+			after: call.title === "Write" && typeof written === "string" && written !== hidden ? written : undefined });
 	}
+	linkStops(trace, launched, stops);
+	linkFileHistory(trace, owners);
 }
 
 /**
@@ -230,24 +672,31 @@ function pair(trace: Trace, calls: Candidates, results: Candidates, owners: Map<
  * @param trace 本次追踪
  * @param session 主会话 ID
  * @param path JSONL 文件
+ * @param queues 本次主会话共享的排队交付索引
  * @param agentId 子代理 ID，主流省略
  */
-async function stream(ctx: PluginContext, trace: Trace, session: string, path: string, agentId?: string): Promise<Stream> {
+async function stream(ctx: PluginContext, trace: Trace, session: string, path: string, queues: QueueIndex, agentId?: string): Promise<Stream> {
 	const scope = agentId ?? session;
 	const evidence: EvidenceRef[] = [{ path }];
 	let meta;
 	if (agentId) {
 		const key = path.replace(/\.jsonl$/, ".meta.json");
 		try {
-			meta = await ctx.json(key);
-			const { toolUseId, agentType, parentAgentId, stoppedByUser } = meta;
-			evidence.push(project({ path: key }, { toolUseId, agentType, parentAgentId, stoppedByUser }));
+			const data = await ctx.json(key);
+			meta = { toolUseId: string(data?.toolUseId), agentType: string(data?.agentType), parentAgentId: string(data?.parentAgentId),
+				stoppedByUser: flag(data?.stoppedByUser), description: string(data?.description), spawnDepth: count(data?.spawnDepth) };
+			evidence.push(project({ path: key }, meta));
 		} catch {
 			ctx.signal.throwIfAborted();
 		}
 	}
 	const title = agentId ? (string(meta?.agentType) ?? "Agent") + " · " + agentId : "Claude Code";
 	const agent: Entity = { id: scope, actor: scope, kind: agentId ? "agent" : "session", title, type: "event",
+		attributes: agentId ? { sessionId: session, agentId, displayName: "子代理", callId: meta?.toolUseId, agentType: meta?.agentType,
+			parentAgentId: meta?.parentAgentId, stoppedByUser: meta?.stoppedByUser, spawnDepth: meta?.spawnDepth,
+			description: meta?.description, preview: preview(meta?.agentType, meta?.description ?? agentId),
+			explanation: "子代理使用独立的执行流，可通过唯一匹配的派发调用定位上级任务" }
+			: { sessionId: session, displayName: "Claude Code 主会话", explanation: "主会话按日志顺序记录提问、模型响应和工具调用" },
 		sequence: trace.entities.length, outcome: meta?.stoppedByUser ? "cancelled" : undefined, evidence };
 	trace.actors.push({ id: scope, name: title, role: "agent" });
 	trace.entities.push(agent);
@@ -259,19 +708,42 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 	const snapshots: Candidates = new Map();
 	const summaries: Candidates = new Map();
 	const models = new Map<string, Entity>();
+	const replies: Entity[] = [];
 	const owners = new Map<Entity, Entity>();
 	const links: Array<[Entity, Candidates, string, string]> = [];
-	const deliveries: Candidates = new Map();
+	const decisions: Entity[] = [];
+	const tasks = new Map<Entity, string>();
 	let turn: Entity | undefined;
+	let closingModel: Entity | undefined;
 
 	for await (const { value: row, ref } of ctx.jsonl(path)) {
-		if (!row || (row.sessionId && row.sessionId !== session) || (row.agentId && row.agentId !== agentId) || (!agentId && row.isSidechain)) {
+		if (!belongs(row, session, agentId)) {
 			trace.diagnostics.push({ message: "跳过归属其他执行流的记录", entity: scope, evidence: [project(ref, { type: row?.type })] });
 			continue;
 		}
-		const at = Date.parse(row.timestamp ?? row.snapshot?.timestamp);
+
+		// 仅解析时间文本，异常字段不能中断本行及后续记录的回放
+		const timestamp = string(row.timestamp) ?? string(row.snapshot?.timestamp);
+		const at = timestamp ? Date.parse(timestamp) : NaN;
 		const start = Number.isFinite(at) ? at : undefined;
 		const base = scope + "/" + ref.line;
+
+		// 子代理的时间坐标只表示首条有时间的记录，不能据此推定实际启动和结束时刻
+		if (agentId && start !== undefined && agent.start === undefined) {
+			agent.start = start;
+			agent.attributes!.firstRecordTime = start;
+			agent.attributes!.explanation += "，时间定位到子代理日志首条有时间的记录";
+			agent.evidence.push({ ...project(ref, { timestamp }), label: "首条带时间的记录" });
+		}
+
+		/**
+		 * 建立带当前行位置和执行归属的活动，内容块沿用原始下标
+		 * @param kind 活动类别
+		 * @param title 保留配对与角色识别所需的原始名称
+		 * @param ev 当前活动允许展示的证据
+		 * @param extra 状态、结构化属性和关联标识
+		 * @param owner 已确认的上级活动，缺省归入当前轮次或执行流
+		 */
 		const emit = (kind: string, title: string, ev: EvidenceRef, extra: Partial<Entity> = {}, owner = turn ?? agent): Entity => {
 			const entity: Entity = { id: base + "/" + kind + "/" + (ev.block ?? ""), actor: scope, kind, type: "event", title,
 				start, sequence: trace.entities.length, evidence: [ev], ...extra };
@@ -282,83 +754,178 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 		const msg = row.message;
 		const content = msg?.content;
 		const blocks = Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];
-		const count = blocks.filter((block: any) => block?.type === "tool_result").length;
+		const resultCount = blocks.filter((block: any) => block?.type === "tool_result").length;
 
 		// 快照指向用户输入，增量的 messageId 则指向工具声明所在的助手行
 		if (row.type === "file-history-snapshot" || row.type === "file-history-delta") {
 			const snapshot = row.type === "file-history-snapshot";
 			const checkpoint = snapshot ? row.messageId : row.snapshotMessageId;
-			const entity = emit("file", snapshot ? "文件历史快照" : "文件历史增量", ref, { attributes: { checkpoint, path: row.trackingPath } });
+			const files = snapshot ? row.snapshot?.trackedFileBackups : string(row.trackingPath) && { [row.trackingPath]: row.backup };
+			const entries = files && typeof files === "object" && !Array.isArray(files) ? Object.entries(files) : undefined;
+			const trackedCount = snapshot ? entries?.length : undefined;
+			const backupVersion = count(row.backup?.version);
+			const facts = { checkpoint, fileMessageId: string(row.messageId), path: string(row.trackingPath),
+				trackedCount, backupVersion, isSnapshotUpdate: flag(row.isSnapshotUpdate) };
+			const attributes = { ...facts, sourceType: row.type, preview: snapshot
+				? trackedCount === undefined ? undefined : "跟踪 " + trackedCount + " 个文件"
+				: preview(facts.path, backupVersion === undefined ? undefined : "备份 v" + backupVersion),
+				explanation: snapshot ? "在关联输入处记录文件检查点和已跟踪的备份" : "记录文件与检查点的对应关系，备份只反映当时保存的内容" };
+			const entity = emit("file", snapshot ? "文件历史快照" : "文件历史增量", ref, { attributes });
 			if (snapshot) add(snapshots, checkpoint, entity);
 			else links.push([entity, snapshots, checkpoint, "checkpoint"]);
 			links.push([entity, uuids, row.messageId, "references"]);
-			const files = snapshot ? row.snapshot?.trackedFileBackups : string(row.trackingPath) && { [row.trackingPath]: row.backup };
-			for (const [path, backup] of Object.entries(files ?? {})) await backupRevision(ctx, trace, session, entity, path, backup, checkpoint);
+			for (const [path, backup] of entries ?? []) await backupRevision(ctx, trace, session, entity, path, backup, checkpoint);
 			continue;
 		}
+
+		// 压缩摘要仅记录来源和锚点，允许边界引用文件后方的摘要
 		if (row.subtype === "compact_boundary" || row.isCompactSummary) {
 			const m = row.compactMetadata;
-			const attributes = { before: m?.preTokens, after: m?.postTokens, trigger: m?.trigger, anchor: m?.preservedSegment?.anchorUuid };
+			const duration = reading(m?.durationMs);
+
+			// 保留段内可能夹有独立队列记录，仅统计显式列出的标识，不根据行号差值估算
+			const preserved = m?.preservedMessages;
+			const facts = { before: count(m?.preTokens), after: count(m?.postTokens), trigger: string(m?.trigger),
+				preservedCount: Array.isArray(preserved?.uuids) ? preserved.uuids.length : undefined,
+				referenceCount: Array.isArray(preserved?.allUuids) ? preserved.allUuids.length : undefined,
+				headUuid: string(m?.preservedSegment?.headUuid), tailUuid: string(m?.preservedSegment?.tailUuid),
+				anchor: string(m?.preservedSegment?.anchorUuid), uuid: string(row.uuid) };
+			const attributes = { ...facts, sourceType: row.isCompactSummary ? "isCompactSummary" : "compact_boundary",
+				explanation: row.isCompactSummary ? "压缩生成的内部摘要，仅保留可核对的元数据" : "记录压缩前后的上下文规模，读数差值不能直接换算为费用",
+				masked: row.isCompactSummary ? true : undefined, preview: preview(facts.trigger,
+					facts.before === undefined ? undefined : "压缩前 " + facts.before + " Token",
+					facts.after === undefined ? undefined : "压缩后 " + facts.after + " Token") };
 			const entity = emit(row.isCompactSummary ? "context" : "compaction", row.isCompactSummary ? "压缩摘要" : "上下文压缩",
-				project(ref, attributes), { attributes, duration: m?.durationMs });
+				project(ref, { ...facts, durationMs: duration, isCompactSummary: flag(row.isCompactSummary) }), { attributes, duration });
 			add(uuids, row.uuid, entity);
 			if (row.type === "user" && row.isCompactSummary) add(summaries, row.uuid, entity);
 			if (attributes.anchor) links.push([entity, summaries, attributes.anchor, "references"]);
-			if (Number.isSafeInteger(attributes.after) && attributes.after >= 0) trace.measurements.push({ subject: entity.id,
+			if (attributes.after !== undefined) trace.measurements.push({ subject: entity.id,
 				metric: "context.tokens", mode: "gauge", unit: "token", value: attributes.after, scope, evidence: entity.evidence });
 			continue;
 		}
+
+		// 同一执行流反复保存的费用是累计估算，保留定价不完整的标记
 		if (row.type === "cost-state") {
-			const attributes = { cost: row.totalCostUSD, pricingIncomplete: row.hasUnknownModelCost, modelUsage: row.modelUsage };
-			const entity = emit("claude.cost", "客户端累计费用估算", project(ref, attributes), { attributes });
-			if (Number.isFinite(attributes.cost) && attributes.cost >= 0) trace.measurements.push({
-				subject: entity.id, metric: "cost.usd", unit: "USD", value: attributes.cost, mode: "estimate",
+			const cost = reading(row.totalCostUSD);
+			const facts = { cost, pricingIncomplete: flag(row.hasUnknownModelCost), modelUsage: row.modelUsage,
+				costStartTime: reading(row.startTime), totalDuration: reading(row.totalDuration), totalToolDuration: reading(row.totalToolDuration),
+				totalAPIDuration: reading(row.totalAPIDuration), totalAPIDurationWithoutRetries: reading(row.totalAPIDurationWithoutRetries),
+				totalLinesAdded: count(row.totalLinesAdded), totalLinesRemoved: count(row.totalLinesRemoved) };
+			const attributes = { ...facts, sourceType: row.type, explanation: "这是客户端按已知定价保存的累计估算，实际计费以账单为准",
+				preview: preview(cost === undefined ? undefined : cost + " USD", facts.pricingIncomplete ? "定价不完整" : undefined) };
+			const entity = emit("claude.cost", "客户端累计费用估算", project(ref, facts), { attributes });
+			if (cost !== undefined) trace.measurements.push({
+				subject: entity.id, metric: "cost.usd", unit: "USD", value: cost, mode: "estimate",
 				scope, deduplicationKey: scope, evidence: entity.evidence
 			});
 			continue;
 		}
 		if (row.type === "system" && row.subtype === "api_error") {
-			const attributes = { status: row.error?.status, retry: row.retryAttempt, retries: row.maxRetries, retryAfter: row.retryInMs };
-			emit("claude.apiError", "模型请求异常", project(ref, attributes), { outcome: "failed", attributes });
+			const facts = { httpStatus: count(row.error?.status), retry: count(row.retryAttempt), retries: count(row.maxRetries), retryAfter: count(row.retryInMs) };
+			const attributes = { ...facts, sourceType: row.subtype, recordType: row.type,
+				explanation: "模型请求发生异常，重试延迟表示计划等待的时长，无法据此确认重试结果",
+				preview: preview(facts.httpStatus === undefined ? undefined : "HTTP " + facts.httpStatus,
+					facts.retryAfter === undefined ? undefined : facts.retryAfter + " ms 后重试") };
+			emit("claude.apiError", "模型请求异常", project(ref, facts), { outcome: "failed", attributes });
 			continue;
 		}
-		if (row.type === "queue-operation" && row.operation === "remove") {
-			const queue = emit("claude.queue", "队列交付", project(ref, { command: row.commandUuid, delivery: row.deliveryId, reason: row.reason }));
-			if (row.commandUuid && row.deliveryId) add(deliveries, JSON.stringify([row.commandUuid, row.deliveryId]), queue);
+
+		// 只有移除记录可与补充输入核对，缺少任意关联键都不能按时间或位置补配
+		if (row.type === "queue-operation") {
+			const operation = string(row.operation);
+			const reason = string(row.reason);
+			const commandUuid = string(row.commandUuid);
+			const deliveryId = string(row.deliveryId);
+			const facts = { operation, reason, commandUuid, deliveryId, uuid: string(row.uuid) };
+			const attributes = { ...facts, sourceType: row.type, ...queueActivity(operation, reason) };
+			const queue = emit("claude.queue", attributes.displayName, project(ref, { type: row.type, ...facts }), { attributes });
+			if (operation === "remove" && commandUuid && deliveryId) add(queues.removals, JSON.stringify([commandUuid, deliveryId]), queue);
 			continue;
 		}
-		const attachment = row.attachment;
-		if (attachment?.type === "queued_command" && !attachment.isMeta && attachment.humanTurn && attachment.origin?.kind === "human") {
-			const prompt = text(attachment.prompt);
-			const entity = emit("message.user", "用户补充", project(ref, { prompt }), { text: prompt });
-			links.push([entity, deliveries, JSON.stringify([attachment.source_uuid, attachment.delivery_id]), "references"]);
-			add(uuids, row.uuid, entity);
+
+		// 仅公开已确认的人工补充，其他附件只投影来源和可核实的元数据
+		if (row.type === "attachment") {
+			const attachment = row.attachment;
+			const attachmentType = string(attachment?.type);
+			const commandUuid = string(attachment?.source_uuid);
+			const deliveryId = string(attachment?.delivery_id);
+			const facts = { attachmentType, commandUuid, deliveryId, uuid: string(row.uuid),
+				origin: string(attachment?.origin?.kind), humanTurn: flag(attachment?.humanTurn), isMeta: flag(attachment?.isMeta) };
+			const sourceType = attachmentType ?? row.type;
+			if (attachmentType === "queued_command" && !row.isMeta && !attachment.isMeta && facts.humanTurn && facts.origin === "human") {
+				const prompt = text(attachment.prompt);
+				const entity = emit("message.user", "用户补充", project(ref, { ...facts, prompt }), { text: prompt,
+					attributes: { ...facts, sourceType, explanation: "已交付的人工补充输入，沿用当前轮次" } });
+				if (commandUuid && deliveryId) add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
+				add(uuids, row.uuid, entity);
+			} else {
+				const { facts: metadata, ...description } = attachmentActivity(attachment);
+				const visible = { ...facts, ...metadata };
+				const attributes = { ...visible, ...description, sourceType, recordType: row.type, masked: true };
+				const decision = attachmentType === "hook_permission_decision";
+				const entity = emit(decision || attachmentType === "command_permissions" ? "permission" : "claude.attachment",
+					description.displayName, project(ref, visible), { attributes, outcome: decision && attachment.decision === "deny" ? "denied" : undefined });
+				if (attachmentType === "queued_command" && facts.origin === "task-notification") rememberNotification(entity, row);
+				if (attachmentType === "queued_command" && (facts.origin === "peer" || facts.origin === "coordinator")) rememberPeer(entity, attachment);
+				if (decision) decisions.push(entity);
+				if (!decision && string(entity.attributes?.callId)) links.push([entity, calls, attachment.toolUseID, "references"]);
+				if (attachmentType === "task_status" && attachment.taskType === "local_agent" && string(attachment.taskId)) {
+					tasks.set(entity, attachment.taskId);
+				}
+				if (attachmentType === "queued_command" && commandUuid && deliveryId && (facts.origin === "task-notification" || facts.origin === "peer")) {
+					add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
+				}
+			}
 			continue;
 		}
 
 		// 工具结果虽然由 user 行承载，不能据此开启下一轮
 		const assistant = row.type === "assistant";
 		if (!assistant && row.type !== "user") {
-			const kind = string(row.subtype) ?? string(row.type) ?? "其他记录";
-			emit(/permission/i.test(kind) ? "permission" : "claude.record", kind, project(ref, { type: kind, uuid: row.uuid }));
+			const { attributes, facts } = recordActivity(row);
+			const kind = /permission/i.test(attributes.sourceType) ? "permission" : "claude.record";
+			emit(kind, attributes.sourceType, project(ref, facts), { attributes });
 			continue;
 		}
 		const visible = assistant || human(row);
-		if (!visible && !count) {
+		const position = { promptIndex: count(row.turnPosition?.promptIndex), turnIndex: count(row.turnPosition?.turnIndex) };
+		if (!visible && !resultCount) {
 			const cancelled = /^\[Request interrupted by user(?: for tool use)?\]$/.test(text(content).trim());
 			const notice = row.origin?.kind === "task-notification";
-			emit(cancelled ? "claude.interrupt" : "context", cancelled ? "用户中断" : notice ? "任务通知" : "内部消息",
-				project(ref, { uuid: row.uuid, origin: row.origin?.kind }), { outcome: cancelled ? "cancelled" : undefined });
-			if (cancelled && turn) {
-				turn.end = start;
-				turn.outcome = "cancelled";
-			}
+			const facts = { uuid: string(row.uuid), origin: string(row.origin?.kind), isMeta: flag(row.isMeta),
+				senderTaskId: row.origin?.kind === "peer" ? taskKey(row.origin.senderTaskId) : undefined,
+				turnCompanion: flag(row.turnCompanion), callId: row.turnCompanion ? string(row.sourceToolUseID) : undefined, ...position };
+			const sender = facts.origin === "coordinator" ? "协调者消息" : facts.origin === "peer" ? "同伴消息" : undefined;
+			const attributes = { ...facts, sourceType: row.type, masked: cancelled ? undefined : true,
+				displayName: cancelled ? "用户中断" : notice ? "任务通知" : facts.turnCompanion ? "轮次补充上下文" : sender ?? "内部消息",
+				track: sender ? "agent" : undefined,
+				explanation: cancelled ? "用户请求中断当前轮次" : notice ? "后台任务发来的通知，不开启新的提问"
+					: facts.turnCompanion ? "附加到当前轮次的内部上下文，只在来源标识唯一时关联工具"
+					: sender ? "代理之间的内部消息，仅显示来源，不计作用户提问" : "客户端写入的内部信息，仅保留来源标记" };
+
+			// 内部正文不可见，仍可定位到原数组中的每个内容块
+			const evidence = project(ref, cancelled ? { ...facts, interrupted: true, timestamp } : facts, Array.isArray(content) && blocks.length ? 0 : undefined);
+			const entity = emit(cancelled ? "claude.interrupt" : "context", attributes.displayName,
+				evidence, { attributes, outcome: cancelled ? "cancelled" : undefined });
+			for (let i = 1; i < blocks.length; i++) entity.evidence.push(project(ref, facts, i));
+			if (facts.callId) links.push([entity, calls, facts.callId, "references"]);
+			if (notice && !cancelled) rememberNotification(entity, row);
+			if (sender && !cancelled) rememberPeer(entity, row);
+			if (cancelled && turn) observeEnd(turn, "user_interrupt", evidence, start);
 			continue;
 		}
-		if (!assistant && visible && !count && blocks.length) {
-			const prompt = text(content);
-			turn = emit("turn", prompt.slice(0, 80) || "用户输入", project(ref, { uuid: row.uuid }), { attributes: { cwd: row.cwd } }, agent);
+		if (!assistant && visible && !resultCount && blocks.length) {
+			// 标题只说明轮次来源，提问交给宿主整体遮盖后生成短预览
+			const facts = { uuid: string(row.uuid), cwd: string(row.cwd), origin: string(row.origin?.kind),
+				permissionMode: string(row.permissionMode), ...position };
+			const attributes = { ...facts, sourceType: row.type, preview: string(text(content)),
+				explanation: agentId ? "上级派发的输入开启子代理轮次" : "本次输入开启一轮对话，工具结果和补充消息沿用这轮上下文" };
+			turn = emit("turn", agentId ? "子代理轮次" : "用户输入", project(ref, facts), { attributes }, agent);
+			closingModel = undefined;
 		}
+
+		// 停止原因可能单独写在没有用量的末行，不应丢失之前的有效采样
 		let model: Entity | undefined;
 		if (assistant) {
 			const messageId = string(msg?.id);
@@ -368,10 +935,30 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 			else {
 				model = emit("model", string(msg?.model) ?? "模型响应", reference, {
 					keys: messageId ? [{ namespace: "claude.message", scope: session, value: messageId }] : [],
-					attributes: { model: msg?.model, messageId, samples: [] }
+					attributes: { sourceType: row.type, displayName: "模型响应", model: string(msg?.model), messageId, samples: [],
+						explanation: "同一执行流内按响应标识合并采样，优先使用带停止原因的末次用量" }
 				});
 				if (messageId) models.set(messageId, model);
 				else if (msg?.usage) trace.diagnostics.push({ message: "缺少消息 ID，用量未参与汇总", entity: model.id });
+			}
+			const attributes = model.attributes!;
+			attributes.model ??= string(msg?.model);
+			if (string(msg?.stop_reason)) attributes.stopReason = msg.stop_reason;
+			attributes.preview = preview(string(attributes.model), string(attributes.stopReason));
+
+			// 迟到的其他轮次标记不能结束当前轮次，工具派发同样不算本轮结束
+			if (turn && owners.get(model) === turn && (msg?.stop_reason === "end_turn" || msg?.stop_reason === "stop_sequence")) {
+				const end = project(ref, { id: messageId, uuid: string(row.uuid), stop_reason: msg.stop_reason, timestamp });
+				const state = turn.attributes!;
+				if (!state.turnEndReason) {
+					closingModel = model;
+					observeEnd(turn, msg.stop_reason, end, start);
+				} else if (closingModel === model && state.turnEndReason === msg.stop_reason && start !== undefined
+					&& (turn.start === undefined || start >= turn.start) && (typeof state.observedEnd !== "number" || start > state.observedEnd)) {
+					// 同一响应的多个分块可能各带停止标记，保留最后一个有效时刻及其原始证据
+					state.observedEnd = start;
+					turn.evidence[turn.evidence.length - 1] = { ...end, label: "轮次结束依据" };
+				}
 			}
 			if (msg?.usage) (model.attributes!.samples as any[]).push({
 				usage: msg.usage, line: ref.line, stop: msg.stop_reason, evidence: model.evidence.length - 1
@@ -379,44 +966,123 @@ async function stream(ctx: PluginContext, trace: Trace, session: string, path: s
 			add(uuids, row.uuid, model);
 		}
 
-		// 原始下标包括未展示的思考和图片块，不能依据过滤后的数组重新编号
+		// 同一行只产生一条人工发言，快照按整条消息的 UUID 引用，附件也可以单独定位
+		if (!assistant && visible && !resultCount) {
+			const parts = blocks.flatMap((block: any, i: number) => block?.type === "text" && string(block.text) ? [i] : []);
+			const imageCount = blocks.filter((block: any) => block?.type === "image").length;
+			const documentCount = blocks.filter((block: any) => block?.type === "document").length;
+			const first = parts[0] ?? blocks.findIndex((block: any) => block?.type === "image" || block?.type === "document");
+			if (first >= 0) {
+				const body = text(content);
+				const title = agentId ? "派发输入" : body ? "用户" : imageCount ? "图片输入" : "文档输入";
+				const attributes = { sourceType: row.type, uuid: string(row.uuid), imageCount: imageCount || undefined,
+					documentCount: documentCount || undefined, textBlockCount: parts.length > 1 ? parts.length : undefined,
+					masked: !body || undefined, explanation: agentId ? "上级代理交付给子代理的任务输入"
+						: imageCount || documentCount ? "本次输入的文字合并展示，附件仅保留类型、数量和原始位置" : "本轮输入中的可见文本" };
+
+				// 多段正文交由宿主整体遮盖，块级证据不再单独复制可能被截开的敏感文本
+				const evidence = blocks.flatMap((block: any, i: number) => {
+					if (block?.type !== "text" && block?.type !== "image" && block?.type !== "document") return [];
+					const facts = block.type === "text" && parts.length === 1 ? { type: block.type, text: block.text } : { type: block.type };
+					return [project(ref, facts, Array.isArray(content) ? i : undefined)];
+				});
+				const ev = evidence.find((item: EvidenceRef) => item.block === first) ?? evidence[0]!;
+				const entity = emit("message.user", title, ev, { attributes, text: body || undefined, evidence });
+				add(uuids, row.uuid, entity);
+			}
+		}
+
+		// 原始下标包括遮盖的思考和图片块，不能依据过滤后的数组重新编号
 		for (const [i, block] of blocks.entries()) {
 			if (!block) continue;
 			const index = Array.isArray(content) ? i : undefined;
-			if (assistant && block.type === "tool_use") {
-				const attributes = { input: block.input, uuid: row.uuid, callId: block.id, path: block.input?.file_path, command: block.input?.command };
-				const entity = emit("tool", string(block.name) ?? "工具调用", project(ref, block, index), {
+			if (assistant && (block.type === "thinking" || block.type === "redacted_thinking")) {
+				// 只记录块的存在，禁止将思考正文、签名或密文复制到活动与证据中
+				const attributes = { sourceType: block.type, masked: true, track: "model",
+					explanation: "仅标记所属模型响应与原始内容块位置，不展示思考内容" };
+				emit("claude.thinking", block.type === "thinking" ? "思考片段" : "已遮盖的思考片段",
+					project(ref, { type: block.type }, index), { type: "observation", attributes }, model);
+			} else if (assistant && block.type === "tool_use") {
+				// 工具原名用于派发和文件判断，单独提供中文名称与轨道用途
+				const name = string(block.name) ?? "工具调用";
+				const input = toolInput(block.input);
+				const attributes = { input, uuid: row.uuid, callId: block.id, sourceType: string(block.name) ?? block.type,
+					...toolActivity(name, input) };
+				const entity = emit("tool", name, project(ref, { type: block.type, name: block.name, id: block.id, input }, index), {
 					type: "span", outcome: "pending", attributes, keys: string(block.id) ? [{ namespace: "claude.tool", scope: session, value: block.id }] : []
 				}, model);
 				add(calls, block.id, entity);
+				if (name === "SendMessage") rememberPeer(entity, block);
 				if (!string(block.id)) trace.diagnostics.push({ message: "工具声明缺少调用标识", entity: entity.id });
 			} else if (!assistant && block.type === "tool_result") {
-				const receipt = count === 1 && typeof row.toolUseResult === "object" ? row.toolUseResult : undefined;
-				const attributes = { output: text(block.content), assistant: row.sourceToolAssistantUUID, error: block.is_error,
-					denied: count === 1 && row.toolDenialKind === "user-rejected", receipt };
-				const entity = emit("tool.result", "工具返回", project(ref, { id: block.tool_use_id, ...attributes }, index), { attributes });
-				if (attributes.denied) emit("permission", "用户拒绝授权", project(ref, { toolDenialKind: row.toolDenialKind }), { outcome: "denied" }, entity);
+				// 行级回执与拒绝标记都只归给唯一结果，附件块和思考块不进入输出
+				const receipt = resultCount === 1 ? toolReceipt(row.toolUseResult) : undefined;
+				const denialKind = resultCount === 1 ? string(row.toolDenialKind) : undefined;
+				const facts = { output: text(block.content), assistant: string(row.sourceToolAssistantUUID), error: flag(block.is_error),
+					callId: string(block.tool_use_id), denialKind, receipt };
+				const rule = denialKind === "permission-rule";
+				const attributes = { ...facts, sourceType: block.type, status: receipt?.status,
+					interrupted: denialKind === "interrupted" ? true : receipt?.interrupted,
+					denied: rule || denialKind === "user-rejected" ? true : undefined,
+					exitCode: receipt?.exitCode,
+					explanation: "工具返回的可见输出，只有调用标识和来源唯一匹配时才更新对应请求" };
+				const entity = emit("tool.result", "工具返回", project(ref, facts, index), { attributes });
+				if (attributes.denied) emit("permission", rule ? "权限规则拒绝" : "用户拒绝标记", project(ref, { toolDenialKind: denialKind }), {
+					outcome: "denied", attributes: { sourceType: "toolDenialKind", denialKind, callId: facts.callId,
+						explanation: rule ? "权限规则阻止了这次工具调用，不能据此判断用户是否手动拒绝"
+							: "客户端将原调用标为用户拒绝，若涉及计划模式切换，仍需核对后续执行记录" }
+				}, entity);
 				add(results, block.tool_use_id, entity);
 				add(uuids, row.uuid, entity);
 				if (!string(block.tool_use_id)) trace.diagnostics.push({ message: "工具返回缺少调用标识", entity: entity.id });
-			} else if (visible && block.type === "text" && string(block.text)) {
+			} else if (visible && (assistant || resultCount) && block.type === "text" && string(block.text)) {
+				const attributes = { sourceType: row.type, uuid: string(row.uuid), explanation: assistant
+					? "模型响应中的可见文本" : agentId ? "上级代理交付给子代理的任务输入" : "本轮输入中的可见文本" };
 				const entity = emit(assistant ? "message.assistant" : "message.user", assistant ? "助手" : agentId ? "派发输入" : "用户",
-					project(ref, block, index), { text: block.text }, model ?? turn);
-				if (!assistant) add(uuids, row.uuid, entity);
-			} else if (!assistant && visible && block.type === "image") {
-				emit("message.user", "图片输入", project(ref, { type: "image" }, index));
+					project(ref, { type: block.type, text: block.text }, index), { text: block.text, attributes }, model ?? turn);
+				if (assistant) replies.push(entity);
+				else add(uuids, row.uuid, entity);
+			} else if (!assistant && visible && (block.type === "image" || block.type === "document")) {
+				// 附件与正文分别提供证据，仅正文所在的消息进入对话目录
+				const image = block.type === "image";
+				const attributes = { sourceType: block.type, masked: true, explanation: "仅标记输入中的附件类型和原始内容块位置" };
+				emit("claude.attachment", image ? "图片输入" : "文档输入",
+					project(ref, { type: block.type }, index), { attributes });
 			}
 		}
 	}
 	pair(trace, calls, results, owners);
+
+	// 停止原因可能出现在同一响应的末行，只有明确派发工具的发言才归入进度
+	for (const reply of replies) {
+		const reason = owners.get(reply)?.attributes?.stopReason;
+		if (reason === "tool_use") reply.attributes!.phase = "commentary";
+	}
+
+	// 权限钩子必须位于已确认的一对调用和回执之间，不能根据相邻位置推测授权对象
+	for (const decision of decisions) {
+		const key = string(decision.attributes?.callId);
+		if (!key) continue;
+		const call = calls.get(key)?.[0];
+		const result = results.get(key)?.[0];
+		if (!call || result?.attributes?.callEntity !== call.id || decision.sequence <= call.sequence || decision.sequence >= result.sequence) continue;
+		owners.set(decision, call);
+		decision.attributes!.callEntity = call.id;
+	}
 	for (const entity of models.values()) measure(trace, entity);
-	for (const [entity, owner] of owners) trace.relations.push({ from: owner.id, to: entity.id, kind: "contains", confidence: "confirmed" });
+	for (const [entity, owner] of owners) {
+		// 拒绝授权从唯一配对的结果继承调用标识，未配对的权限事件保留独立身份
+		if (entity.kind === "permission" && owner.kind === "tool.result" && owner.attributes?.callEntity) {
+			entity.attributes!.callEntity = owner.attributes.callEntity;
+		}
+		trace.relations.push({ from: owner.id, to: entity.id, kind: "contains", confidence: "confirmed" });
+	}
 	for (const [entity, index, key, kind] of links) {
 		const candidates = index.get(key);
 		if (candidates?.length === 1) trace.relations.push({ from: entity.id, to: candidates[0]!.id, kind, confidence: "confirmed" });
 		else if (candidates) trace.diagnostics.push({ entity: entity.id, message: "关联标识有多个候选", candidates: candidates.map(e => e.id) });
 	}
-	return { calls, agent, tool: string(meta?.toolUseId), parent: string(meta?.parentAgentId) };
+	return { calls, tasks, agent, tool: string(meta?.toolUseId), parent: string(meta?.parentAgentId) };
 }
 
 /**
@@ -429,13 +1095,14 @@ async function* open(ctx: PluginContext, entry: EntryPoint) {
 	const session = sessionFile.exec(path)?.[1];
 	if (!session || entry.id !== session) throw new Error("Claude Code 主会话路径或身份无效");
 	const trace: Trace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
-	const main = await stream(ctx, trace, session, path);
+	const queues: QueueIndex = { deliveries: new Map(), removals: new Map() };
+	const main = await stream(ctx, trace, session, path, queues);
 	const streams = new Map<string, Stream>([[session, main]]);
 	const prefix = path.slice(0, -6) + "/subagents/";
 	for await (const file of ctx.files.glob(prefix + "agent-*.jsonl")) {
 		const agent = /^agent-([\w-]+)\.jsonl$/.exec(file.name)?.[1];
 		if (!agent || streams.has(agent) || !file.key.startsWith(prefix)) continue;
-		streams.set(agent, await stream(ctx, trace, session, file.key, agent));
+		streams.set(agent, await stream(ctx, trace, session, file.key, queues, agent));
 	}
 
 	// 先登记全部候选，再将一对一且无循环的执行流挂到派发工具下
@@ -467,6 +1134,17 @@ async function* open(ctx: PluginContext, entry: EntryPoint) {
 		parents.set(child.id, call.actor!);
 		trace.relations.push({ from: call.id, to: child.id, kind: "contains", confidence: "confirmed" });
 	}
+	linkQueue(trace, queues, parents);
+	linkPeers(trace, parents);
+
+	// 同一上级下的多个代理可以互相收到状态快照，只引用已核实派发的目标，不改写任务最终状态
+	for (const stream of streams.values()) for (const [status, target] of stream.tasks) {
+		const parent = parents.get(target);
+		if (parent && (stream.agent.id === parent || parents.get(stream.agent.id) === parent)) {
+			trace.relations.push({ from: status.id, to: target, kind: "references", confidence: "confirmed" });
+		}
+	}
+	linkNotifications(trace);
 	yield trace;
 }
 
@@ -475,15 +1153,9 @@ export default definePlugin({
 	provides: ["claude.session", "claude.message", "claude.tool"],
 	source: { discover, open },
 	contributes: {
-		fields: [
-			{ id: "model", type: "string", title: "模型", searchable: true },
-			{ id: "path", type: "string", title: "文件路径", searchable: true },
-			{ id: "usageStatus", type: "string", title: "计量依据" },
-			{ id: "samples", type: "string", title: "用量采样" }
-		],
-		tracks: [{ id: "agents", type: "event", kind: "agent", title: "代理派发" }],
+		fields, inspectors,
+		tracks: [{ id: "agents", type: "event", kind: "agent", title: "子代理日志" }],
 		columns: [{ id: "model", title: "模型", field: "model" }],
-		inspectors: [{ id: "usage", title: "响应读数", type: "json", fields: ["usageStatus", "samples"] }],
 		metrics: [
 			{ id: "tokens.input", title: "输入", unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "tokens.output", title: "输出", unit: "token", aggregation: "sum", mode: "delta" },

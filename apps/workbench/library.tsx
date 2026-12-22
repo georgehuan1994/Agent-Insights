@@ -460,11 +460,11 @@ export function Commands({theme,reset,focusLibrary,focusPlugins,focusQuery}: {
 			if (sessions.length===12) break;
 		}
 		if (data) for (const row of data.rows) {
-			if (row.title.toLowerCase().includes(search) || row.text?.toLowerCase().includes(search) ||
-				typeof row.attributes?.sourceType==="string" && row.attributes.sourceType.toLowerCase().includes(search) ||
-				typeof row.attributes?.preview==="string" && row.attributes.preview.toLowerCase().includes(search)) {
-				// 上下文命中项沿用执行记录的分栏和保护标签，悬停仍可查看完整的单行说明
-				const caption = row.kind==="context" ? <ActivityCaption row={row} chat={data.chat}/> : undefined;
+			// 配对区间同时接受起止协议名，中文用途和原始标题也能定位到同一项
+			const a = row.attributes;
+			if ([row.title,row.text,a?.displayName,a?.sourceType,a?.endSourceType,a?.preview]
+				.some(value=>typeof value==="string" && value.toLowerCase().includes(search))) {
+				const caption = row.kind==="context" || a?.sourceType ? <ActivityCaption row={row} chat={data.chat}/> : undefined;
 				events.push([activityLabel(row,data.chat),"#"+row.sequence,()=>select(row.id,true,{view:at.view==="对话"?"对话":"事件"}),caption]);
 			}
 			if (events.length===36) break;
@@ -473,6 +473,11 @@ export function Commands({theme,reset,focusLibrary,focusPlugins,focusQuery}: {
 			if (!file.path.toLowerCase().includes(search)) continue;
 			const rev = data?.info.revisions.find(v=>v.artifact===file.id);
 			if (rev) files.push([file.path,"",()=>select(rev.entity,true,{view:"文件",version:rev.id})]);
+			else {
+				// 没有修改版本时仍可通过文件名定位已确认的读取记录
+				const read = data?.info.relations.find(r=>r.kind==="reads" && r.confidence==="confirmed" && r.to===file.id);
+				if (read) files.push([file.path,"读取",()=>select(read.from,true,{view:"文件",panel:"详情"})]);
+			}
 			if (files.length===12) break;
 		}
 	}
