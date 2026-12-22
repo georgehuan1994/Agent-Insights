@@ -7,7 +7,7 @@ import { ActivityCaption } from "./chat.tsx";
 import { activityLabel } from "./conversation.ts";
 import type { SessionRow } from "../../packages/engine/protocol.ts";
 import { Dialog, duration, IconButton, modifier, Popup, pref, save, Summary } from "./display.tsx";
-import { discover, load, move, open, preferred, select, update, useApp, views } from "./model.ts";
+import { discover, load, open, preferred, select, switchView, update, useApp, views } from "./model.ts";
 import "./explorer.css";
 
 /** 按展示顺序关联内置来源的插件 ID 和快捷筛选名称 */
@@ -36,11 +36,34 @@ interface Group {
 	items:SessionRow[];
 }
 
+/** 在工作台内保留本页目录状态，切换面板与跨越抽屉断点时共用 */
+export function useDirectory() {
+	return useRef({
+		/** 目录搜索条件，与分析区的活动筛选相互独立 */
+		filters:{text:"",plugin:"",client:"",workspace:"",kind:"",period:0,host:""},
+
+		/** 已折叠的分组键，如 `stars` */
+		collapsed:new Set<string>(),
+
+		/** 虚拟列表距离顶部的滚动偏移，单位为像素 */
+		offset:0,
+
+		/** 上次在目录自动定位的执行入口，空字符串表示尚未定位 */
+		revealed:"",
+
+		/** 是否已选择初始目录，防止重新挂载时覆盖手动选择 */
+		initialized:false
+	});
+}
+
 /**
  * 按客户端、项目和来源筛选原生会话或宿主诊断入口
- * @param props 会话列表的关闭操作
+ * @param props 目录的恢复状态与关闭操作
  */
-export function Library({onClose}: {
+export function Library({directory,onClose}: {
+	/** 上次离开目录时的筛选、分组及滚动位置 */
+	directory:ReturnType<typeof useDirectory>;
+
 	/** 关闭会话浏览器 */
 	onClose:()=>void;
 }) {
@@ -49,35 +72,29 @@ export function Library({onClose}: {
 
 	// 从关联或链接打开 UED 记录后仍展示普通会话，只恢复有独立入口的诊断分类
 	const diagnostic = catalog.plugins.filter(p=>p.diagnostic && p.id!=="ued");
-	const [initial] = useState(()=>catalog.sessions.find(s=>s.diagnostic && diagnostic.some(p=>p.id===s.plugin) && s.entries.some(e=>e.id===entry)));
+	const [filters,setFilters] = useState(()=>{
+		const saved = directory.current;
+		if (saved.initialized) return saved.filters;
+		const initial = catalog.sessions.find(s=>s.diagnostic && diagnostic.some(p=>p.id===s.plugin) && s.entries.some(e=>e.id===entry));
+		return initial ? {...saved.filters,kind:initial.diagnostic ?? "",host:initial.plugin} : saved.filters;
+	});
+	const {text,plugin,client,workspace,kind,period,host}=filters;
 
 	// 快捷按钮与更多筛选共用插件 ID，其他插件仍可通过下拉菜单选择
 	const agents = catalog.plugins.filter(p=>!p.diagnostic);
-	const [text,setText] = useState("");
-	const [plugin,setPlugin] = useState("");
-	const [client,setClient] = useState("");
-	const [workspace,setWorkspace] = useState("");
 	const [extra,setExtra] = useState(false);
-	const [kind,setKind] = useState<string>(initial?.diagnostic ?? "");
-	const [period,setPeriod] = useState(0);
-	const [host,setHost] = useState(initial?.plugin ?? "");
 	const [favorites,setFavorites] = useState(()=>pref<string[]>("stars",[]));
-	const [collapsed,setCollapsed] = useState(new Set<string>());
+	const [collapsed,setCollapsed] = useState(()=>directory.current.collapsed);
 	const scroller = useRef<HTMLDivElement>(null);
 	const filterCount = [kind,client,workspace,period,plugin].filter(Boolean).length;
 	const quickSelected = quickAgents.some(([id])=>id===plugin);
 
 	/**
-	 * 重置来源相关的条件，切换诊断模式时同时清空搜索文本
-	 * @param mode 诊断分类，常规会话省略
+	 * 切换诊断入口时清空搜索文本，仅重置筛选时保留原搜索
+	 * @param next 目标诊断插件标识，空字符串表示返回普通会话
 	 */
-	function resetFilters(mode?:string) {
-		setKind(mode ?? "");
-		setWorkspace("");
-		setClient("");
-		setPeriod(0);
-		setPlugin("");
-		if (mode!==undefined) setText("");
+	function resetFilters(next?:string) {
+		setFilters({host:next ?? host,kind:next?"window":"",text:next===undefined?text:"",workspace:"",client:"",period:0,plugin:""});
 	}
 
 	// 先筛选和排序，再折叠分组，目录总数不受折叠状态影响
@@ -119,21 +136,44 @@ export function Library({onClose}: {
 	},[items]);
 	const virtual = useVirtualizer({
 		count:items.length,getScrollElement:()=>scroller.current,getItemKey:getKey,
-		estimateSize:index=>"items" in items[index]! ? 30 : 50,overscan:8
+		estimateSize:index=>"items" in items[index]! ? 30 : 50,overscan:8,
+		initialOffset:()=>directory.current.offset
 	});
+	const [visible,setVisible]=useState(false);
 
-	// 修改筛选后从第一项开始，避免沿用上一次搜索留下的滚动位置
-	useLayoutEffect(()=>{virtual.scrollToOffset(0);},[text,kind,client,workspace,period,plugin,host,virtual]);
+	// 刚挂载的分栏宽度可能为零，浏览器会忽略初始滚动，宽度变化本身也不一定触发虚拟列表重绘
+	useLayoutEffect(()=>{
+		const node=scroller.current!;
+		const observer=new ResizeObserver(()=>{
+			if (!node.clientWidth) return;
+			observer.disconnect();
+			node.scrollTop=directory.current.offset;
+			setVisible(true);
+		});
+		observer.observe(node);
+		return ()=>observer.disconnect();
+	},[directory]);
+
+	// 新筛选从第一项开始，重新挂载时沿用上次的滚动位置
+	useLayoutEffect(()=>{
+		const saved=directory.current;
+		if (saved.filters!==filters) {
+			saved.offset=0;
+			virtual.scrollToOffset(0);
+		}
+		saved.filters=filters;
+		saved.collapsed=collapsed;
+		saved.initialized=true;
+	},[directory,filters,collapsed,virtual]);
 
 	// 刷新时链接中的入口可能早于目录到达，等目录包含该会话后再定位，后续加载其他来源时不打断手动滚动
-	const revealed = useRef("");
 	useLayoutEffect(()=>{
-		if (!entry || entry===revealed.current) return;
+		if (!visible || !entry || entry===directory.current.revealed) return;
 		const index = items.findIndex(row=>!("items" in row) && row.entries.some(e=>e.id===entry));
 		if (index<0) return;
-		revealed.current=entry;
+		directory.current.revealed=entry;
 		virtual.scrollToIndex(index,{align:"auto"});
-	},[entry,catalog,virtual]);
+	},[entry,catalog,virtual,directory,visible]);
 
 	/**
 	 * 提取常规会话中存在的候选值
@@ -194,13 +234,13 @@ export function Library({onClose}: {
 			<div className="row">
 				<div className="input"><Search/>
 					<input type="search" id="findSession" placeholder="搜索会话、项目" aria-label="搜索会话" value={text}
-						onChange={e=>{setText(e.target.value);setCollapsed(new Set());}}
+						onChange={e=>{setFilters({...filters,text:e.target.value});setCollapsed(new Set());}}
 						onKeyDown={e=>{
 							if (e.nativeEvent.isComposing) return;
 							if (e.key==="Escape" && text) {
 								e.preventDefault();
 								e.stopPropagation();
-								setText("");
+								setFilters({...filters,text:""});
 							}
 							if (e.key==="ArrowDown" || e.key==="Enter") {
 								e.preventDefault();
@@ -213,26 +253,26 @@ export function Library({onClose}: {
 							}
 						}}/>
 					{text && <IconButton label="清除会话搜索" icon={X} onClick={()=>{
-						setText("");
+						setFilters({...filters,text:""});
 						document.getElementById("findSession")?.focus();
 					}}/>}
 				</div>
 				{!host && <Popup label="更多筛选" icon={Filter} open={extra} onOpenChange={setExtra}>
 					<div className="session-filters">
-						<label>Agent<select aria-label="Agent" value={plugin} onChange={e=>setPlugin(e.target.value)}>
+						<label>Agent<select aria-label="Agent" value={plugin} onChange={e=>setFilters({...filters,plugin:e.target.value})}>
 							<option value="">全部 Agent</option>
 							{agents.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
 						</select></label>
-						<label>客户端<select aria-label="客户端" value={client} onChange={e=>setClient(e.target.value)}>
+						<label>客户端<select aria-label="客户端" value={client} onChange={e=>setFilters({...filters,client:e.target.value})}>
 							<option value="">全部客户端</option>{distinct("client").map(c=><option key={c}>{c}</option>)}
 						</select></label>
-						<label>项目<select aria-label="项目" value={workspace} onChange={e=>setWorkspace(e.target.value)}>
+						<label>项目<select aria-label="项目" value={workspace} onChange={e=>setFilters({...filters,workspace:e.target.value})}>
 							<option value="">全部项目</option>{distinct("workspace").map(c=><option key={c}>{c}</option>)}
 						</select></label>
-						<label>时间<select aria-label="时间" value={period} onChange={e=>setPeriod(+e.target.value)}>
+						<label>时间<select aria-label="时间" value={period} onChange={e=>setFilters({...filters,period:+e.target.value})}>
 							<option value={0}>全部日期</option>{[1,7,30].map(n=><option key={n} value={n}>最近 {n} 天</option>)}
 						</select></label>
-						<label>状态<select aria-label="状态" value={kind} onChange={e=>setKind(e.target.value)}>
+						<label>状态<select aria-label="状态" value={kind} onChange={e=>setFilters({...filters,kind:e.target.value})}>
 							<option value="">常规会话</option><option value="all">全部会话</option><option value="star">已收藏</option>
 							<option value="archived">已归档</option><option value="children">子代理</option><option value="unavailable">无法打开</option>
 						</select></label>
@@ -240,11 +280,11 @@ export function Library({onClose}: {
 					</div>
 				</Popup>}
 			</div>
-			{host ? <select aria-label="诊断类别" value={kind} onChange={e=>setKind(e.target.value)}>
+			{host ? <select aria-label="诊断类别" value={kind} onChange={e=>setFilters({...filters,kind:e.target.value})}>
 				<option value="window">窗口日志</option><option value="session">宿主会话</option><option value="files">文件追踪</option>
 			</select> : <div className="agent-filters" role="group" aria-label="按 Agent 筛选">
 				{quickAgents.map(([id,label])=><button key={id} data-plugin={id} aria-pressed={plugin===id}
-					disabled={!agents.some(p=>p.id===id)} onClick={()=>setPlugin(plugin===id?"":id)}>
+					disabled={!agents.some(p=>p.id===id)} onClick={()=>setFilters({...filters,plugin:plugin===id?"":id})}>
 					<AgentLogo plugin={id}/>{label}
 				</button>)}
 			</div>}
@@ -253,7 +293,7 @@ export function Library({onClose}: {
 				已应用 {filterCount} 项筛选 <X/>
 			</button>}
 		</div>
-		<div className="scroll sessions" ref={scroller} onKeyDown={navigate}>
+		<div className="scroll sessions" ref={scroller} onKeyDown={navigate} onScroll={e=>{directory.current.offset=e.currentTarget.scrollTop;}}>
 			{!items.length && <p className="empty">{catalog.plugins.some(p=>p.status==="loading") ? "正在发现会话…" : "没有匹配的会话"}</p>}
 			<div style={{height:virtual.getTotalSize(),position:"relative"}}>
 				{virtual.getVirtualItems().map(v=>{
@@ -295,8 +335,7 @@ export function Library({onClose}: {
 		</div>
 		{diagnostic.map(p=><button key={p.id} className="stretch diag" aria-pressed={host===p.id} onClick={()=>{
 			const next = host===p.id?"":p.id;
-			setHost(next);
-			resetFilters(next?"window":"");
+			resetFilters(next);
 			setCollapsed(new Set());
 
 			// 只在进入宿主诊断时自动定位首个可用窗口
@@ -311,21 +350,34 @@ function close() {
 	update({modal:undefined});
 }
 
-/** 展示各来源的扫描状态、耗时和已注册的界面扩展 */
-export function Plugins() {
+/**
+ * 在共享侧栏展示各来源的扫描状态、耗时和已注册的界面扩展
+ * @param props 插件面板的关闭操作
+ */
+export function Plugins({onClose}:{
+	/** 收起当前面板并将焦点还给插件按钮 */
+	onClose:()=>void;
+}) {
 	const catalog = useApp(s=>s.catalog);
+	const error = useApp(s=>s.error);
+	const scanning = !error && catalog.plugins.some(plugin=>plugin.status==="loading");
 	const labels = new Map([["fields","字段"],["metrics","指标"],["tracks","轨道"],["columns","事件列"],["inspectors","检查器"]]);
-	return <Dialog title="插件管理" onClose={close}>
+	return <section className="plugin-panel" aria-label="插件管理">
+		<div className="bar library-head">
+			<b>插件管理</b><small>{catalog.plugins.length}</small><i/>
+			<IconButton label="关闭插件管理" icon={X} onClick={onClose}/>
+		</div>
 		<div className="plugins scroll">
 			{catalog.plugins.map(p=><details key={p.id} open={p.status==="error"}>
 				<Summary>
-					<span className="truncate">{p.name}</span><small>{p.version}</small><i/>
-					<small>{p.count ?? "—"} 项 · {duration(p.elapsed)}</small>
-					<span className={p.status==="error"?"failed":p.status==="loading"?"warn":""}>
-						{{ready:"就绪",loading:"扫描中",error:"异常",missing:"未安装"}[p.status]}
+					<span className="truncate" title={p.name}>{p.name}</span>
+					<span className={{ready:"ready",loading:"warn",error:"failed",missing:"muted"}[p.status]}>
+						{{ready:"就绪",loading:"扫描中",error:"异常",missing:"目录缺失"}[p.status]}
 					</span>
+					<small className="truncate">{p.version && p.version+" · "}{p.count ?? "—"} 项 · {duration(p.elapsed)}</small>
 				</Summary>
-				<p className="note">{p.id}{p.message && " · "+p.message}</p>
+				<p className="note">{p.name} · {p.id}</p>
+				{p.message && <p className={p.status==="error"?"failed":"warn"}>{p.message}</p>}
 				{Object.entries(p.contributes ?? {}).map(([key,values])=><p className="note" key={key}>
 					{labels.get(key) ?? key} · {values.map((v:{
 						/** 插件声明的扩展项名称 */
@@ -335,8 +387,11 @@ export function Plugins() {
 			</details>)}
 			{!catalog.plugins.length && <p className="empty">尚未发现插件</p>}
 		</div>
-		<div className="bar"><small>通过命令行安装和启用插件</small><i/><button onClick={()=>void discover(true)}><Refresh/>重新扫描</button></div>
-	</Dialog>;
+		<div className="plugin-actions">
+			<button disabled={scanning} onClick={()=>void discover(true)}><Refresh/>{scanning?"正在扫描…":"重新扫描"}</button>
+			<small>通过命令行安装和启用插件</small>
+		</div>
+	</section>;
 }
 
 /** 在同一搜索面板中可运行的命令或可定位的对象 */
@@ -369,7 +424,7 @@ function Results({name,items}: {
  * 用命令面板跨视图搜索，正文只检索已载入的摘要
  * @param props 工作台布局与主题操作
  */
-export function Commands({theme,reset,focusLibrary,focusQuery}: {
+export function Commands({theme,reset,focusLibrary,focusPlugins,focusQuery}: {
 	/** 切换主题 */
 	theme:()=>void;
 
@@ -379,6 +434,9 @@ export function Commands({theme,reset,focusLibrary,focusQuery}: {
 	/** 展开会话面板并聚焦搜索框 */
 	focusLibrary:()=>void;
 
+	/** 打开插件侧栏并聚焦插件列表 */
+	focusPlugins:()=>void;
+
 	/** 显示分析视图并聚焦活动筛选框 */
 	focusQuery:()=>void;
 }) {
@@ -387,11 +445,11 @@ export function Commands({theme,reset,focusLibrary,focusQuery}: {
 	const search = q.toLowerCase().trim();
 	const actions:Choice[] = [
 		["定位会话",modifier+"P",focusLibrary],
-		["切换主题","",theme],["重置布局","",reset],["插件管理","",()=>update({modal:"plugin"})]
+		["切换主题","",theme],["重置布局","",reset],["插件管理","",focusPlugins]
 	];
 	if (data) actions.splice(1,0,["筛选活动",modifier+"F",focusQuery]);
 	if (at.entry) actions.push(["重新读取快照","",()=>void load(at.entry)]);
-	const tabs = data ? views.map((view,i):Choice=>["切换至"+view,"Alt + "+(i+1),()=>move({view,reveal:true},true)]) : [];
+	const tabs = data ? views.map((view,i):Choice=>["切换至"+view,"Alt + "+(i+1),()=>switchView(view)]) : [];
 
 	// 各类结果独立限量，长会话只遍历到命中上限，不为未显示的候选创建节点
 	const sessions:Choice[] = [], events:Choice[] = [], files:Choice[] = [];

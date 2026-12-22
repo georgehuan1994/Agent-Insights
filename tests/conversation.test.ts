@@ -35,13 +35,13 @@ test("主线按真实发言分段，筛选保留前后边界和同文消息的�
 
 	// 相邻两次操作之间的发言不命中时，仍能单独展开其中一次操作
 	const hits = new Set(["before","after"]);
-	const filtered = visibleLines(chat,new Set(["after"]),hits,"again");
+	const filtered = visibleLines(chat,new Map([["after",true]]),hits,"again");
 	assert.deepEqual(filtered.map(entry=>["activities" in entry,entry.id]),[
 		[true,"before"],[true,"after"],[false,"after"],[false,"again"]
 	]);
 	assert.equal(hits.size,2);
-	assert.equal(visibleLines(chat,new Set(),new Set()).length,0);
-	assert.deepEqual(visibleLines(chat,new Set(chat.owner.values())).filter(item=>!("activities" in item)),rows);
+	assert.equal(visibleLines(chat,new Map(),new Set()).length,0);
+	assert.deepEqual(visibleLines(chat,new Map([...chat.owner.values()].map(id=>[id,true]))).filter(item=>!("activities" in item)),rows);
 });
 
 test("子代理派发按已确认的包含关系收纳，跨轮次的迟到回复和重放不进入消息目录",()=>{
@@ -61,9 +61,94 @@ test("子代理派发按已确认的包含关系收纳，跨轮次的迟到回�
 	assert.equal(chat.owner.get("late"),"delegate");
 	assert.equal(chat.owner.get("input"),"delegate");
 	assert.equal(chat.owner.get("next"),"next");
+
+	// 子代理的结果晚于第二轮答复出现，仍只能带出第一轮派发时的前文
+	assert.deepEqual(chat.context.get("late"),{turn:root,question:ask});
+	assert.equal(chat.context.get("input"),chat.context.get("delegate"));
+	assert.equal(chat.context.get("answer")?.question,undefined);
 	assert.equal(activityLabel(late,chat),"子代理 · 助手 · 子任务完成");
 	assert.equal(chat.owner.size+chat.messages.length,rows.length);
 	assert.equal(group(rows.slice(-2)).messages.length,0);
+});
+
+test("Codex 同毫秒的进度按原始顺序推进，筛选和乱序返回都不改写主线前文",()=>{
+	const turn = activity("first","turn");
+	const ask = activity("ask","message.user",{start:10});
+	const progress = activity("before","message.assistant",{start:10,attributes:{phase:"commentary"}});
+	const update = activity("after","message.assistant",{start:10,attributes:{phase:"commentary"}});
+	const next = activity("second","turn");
+	const rows = [
+		turn,activity("rules","context"),ask,progress,
+		activity("a","tool",{outcome:"unknown"}),activity("b","tool"),activity("run","command",{outcome:"success"}),
+		activity("out-b","tool.result"),update,next,activity("new","message.user"),activity("out-a","tool.result")
+	];
+	const chat = group(rows,[
+		["rules","first"],["ask","first"],["before","first"],["a","first"],["b","first"],["run","first"],
+		["out-b","b"],["after","first"],["new","second"],["out-a","a"]
+	]);
+
+	// 筛选掉所有主线发言，仍能按活动标识查到该项出现时的提问和进度
+	const hits = new Set(["run","out-a"]);
+	const filtered = visibleLines(chat,new Map([...chat.owner.values()].map(id=>[id,true])),hits);
+	assert.deepEqual(filtered.filter(item=>!("activities" in item)).map(row=>row.id),["run","out-a"]);
+	assert.deepEqual(chat.context.get("rules"),{turn});
+	assert.deepEqual(chat.context.get("ask"),{turn,question:ask});
+	assert.deepEqual(chat.context.get("run"),{turn,question:ask,assistant:progress});
+	assert.equal(chat.context.get("out-b")?.assistant,progress);
+	assert.deepEqual(chat.context.get("second"),{turn:next});
+	assert.deepEqual(chat.context.get("out-a"),{turn,question:ask,assistant:update});
+});
+
+test("Copilot 同一提问下各轮次只继承提问，用户补充保留本轮进度",()=>{
+	const question = activity("question","message.user",{actor:"user"});
+	const first = activity("first","turn",{actor:"copilot"});
+	const second = activity("second","turn",{actor:"copilot"});
+	const assistant = activity("progress","message.assistant");
+	const supplement = activity("steering","message.user",{attributes:{delivery:"steering"}});
+	const chat = group([question,first,assistant,supplement,activity("tool","tool"),second],[
+		["first","question"],["progress","first"],["steering","first"],["tool","first"],["second","question"]
+	]);
+	assert.deepEqual(chat.context.get("progress"),{turn:first,question,assistant});
+	assert.deepEqual(chat.context.get("tool"),{turn:first,question,assistant,supplement});
+	assert.deepEqual(chat.context.get("second"),{turn:second,question});
+});
+
+test("Claude Code 保留图文提问和排队补充，模型内嵌的发言更新同轮工具前文",()=>{
+	const turn = activity("turn","turn");
+	const question = activity("text","message.user");
+	const assistant = activity("progress","message.assistant");
+	const supplement = activity("queue","message.user",{title:"用户补充"});
+	const chat = group([
+		turn,question,activity("image","message.user",{title:"图片输入"}),activity("model","model"),
+		assistant,supplement,activity("invoke","tool")
+	],[
+		["text","turn"],["image","turn"],["model","turn"],["progress","model"],["queue","turn"],["invoke","model"]
+	]);
+	assert.deepEqual(chat.context.get("invoke"),{turn,question,assistant,supplement});
+});
+
+test("无轮次时仅沿同会话或明确执行者展示此前发言，不借用同名来源或后续轮次的内容",()=>{
+	const question = activity("ask","message.user");
+	const assistant = activity("reply","message.assistant");
+	const rows = [
+		activity("main","session"),activity("other","session"),question,assistant,
+		activity("replay","message.assistant",{type:"observation"}),activity("own","tool"),activity("outside","tool"),
+		activity("unknown","command"),activity("same","command",{actor:"main"}),activity("turn","turn"),activity("tail","tool"),
+		activity("actor-message","message.assistant",{actor:"review"}),activity("actor-tool","tool",{actor:"review"})
+	];
+	const chat = group(rows,[
+		["ask","main"],["reply","main"],["replay","main"],["own","main"],["outside","other"],["turn","main"],["tail","main"]
+	]);
+	assert.deepEqual(chat.context.get("own"),{question,assistant});
+	for (const id of ["outside","unknown","same","tail"]) assert.equal(chat.context.has(id),false);
+	assert.equal(chat.context.get("actor-tool")?.assistant?.id,"actor-message");
+
+	// 仅有轮次时保留已知上级，不生成对话发言或执行段
+	const turn = activity("single","turn");
+	const bare = group([activity("early","tool"),turn],[["early","single"]]);
+	assert.deepEqual(bare.context.get("early"),{turn});
+	assert.deepEqual(bare.stream,[]);
+	assert.equal(bare.owner.size,0);
 });
 
 test("主线区分补充和答复阶段，预览清理控制符并保留原文及统计名称",()=>{
@@ -90,7 +175,7 @@ test("长段只展开主动选择的范围，优先展示实际操作与代理�
 	];
 	const chat = group([ask,...actions,activity("done","message.assistant")],[["child","delegate"]]);
 	assert.match(processSummary(actions),/pnpm test、派发子代理/);
-	assert.equal(visibleLines(chat,new Set()).length,3);
-	assert.equal(visibleLines(chat,new Set(["delegate"])).length,actions.length+3);
+	assert.equal(visibleLines(chat,new Map()).length,3);
+	assert.equal(visibleLines(chat,new Map([["delegate",true]])).length,actions.length+3);
 	assert.equal(chat.owner.get("check 4999"),"delegate");
 });

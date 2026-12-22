@@ -30,6 +30,7 @@ async function initialize() {
 	const host = await import(base + "core/host/host.js");
 	const locale = await import(base + "core/i18n/i18n.js");
 	const ui = await import(base + "ui/legacy/legacy.js");
+	const { TimelineSettings } = await import(base + "ui/settings/settings.js");
 	const { ThemeSupport } = await import(base + "ui/legacy/theme_support/theme_support.js");
 
 	/** 将 DevTools 的设置置于子页内存，界面偏好统一交由父页面保存 */
@@ -37,6 +38,9 @@ async function initialize() {
 	const settings = common.Settings.Settings.instance({
 		console: common.Console.Console.instance(), syncedStorage: storage(), globalStorage: storage(), localStorage: storage(),
 	});
+
+	// 两轴沿用现代导航的纵向滚动、Shift 平移和指针缩放，拖动及框选继续交给上游
+	settings.resolve(TimelineSettings.flamechartSelectedNavigationSettingDescriptor).set("modern");
 	locale.DevToolsLocale.DevToolsLocale.instance({
 		create: true, data: { navigatorLanguage: "zh", settingLanguage: "zh", lookupClosestDevToolsLocale: () => "zh" },
 	});
@@ -44,7 +48,85 @@ async function initialize() {
 	ThemeSupport.instance({ setting: settings.createSetting("ui-theme", "default") });
 	ui.ZoomManager.ZoomManager.instance({ forceNew: true, win: window, frontendHost: host.InspectorFrontendHost.InspectorFrontendHostInstance });
 	ui.UIUtils.initializeUIUtils(document);
-	return { FlameChart, ThemeSupport };
+	return { FlameChart, ThemeSupport, mac: host.Platform.isMac() };
+}
+
+/**
+ * 将底部滑块与画布的可见区间双向同步，拖动和按键仅改变区间起点
+ * @param full 当前时钟的完整区间
+ * @param change 向图表和工作台同步平移后的起止位置
+ * @param signal 轨道重建或切换会话时解绑监听
+ * @returns 在绘制或恢复工作台视窗时调用的滑块更新函数
+ */
+function attachScrollbar(full: FlameInterval, change: (start: number, end: number) => void, signal: AbortSignal) {
+	const bar = document.querySelector<HTMLElement>("#scrollbar")!;
+	const thumb = bar.querySelector("span")!;
+	const total = full[1] - full[0];
+	let current: FlameInterval;
+	let travel = 0;
+	let lastX = 0;
+	let unitsPerPixel = 0;
+
+	/**
+	 * 按两个端点限制水平位移，保持当前倍率
+	 * @param amount 移动的时间或顺序轴单位，向右为正
+	 */
+	function pan(amount: number) {
+		const offset = Math.max(full[0] - current[0], Math.min(amount, full[1] - current[1]));
+		if (offset) change(current[0] + offset, current[1] + offset);
+	}
+
+	bar.addEventListener("pointerdown", event => {
+		if (!travel || event.button !== 0 || !event.isPrimary) return;
+
+		// 极高倍率下滑块有最小宽度，按实际可拖动距离换算，左右两端仍能到达
+		const rect = thumb.getBoundingClientRect();
+		const pixels = bar.getBoundingClientRect().width - rect.width;
+		if (pixels <= 0) return;
+		unitsPerPixel = travel / pixels;
+		lastX = event.clientX;
+		bar.setPointerCapture(event.pointerId);
+
+		// 点空白处将视窗移到该处，直接按住滑块则保留抓取点
+		if (event.target !== thumb) pan((lastX - rect.left - rect.width / 2) * unitsPerPixel);
+	}, { signal });
+	bar.addEventListener("pointermove", event => {
+		if (!bar.hasPointerCapture(event.pointerId)) return;
+
+		// 每次从上一个指针位置计算增量，抵达端点后反向拖动立即生效
+		pan((event.clientX - lastX) * unitsPerPixel);
+		lastX = event.clientX;
+	}, { signal });
+	bar.addEventListener("keydown", event => {
+		const span = current[1] - current[0];
+		switch (event.key) {
+			case "ArrowLeft": pan(-span / 10); break;
+			case "ArrowRight": pan(span / 10); break;
+			case "PageUp": pan(-span); break;
+			case "PageDown": pan(span); break;
+			case "Home": pan(-total); break;
+			case "End": pan(total); break;
+			default: return;
+		}
+		event.preventDefault();
+	}, { signal });
+
+	/**
+	 * 按可平移距离计算滑块位置，显示全局时淡显并退出键盘焦点顺序
+	 * @param view 图表当前可见区间
+	 */
+	return (view: FlameInterval) => {
+		if (current === view) return;
+		current = view;
+		const span = view[1] - view[0];
+		travel = total - span;
+		const position = travel > 0 ? 100 * (view[0] - full[0]) / travel : 0;
+		thumb.style.width = 100 * span / total + "%";
+		thumb.style.setProperty("--position", position + "%");
+		bar.setAttribute("aria-valuenow", String(+position.toFixed(4)));
+		bar.setAttribute("aria-disabled", String(travel <= 0));
+		bar.tabIndex = travel > 0 ? 0 : -1;
+	};
 }
 
 /**
@@ -384,13 +466,23 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			return popover;
 		},
 	};
+
+	/**
+	 * 将火焰图或滑块操作同步到同一个视窗，保留已选活动和框选范围
+	 * @param start 可见区间起点
+	 * @param end 可见区间终点
+	 */
+	function windowChanged(start: number, end: number) {
+		if (syncing || end <= start || (view[0] === start && view[1] === end)) return;
+		view = [start,end];
+		chart.setWindowTimes(start,end);
+		updateScrollbar(view);
+		callbacks.window(view);
+	}
+
+	const updateScrollbar = attachScrollbar(data.full, windowChanged, events.signal);
 	const chart = new FlameChart.FlameChart(provider, {
-		windowChanged: (start: number, end: number) => {
-			if (syncing || end <= start) return;
-			view = [start,end];
-			chart.setWindowTimes(start,end);
-			callbacks.window(view);
-		},
+		windowChanged,
 		updateRangeSelection: (start: number, end: number) => {
 			dragging = data.sequence ? [Math.round(start),Math.round(end)] : [start,end];
 			decorateView();
@@ -453,7 +545,11 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 	chart.show(host);
 	chart.addEventListener("LatestDrawDimensions", () => {
 		// 每帧只读取一次布局宽度，即使只有一层也要重新计算当前缩放级别下的标记间距
-		markers.width = chart.canvas.clientWidth;
+		const width = chart.canvas.clientWidth;
+		if (markers.width !== width) {
+			markers.width = width;
+			document.documentElement.style.setProperty("--plot-width", width + "px");
+		}
 		markers.y = -1;
 		decorateView();
 	});
@@ -474,6 +570,32 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 		e.preventDefault();
 		e.stopImmediatePropagation();
 	}, true);
+
+	// 轨道名称与底部滑块在火焰图外，同一手势转交画布处理，避免重复滚动
+	let forwarded: WheelEvent | undefined;
+	window.addEventListener("wheel", event => {
+		if (event === forwarded) return;
+		const onCanvas = event.composedPath().includes(chart.canvas);
+
+		// 侧栏收放后画布原点会变化，滚轮触发时按实际指针位置校正上游缓存的缩放中心
+		if (event.ctrlKey) {
+			event.preventDefault();
+			const x = event.clientX - chart.canvas.getBoundingClientRect().left;
+			chart.chartViewport.lastMouseOffsetX = Math.max(0, Math.min(markers.width, x));
+		}
+		if (onCanvas && !(runtime.mac && (event.ctrlKey || event.metaKey))) return;
+
+		// macOS 上 DevTools 将 Cmd 识别为缩放键，统一映射为用户实际按下的 Ctrl
+		event.preventDefault();
+		event.stopPropagation();
+		forwarded = new WheelEvent("wheel", {
+			bubbles: true, composed: true, cancelable: true,
+			deltaX: event.deltaX, deltaY: event.deltaY, shiftKey: event.shiftKey,
+			ctrlKey: !runtime.mac && event.ctrlKey, metaKey: runtime.mac && event.ctrlKey,
+		});
+		chart.canvas.dispatchEvent(forwarded);
+		forwarded = undefined;
+	}, { signal: events.signal, capture: true, passive: false });
 
 	// 标签和画布分别接收事件，统一使用子页坐标，垂直滚动后复用最后一次指针位置
 	window.addEventListener("pointermove", event => {
@@ -538,6 +660,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: FlameData,
 			}
 			view = state.window ?? data.full;
 			chart.setWindowTimes(view[0], view[1]);
+			updateScrollbar(view);
 			selected = byId.get(state.selected) ?? -1;
 			chart.setSelectedEntry(selected);
 

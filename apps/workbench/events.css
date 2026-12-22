@@ -1,0 +1,167 @@
+/* 前文独立于可横向滚动的列，提问与工具所在段的进度最多占两行 */
+.grid-wrap {
+	container:event-table / inline-size;
+}
+.reading-context {
+	flex:none;
+	display:flex;
+	flex-wrap:wrap;
+	border-bottom:1px solid var(--edge);
+	background:var(--header);
+}
+.reading-line {
+	display:flex;
+	align-items:center;
+	flex:1 1 0;
+	gap:5px;
+	min-width:0;
+	height:var(--row-height);
+	padding:0 9px;
+}
+.reading-line[data-role=user] {
+	background:color-mix(in srgb,var(--choose) 48%,var(--bg));
+}
+.reading-line[data-role=assistant] {
+	flex-basis:100%;
+}
+.reading-message,.reading-turn {
+	height:100%;
+	border-radius:0;
+	padding-inline:3px;
+	font-size:12px;
+}
+.reading-turn {
+	max-width:22%;
+	color:var(--accent);
+	display:block;
+}
+.reading-message {
+	flex:1;
+	justify-content:flex-start;
+	text-align:left;
+	color:var(--bright);
+}
+.reading-message :is(b,svg) {
+	color:var(--role,var(--positive));
+	flex:none;
+}
+.reading-message svg {
+	width:14px;
+	height:14px;
+}
+.reading-message:hover .truncate {
+	text-decoration:underline;
+	text-underline-offset:3px;
+}
+
+/* 只在事件页将协议名排到右侧，优先读清操作、目标和遮盖提示 */
+.event .activity-caption {
+	column-gap:7px;
+}
+.event .activity-caption>*+* {
+	margin-left:0;
+}
+.event .activity-caption .activity-source {
+	order:1;
+	margin-left:auto;
+	flex:0 0 auto;
+	max-width:28%;
+	color:var(--muted);
+}
+.event .activity-caption[data-kind=context] .activity-title {
+	font-size:12px;
+}
+.event .activity-caption[data-kind=context] .activity-preview {
+	font-size:11px;
+}
+.event .activity-caption[data-kind=context] .activity-protection {
+	font-size:10px;
+}
+.event .activity-caption .activity-preview {
+	color:var(--reading);
+}
+.event .activity-caption:has(.activity-source):not(:has(.activity-preview)) .activity-title {
+	max-width:65%;
+}
+.event[data-speaker]:not([aria-selected=true],:hover) {
+	background:color-mix(in srgb,var(--positive) 6%,var(--bg));
+	box-shadow:inset 0 1px var(--line);
+}
+.event[data-speaker=user]:not([aria-selected=true],:hover) {
+	background:color-mix(in srgb,var(--choose) 48%,var(--bg));
+}
+.event-name .activity-caption[data-kind="tool"] .activity-title {
+	color:var(--bright);
+	font-weight:500;
+}
+.event-name .activity-caption[data-kind="tool.result"] {
+	color:var(--muted);
+}
+.section-toggle {
+	flex:none;
+	height:22px;
+	gap:6px;
+	padding-inline:5px;
+	font-size:11px;
+	color:var(--muted);
+}
+.section-toggle .failed {
+	display:flex;
+	align-items:center;
+	gap:3px;
+	padding-right:6px;
+	border-right:1px solid var(--edge);
+}
+.section-toggle svg {
+	width:12px;
+	height:12px;
+}
+.section-toggle[aria-expanded=false] {
+	color:var(--accent);
+}
+@container caption (max-width:410px) {
+	.event .activity-caption .activity-source {
+		display:none;
+	}
+	.event .activity-caption:has(.activity-source):not(:has(.activity-preview)) .activity-title {
+		max-width:100%;
+	}
+}
+@container caption (max-width:240px) {
+	.event .activity-caption[data-command] .activity-title {
+		display:none;
+	}
+	/* 事件页已让出协议名占用的宽度，仍需用参数区分连续的同名调用 */
+	.event .activity-caption[data-command] .activity-preview,
+	.event .activity-caption[data-kind=tool] .activity-preview {
+		display:block;
+	}
+}
+@container event-table (max-width:640px) {
+	.event .section-count,.reading-message svg {
+		display:none;
+	}
+	.event .section-toggle {
+		padding-inline:1px;
+	}
+	.reading-line {
+		padding-inline:4px;
+		gap:2px;
+	}
+}
+
+/* 较矮的桌面窗口压缩工具栏留白，保留两行前文和十行完整的事件正文 */
+@media (max-height:640px) and (min-width:561px) {
+	.browser:has(.grid-wrap) :is(.tabs,.search) {
+		height:28px;
+	}
+	.grid-head {
+		height:22px;
+	}
+	.reading-line {
+		height:21px;
+	}
+	.reading-line .section-toggle {
+		height:20px;
+	}
+}

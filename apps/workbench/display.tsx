@@ -96,6 +96,9 @@ interface IButton extends ComponentPropsWithRef<"button"> {
 	/** 操作图标 */
 	icon: Icon;
 
+	/** 提示优先出现的方向，竖向排列的按钮向右显示以免挡住相邻图标 */
+	tipSide?: ComponentPropsWithRef<typeof Tooltip.Content>["side"];
+
 	/** 是否水平翻转图标，用于区分打开左侧或右侧面板 */
 	mirrored?: boolean;
 
@@ -115,7 +118,7 @@ export function portal() {
  * 转发触发器属性和焦点引用，让工具提示与菜单共用按钮
  * @param props 操作名称、图标与原生按钮属性
  */
-export function IconButton({label,icon:Icon,active,mirrored,className="",...props}: IButton) {
+export function IconButton({label,icon:Icon,active,mirrored,tipSide,className="",...props}: IButton) {
 	return <Tooltip.Root>
 		<Tooltip.Trigger asChild>
 			<button type="button" className={"square "+className} aria-label={label} aria-pressed={active} {...props}>
@@ -123,7 +126,7 @@ export function IconButton({label,icon:Icon,active,mirrored,className="",...prop
 			</button>
 		</Tooltip.Trigger>
 		<Tooltip.Portal container={portal()}>
-			<Tooltip.Content className="tip" sideOffset={5} collisionPadding={6}>{label}</Tooltip.Content>
+			<Tooltip.Content className="tip" side={tipSide} sideOffset={5} collisionPadding={6}>{label}</Tooltip.Content>
 		</Tooltip.Portal>
 	</Tooltip.Root>;
 }

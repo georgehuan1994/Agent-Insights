@@ -25,6 +25,8 @@ export { BracketsCurlyIcon as BracketsCurly } from "@phosphor-icons/react/Bracke
 export { TextAlignLeftIcon as TextOutput } from "@phosphor-icons/react/TextAlignLeft";
 
 // 界面命令与会话目录
+export { ChatsIcon as Sessions } from "@phosphor-icons/react/Chats";
+export { SquaresFourIcon as Extensions } from "@phosphor-icons/react/SquaresFour";
 export { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/MagnifyingGlass";
 export { FunnelIcon as Filter } from "@phosphor-icons/react/Funnel";
 export { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/SlidersHorizontal";

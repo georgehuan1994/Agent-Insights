@@ -9,6 +9,21 @@ export interface ProcessGroup {
 	activities: Row[];
 }
 
+/** 浏览事件时可核对的主线前文，发言只说明先后顺序 */
+export interface ReadingContext {
+	/** 经包含关系确认的主线轮次，只有会话记录时省略 */
+	turn?: Row;
+
+	/** 本轮用户提问，缺少轮次时取同一来源此前的提问 */
+	question?: Row;
+
+	/** 截至当前活动最近一次主线助手发言 */
+	assistant?: Row;
+
+	/** 本次提问后最近一次明确标记的用户补充 */
+	supplement?: Row;
+}
+
 /** 当前快照的对话顺序与反向定位索引 */
 export interface Conversation {
 	/** 主线发言及其前后各段执行过程 */
@@ -22,6 +37,9 @@ export interface Conversation {
 
 	/** 有确定派发归属的子代理活动，包含跨发言边界晚到的记录 */
 	delegated: Set<string>;
+
+	/** 按真实活动 ID 查找筛选前的主线前文，缺少依据时不登记 */
+	context: Map<string, ReadingContext>;
 }
 
 /**
@@ -35,13 +53,21 @@ export function messageRole(row: Row) {
 }
 
 /**
+ * 识别 Copilot 的交付标记与 Claude Code 的排队补充
+ * @param row 已确认角色为用户的主线发言
+ */
+function isSupplement(row: Row) {
+	return row.attributes?.delivery==="steering" || row.title==="用户补充";
+}
+
+/**
  * 按明确的来源标记说明发言阶段，缺失时保留角色
  * @param row 消息活动，Codex 的回复阶段取自属性而非宿主观察阶段
  */
 export function messageLabel(row: Row): string {
 	switch (messageRole(row)) {
 		case "user":
-			if (row.attributes?.delivery==="steering" || row.title==="用户补充") return "用户补充";
+			if (isSupplement(row)) return "用户补充";
 			return row.title==="图片输入" ? "用户 · 图片输入" : "用户";
 		case "assistant":
 			switch (row.attributes?.phase) {
@@ -141,11 +167,57 @@ interface Scope {
 	/** 所属会话，缺少会话根节点时按执行者分隔无归属活动 */
 	source?: string;
 
-	/** 当前轮次标识，来源未提供时省略 */
-	turn?: string;
+	/** 会话根活动，区分会话标识和同名的执行者 */
+	session?: Row;
+
+	/** 当前轮次，来源未提供时省略 */
+	turn?: Row;
+
+	/** 作为包含关系上级的提问，Copilot 的多个助手轮次可由同一提问发起 */
+	question?: Row;
 
 	/** 最外层代理派发标识，主线活动省略 */
 	agent?: string;
+}
+
+/**
+ * 按来源中的记录顺序更新主线前文，同一段内的活动共享不可变的前文快照
+ * @param row 当前主线活动或最外层代理派发
+ * @param scope 已核实的活动范围
+ * @param latest 每个轮次、提问或无轮次来源最近一次的前文
+ * @returns 当前活动可展示的前文，无法确定时返回空值
+ */
+function readingContext(row: Row, scope: Scope, latest: Map<Row | string, ReadingContext>) {
+	// 有轮次时按真实活动隔离交错记录，没有轮次时优先沿提问的包含关系查找
+	const source = scope.session ?? scope.source;
+	const key = scope.turn ?? scope.question ?? source;
+	let context = key ? latest.get(key) : undefined;
+	if (scope.turn && !context) {
+		// 缺少轮次的旧发言不能跨过新的轮次边界
+		if (source) latest.delete(source);
+		context = {turn:scope.turn};
+	}
+
+	// Copilot 的多个轮次只共享已出现的上级提问，不沿用其他轮次的助手进度和补充
+	if (scope.turn && scope.question && !context?.question && latest.has(scope.question)) {
+		context = {...context,question:scope.question};
+	}
+
+	// 补充和助手进度各自更新，Claude Code 同条输入中的图片块不覆盖已有文本提问
+	const role = messageRole(row);
+	if (role==="assistant") context = {...context,assistant:row};
+	else if (role==="user") {
+		if (isSupplement(row)) context = {...context,supplement:row};
+		else if (!scope.turn) context = {question:row};
+		else if (!context?.question || row.title!=="图片输入") context = {turn:scope.turn,question:row};
+	}
+
+	// 无轮次时只让当前提问及其后续发言更新来源前文，旧提问下迟到的记录保留自己的范围
+	if (!scope.turn && scope.question && source && context && (row===scope.question || latest.get(source)?.question===scope.question)) {
+		latest.set(source,context);
+	}
+	if (key && context) latest.set(key,context);
+	return context;
 }
 
 /**
@@ -155,8 +227,11 @@ interface Scope {
  * @param parent 已消除歧义和环的包含关系
  */
 export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<string, string>): Conversation {
-	const result: Conversation = {stream:[], messages:[], owner:new Map(), delegated:new Set()};
-	if (!rows.some(messageRole)) return result;
+	const result: Conversation = {stream:[], messages:[], owner:new Map(), delegated:new Set(), context:new Map()};
+
+	// 纯事件树无需建立对话索引，只有轮次没有发言时仍可提供实际轮次
+	const hasMessages = rows.some(messageRole);
+	if (!hasMessages && !rows.some(row=>row.kind==="turn" && row.type!=="observation")) return result;
 
 	// 父项可能晚于子项，按需向上找已知范围并缓存，避免深层调用反复遍历
 	const scopes = new Map<string, Scope>();
@@ -170,12 +245,13 @@ export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<st
 		}
 		let scope: Scope = current ? scopes.get(current.id)! : {source:path.at(-1)?.actor};
 		for (const part of path.reverse()) {
-			if (part.kind==="session") scope = {...scope,source:part.id};
+			if (part.kind==="session") scope = {source:part.id,session:part,agent:scope.agent};
 			else if (part.kind==="agent" && !scope.agent) scope = {...scope,agent:part.id};
-			else if (part.kind==="turn") scope = {...scope,turn:part.id};
+			else if (part.kind==="turn") scope = {...scope,turn:part};
+			else if (!scope.turn && messageRole(part)==="user" && !isSupplement(part)) scope = {...scope,question:part};
 			scopes.set(part.id,scope);
 		}
-		if (scope.agent && scope.agent!==row.id) {
+		if (hasMessages && scope.agent && scope.agent!==row.id) {
 			result.delegated.add(row.id);
 			if (!children.has(scope.agent)) children.set(scope.agent,[]);
 			children.get(scope.agent)!.push(row);
@@ -185,9 +261,16 @@ export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<st
 	// 主线发言和轮次切换均截断执行段，筛选不能把不相邻的活动合并
 	let block: ProcessGroup | undefined;
 	let previous: Scope | undefined;
+	const latest = new Map<Row | string, ReadingContext>();
 	for (const row of rows) {
 		const scope = scopes.get(row.id)!;
 		if (scope.agent && scope.agent!==row.id) continue;
+
+		// 宿主观察轮次没有主线发言，不能冒充原生对话
+		const context = scope.turn?.type==="observation" ? undefined : readingContext(row,scope,latest);
+		if (context) result.context.set(row.id,context);
+		if (!hasMessages) continue;
+
 		if (messageRole(row)) {
 			result.stream.push(row);
 			result.messages.push(row);
@@ -199,9 +282,12 @@ export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<st
 			}
 			block.activities.push(row);
 			result.owner.set(row.id,block.id);
+
+			// 子代理沿用派发时的主线前文，即使回复晚于下一轮也不会更新主线
 			for (const child of children.get(row.id) ?? []) {
 				block.activities.push(child);
 				result.owner.set(child.id,block.id);
+				if (context) result.context.set(child.id,context);
 			}
 		}
 		previous = scope;
@@ -212,11 +298,11 @@ export function conversation(rows: Row[], byId: Map<string, Row>, parent: Map<st
 /**
  * 沿原有分段展开当前命中的活动，筛选外的定位目标只在原位置临时展示
  * @param chat 当前快照的主线和归属索引
- * @param expanded 需要展开的段标识
+ * @param expanded 各执行段的展开状态，未登记时默认收起
  * @param hits 查询、时钟区间和异常筛选的交集，未限制时省略
  * @param show 即使不在筛选结果中也要显示的目标
  */
-export function visibleLines(chat: Conversation, expanded: ReadonlySet<string>, hits?: ReadonlySet<string>, show?: string) {
+export function visibleLines(chat: Conversation, expanded: ReadonlyMap<string,boolean>, hits?: ReadonlySet<string>, show?: string) {
 	const items: Conversation["stream"] = [];
 	for (const entry of chat.stream) {
 		if (!("activities" in entry)) {
@@ -228,7 +314,7 @@ export function visibleLines(chat: Conversation, expanded: ReadonlySet<string>, 
 		items.push(hits ? {id:entry.id,activities} : entry);
 
 		// 长会话可能在相邻发言之间积累数万条记录，逐项追加以免超过调用参数上限
-		if (expanded.has(entry.id)) for (const row of activities) items.push(row);
+		if (expanded.get(entry.id)) for (const row of activities) items.push(row);
 	}
 	return items;
 }

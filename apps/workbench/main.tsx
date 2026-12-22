@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Dialog as Sheet, DropdownMenu, Toolbar, Tooltip } from "radix-ui";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
-import { ArrowLeft, ArrowRight, Alert, Info, Moon, IconContext, iconDefaults, Sidebar, Refresh, Search, Settings, Sun, Warning, X } from "./icons.ts";
-import { boot, load, move, open, select, update, useApp, useSummary, views, type Loaded } from "./model.ts";
+import { ArrowLeft, ArrowRight, Alert, Extensions, Info, Moon, IconContext, iconDefaults, Sidebar, Refresh, Search, Sessions, Settings, Sun, Warning, X } from "./icons.ts";
+import { boot, load, move, open, select, switchView, update, useApp, useSummary, views, type Loaded } from "./model.ts";
 import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "./display.tsx";
 import { Timeline, axisFor, eventWindow } from "./timeline.tsx";
 import { Inspector } from "./inspector.tsx";
 import { Browser } from "./events.tsx";
-import { Commands, Library, Plugins } from "./library.tsx";
+import { Commands, Library, Plugins, useDirectory } from "./library.tsx";
 import type { Contributions } from "@agent-insights/sdk";
 
 const standard = {left:240,right:360,height:0,inspect:true,light:false,collapsed:false};
 /** 按像素保存手动调整的尺寸，时间轴高度为零时使用默认比例 */
 type Layout = typeof standard;
+/** 会话目录和插件管理共用一个可调宽度的左侧面板 */
+type SidebarView = "nav" | "plugin";
 const overviewHeight = "34%";
-const compact = matchMedia("(max-width:900px)");
+
+// 窄栏常驻，按扣除窄栏后的可用宽度判断能否容纳三栏
+const railWidth = 46;
+const compact = matchMedia("(max-width:"+(900+railWidth)+"px)");
 
 /**
  * 在跨越桌面和抽屉布局断点时更新面板
@@ -28,12 +33,23 @@ function watchWidth(notify:()=>void) {
 }
 
 /**
- * 使用独立焦点范围呈现窄屏面板，关闭后回到原来的操作位置
- * @param props 侧栏类型和页面内容
+ * 将键盘焦点放在目录搜索框或插件列表首项，空列表时聚焦扫描操作
+ * @param view 已打开的左侧面板
  */
-function Drawer({side,children}:{
-	/** 抽屉从左侧打开会话目录，从右侧打开检查器 */
-	side:"nav"|"inspect";
+function focusSidebar(view:SidebarView) {
+	document.querySelector<HTMLElement>(view==="nav"?"#findSession":".plugins summary, .plugin-actions button")?.focus({preventScroll:true});
+}
+
+/**
+ * 将窄栏与抽屉纳入同一焦点范围，关闭后回到打开它的控件
+ * @param props 抽屉类型、常驻窄栏和页面内容
+ */
+function Drawer({side,rail,children}:{
+	/** 会话与插件从窄栏右侧展开，检查器从屏幕右侧展开 */
+	side:SidebarView|"inspect";
+
+	/** 抽屉打开时仍可操作的窄栏 */
+	rail:ReactNode;
 
 	/** 复用桌面面板的内容 */
 	children:ReactNode;
@@ -44,14 +60,20 @@ function Drawer({side,children}:{
 			<Sheet.Overlay className="shade"/>
 			<Sheet.Content className={"drawer "+side} aria-describedby={undefined}
 				onOpenAutoFocus={e=>{
-					if(side==="nav") {e.preventDefault();document.getElementById("findSession")?.focus();}
+					if(side!=="inspect") {e.preventDefault();focusSidebar(side);}
 				}}
 				onCloseAutoFocus={e=>{
 					e.preventDefault();
-					if(origin instanceof HTMLElement && origin.isConnected) origin.focus({preventScroll:true});
+
+					// 切换抽屉时由新面板接管焦点，关闭时重新查找移回工作台的窄栏按钮
+					if(useApp.getState().drawer || !(origin instanceof HTMLElement)) return;
+					const trigger=origin.isConnected && origin!==document.body ? origin :
+						document.getElementById(origin.id) ?? document.getElementById("show-"+side);
+					trigger?.focus({preventScroll:true});
 				}}>
-				<Sheet.Title className="sr-only">{side==="nav"?"会话浏览器":"检查器"}</Sheet.Title>
+				<Sheet.Title className="sr-only">{{nav:"会话浏览器",plugin:"插件管理",inspect:"检查器"}[side]}</Sheet.Title>
 				{children}
+				{rail}
 			</Sheet.Content>
 		</Sheet.Portal>
 	</Sheet.Root>;
@@ -130,7 +152,7 @@ function Analysis({data,layout,patch,extensions,shortcut,chart}:{
 	</main>;
 }
 
-/** 组装工作台，分别管理桌面会话目录和窄屏抽屉 */
+/** 组装工作台，分别管理桌面共享面板和窄屏抽屉 */
 function App() {
 	const state=useApp();
 	const {at,catalog,busy,error,data,drawer,modal,notice,checkError,summaryError}=state;
@@ -142,8 +164,10 @@ function App() {
 	});
 	const [large,setLarge]=useState(false);
 
-	// 桌面目录每次打开页面都展开，切换会话和跨越宽度断点时保留本页的手动选择
-	const [desktopNav,setDesktopNav]=useState(true);
+	// 桌面初次显示会话目录，窄屏抽屉的切换不覆盖本页的桌面选择
+	const [desktopNav,setDesktopNav]=useState<SidebarView|undefined>("nav");
+	const directory=useDirectory();
+	const restoringSettings=useRef(false);
 	const narrow=useSyncExternalStore(watchWidth,()=>compact.matches);
 	const left=usePanelRef(),right=usePanelRef(),chart=usePanelRef();
 
@@ -154,7 +178,7 @@ function App() {
 	const patch=(value:Partial<Layout>)=>setLayout(old=>({...old,...value}));
 	const current=catalog.sessions.find(s=>s.entries.some(e=>e.id===at.entry));
 	const extensions=catalog.plugins.find(p=>p.id===current?.plugin)?.contributes;
-	const nav=narrow?drawer==="nav":desktopNav;
+	const nav=narrow?(drawer==="inspect"?undefined:drawer):desktopNav;
 	const inspect=narrow?drawer==="inspect":layout.inspect && !!data;
 
 	/** 切换工作台和时间轴的明暗主题 */
@@ -163,7 +187,7 @@ function App() {
 	/** 恢复面板的默认尺寸和显示状态，保留当前主题 */
 	const reset=()=>{
 		setLayout({...standard,light:layout.light});
-		setDesktopNav(true);
+		setDesktopNav("nav");
 		setLarge(false);
 		update({drawer:undefined});
 
@@ -175,10 +199,13 @@ function App() {
 		});
 	};
 
-	/** 仅收起当前布局的会话目录 */
+	/** 仅收起当前布局的左侧面板，桌面直接聚焦对应按钮，抽屉自行恢复焦点 */
 	const closeNav=()=>{
 		if(narrow) update({drawer:undefined});
-		else setDesktopNav(false);
+		else {
+			setDesktopNav(undefined);
+			document.getElementById("show-"+nav)?.focus({preventScroll:true});
+		}
 	};
 
 	/** 退出最大化并关闭当前检查器 */
@@ -188,16 +215,25 @@ function App() {
 		update({drawer:undefined});
 	};
 
-	/** 展开会话目录，在搜索框挂载后移动焦点 */
-	const focusLibrary=()=>{
+	/**
+	 * 打开指定侧栏并聚焦内容，命令和空白页入口重复触发时保持展开
+	 * @param view 目标面板
+	 */
+	const showSidebar=(view:SidebarView)=>{
 		// 快捷键可能在目录尚未挂载时触发，同步展开后再聚焦，避免延迟回调抢走后续操作的焦点
 		flushSync(()=>{
 			setLarge(false);
-			if(narrow) update({drawer:"nav"});
-			else setDesktopNav(true);
+			if(narrow) update({drawer:view});
+			else setDesktopNav(view);
 		});
-		document.getElementById("findSession")?.focus();
+		focusSidebar(view);
 	};
+
+	/** 从快捷键或命令面板定位会话搜索框 */
+	const focusLibrary=()=>showSidebar("nav");
+
+	/** 从空白页或命令面板定位插件状态 */
+	const focusPlugins=()=>showSidebar("plugin");
 
 	/** 退出覆盖分析区的面板，确保筛选框可见后再接收键盘输入 */
 	const focusQuery=()=>{
@@ -227,9 +263,10 @@ function App() {
 		if(key==="Escape"){
 			if(drawer) update({drawer:undefined});
 			else if(large) setLarge(false);
+			else if(nav && document.activeElement?.closest("#catalog")) closeNav();
 			else dismiss();
 		} else if(/^Alt\+[1-4]$/.test(key)){
-			move({view:views[Number(key.at(-1))-1]!,reveal:true},true);
+			switchView(views[Number(key.at(-1))-1]!);
 		} else if(key==="Ctrl+k") update({modal:"command"});
 		else if(key==="Ctrl+p") focusLibrary();
 		else if(key==="Ctrl+f") focusQuery();
@@ -267,18 +304,39 @@ function App() {
 		{(error || (!notice && warning?.reload)) && at.entry && <button disabled={busy} onClick={()=>void load(at.entry)}><Refresh/>重新读取</button>}
 		<IconButton label="关闭提示" icon={X} onClick={dismiss}/>
 	</div>;
-	const library=<Library onClose={closeNav}/>;
+	const library=nav==="plugin"?<Plugins onClose={closeNav}/>:<Library directory={directory} onClose={closeNav}/>;
+	const rail=<nav className="activity-bar" aria-label="工作台导航">
+		<IconButton id="show-nav" icon={Sessions} label="会话" tipSide="right" active={!large && nav==="nav"}
+			onClick={()=>!large && nav==="nav"?closeNav():focusLibrary()}/>
+		<IconButton id="show-plugin" icon={Extensions} label="插件" tipSide="right" active={!large && nav==="plugin"}
+			onClick={()=>!large && nav==="plugin"?closeNav():focusPlugins()}/>
+		<i/>
+		<DropdownMenu.Root>
+			<DropdownMenu.Trigger asChild><IconButton label="设置" icon={Settings} tipSide="right" onFocus={e=>{
+				if(restoringSettings.current) e.preventDefault();
+			}}/></DropdownMenu.Trigger>
+			<DropdownMenu.Portal container={portal()}>
+				<DropdownMenu.Content className="popup menu" side="right" align="end" sideOffset={4} onCloseAutoFocus={()=>{
+					// 菜单关闭后抑制焦点触发的气泡，让下一次 Esc 可以关闭外层抽屉
+					restoringSettings.current=true;
+					queueMicrotask(()=>{restoringSettings.current=false;});
+				}}>
+					<DropdownMenu.Item onSelect={theme}>{layout.light?<Moon/>:<Sun/>}切换主题</DropdownMenu.Item>
+					<DropdownMenu.Item onSelect={reset}>重置布局</DropdownMenu.Item>
+				</DropdownMenu.Content>
+			</DropdownMenu.Portal>
+		</DropdownMenu.Root>
+	</nav>;
 	const inspector=data && <Inspector data={data} extensions={extensions} large={large} toggle={()=>setLarge(!large)} onClose={closeInspector}/>;
 	const diagnostics=data?.info.diagnostics ?? [];
 	const failures=useMemo(()=>data?.rows.reduce((n,r)=>n+Number(r.outcome==="failed" || r.outcome==="denied"),0)??0,[data?.rows]);
 
 	// 提示仅显示图标名称，移向相邻按钮时立即释放上一项的悬停区域
 	return <Tooltip.Provider delayDuration={450} disableHoverableContent>
-		<div className={"shell"+(layout.light?" light":"")} style={{"--row-height":ROW_HEIGHT+"px"} as CSSProperties}>
+		<div className={"shell"+(layout.light?" light":"")} style={{"--row-height":ROW_HEIGHT+"px","--rail":railWidth+"px"} as CSSProperties}>
 			<header className="bar">
 				<div className="brand"><svg viewBox="0 0 24 24" aria-hidden><path d="M3 14V9m6 11V4m6 13V7m6 6v-2"/></svg><span>Agent Insights</span></div>
 				<Toolbar.Root className="row navigation" aria-label="会话导航">
-					<Toolbar.Button asChild><IconButton icon={Sidebar} label="会话浏览器" active={nav} onClick={()=>nav?closeNav():focusLibrary()}/></Toolbar.Button>
 					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowLeft} label="后退" onClick={()=>history.back()}/></Toolbar.Button>
 					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowRight} label="前进" onClick={()=>history.forward()}/></Toolbar.Button>
 				</Toolbar.Root>
@@ -291,19 +349,10 @@ function App() {
 				</div>}
 				<i/>
 				<button className="command" aria-label="命令面板" onClick={()=>update({modal:"command"})}><Search/><span>搜索或运行命令</span><kbd>{modifier}K</kbd></button>
-				<IconButton icon={layout.light?Moon:Sun} label="切换主题" onClick={theme}/>
-				<DropdownMenu.Root>
-					<DropdownMenu.Trigger asChild><IconButton label="工作台设置" icon={Settings}/></DropdownMenu.Trigger>
-					<DropdownMenu.Portal container={portal()}>
-						<DropdownMenu.Content className="popup menu" align="end" sideOffset={4} onCloseAutoFocus={e=>{if(useApp.getState().modal) e.preventDefault();}}>
-							<DropdownMenu.Item onSelect={()=>update({modal:"plugin"})}>插件管理</DropdownMenu.Item>
-							<DropdownMenu.Item onSelect={reset}>重置布局</DropdownMenu.Item>
-						</DropdownMenu.Content>
-					</DropdownMenu.Portal>
-				</DropdownMenu.Root>
 				<IconButton icon={Sidebar} mirrored label="检查器" disabled={!data} active={inspect} onClick={()=>inspect?closeInspector():update({drawer:"inspect"})}/>
 			</header>
 			{busy && <div className="progress"/>}
+			{!(narrow && drawer) && rail}
 			{!(narrow && drawer) && notification}
 			<Group orientation="horizontal" id="workspace" className={"workspace"+(large?" maximized":"")}
 				onLayoutChanged={(_,meta)=>{
@@ -311,17 +360,17 @@ function App() {
 					patch({left:Math.round(left.current?.getSize().inPixels??layout.left),right:Math.round(right.current?.getSize().inPixels??layout.right)});
 				}}>
 				{!narrow && nav && <Panel id="catalog" panelRef={left} defaultSize={layout.left} minSize={196} maxSize="32%" groupResizeBehavior="preserve-pixel-size">{library}</Panel>}
-				{!narrow && nav && <Separator className="divider" aria-label="调整会话目录宽度" onDoubleClick={()=>{left.current?.resize(standard.left);patch({left:standard.left});}}/>}
+				{!narrow && nav && <Separator className="divider" aria-label="调整左侧面板宽度" onDoubleClick={()=>{left.current?.resize(standard.left);patch({left:standard.left});}}/>}
 				<Panel id="central" minSize={narrow?0:390}>
 					{data?<Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} extensions={extensions} shortcut={shortcut}/>:
 						<div className="empty landing"><b>{busy?"正在加载本机会话…":"选择会话开始分析"}</b>
 							<button onClick={focusLibrary}>会话浏览器</button>
-							<button onClick={()=>update({modal:"plugin"})}>查看插件状态</button></div>}
+							<button onClick={focusPlugins}>查看插件状态</button></div>}
 				</Panel>
 				{!narrow && inspect && <Separator className="divider" aria-label="调整检查器宽度" onDoubleClick={()=>{right.current?.resize(standard.right);patch({right:standard.right});}}/>}
 				{!narrow && inspect && <Panel id="inspector" panelRef={right} defaultSize={layout.right} minSize={288} maxSize="48%" groupResizeBehavior="preserve-pixel-size">{inspector}</Panel>}
 			</Group>
-			{narrow && drawer && <Drawer side={drawer}>{drawer==="nav"?library:inspector}{notification}</Drawer>}
+			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer==="inspect"?inspector:library}{notification}</Drawer>}
 			<footer className="row"><span>本机只读</span>
 				{data && <><span>{data.rows.length.toLocaleString()} 项活动</span><span>{data.info.actors.length} 位执行者</span>
 					{failures>0 && <span title="当前会话的全部失败及拒绝活动">{failures} 项异常</span>}
@@ -330,8 +379,7 @@ function App() {
 				{busy && <span>加载中…</span>}
 				{data?.info.pending && <span>分析中…</span>}
 			</footer>
-			{modal==="command" && <Commands theme={theme} reset={reset} focusLibrary={focusLibrary} focusQuery={focusQuery}/>}
-			{modal==="plugin" && <Plugins/>}
+			{modal==="command" && <Commands theme={theme} reset={reset} focusLibrary={focusLibrary} focusPlugins={focusPlugins} focusQuery={focusQuery}/>}
 		</div>
 	</Tooltip.Provider>;
 }

@@ -221,6 +221,7 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 	const keys=useRef(shortcut);
 	keys.current=shortcut;
 	const sequence=axis.name==="sequence";
+	const gestures="滚轮上下滚动 · Shift + 滚轮横移 · Ctrl + 滚轮缩放 · 拖动平移 · Shift + 拖动框选";
 	const all=useMemo(()=>{
 		const result=tracks(data,axis,extensions);
 		const defaults=Object.keys(groups);
@@ -374,12 +375,12 @@ export function Timeline({data,axis,extensions,light,collapsed,locate,toggle,sho
 			}}/>
 			{(error || !source.tracks.length) && <div className="empty">{error?"时间轴加载失败，仍可在下方浏览活动":all.length?"请在管理轨道中显示轨道":"当前时钟没有活动"}</div>}
 		</div>
-		<div className="chart-hint truncate">{hover?.kind==="context" ? <ActivityCaption row={hover} chat={data.chat}/>
+		<div className="chart-hint truncate" title={gestures}>{hover?.kind==="context" ? <ActivityCaption row={hover} chat={data.chat}/>
 			: hover ? timelineLabel(data,hover,true) : selected && !point && !sequence
 			? "所选活动在当前时钟下没有时间坐标，可切换到顺序轴定位"
 			: <>{axis.points.size.toLocaleString()} 项
 				{hasMessages && <> · <span style={{color:"var(--accent)"}}>◆ 用户</span>　<span style={{color:"var(--positive)"}}>● 助手</span></>}
-				{" · 拖动平移 · Shift + 拖动框选 · 滚轮缩放"}</>}</div>
+				{" · "+gestures}</>}</div>
 		{cluster.length>0 && <Dialog title={"选择活动 · "+cluster.length+" 项"} onClose={()=>setCluster([])}>
 			<div className="scroll">{cluster.slice(0,limit).map(id=>{
 				const row=data.byId.get(id);

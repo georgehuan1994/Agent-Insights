@@ -21,7 +21,8 @@ export function ActivityCaption({row,chat}: {
 }) {
 	const {source,title,role,child,preview,protection} = activityParts(row,chat);
 	const [name,phase] = role ? title.split(" · ") : [title];
-	return <span className="activity-caption" data-role={role} data-kind={row.kind} data-source={source || undefined}>
+	return <span className="activity-caption" data-role={role} data-kind={row.kind} data-source={source || undefined}
+		data-command={row.kind==="command" && name==="命令执行" && !!preview || undefined}>
 		{source && <span className="activity-source truncate">{source}</span>}
 		{child && <span className="activity-child">子代理</span>}
 		<span className="activity-title truncate">{name}</span>
@@ -125,12 +126,15 @@ function Process({block,open,toggle,hits,chat,selected}: {
  * 在对话中逐条展示执行记录，可通过鼠标或键盘查看对应证据
  * @param props 当前快照及筛选范围
  */
-export function Chat({data,hits}: {
+export function Chat({data,hits,searching}: {
 	/** 已建立对话索引的快照 */
 	data: Loaded;
 
 	/** 当前筛选及框选范围内的活动 */
 	hits: ReadonlySet<string>;
+
+	/** 是否还在等待本次筛选的结果 */
+	searching: boolean;
 }) {
 	const at = useApp(s=>s.at);
 	const scroller = useRef<HTMLDivElement>(null);
@@ -143,32 +147,42 @@ export function Chat({data,hits}: {
 	// 筛选隐藏选中项时不标记同段的其他命中，收起后键盘导航从组头继续
 	const currentGroup = at.reveal || hits.has(selected) ? chat.owner.get(selected) : undefined;
 	const current = useMemo(()=>items.findIndex(item=>"activities" in item ?
-		item.id===currentGroup && !at.expanded.has(item.id) : item.id===selected),[items,selected,currentGroup,at.expanded]);
+		item.id===currentGroup && !at.expanded.get(item.id) : item.id===selected),[items,selected,currentGroup,at.expanded]);
 	const list = useVirtualizer({
 		count:items.length,getScrollElement:()=>scroller.current,overscan:10,
 		estimateSize:i=>"activities" in items[i]! ? 33 : chat.owner.has(items[i]!.id) ? 28 : 82,
 		getItemKey:useMemo(()=>(i:number)=>("activities" in items[i]! ? "group:" : "activity:")+items[i]!.id,[items])
 	});
 
-	// 展开其他段时保留读者当前位置，仅在选择或搜索结果发生变化时滚动
-	const last = useRef<string | undefined>(undefined);
+	// 普通切页优先找真实活动，目标所在段仍收起时只滚到摘要
+	const reading=at.reading;
+	const destination=useMemo(()=>{
+		if (!reading) return -1;
+		const group=chat.owner.get(reading);
+		return items.findIndex(item=>"activities" in item ?
+			item.id===group && !at.expanded.get(item.id) : item.id===reading);
+	},[items,reading,chat,at.expanded]);
+
+	// 后退使用各自的滚动位置，筛选尚未稳定时不抢先定位到旧选择
+	const last = useRef<typeof at | undefined>(undefined);
 	useLayoutEffect(()=>{
+		if (searching) return;
 		const pos = restored("scroll");
 		if (pos!==undefined) list.scrollToOffset(pos);
-		else if (last.current!==selected || at.reveal && current>=0) {
+		else if (destination>=0) list.scrollToIndex(destination,{align:"start"});
+		else if (last.current?.selected!==selected || last.current.jump!==at.jump) {
 			if (current>=0) list.scrollToIndex(current,{align:"auto"});
 			else list.scrollToOffset(0);
 		}
-		last.current=selected;
-	},[selected,current,at,list]);
+		last.current=at;
+	},[selected,current,at,list,destination,reading,searching]);
 
 	/**
 	 * 切换对话执行段，保留事件树的独立折叠状态
 	 * @param id 该段第一项的真实标识
 	 */
 	function toggle(id:string) {
-		const expanded = new Set(at.expanded);
-		if (!expanded.delete(id)) expanded.add(id);
+		const expanded = new Map(at.expanded).set(id,!at.expanded.get(id));
 		move({expanded,reveal:false});
 	}
 
@@ -187,7 +201,7 @@ export function Chat({data,hits}: {
 		}
 		if (item && "activities" in item && (event.key==="ArrowLeft" || event.key==="ArrowRight")) {
 			event.preventDefault();
-			if (at.expanded.has(item.id)!==(event.key==="ArrowRight")) toggle(item.id);
+			if (!!at.expanded.get(item.id)!==(event.key==="ArrowRight")) toggle(item.id);
 			return;
 		}
 		if (!["ArrowUp","ArrowDown","Home","End"].includes(event.key)) return;
@@ -213,11 +227,16 @@ export function Chat({data,hits}: {
 				const active = item.id===selected;
 				const label = "activities" in item ? "" : activityLabel(item,chat);
 
+				// 执行段本身没有实体，用当前收起的选中项或首条真实活动关联事件页
+				const anchor="activities" in item ?
+					v.index===current ? selected : item.activities[0]?.id : item.id;
+
 				// 按可见序列的实际行号交替底色，避免虚拟滚动回收前面的行时整屏变色
 				const stripe = v.index%2===1;
-				return <div key={v.key} ref={list.measureElement} data-index={v.index} style={{transform:"translateY("+v.start+"px)"}} className="virtual" role="listitem">
+				return <div key={v.key} ref={list.measureElement} data-index={v.index} data-reading={anchor} data-revealed={show===anchor || undefined}
+					style={{transform:"translateY("+v.start+"px)"}} className="virtual" role="listitem">
 					{"activities" in item ?
-						<Process block={item} hits={hits} chat={chat} open={at.expanded.has(item.id)} toggle={()=>toggle(item.id)}
+						<Process block={item} hits={hits} chat={chat} open={!!at.expanded.get(item.id)} toggle={()=>toggle(item.id)}
 							selected={item.id===currentGroup ? selected : undefined}/> :
 						!chat.owner.has(item.id) ? <Message row={item} current={active} snapshot={data.snap.id}/> :
 						<button className="process-activity" data-entity={item.id} aria-current={active} title={label}

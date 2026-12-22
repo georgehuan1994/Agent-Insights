@@ -5,7 +5,7 @@ import type { Measurement } from "@agent-insights/sdk";
 import { conversation, type Conversation } from "./conversation.ts";
 
 /** 分析页面的主视图 */
-export const views = ["事件", "对话", "文件", "统计"] as const;
+export const views = ["对话", "事件", "文件", "统计"] as const;
 /** 检查器视图 */
 export const inspectors = ["详情", "状态", "关联", "证据"] as const;
 /** 绝对毫秒、独立时钟毫秒或顺序轴下标的范围 */
@@ -54,8 +54,17 @@ interface Location {
 	/** 当前折叠的层级 */
 	folded: Set<string>;
 
-	/** 对话中手动展开或因跳转而打开的执行段，与事件树独立保存 */
-	expanded: Set<string>;
+	/** 事件树中手动收起的执行段，以段内首条活动标识为键 */
+	collapsed?: ReadonlySet<string>;
+
+	/** 普通切页时要接着阅读的活动标识，不改变检查器的选中项 */
+	reading?: string;
+
+	/** 对话段的展开状态，未操作的段不登记，以便区分默认折叠和手动收起 */
+	expanded: ReadonlyMap<string,boolean>;
+
+	/** 主动定位的次数，重复跳到同一条异常也应重新滚入视口 */
+	jump?: number;
 
 	/** 时间、时长等排序字段，减号前缀表示降序 */
 	sort: string;
@@ -150,11 +159,11 @@ interface State {
 	/** 比较基准 */
 	base?: Baseline;
 
-	/** 当前临时打开的会话目录或检查器 */
-	drawer?: "nav" | "inspect";
+	/** 窄屏临时打开的会话、插件或检查器面板 */
+	drawer?: "nav" | "plugin" | "inspect";
 
-	/** 当前弹窗 */
-	modal?: "command" | "plugin";
+	/** 当前命令弹窗 */
+	modal?: "command";
 
 	/** 提示消息 */
 	notice?: string;
@@ -180,7 +189,7 @@ function initial(): Location {
 		panel: inspectors.find(x => x === params.get("inspect")) ?? "详情",
 		view: views.find(x => x === params.get("tab")) ?? "对话",
 		side: params.get("side")==="before" ? "before" : "after",
-		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Set(), sort: "", flat: false, reveal: true
+		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true
 	};
 }
 
@@ -214,8 +223,46 @@ let activeKey: string | undefined = history.state?.key;
  * @param at 即将离开的定位
  */
 function savePlace(key: string, at: Location) {
-	places.set(key,{ at:{ ...at,window:useViewport.getState() }, scroll: document.getElementById("events")?.scrollTop, inspector: document.getElementById("detail")?.scrollTop });
+	places.set(key,{ at:{ ...at,reading:undefined,window:useViewport.getState() }, scroll: document.getElementById("events")?.scrollTop, inspector: document.getElementById("detail")?.scrollTop });
 	if (places.size > 100) places.delete(places.keys().next().value!);
+}
+
+/**
+ * 在普通切页前找出当前可见的选中项，选中项离屏时取第一条可读正文
+ * @param selected 当前检查器对应的活动标识
+ * @returns 真实活动标识及是否临时展示了筛选外目标，没有可读正文时省略
+ */
+function readingPosition(selected:string) {
+	const list=document.getElementById("events");
+	if (!list) return;
+
+	// 固定祖先会遮住正文，虚拟列表在视口两端还会预先挂载若干行
+	const bounds=list.getBoundingClientRect();
+	const bottom=bounds.top+list.clientHeight;
+	let top=bounds.top;
+	for (const item of list.querySelectorAll(".event.sticky")) top=Math.max(top,item.getBoundingClientRect().bottom);
+
+	// 只在切页时检查屏幕附近的行，普通滚动不测量整棵树或改变选择
+	let first:string | undefined;
+	for (const item of list.querySelectorAll<HTMLElement>("[data-reading]")) {
+		const rect=item.getBoundingClientRect();
+		if (rect.bottom<=top || rect.top>=bottom) continue;
+		if (item.dataset.reading===selected) return {reading:selected,reveal:item.hasAttribute("data-revealed")};
+		first??=item.dataset.reading;
+	}
+	return {reading:first,reveal:false};
+}
+
+/**
+ * 在对话和事件之间接着当前段落阅读，其他页签沿用原有的选中项定位
+ * @param view 标签、快捷键或命令面板指定的目标视图
+ */
+export function switchView(view:Location["view"]) {
+	const at=current().at;
+	if (at.view===view) return;
+	const follow=at.view==="对话" && view==="事件" || at.view==="事件" && view==="对话";
+	const position=follow ? readingPosition(at.selected) : undefined;
+	move({view,reading:position?.reading,reveal:!follow || !!position?.reveal},true);
 }
 
 /**
@@ -225,14 +272,16 @@ function savePlace(key: string, at: Location) {
  */
 export function move(patch: Partial<Location>, push = false) {
 	const before = current().at;
-	const at = { ...before, ...patch };
+	const at = { ...before, reading:undefined, ...patch };
 	const data = current().data;
 	if (data && at.entry===data.snap.entry) {
 		at.anchor=data.byId.get(at.selected)?.anchor;
 
-		// 链接、搜索、时间轴和跨页签跳转只打开目标所在段，后退时仍能恢复原有展开范围
-		const segment = at.view==="对话" && at.reveal && data.chat.owner.get(at.selected);
-		if (segment && !at.expanded.has(segment)) at.expanded=new Set(at.expanded).add(segment);
+		// 明确跳转可打开目标段，普通切页只为屏内选择展开尚未操作过的段
+		const segment = at.view==="对话" && (at.reveal || at.reading===at.selected) && data.chat.owner.get(at.selected);
+		if (segment && !at.expanded.get(segment) && (at.reveal || !at.expanded.has(segment))) {
+			at.expanded=new Map(at.expanded).set(segment,true);
+		}
 	}
 	else if (before.entry!==at.entry) at.anchor=undefined;
 	const hash=link(at);
@@ -268,7 +317,8 @@ export function restored(area: "scroll" | "inspector") {
  */
 export function select(id: string, reveal = false, patch: Partial<Location> = {}) {
 	restore = undefined;
-	move({ selected: id, record: 0, version:undefined, reveal, ...patch }, true);
+	const jump=(current().at.jump ?? 0)+1;
+	move({ selected: id, record: 0, version:undefined, reveal, jump, ...patch }, true);
 }
 
 /** 显式查看当前对象，避免方向键浏览或切换文件版本时遮住列表 */
@@ -320,6 +370,7 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 	loadController?.abort();
 	const controller = loadController = new AbortController();
 	const { signal } = controller;
+	const origin = current().drawer;
 	const preserve = current().data?.snap.entry === entry;
 
 	// 同一入口重读失败后仍保留原快照和已关闭的更新
@@ -364,7 +415,10 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 		const view = at.view==="对话" && !chat.messages.length ? "事件" : at.view;
 		const selected = at.selected || (view==="对话" ? chat.messages[0]?.id : rows[0]?.id) || "";
 		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor!==at.anchor);
-		update({ busy: false, drawer:undefined, data: { snap, rows, info, parent, byId, chat }, change:undefined,
+
+		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
+		const drawer = current().drawer;
+		update({ busy: false, drawer:location && drawer===origin && drawer!=="plugin" ? undefined : drawer, data: { snap, rows, info, parent, byId, chat }, change:undefined,
 			notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
 		move({ ...at, view, window:location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
 			record:lost ? 0 : at.record, version:lost ? undefined : at.version });
@@ -382,8 +436,8 @@ export async function load(entry: string, location?: Location, checked?: Snapsho
 export function open(entry: string, selected = "", checked?: Snapshot) {
 	restore = undefined;
 	const next: Location = {
-		entry, selected, query: "", exceptions:false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Set(), sort: "", flat: false, reveal: true,
-		side:"after", version:undefined,
+		entry, selected, query: "", exceptions:false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true,
+		side:"after", version:undefined, collapsed:undefined,
 		range: undefined, window: undefined, clock: undefined
 	};
 	move(next, true);
@@ -454,12 +508,20 @@ export async function discover(refresh=false) {
 	try {
 		const catalog = await api<Catalog>("catalog", refresh ? {refresh:"1"} : {});
 		if (token !== discovery) return;
+
 		// 扫描期间保留尚未返回的插件条目，避免重置会话列表和详情布局
 		const pending = new Set(catalog.plugins.filter(p=>p.status==="loading").map(p=>p.id));
 		const previous = current().catalog;
 		const seen = new Set(catalog.sessions.map(s=>s.plugin+"\0"+s.id));
 		const missing = previous.sessions.filter(s=>pending.has(s.plugin) && !seen.has(s.plugin+"\0"+s.id));
-		update({ catalog: missing.length ? {...catalog,sessions:[...catalog.sessions,...missing]} : catalog });
+
+		// 扫描中的响应缺少完整名称和扩展声明，沿用最近确认的内容，避免已打开的轨道和检查器闪烁
+		const plugins = catalog.plugins.map(plugin=>{
+			if (!pending.has(plugin.id)) return plugin;
+			const last = previous.plugins.find(p=>p.id===plugin.id);
+			return last ? {...last,status:plugin.status,message:undefined} : plugin;
+		});
+		update({catalog:{plugins,sessions:missing.length ? [...catalog.sessions,...missing] : catalog.sessions}});
 		if (pending.size) {
 			window.setTimeout(() => token === discovery && void discover(), 1100);
 		}

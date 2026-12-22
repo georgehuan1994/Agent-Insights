@@ -1,5 +1,5 @@
 /* 会话目录使用整行选中和可折叠的项目标题 */
-.library,.browser,.grid-wrap {
+.library,.plugin-panel,.browser,.grid-wrap {
 	display:flex;
 	flex-direction:column;
 	height:100%;
@@ -7,11 +7,11 @@
 	min-width:0;
 	overflow:hidden;
 }
-.library {
+.library,.plugin-panel {
 	container:library / inline-size;
 	background:var(--panel);
 }
-.library .library-head {
+.library-head {
 	gap:2px;
 	padding:0 5px 0 10px;
 }
@@ -469,11 +469,51 @@
 .plugins p,.command-help .note {
 	overflow-wrap:anywhere;
 }
-.plugins summary {
-	min-height:32px;
+.plugins details {
+	border-bottom:1px solid var(--line);
 }
-.plugins summary .truncate {
+.plugins summary {
+	display:grid;
+	grid-template-columns:14px minmax(0,1fr) auto;
+	row-gap:2px;
+	padding:8px 10px;
+	background:transparent;
+	border:0;
+}
+.plugins summary:hover {
+	background:var(--hover);
+}
+.plugins summary span.truncate {
+	color:var(--bright);
+	font-size:13px;
 	font-weight:600;
+}
+.plugins summary small {
+	grid-column:2 / -1;
+}
+.plugins summary .ready {
+	color:var(--positive);
+}
+.plugins summary .muted {
+	color:var(--muted);
+}
+.plugins p {
+	margin:0 10px 7px 30px;
+	font-size:12px;
+}
+.plugin-actions {
+	display:grid;
+	gap:6px;
+	padding:10px;
+	border-top:1px solid var(--line);
+}
+.plugin-actions button {
+	height:28px;
+	background:var(--bg);
+	border:1px solid var(--edge);
+}
+.plugin-actions button:hover {
+	background:var(--hover);
 }
 @media(max-width:560px) {
 	.browser .search {

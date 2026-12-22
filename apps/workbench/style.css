@@ -28,6 +28,7 @@ html, body, #root { margin: 0; height: 100%; overflow: hidden; }
 	color-scheme: dark;
 	height: 100%;
 	display: grid;
+	grid-template-columns: var(--rail) minmax(0, 1fr);
 	grid-template-rows: 36px minmax(0, 1fr) 22px;
 	background: var(--bg);
 	color: var(--text);
@@ -141,6 +142,7 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12
 .markdown ul, .markdown ol { padding-left: 20px; }
 
 /* 顶部导航和状态栏 */
+header.bar, footer { grid-column: 1 / -1; }
 header.bar { height: 36px; padding: 0 10px; gap: 6px; background: var(--panel); user-select: none; }
 .brand { display: flex; align-items: center; gap: 7px; margin-right: 10px; white-space: nowrap; color: var(--text); font-weight: 600; }
 .brand svg { height: 18px; width: 18px; stroke: var(--icon); stroke-width: 3; stroke-linecap: round; }
@@ -160,10 +162,23 @@ footer button { height: 21px; padding-inline: 6px; border-radius: 0; }
 @keyframes loading { from { left: -25%; } to { left: 100%; } }
 @media(prefers-reduced-motion:reduce) { .progress { animation: none; width: 100%; } }
 
+/* 窄栏独立于左右分栏，检查器最大化时仍可切换面板 */
+.activity-bar {
+	display: flex; flex-direction: column; width: var(--rail); min-height: 0;
+	background: var(--panel); border-right: 1px solid var(--line);
+}
+.activity-bar button.square { width: 100%; height: 48px; border-radius: 0; }
+.activity-bar svg { width: 22px; height: 22px; }
+.activity-bar button:is([aria-pressed=true], [aria-expanded=true]) {
+	color: var(--bright); background: var(--bg); box-shadow: inset 2px 0 var(--accent);
+}
+.activity-bar button.square:enabled:hover { background: var(--hover); }
+.workspace { grid-area: 2 / 2; }
+.workspace.maximized .inspector { position: fixed; inset: 36px 0 22px var(--rail); z-index: 6; height: auto; background: var(--panel); }
+
 /* 分栏组件保留原生键盘调整与扩大命中范围 */
 .workspace, main, .landing { min-width: 0; min-height: 0; height: 100%; }
 .landing { display: grid; place-content: center; gap: 10px; }
-.workspace.maximized .inspector { position: fixed; inset: 36px 0 22px; z-index: 6; height: auto; background: var(--panel); }
 .divider { background: var(--line); position: relative; z-index: 3; }
 .divider[aria-orientation=vertical] { width: 1px; }
 .divider[aria-orientation=horizontal] { height: 1px; }
@@ -207,8 +222,10 @@ footer button { height: 21px; padding-inline: 6px; border-radius: 0; }
 .dialog { position: fixed; left: 50%; top: 12vh; transform: translateX(-50%); width: min(560px,94vw); max-height: 82vh; box-shadow: 0 10px 48px #0004; overflow: auto; }
 .dialog > section > .bar { padding: 0 12px; height: 36px; gap: 6px; }
 .dialog .scroll { max-height: 54vh; padding: 4px; }
-.drawer { position: fixed; top: 0; bottom: 0; width: min(400px,96vw); border: none; border-radius: 0; overflow: hidden; }
-.drawer.nav { left: 0; }
+.drawer { position: fixed; top: 36px; bottom: 22px; width: min(400px,calc(100vw - var(--rail))); border: none; border-radius: 0; overflow: hidden; }
+.drawer .activity-bar { position: fixed; inset: 36px auto 22px 0; }
+.drawer .inspect-resize { display: none; }
+.drawer.nav, .drawer.plugin { left: var(--rail); }
 .drawer.inspect { right: 0; }
 @media (max-width: 900px) {
 	.brand span, .history-button, .command kbd, .command span { display: none; }
