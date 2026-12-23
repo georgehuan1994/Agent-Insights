@@ -74,7 +74,7 @@ UED 通过 ACP 使用 Codex 或 Claude Code。已核实由 UED 创建的会话�
 
 ## 开发
 
-阅读[架构与产品设计](docs/architecture/design-v2.md)、[插件开发教材](docs/architecture/plugin-development.md)和[贡献指南](CONTRIBUTING.md)。维护者可按[发布指南](docs/release.md)演练整套发行或单独更新官方插件。
+阅读[架构与产品设计](docs/architecture/design-v2.md)、[插件开发教材](docs/architecture/plugin-development.md)和[贡献指南](CONTRIBUTING.md)。版本变化见[更新日志](CHANGELOG.md)。维护者可按[发布指南](docs/release.md)使用 `pnpm release` 发版。
 
 ## 许可证
 

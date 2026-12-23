@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { gzipSync } from "node:zlib";
+import { inc } from "semver";
 import { Header, create } from "tar";
 import { checkPlugins, installed, managePlugin, plugins } from "../apps/cli/extensions.js";
 import { digest, unpack } from "../apps/cli/plugin-package.js";
@@ -217,9 +218,12 @@ test("市场收录的第三方包不自动替换，官方条目校验完整性�
 	};
 	writeFileSync(catalog, JSON.stringify([entry]));
 	await managePlugin(home, { action: "install", target: "market:reader" });
+
+	// 只有高于预装版本的官方插件才会下载并校验归档，第三方样本独立维护版本
+	const candidate = inc(codexPackage.version, "patch")!;
 	const release: IMarketItem = {
 		...entry, id: "codex", name: "Codex", kind: "official", package: "@agent-insights/plugin-codex",
-		version: "1.1.0", url: "codex.tgz", sha256: digest(pack("1.1.0", "codex", "codex", "@agent-insights/plugin-codex"))
+		version: candidate, url: "codex.tgz", sha256: digest(pack(candidate, "codex", "codex", "@agent-insights/plugin-codex"))
 	};
 	entry.version = "1.1.0";
 	entry.url = "next.tgz";
@@ -232,7 +236,7 @@ test("市场收录的第三方包不自动替换，官方条目校验完整性�
 	await managePlugin(home, { action: "disable", target: "codex" });
 	writeFileSync(catalog, JSON.stringify([entry, release]));
 	const list = await checkPlugins(home, true);
-	assert.equal(list.find(item => item.id === "codex")?.version, "1.1.0");
+	assert.equal(list.find(item => item.id === "codex")?.version, candidate);
 	assert.equal(list.find(item => item.id === "codex")?.enabled, false);
 	assert.equal(list.find(item => item.id === "reader")?.update, "1.1.0");
 	assert.equal(list.find(item => item.id === "reader")?.version, "1.0.0");

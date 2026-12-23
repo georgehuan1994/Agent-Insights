@@ -1,20 +1,19 @@
 name: Release
 on:
   push:
-    branches: [main]
     tags: ['v[0-9]*', 'sdk-v[0-9]*', 'testing-v[0-9]*', 'plugin-*-v[0-9]*']
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-# 版本标签串行处理，普通分支推送和手动演练不占发布队列
+# 串行更新 npm、市场和 GitHub Release，禁止中断正在发布的版本
 concurrency:
-  group: release-${{ github.event_name == 'push' && github.ref_type == 'tag' && 'npm' || github.run_id }}
+  group: release-npm
   cancel-in-progress: false
 
 jobs:
   preflight:
+    if: github.repository == 'georgehuan1994/Agent-Insights' && github.event.created && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,14 +29,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
-            git merge-base --is-ancestor HEAD origin/main
-            node scripts/release.mjs --check "$GITHUB_REF_NAME"
-          else
-            node scripts/release.mjs --check
-          fi
+          git merge-base --is-ancestor HEAD origin/main
+          node scripts/github-release.mjs --check "$GITHUB_REF_NAME"
+          node scripts/release.mjs --check-tag "$GITHUB_REF_NAME"
 
   build:
+    needs: preflight
     uses: ./.github/workflows/release-check.yml
 
   publish:
@@ -103,3 +100,22 @@ jobs:
           git add -- market.json
           git commit -m "chore: sync official plugins for $GITHUB_REF_NAME" -- market.json
           git push origin HEAD:refs/heads/main
+
+  github-release:
+    needs: market
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - name: Publish the matching CHANGELOG section
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/github-release.mjs

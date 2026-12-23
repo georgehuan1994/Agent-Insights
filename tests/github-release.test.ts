@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+
+const script = new URL("../scripts/github-release.mjs", import.meta.url);
+const { githubRelease, releaseNotes } = await import(script.href);
+const version = "v0.1.2";
+const notes = "修复会话定位。\n\n### 插件\n\n- 保留选择。";
+const log = "# 更新日志\n\n## " + version + " (2026-12-23)\n\n" + notes + "\n\n## v0.1.1 (2026-12-10)\n\n旧版本";
+
+/**
+ * 只使用合成的标签推送事件和令牌，不读取运行测试的真实任务凭据
+ * @param tag 触发任务的实际 Git 标签
+ */
+function environment(tag: string) {
+	return {
+		GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "push", GITHUB_REPOSITORY: "georgehuan1994/Agent-Insights",
+		GITHUB_REF: "refs/tags/" + tag, GITHUB_REF_NAME: tag, GITHUB_SHA: "a".repeat(40), GH_TOKEN: "sample",
+	};
+}
+
+/**
+ * 依次返回预设响应，捕获全部请求并拒绝未声明的访问
+ * @param t 提供网络模拟的测试上下文
+ * @param replies 按请求顺序排列的模拟响应
+ */
+function mockGitHub(t: TestContext, ...replies: Response[]) {
+	return t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+		assert.ok(url.startsWith("https://api.github.com/repos/georgehuan1994/Agent-Insights/"));
+		assert.equal(options.redirect, "error");
+		assert.equal(new Headers(options.headers).get("authorization"), "Bearer sample");
+		const response = replies.shift();
+		assert.ok(response, "出现计划外的 GitHub 请求");
+		return response;
+	}).mock;
+}
+
+test("预检只选取精确标签的正文，保留三级标题并排除后续版本", () => {
+	assert.deepEqual(releaseNotes(version + "-retry.2", log.replaceAll("\n", "\r\n")), { name: version, body: notes });
+	assert.equal(releaseNotes("v0.1.1", log).body, "旧版本");
+	for (const input of [
+		log + "\n" + log, log.replace(notes, " \t"), log.replace(version, "v0.1.20"),
+		log.replace("(2026-12-23)", ""), log.replace("2026-12-23", "2026-02-30"),
+	]) assert.throws(() => releaseNotes(version, input));
+	for (const tag of ["v1.2.3-beta", "cli-v1.0.1", "plugin-other-v1.0.1", "sdk-v0.1.0-retry.0", "v01.1.2"]) {
+		assert.throws(() => releaseNotes(tag, log.replace(version, tag)));
+	}
+});
+
+test("整套发行可标为最新，独立包沿用自己的标签且不替换最新应用", async t => {
+	t.mock.method(console, "log", () => {});
+	for (const prefix of ["", "sdk-", "testing-", "plugin-claude-code-", "plugin-codex-", "plugin-copilot-", "plugin-ued-"]) {
+		const name = prefix + version;
+		const tag = prefix ? name + "-retry.1" : name;
+		const env = environment(tag);
+		const mock = mockGitHub(t, Response.json([]), Response.json({ sha: env.GITHUB_SHA }), Response.json({}, { status: 201 }));
+		await githubRelease(env, log.replace(version, name));
+		assert.equal(mock.callCount(), 3);
+		const [list, commit, create] = mock.calls.map(call => call.arguments);
+		assert.ok(String(list![0]).endsWith("/releases?per_page=100&page=1"));
+		assert.ok(String(commit![0]).endsWith("/commits/refs%2Ftags%2F" + tag));
+		assert.ok(String(create![0]).endsWith("/releases"));
+		assert.equal(create![1]?.method, "POST");
+		assert.deepEqual(JSON.parse(String(create![1]?.body)), {
+			tag_name: tag, target_commitish: env.GITHUB_SHA, name, body: notes, make_latest: prefix ? "false" : "true",
+		});
+		mock.restore();
+	}
+});
+
+test("原标签或先前重试版本已有发布时跳过，保留分页中的手工草稿", async t => {
+	t.mock.method(console, "log", () => {});
+	const env = environment(version + "-retry.2");
+	for (const tag of [version, version + "-retry.1", env.GITHUB_REF_NAME]) {
+		const first = Array.from({ length: 100 }, (_, index) => ({ tag_name: "sdk-v1.0." + index }));
+		const mock = mockGitHub(t, Response.json(first), Response.json([{ tag_name: tag, draft: true, body: "手工说明" }]));
+		await githubRelease(env, log);
+		assert.equal(mock.callCount(), 2);
+		assert.ok(mock.calls.every(call => call.arguments[1]?.method === "GET"));
+		mock.restore();
+	}
+});
+
+test("仓库、事件、标签或正文不匹配时不发送任何请求", async t => {
+	const env = environment(version);
+	const mock = mockGitHub(t);
+	for (const override of [
+		{ GITHUB_ACTIONS: "false" }, { GITHUB_REPOSITORY: "example/fork" }, { GITHUB_EVENT_NAME: "workflow_dispatch" },
+		{ GITHUB_REF: "refs/heads/main" }, { GITHUB_SHA: "invalid" }, { GH_TOKEN: "" },
+	]) await assert.rejects(githubRelease({ ...env, ...override }, log));
+	await assert.rejects(githubRelease(env, log.replace(notes, "")));
+	assert.equal(mock.callCount(), 0);
+});
+
+test("仓库查询失败、真实标签不存在或提交漂移均拒绝创建发布", async t => {
+	const env = environment(version);
+	for (const replies of [
+		[new Response(null, { status: 403 })],
+		[Response.json([]), new Response(null, { status: 404 })],
+		[Response.json([]), Response.json({ sha: "b".repeat(40) })],
+	]) {
+		const mock = mockGitHub(t, ...replies);
+		await assert.rejects(githubRelease(env, log));
+		assert.ok(mock.calls.every(call => call.arguments[1]?.method === "GET"));
+		mock.restore();
+	}
+});

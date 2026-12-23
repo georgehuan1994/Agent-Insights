@@ -12,6 +12,7 @@
     "dev": "node scripts/build.mjs && node dist/cli.mjs",
     "start": "node dist/launcher.mjs",
     "build": "node scripts/build.mjs",
+    "release": "node scripts/prepare-release.mjs",
     "test": "pnpm build && node --import tsx --test packages/*/*.test.ts plugins/*/*.test.ts tests/*.test.ts",
     "test:web": "pnpm build && node --import tsx --test --test-concurrency=1 tests/*.browser.ts",
     "check": "tsc --noEmit && eslint apps packages plugins examples tests scripts --max-warnings 0"
@@ -40,6 +41,7 @@
     "screenshots/screenshot-001.png",
     "docs",
     "README.md",
+    "CHANGELOG.md",
     "CONTRIBUTING.md",
     "packages/sdk/index.ts",
     "packages/testing/index.ts",

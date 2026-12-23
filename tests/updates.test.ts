@@ -9,20 +9,22 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { build } from "esbuild";
+import { inc } from "semver";
 import { applicationStatus, prepareApplication, type IApplicationStatus } from "../apps/cli/updates.js";
 import { appVersion, claim } from "../apps/cli/releases.js";
 
 /**
  * 生成独立的两个发行版本，版本标记与实际构建保持一致
  * @param t 管理隔离用户目录生命周期的测试上下文
+ * @param candidate 离线源的候选版本，独立启动器用例默认模拟从 1.0.0 升到 2.0.0
  */
-async function environment(t: TestContext) {
+async function environment(t: TestContext, candidate = "2.0.0") {
 	const dir = mkdtempSync(join(tmpdir(), "ainsights updates "));
 	t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }));
 	const home = join(dir, "home");
 	const releases = join(dir, "versions");
 	const launcher = join(dir, "dist", "launcher.mjs");
-	const next = join(releases, "2.0.0");
+	const next = join(releases, candidate);
 	const env = {
 		...process.env, AGENT_INSIGHTS_HOME: home, AGENT_INSIGHTS_RELEASES: releases,
 		AGENT_INSIGHTS_READY_TIMEOUT_MS: "2400"
@@ -31,7 +33,7 @@ async function environment(t: TestContext) {
 	for (const folder of [dir, next]) {
 		mkdirSync(join(folder, "dist", "web", "flame"), { recursive: true });
 		mkdirSync(join(folder, "dist", "plugins"));
-		writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "@agent-insights/cli", version: folder === dir ? "1.0.0" : "2.0.0" }));
+		writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "@agent-insights/cli", version: folder === dir ? "1.0.0" : candidate }));
 		for (const name of [
 			"worker.mjs", "sdk.mjs", "web/index.html", "web/flame/index.html", "web/flame/frame.js",
 			"plugins/codex.mjs", "plugins/claude-code.mjs", "plugins/copilot.mjs", "plugins/ued.mjs"
@@ -42,7 +44,7 @@ async function environment(t: TestContext) {
 	await Promise.all([
 		["apps/cli/launcher.ts", launcher, "1.0.0"],
 		["tests/fixtures/update-app.ts", join(dir, "dist", "cli.mjs"), "1.0.0"],
-		["tests/fixtures/update-app.ts", join(next, "dist", "cli.mjs"), "2.0.0"]
+		["tests/fixtures/update-app.ts", join(next, "dist", "cli.mjs"), candidate]
 	].map(async ([from, to, version]) => {
 		const result = await build({
 			entryPoints: [from!], bundle: true, platform: "node", target: "node22", format: "esm", write: false,
@@ -185,7 +187,9 @@ test("配置迁移失败和握手超时都能回到原版，保留旧的设置�
 });
 
 test("升级拒绝包路径、损坏版本和并发冲突，相同目标复用任务", async t => {
-	const { home, next, releases } = await environment(t);
+	// 直接调用升级接口时使用仓库的实际应用版本，候选版本必须更高才能进入暂存流程
+	const candidate = inc(appVersion, "patch")!;
+	const { home, next, releases } = await environment(t, candidate);
 	const old = process.env.AGENT_INSIGHTS_RELEASES;
 	process.env.AGENT_INSIGHTS_RELEASES = releases;
 	t.after(() => {
@@ -202,20 +206,20 @@ test("升级拒绝包路径、损坏版本和并发冲突，相同目标复用�
 	release();
 	const worker = join(next, "dist", "worker.mjs");
 	rmSync(worker);
-	await assert.rejects(prepareApplication(home, "2.0.0"));
+	await assert.rejects(prepareApplication(home, candidate));
 	assert.equal(applicationStatus(home).pending, undefined);
 	writeFileSync(worker, "");
 
 	// 模拟跨磁盘暂存时空间耗尽，清理不完整版本后允许再次安装
 	const disk = t.mock.method(files, "cp", async () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); });
-	await assert.rejects(prepareApplication(home, "2.0.0"));
+	await assert.rejects(prepareApplication(home, candidate));
 	assert.equal(applicationStatus(home).job?.phase, "failed");
 	assert.equal(applicationStatus(home).pending, undefined);
 	assert.deepEqual(await files.readdir(join(home, "versions")), [appVersion]);
 	disk.mock.restore();
 
-	const [first, second] = await Promise.all([prepareApplication(home, "2.0.0"), prepareApplication(home, "2.0.0")]);
+	const [first, second] = await Promise.all([prepareApplication(home, candidate), prepareApplication(home, candidate)]);
 	assert.equal(first.job?.id, second.job?.id);
-	assert.equal(first.pending, "2.0.0");
-	await assert.rejects(prepareApplication(home, "3.0.0"));
+	assert.equal(first.pending, candidate);
+	await assert.rejects(prepareApplication(home, inc(candidate, "patch")!));
 });

@@ -1,51 +1,48 @@
-# 发布 npm 包
+# 发布 Agent Insights
 
-只有向 [georgehuan1994/Agent-Insights](https://github.com/georgehuan1994/Agent-Insights) 推送符合规则的 Git 标签才会触发正式发布。标签须指向已合入 `main` 的提交。普通 `main` 推送和手动运行 [Release](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml) 只执行演练和跨平台验证。
-
-## 首次配置
-
-在 GitHub 仓库中配置名为 `npm` 的环境。包维护者登录 npm 后，为下表七个已有的包逐一授权 `release.yml` 发布。以下以 CLI 为例，核对授权后，将两条命令中的包名换成下一个包。
+在仓库根目录的 `main` 分支提交好改动，保持工作区干净。正式发版只需要一条命令。
 
 ```sh
-npm trust github @agent-insights/cli --repo georgehuan1994/Agent-Insights --file release.yml --environment npm --allow-publish
+pnpm release
+```
+
+命令默认提升受影响包的补丁版本，自动生成 [CHANGELOG.md](../CHANGELOG.md)，并将发版提交和一个新标签一起推到 `origin`。如果本地有尚未推送的主线提交，它们也会随本次推送上线。命令返回后，[Release 工作流](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml) 继续执行。以工作流成功为发版完成的标志。
+
+## 选择版本与范围
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm release --dry-run` | 预览已提交的本地改动、目标版本、标签和日志，不联网、不写文件 |
+| `pnpm release` 或 `pnpm release patch` | 自动识别改动，补丁升版，如 0.1.1 → 0.1.2 |
+| `pnpm release minor` | 对受影响的包提升次版本，如 0.1.1 → 0.2.0 |
+| `pnpm release major` | 对受影响的包提升主版本，如 0.1.1 → 1.0.0 |
+| `pnpm release --only plugin-codex` | 只更新独立的 Codex 插件 |
+| `pnpm release minor --only sdk --dry-run` | 预览仅 SDK 升次版本的结果 |
+
+`--only` 可指定 `sdk`、`testing`、`plugin-codex`、`plugin-claude-code`、`plugin-copilot` 或 `plugin-ued`。省略时按各包最近一次整套或独立发行的标签，逐包比较到当前主线的文件变化。没有需要升级的包时直接结束。
+
+- 工作台、应用、随包示例和文档改动会提升 CLI 版本。插件实现同时影响独立插件和包含它的 CLI。单独发过的插件下次整套发布时无需再次升版。
+- SDK 运行时改动会传递给固定依赖其版本的测试工具、插件和 CLI。若 SDK 尚有待发布改动，应先发布 SDK 或使用默认整套命令。
+- 构建脚本、依赖锁文件和根许可证的变化按全部包处理。只改测试、工作流、发布脚本或机器人写回的官方插件版本与下载信息不会发版。
+- 日志根据 Git 提交标题归类。`feat:` 对应新功能，`fix:` 对应修复，`feat!:` 等带叹号的标题标出破坏性变更。版本增量由命令参数决定。自动发版和市场同步提交会被过滤。
+
+## 从命令到上线
+
+1. 命令获取远端主线和标签，必要时快进本地 `main`。若分支分叉、工作区不干净、版本已手工更改或上次 npm 发行尚未完成，先解决提示的问题。请使用有完整历史和标签的仓库。
+2. 命令在临时工作树中更新各包的 `package.json` 和日志，原子推送主线与标签。整套标签如 `v0.1.2`，单包标签如 `plugin-codex-v1.0.2`。无需手动改版本、写市场摘要或打标签。
+3. 只有新建的发行标签触发正式流水线。预检验证主线归属、目标包升版、对应日志和 npm 版本。随后在 Windows、macOS、Linux 上构建、测试、打包并验证仓库外安装。普通推送、PR 和合并均不触发。需要时可手动运行 [Validate release packages](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release-check.yml)。
+4. 工作流用 npm Trusted Publishing 发布验证过的 Linux 归档。它按依赖顺序上传新版本，回读 npm 核对 SHA-512 和 SHA-256，最后只向 `main` 的 [市场清单](../market.json) 写入核实过的官方插件更新。
+5. 市场任务成功后，工作流用同一份日志正文创建 [GitHub Release](https://github.com/georgehuan1994/Agent-Insights/releases)。只有主程序发行会更新 GitHub 的 Latest 标记。已存在的发行说明和草稿会保留。
+
+## 权限与恢复
+
+日常发版需要推送 `main` 和标签的权限。七个 npm 包已授权 `georgehuan1994/Agent-Insights` 的 `release.yml` 和 `npm` 环境。工作流使用短期 OIDC 身份和 GitHub 自带的令牌。重新配置时由包维护者参照 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust/) 和 [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 逐包核对。
+
+```sh
 npm trust list @agent-insights/cli
+npm trust github @agent-insights/cli --repo georgehuan1994/Agent-Insights --file release.yml --environment npm --allow-publish
 ```
 
-发布任务使用 GitHub Actions 签发的短期 OIDC 身份。无需保存长期 npm 凭据，任务会拒绝已设置 `NPM_TOKEN` 或 `NODE_AUTH_TOKEN` 的环境。配置细节见 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust/) 和 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)。
-
-## 选择版本和范围
-
-只修改本次需要发行的包的 `package.json` 中的 `version`。使用三段数字的稳定版本号，例如 `0.1.2`。四个插件直接从各自清单读取版本。保留现有 `market.json`，待线上归档通过核验后自动更新。
-
-| npm 包 | 版本来源 | Git 标签示例 |
-| --- | --- | --- |
-| `@agent-insights/cli` | 根目录 `package.json` | `v0.1.2`，检查整套七个包 |
-| `@agent-insights/sdk` | `packages/sdk/package.json` | `sdk-v0.1.2` |
-| `@agent-insights/testing` | `packages/testing/package.json` | `testing-v0.1.2` |
-| `@agent-insights/plugin-codex` | `plugins/codex/package.json` | `plugin-codex-v1.0.2` |
-| `@agent-insights/plugin-claude-code` | `plugins/claude-code/package.json` | `plugin-claude-code-v1.0.2` |
-| `@agent-insights/plugin-copilot` | `plugins/copilot/package.json` | `plugin-copilot-v1.0.2` |
-| `@agent-insights/plugin-ued` | `plugins/ued/package.json` | `plugin-ued-v1.0.2` |
-
-整套发行按 SDK、测试工具、四个插件、CLI 的顺序处理。只上传高于 npm `latest` 且尚未发布的版本，等于 `latest` 的包跳过上传。降级或版本号被占用会中止预检。其余标签各选一个包。单独发布测试工具或插件时，工作区所引用的 SDK 版本必须已在 npm 上可用。
-
-## 演练和发布
-
-1. 在仓库根目录运行 `node scripts/release.mjs --check`，联网读取 npm 版本，核对「待发布」和「已发布」清单。要预检单个插件，可在调整版本后运行 `node scripts/release.mjs --check plugin-codex-v1.0.2`。
-2. 将改动合入 `main`，确认 `Release` 演练通过。它会复用 [Validate release packages](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release-check.yml)，在 Windows、macOS 和 Linux 上测试、[打包和验证安装](../CONTRIBUTING.md#本地打包)。也可以单独手动运行该验证工作流。
-3. 获取最新的 `main`，核对提交哈希与已通过演练的版本一致。以下示例发布整套。单包发行时将最后两条命令中的标签替换为表中对应的标签。**推送标签会触发真实发布。**
-
-```sh
-git fetch origin main
-git log -1 --oneline origin/main
-git tag -a v0.1.2 origin/main -m "Release v0.1.2"
-git push origin refs/tags/v0.1.2
-```
-
-工作流重新预检并验证三个平台，使用 Linux 任务交付的 `packages` 归档公开发布到 `latest`。发布后重新下载 npm 归档，核对 SHA-512 完整性和 SHA-256 摘要。市场任务根据 `verified-plugins` 回执再次核验插件身份和内容，仅将更新版本的官方插件写入 `main` 上的 [market.json](../market.json)，保留其他条目。
-
-## 中断后恢复
-
-- 网络中断、授权失败或部分包已上线时，排除故障后在原标签的 Actions 记录中重跑失败任务。已是 `latest` 的版本会跳过上传，插件仍会核验并补齐市场更新。
-- npm 已发布但市场写入失败时，检查 `main` 的分支保护、写入权限和并发提交。可重跑市场任务，或在最新 `main` 的干净工作区将该次 `verified-plugins` 解压到 `.local/verified-plugins`，运行 `node scripts/release-market.mjs .local/verified-plugins/receipts.json`，审阅 `market.json` 的差异后通过合并请求提交。
-- 若修复需合入新的提交，待 `main` 演练通过后使用 `v0.1.2-retry.1` 或 `plugin-codex-v1.0.2-retry.1` 等新标签。重试编号只用于 Git 标签，保留原标签。若已发布的包需要改变内容，必须提升对应包版本并按新版本发布。
+- 推送被拒绝时，Git 服务端不会只接受分支或标签中的一个。若网络中断，先检查远端标签和 Actions，确认结果后再操作。
+- 推送成功后遇到网络、权限或市场写入故障，修复原因并在原 Actions 记录中重跑失败任务。已发布的 npm 版本会跳过上传。GitHub Release 创建失败可单独重跑该任务。
+- 需要修复代码时，保留原标签及日志，在修复提交上手动推送如 `v0.1.2-retry.1` 的重试标签。重试沿用原版本的发布说明，GitHub Release 绑定实际通过验证的标签。已发布制品内容不可替换，需进一步修改时应另发新版本。

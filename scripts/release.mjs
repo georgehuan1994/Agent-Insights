@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const repository = "georgehuan1994/Agent-Insights";
@@ -16,7 +16,7 @@ const digest = bytes => createHash("sha256").update(bytes).digest("hex");
  * 校验三个不带前导零的版本号字段，排除预发布版与构建后缀
  * @param version 工作区或 npm 声明的稳定版
  */
-function stable(version) {
+export function stable(version) {
 	assert.equal(typeof version, "string");
 	const parts = version.split(".");
 	assert.ok(parts.length === 3 && parts.every(p => /^(0|[1-9]\d*)$/.test(p) && Number.isSafeInteger(Number(p))), "无效稳定版 " + version);
@@ -82,24 +82,54 @@ async function download(url, ready, attempts = 4) {
 	throw new Error("npm 资源未同步 " + url);
 }
 
+/** 按依赖顺序读取七个公开包，生成版本与正式发布共用同一份包名和路径映射 */
+export function releasePackages() {
+	return slugs.map(slug => {
+		const dir = slug === "cli" ? "." : slug.startsWith("plugin-") ? "plugins/" + slug.slice(7) : "packages/" + slug;
+		const path = dir === "." ? "package.json" : dir + "/package.json";
+		const manifest = read(path);
+		assert.equal(manifest.name, scope + slug);
+		assert.equal(manifest.repository.url, "git+https://github.com/" + repository + ".git");
+		stable(manifest.version);
+		return { name: manifest.name, version: manifest.version, dependencies: manifest.dependencies, slug, path };
+	});
+}
+
+/**
+ * 核对首次发布的标签指向升版提交，重试须引用已合并的原始发行
+ * @param tag 本次推送的完整 Git 标签
+ */
+export function checkTag(tag) {
+	const target = selectPackages(tag, releasePackages()).at(-1);
+	const base = tag.replace(/-retry\.[1-9]\d*$/, "");
+	const ref = "refs/tags/" + base + "^{commit}";
+	execFileSync("git", ["merge-base", "--is-ancestor", ref, "HEAD"]);
+	const at = rev => JSON.parse(execFileSync("git", ["show", rev + ":" + target.path], { encoding: "utf8" }));
+	const before = at(ref + "^");
+	assert.equal(at(ref).version, target.version, "标签与发行提交的版本不符");
+	assert.equal(before.name, target.name);
+	const previous = stable(before.version);
+	assert.ok(stable(target.version).map((n, i) => n - previous[i]).find(diff => diff !== 0) > 0, "标签必须指向升版提交 " + tag);
+}
+
+/**
+ * 仅查询包的版本列表，避免提前请求尚未发布的归档导致缓存 404
+ * @param pkg 待核验的公开包
+ */
+export async function metadata(pkg) {
+	return JSON.parse(await download(registry + pkg.name.replace("/", "%2f"), () => true));
+}
+
 /**
  * 在发布前检查所有候选版本，防止到中途才发现后续包的版本冲突
  * @param tag 本次 Git 标签
  * @param directory 已验收归档所在的目录，纯预检时可省略
  */
 async function plan(tag, directory) {
-	const packages = slugs.map(slug => {
-		const dir = slug === "cli" ? "." : slug.startsWith("plugin-") ? "plugins/" + slug.slice(7) : "packages/" + slug;
-		const manifest = read(join(dir, "package.json"));
-		assert.equal(manifest.name, scope + slug);
-		assert.equal(manifest.repository.url, "git+https://github.com/" + repository + ".git");
-		return { name: manifest.name, version: manifest.version, dependencies: manifest.dependencies, slug };
-	});
+	const packages = releasePackages();
 	const selected = selectPackages(tag, packages);
 	const sdk = packages[0];
 
-	// 仅查已有包的版本列表，避免提前请求尚未发布的归档导致缓存 404
-	const metadata = async pkg => JSON.parse(await download(registry + pkg.name.replace("/", "%2f"), () => true));
 	if (!selected.includes(sdk) && selected.some(pkg => pkg.dependencies?.[sdk.name])) {
 		const pinned = (await metadata(sdk)).versions?.[sdk.version];
 		assert.ok(pinned?.name === sdk.name && pinned.version === sdk.version, "请先发布工作区引用的 SDK " + sdk.version);
@@ -178,7 +208,10 @@ async function publish(tag, directory, output) {
 
 if (import.meta.main) {
 	const [mode, tag = "v" + read("package.json").version, directory, output] = process.argv.slice(2);
-	if (mode === "--check") await plan(tag, directory);
+	if (mode === "--check-tag") {
+		checkTag(tag);
+		await plan(tag);
+	} else if (mode === "--check") await plan(tag, directory);
 	else if (mode === "--publish" && tag && directory && output) await publish(tag, directory, output);
 	else throw new Error("用法 node scripts/release.mjs --check [标签] [归档目录]");
 }

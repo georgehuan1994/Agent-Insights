@@ -44,4 +44,4 @@ Codex、Claude Code、GitHub Copilot 和 UED 首次启动即已安装。四个�
 
 每个条目声明唯一 `id`、`kind`、`name`、`version` 和 `description`。第三方插件使用 `kind: "plugin"`，提供 npm 的 `package` 字段或同时提供归档的 `url` 与 `sha256`。相对路径以目录文件为基准。`apiVersion` 默认为 1。不兼容的条目不能安装。语言包使用 `kind: "language"`、`locale` 与纯 JSON 资源地址和摘要。
 
-四个官方插件从各自的 `package.json` 读取运行时版本。发布时保留插件标识和包名的映射，按[发布指南](release.md)调整版本并推送对应标签。例如，`plugin-codex-v1.0.2` 只发布 Codex 插件。工作流从 npm 下载已发布的归档，校验通过后自动更新主分支市场中的版本、下载地址和 SHA-256 摘要。请保留旧市场条目直到同步完成。外部 npm 安装和上传包不能占用四个官方标识或包名。
+四个官方插件从各自的 `package.json` 读取运行时版本。用 `pnpm release` 连同预装该插件的 CLI 一起发版，或用 `pnpm release --only plugin-codex` 单独发布 Codex 插件。版本和标签由[发版命令](release.md)生成。工作流从 npm 下载已发布的归档，校验通过后自动更新主分支市场中的版本、下载地址和 SHA-256 摘要。请保留旧市场条目直到同步完成。外部 npm 安装和上传包不能占用四个官方标识或包名。

@@ -62,4 +62,4 @@ npm install --ignore-scripts --no-fund --no-audit --prefix ../ainsights-test ./.
 node scripts/verify-install.mjs ../ainsights-test
 ```
 
-在 GitHub Actions 手动运行 `Validate release packages` 可单独验证 Windows、macOS 和 Linux。推送到 `main` 或手动运行 `Release` 只会演练发布。正式发布由稳定版标签触发，版本选择、npm 授权和市场同步见[发布指南](docs/release.md)。
+普通提交、PR 和合并均不会触发发版工作流。可在 GitHub Actions 手动运行 `Validate release packages` 验证 Windows、macOS 和 Linux。维护者在干净的 `main` 上运行 `pnpm release --dry-run` 查看版本和更新日志，再用 `pnpm release` 发版。范围选择、npm 授权和市场同步见[发布指南](docs/release.md)。
