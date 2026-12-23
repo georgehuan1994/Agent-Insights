@@ -6,8 +6,9 @@
 
 - `packages/sdk` 声明插件接口。外部插件只依赖公开接口，测试使用 `@agent-insights/testing`。
 - `packages/engine` 管理资源版本、契约校验、快照、关联和 SQLite 查询。插件只提交本地标识，浏览器按入口、快照和对象组合定位。
-- `plugins` 存放四个内置插件。新增格式时先用最小样本描述原生事实，再给出可复验的归属、计量及证据位置。
-- `apps/cli` 负责本机 HTTP 服务、进程管理和插件命令。`apps/workbench` 统一解释展示声明，禁止插件注入脚本或外部资源。
+- `plugins` 存放四个可单独发行的预装插件。新增格式时先用最小样本描述原生事实，再给出可复验的归属、计量及证据位置。
+- `apps/cli` 负责启动器、本机和个人服务器、管理接口和 CLI 命令。`apps/workbench` 统一解释展示声明，禁止插件注入脚本或外部资源。
+- `packages/i18n` 负责语言选择、模板参数与回退规则。维护语言资源时参考[本地化说明](docs/localization.md)。
 - `examples/my-agent` 提供可独立运行的 TypeScript 示例。接入流程见[插件开发教材](docs/architecture/plugin-development.md)。
 
 四份产品教材按产品原生格式维护。有关 Agent Insights 本身的设计、协议和贡献说明放在 `docs/architecture` 或本指南。
@@ -45,4 +46,13 @@ pnpm test:web
 
 ## 本地打包
 
-先运行 `pnpm build`，再分别运行 `pnpm pack`、`pnpm --dir packages/sdk pack` 和 `pnpm --dir packages/testing pack`。使用本地压缩包可验证安装后命令、类型声明和示例。许可证和公开发布策略仍需项目维护者确定。
+先运行 `pnpm build`，再分别运行 `pnpm pack`、`pnpm --dir packages/sdk pack` 和 `pnpm --dir packages/testing pack`。pnpm 打包会将工作区依赖替换为具体版本。四个插件通过 `pnpm --dir plugins/codex pack` 等命令单独打包，版本与[市场清单](market.json)保持一致。独立发行和校验摘要步骤见[插件安装与发布](docs/plugins.md)。
+
+用仓库外的空目录验证安装。将下方路径和版本替换为本次产物。验证脚本从该目录的 `node_modules` 启动真实应用，隔离本机配置，检查命令、插件构建、演示会话、离线时间轴和四个预装来源。
+
+```sh
+npm install --ignore-scripts --no-fund --no-audit --prefix /tmp/ainsights-test ./agent-insights-cli-0.1.0.tgz
+node scripts/verify-install.mjs /tmp/ainsights-test
+```
+
+可在 GitHub Actions 手动运行 `Validate release packages`，分别验证 Windows、macOS 和 Linux。公开发布前需核对 npm 作用域归属和发布权限、版本、插件摘要、市场目录控制权、许可证、随包文件和各平台验证结果。仓库的本地验收和此工作流均不会发布任何包。

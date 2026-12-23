@@ -56,8 +56,8 @@ async function sync() {
 		await Promise.all(dependencies.map(collect));
 	}
 
-	// 浏览器平台模块和中文词典由 DevTools 在运行时动态请求，需独立加入离线资源
-	await Promise.all(["ui/legacy/components/perf_ui/perf_ui.js", "core/i18n/locales/zh.json",
+	// 浏览器平台模块和中英文词典由 DevTools 在运行时动态请求，需独立加入离线资源
+	await Promise.all(["ui/legacy/components/perf_ui/perf_ui.js", "core/i18n/locales/zh.json", "core/i18n/locales/en-US.json",
 		"core/platform/browser/browser.js", "core/common/common.js", "core/host/host.js", "core/i18n/i18n.js",
 		"ui/legacy/legacy.js", "ui/legacy/theme_support/theme_support.js"].map(collect));
 	const files = Object.fromEntries([...sources].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));

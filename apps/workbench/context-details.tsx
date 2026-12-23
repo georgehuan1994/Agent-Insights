@@ -1,3 +1,4 @@
+import { labelText, pluginText, quantity, w } from "./messages.ts";
 import { Summary } from "./display.tsx";
 import { ArrowRight } from "./icons.ts";
 
@@ -23,19 +24,19 @@ export function ToolDeclarations({ groups }: {
 	const namespaces = groups.filter(item => records(item.tools));
 	const count = groups.length - namespaces.length + namespaces.reduce((n, item) => n + records(item.tools)!.length, 0);
 	return <section className="tool-declarations">
-		<h3 className="row">工具清单<i/>{namespaces.length > 0 && <small>{namespaces.length} 个命名空间</small>}
-			<small>{count} 项工具</small></h3>
+		<h3 className="row">{w("toolList")}<i/>{namespaces.length > 0 && <small>{quantity("namespaces", namespaces.length)}</small>}
+			<small>{quantity("tools", count)}</small></h3>
 		{groups.map((group, i) => {
 			const children = records(group.tools);
 			if (!children) return <ToolLine key={i} entry={group}/>;
 			return <details key={i} className="tool-group">
 				<Summary>
-					<code>{typeof group.name === "string" ? group.name : "名称未知"}</code>
+					<code>{typeof group.name === "string" ? group.name : w("unknownName")}</code>
 					{typeof group.purpose === "string" && <span>{group.purpose}</span>}
-					<i/><small>{children.length} 项</small>
+					<i/><small>{quantity("items", children.length)}</small>
 				</Summary>
 				{children.map((tool, index) => <ToolLine key={index} entry={tool}/>)}
-				{!children.length && <p className="note">清单为空</p>}
+				{!children.length && <p className="note">{w("emptyList")}</p>}
 			</details>;
 		})}
 	</section>;
@@ -50,8 +51,8 @@ function ToolLine({ entry }: {
 	entry: TEntry;
 }) {
 	return <div className="tool-line">
-		<code>{typeof entry.name === "string" ? entry.name : "名称未知"}</code>
-		<span>{typeof entry.purpose === "string" ? entry.purpose : "用途未识别"}</span>
+		<code>{typeof entry.name === "string" ? entry.name : w("unknownName")}</code>
+		<span>{typeof entry.purpose === "string" ? pluginText(entry.purpose) : w("unknownPurpose")}</span>
 	</div>;
 }
 
@@ -64,8 +65,8 @@ const labels = new Map([
  * @param value 变更前或变更后的字段值
  */
 function display(value: unknown): string {
-	if (typeof value === "boolean") return value ? "是" : "否";
-	return typeof value === "number" || typeof value === "string" ? String(value) : "未知";
+	if (typeof value === "boolean") return value ? w("yes") : w("no");
+	return typeof value === "number" || typeof value === "string" ? String(value) : w("unknown");
 }
 
 /**
@@ -82,19 +83,19 @@ export function WorldChanges({ entries, full }: {
 	if (!entries.length) return null;
 	const partial = entries[0]?.action === "record";
 	return <section className="world-changes">
-		<h3 className="row">{full ? "快照内容" : partial ? "本次记录" : "本次变化"}<i/><small>{entries.length} 项</small></h3>
+		<h3 className="row">{full ? w("snapshotContents") : partial ? w("currentRecord") : w("changes")}<i/><small>{quantity("items", entries.length)}</small></h3>
 		{entries.map((entry, i) => {
 			const action = String(entry.action);
 			return <div key={i} className="world-row" data-action={action}>
 				<div className="world-key">
-					<div className="row">{!full && <span className="world-action">{labels.get(action) ?? "记录"}</span>}
-						<span>{display(entry.label)}</span></div>
+					<div className="row">{!full && <span className="world-action">{labelText(labels.get(action) ?? "记录")}</span>}
+						<span>{pluginText(display(entry.label))}</span></div>
 					<code>{display(entry.path)}</code>
 				</div>
 				<div className="world-values">
 					{entry.before !== undefined && <span className="world-old">{display(entry.before)}</span>}
-					{action === "change" && <ArrowRight aria-label="变更为"/>}
-					{action !== "remove" && <span className="world-new">{entry.after === undefined ? "请求删除" : display(entry.after)}</span>}
+					{action === "change" && <ArrowRight aria-label={w("changedTo")}/>}
+					{action !== "remove" && <span className="world-new">{entry.after === undefined ? w("deletionRequested") : display(entry.after)}</span>}
 				</div>
 			</div>;
 		})}

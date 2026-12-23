@@ -1,4 +1,4 @@
-import type { IActor, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
+import type { IActor, TTranslations, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
 export interface ISessionRow extends Omit<ISessionDescriptor, "keys" | "origin" | "originKeys"> {
@@ -28,6 +28,9 @@ export interface IPluginInfo {
 
 	/** 声明的扩展 */
 	contributes?: IContributions;
+
+	/** 随本次插件声明一并加载的文案，旧版插件可省略 */
+	translations?: TTranslations;
 
 	/** 耗时，毫秒 */
 	elapsed?: number;

@@ -1,3 +1,5 @@
+import { getLocale, useLanguageVersion } from "./i18n.ts";
+import { labelText, w } from "./messages.ts";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCoreRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -221,12 +223,13 @@ function useEventTable(rows: IRow[], extensions: IView["extensions"], compact: b
 	const sorting: SortingState = order ? [{ id: order.replace(/^-/, ""), desc: order.startsWith("-") }] : [];
 
 	// 插件字段使用独立前缀，避免与内置列同名
+	const language = useLanguageVersion();
 	const columns = useMemo<ColumnDef<IRow>[]>(() => {
 		const fields = [...standard, ...(extensions?.columns ?? []).map(c => ["$" + c.field, c.title, 104] as const)];
 		return fields.map(([id, header, size]) => ({
-			id, header, size, accessorFn: row => value(row, id), enableHiding: id !== "title", sortDescFirst: false
+			id, header: id.startsWith("$") ? header : labelText(header), size, accessorFn: row => value(row, id), enableHiding: id !== "title", sortDescFirst: false
 		}));
-	}, [extensions]);
+	}, [extensions, language]);
 	const columnVisibility = Object.fromEntries(columns.map(c => [c.id!, c.id === "title" || visible.includes(c.id!)]));
 
 	// 只生成表头和列模型，虚拟行直接引用已有活动，避免重复构造十万个表格行对象
@@ -265,9 +268,9 @@ function cell(row: IRow, key: string) {
 	if (key === "start" || key === "duration") {
 		const text = key === "start" ? time(row) : duration(elapsed(row));
 		if (row.kind === "model" && typeof row.attributes?.roundTimestamp === "number") {
-			return <span title="模型轮次记录时刻，来源未提供耗时">{text}</span>;
+			return <span title={w("modelTurnTimestampOnlyDurationIsUnavailable")}>{text}</span>;
 		}
-		if (row.attributes?.timingSource === "toolInvocationSerialized") return <span title="计时来自关联的 VS Code 工具调用">{text}</span>;
+		if (row.attributes?.timingSource === "toolInvocationSerialized") return <span title={w("timingFromTheRelatedVsCodeTool")}>{text}</span>;
 		return text;
 	}
 	if (key === "outcome") return <Status value={row.outcome}/>;
@@ -283,7 +286,7 @@ function ColumnPicker({ table }: {
 	table: ReturnType<typeof useEventTable>;
 }) {
 	const [menu, setMenu] = useState(false);
-	return <Popup label="自定义列" icon={Columns} open={menu} onOpenChange={setMenu}>
+	return <Popup label={w("customizeColumns")} icon={Columns} open={menu} onOpenChange={setMenu}>
 		{table.getAllLeafColumns().filter(c => c.getCanHide()).map(c => <label key={c.id}>
 			<Checkbox.Root className="checkbox" checked={c.getIsVisible()} onCheckedChange={checked => c.toggleVisibility(checked === true)}>
 				<Checkbox.Indicator><Check/></Checkbox.Indicator>
@@ -519,7 +522,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 					const sort = column.getIsSorted();
 					const label = String(column.columnDef.header);
 					return <button key={column.id} data-column={column.id} onClick={column.getToggleSortingHandler()}
-						title={"按" + label + "排序，排序后平铺显示"} aria-label={label + (sort ? sort === "asc" ? "，升序" : "，降序" : "")}>
+						title={w("sortBy") + label + w("inAFlatList")} aria-label={label + (sort ? sort === "asc" ? w("ascending") : w("descending") : "")}>
 						<span className="truncate">{label}</span>{sort && (sort === "asc" ? <CaretUp/> : <CaretDown/>)}
 					</button>;
 				})}
@@ -527,7 +530,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 		</div>
 		{firstBody && reading && <ReadingBar context={reading} first={firstBody} flat={at.flat}
 			section={!at.flat && sectionId ? sections.byGroup.get(sectionId) : undefined} toggle={toggleSection}/>}
-		<div id="events" ref={scroller} tabIndex={0} role="tree" aria-label="事件列表"
+		<div id="events" ref={scroller} tabIndex={0} role="tree" aria-label={w("eventList")}
 			aria-activedescendant={mounted.some(v => v.index === current) ? id + current : undefined}
 			className="scroll event-list" onKeyDown={navigate}
 			onPointerMove={e => {if (!at.flat && e.pointerType !== "touch") point(e.clientY);}}
@@ -536,7 +539,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 				if (header.current) header.current.scrollLeft = e.currentTarget.scrollLeft;
 				if (pointer.current !== null) point(pointer.current);
 			}}>
-			{!items.length && <p className="empty">{data.rows.length ? "没有匹配的活动" : "该会话没有活动记录"}</p>}
+			{!items.length && <p className="empty">{data.rows.length ? w("noMatchingActivities") : w("noActivitiesInThisSession")}</p>}
 			<div style={{ height: list.getTotalSize(), position: "relative", minWidth }}>
 				{!at.flat && branchGuide(items, target, limit)}
 				{mounted.map(v => {
@@ -561,8 +564,8 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 							selectEvent(row.id);
 						}}
 						onDoubleClick={() => children ? fold(v.index) : inspect()}>
-						<div className="event-name" data-role={messageRole(row)} title={title + " · " + label} style={{ marginLeft: Math.min(level, limit) * indent }}>
-							{children ? <button className="fold" tabIndex={-1} aria-label={closed ? "展开" : "折叠"} onClick={e => {
+						<div className="event-name" data-role={messageRole(row)} title={labelText(title) + " · " + label} style={{ marginLeft: Math.min(level, limit) * indent }}>
+							{children ? <button className="fold" tabIndex={-1} aria-label={closed ? w("expand") : w("collapse")} onClick={e => {
 								e.stopPropagation();
 								scroller.current?.focus({ preventScroll: true });
 								fold(v.index);
@@ -613,7 +616,8 @@ export function Browser(props: Omit<IView, "rows"> & {
 			return point && point[0] <= at.range[1] && point[1] >= at.range[0];
 		});
 	}, [data.rows, matches, axis, at.range]);
-	const failures = useMemo(() => failuresIn(matching), [matching]);
+	const language = useLanguageVersion();
+	const failures = useMemo(() => failuresIn(matching), [matching, language]);
 	const bad = failures.targets;
 	const rows = at.exceptions ? failures.matched : matching;
 	const hits = useMemo(() => new Set(rows.map(row => row.id)), [rows]);
@@ -664,11 +668,11 @@ export function Browser(props: Omit<IView, "rows"> & {
 
 	const targets = ["type:tool", "status:failed", "duration:>2s", "agent:", "model:", "file:", ...(extensions?.fields ?? []).filter(f => f.searchable).map(f => f.id + ":")];
 	return <section className="browser" ref={browser}>
-		<Tabs items={views} label="分析视图" value={at.view} onChange={switchView} content={<>
+		<Tabs items={views} label={w("analysisViews")} value={at.view} onChange={switchView} content={<>
 			<div className="bar search">
 				<div className="input">
 					<Search/>
-					<input id="query" type="search" list="syntax" aria-label="筛选活动" placeholder="筛选活动" value={at.query}
+					<input id="query" type="search" list="syntax" aria-label={w("filterActivities")} placeholder={w("filterActivities")} value={at.query}
 						onFocus={() => setPrevious(at.query)} onChange={e => query(e.target.value)}
 						onKeyDown={e => {
 							if (e.nativeEvent.isComposing) return;
@@ -680,28 +684,28 @@ export function Browser(props: Omit<IView, "rows"> & {
 							}
 							if (e.key === "Enter") setJump(e.shiftKey ? -1 : 1);
 						}}/>
-					{at.query && <IconButton label="清除筛选" icon={X} onClick={() => {query(""); document.getElementById("query")?.focus();}}/>}
+					{at.query && <IconButton label={w("clearFilter")} icon={X} onClick={() => {query(""); document.getElementById("query")?.focus();}}/>}
 				</div>
 				<datalist id="syntax">{targets.map(v => <option key={v} value={v}/>)}</datalist>
-				<small className="mono match-count" title="当前范围匹配数" role="status">{searching ? "…" : rows.length.toLocaleString()}</small>
-				<button className="exceptions" aria-label="仅看异常" aria-pressed={at.exceptions} title={"仅看异常（失败或拒绝） · " + failures.label}
+				<small className="mono match-count" title={w("matchesInScope")} role="status">{searching ? "…" : rows.length.toLocaleString(getLocale())}</small>
+				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={w("issuesOnlyFailedOrDenied") + failures.label}
 					onClick={() => move({ exceptions: !at.exceptions, reveal: false })}>
-					<Alert className={bad.length && !searching ? "failed" : ""}/>异常 {searching ? "…" : bad.length.toLocaleString()}
+					<Alert className={bad.length && !searching ? "failed" : ""}/>{w("issuesLabel")}{searching ? "…" : bad.length.toLocaleString(getLocale())}
 				</button>
-				<IconButton label="上一项异常" icon={CaretUp} disabled={!bad.length || searching} onClick={() => exception(true)}/>
-				<IconButton label="下一项异常" icon={CaretDown} disabled={!bad.length || searching} onClick={() => exception(false)}/>
+				<IconButton label={w("previousIssue")} icon={CaretUp} disabled={!bad.length || searching} onClick={() => exception(true)}/>
+				<IconButton label={w("nextIssue")} icon={CaretDown} disabled={!bad.length || searching} onClick={() => exception(false)}/>
 			</div>
 			{at.view === "文件" ? <Files rows={rows} {...props}/> : at.view === "统计" ? <Stats rows={rows} {...props}/> :
 				at.view === "对话" ? data.chat.messages.length ? <Chat key={data.snap.id} data={data} hits={hits} searching={searching}/> :
-					<div className="empty">此会话没有主线消息
-						<button className="view-events" onClick={() => move({ view: "事件", reveal: true }, true)}>查看事件</button>
+					<div className="empty">{w("noMainConversationInThisSession")}
+						<button className="view-events" onClick={() => move({ view: "事件", reveal: true }, true)}>{w("showEvents")}</button>
 					</div> :
 				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent} searching={searching}/>}
 		</>}>
-			{outside && <small className="outside" title="所选活动不在当前筛选范围内，不计入匹配数">筛选外</small>}
+			{outside && <small className="outside" title={w("theSelectedActivityIsOutsideTheFilter")}>{w("outsideFilter")}</small>}
 			{at.view === "对话" && data.chat.messages.length > 0 && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}
 			{at.view === "事件" && <>
-				<IconButton label={at.flat ? "切换到层级视图" : "切换到平铺视图"} icon={at.flat ? Hierarchy : FlatList} onClick={() => move({ flat: !at.flat, sort: "" })}/>
+				<IconButton label={at.flat ? w("switchToTreeView") : w("switchToFlatView")} icon={at.flat ? Hierarchy : FlatList} onClick={() => move({ flat: !at.flat, sort: "" })}/>
 				<ColumnPicker table={table}/>
 			</>}
 		</Tabs>

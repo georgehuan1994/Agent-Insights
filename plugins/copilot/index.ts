@@ -1,3 +1,4 @@
+import { translations } from "./translations.js";
 import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { open as openSdk, string } from "./events.js";
@@ -71,6 +72,7 @@ function open(ctx: IPluginContext, entry: IEntryPoint) {
 
 export default definePlugin({
 	id: "copilot", name: "GitHub Copilot", apiVersion: 1, version: "1.0.0", source: { discover, open },
+	translations,
 	contributes: {
 		fields: Object.entries({
 			toolName: "工具名称", toolCallId: "工具调用 ID", model: "模型", turnId: "轮次 ID", requestId: "请求 ID",

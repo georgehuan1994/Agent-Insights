@@ -2,11 +2,22 @@ import { definePlugin, type IEntity, type ITraceBatch } from "@agent-insights/sd
 
 export default definePlugin({
 	id: "my-agent", name: "My Agent", version: "0.1.0", apiVersion: 1,
+	// 按插件作用域发布展示标签，用户消息和命令输出仍来自原始日志
+	translations: {
+		stage: { zh: "阶段", en: "Stage" },
+		taskStage: { zh: "任务阶段", en: "Task stage" },
+		tests: { zh: "测试命令", en: "Test commands" },
+		outputTokens: { zh: "输出 Token", en: "Output tokens" },
+		assistant: { zh: "助手", en: "Assistant" },
+		user: { zh: "用户", en: "User" },
+		engineer: { zh: "工程助手", en: "Engineering assistant" },
+		reviewer: { zh: "代码审查", en: "Code review" },
+	},
 	contributes: {
 		fields: [{ id: "stage", type: "string", title: "阶段", searchable: true, sortable: true }],
 		columns: [{ id: "stage", field: "stage", title: "阶段" }],
 		inspectors: [{ id: "details", type: "properties", title: "任务阶段", fields: ["stage"] }],
-		tracks: [{ id: "tests", type: "span", kind: "command", title: "测试命令" }],
+		tracks: [{ id: "tests", type: "span", kind: "command", title: "测试命令", titleMessage: { key: "tests" } }],
 		metrics: [{ id: "tokens.output", title: "输出 Token", mode: "delta", unit: "token", aggregation: "sum" }],
 	},
 	source: {

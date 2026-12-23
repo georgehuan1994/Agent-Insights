@@ -1,19 +1,28 @@
 # Agent Insights
 
-在本机回看一次 Agent 任务。从用户提问和助手回复读起，展开两条消息之间的操作，查看命令、执行结果和原始记录，再对照文件变化与重试结果。
+在本机或个人服务器上回看一次 Agent 任务。从用户提问和助手回复读起，展开两条消息之间的操作，查看命令、执行结果和原始记录，再对照文件变化与重试结果。
 
 ![Agent Insights 工作台中的会话列表、执行时间轴和失败命令详情](screenshots/screenshot-001.png)
 
 ## 启动
 
-使用 Node.js 22.23.2 或更高版本和 pnpm。在源码仓库根目录执行以下命令。
+使用 Node.js 22.23.2 或更高版本。通过 npm 安装后启动工作台。
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm dev
+npm install -g @agent-insights/cli
+ainsights
 ```
 
-浏览器会自动打开 [本机工作台](http://127.0.0.1:4317/)。使用 `pnpm dev --demo` 只加载合成样本。已经安装应用包的用户可直接运行 `agent-insights` 或 `agent-insights --demo`。添加 `--no-open` 可关闭自动打开浏览器，`--port 0` 让系统分配端口。按 `Ctrl+C` 退出。
+已有本地发行包时，可用 `npm install -g ./agent-insights-cli-0.1.0.tgz` 安装。源码开发可在仓库运行 `pnpm install --frozen-lockfile` 和 `pnpm dev`。从源码生成发行包见[贡献指南](CONTRIBUTING.md#本地打包)。
+
+浏览器会自动打开[本机工作台](http://127.0.0.1:4317/)。`ainsights --demo` 只加载合成样本。添加 `--no-open` 可关闭自动打开浏览器，`--port 0` 让系统分配端口。按 `Ctrl+C` 退出。
+
+## 管理工作台
+
+- 使用 `ainsights serve` 启动个人服务器，默认仍只监听本机。**服务免登录，能访问的人可以查看会话和安装代码。** 请先按[个人部署说明](docs/deployment.md)限制网络访问，再配置外部监听或反向代理。
+- 在「插件 → 管理插件与更新」中管理[四个预装插件、市场、npm 和本地安装包](docs/plugins.md)。第三方插件每个版本都需确认，命令行额外支持本地目录。
+- 在「设置」切换英语、简体中文或已安装的[扩展语言包](docs/localization.md)。`ainsights --lang en --help` 可临时切换命令行语言。
+- 默认定期检查，手动确认更新。运行 `ainsights update status` 查看应用和启动器版本，运行 `ainsights settings` 查看后台策略。[更新与恢复说明](docs/deployment.md#升级与恢复)列出了自动更新选项。
 
 ## 阅读长会话
 
@@ -61,8 +70,12 @@ pnpm dev
 
 UED 通过 ACP 使用 Codex 或 Claude Code。已核实由 UED 创建的会话会显示 UED 客户端徽标。选中活动后，可在检查器的「关联」中查看相关宿主记录。
 
-服务只监听本机回环地址。内置插件只读访问本机数据，临时索引在正常退出时清理。记录可能包含私有代码和凭据，请勿公开端口或分享未经检查的证据。第三方插件具有当前账户权限，仅运行受信任的代码。
+官方插件只读访问运行服务的主机数据，临时索引在正常退出时清理。记录可能包含私有代码和凭据，请勿公开端口或分享未经检查的证据。第三方插件具有当前账户权限，仅运行受信任的代码。
 
 ## 开发
 
 阅读[架构与产品设计](docs/architecture/design-v2.md)、[插件开发教材](docs/architecture/plugin-development.md)和[贡献指南](CONTRIBUTING.md)。
+
+## 许可证
+
+Agent Insights 采用 [MIT 许可证](LICENSE)。随附的第三方组件和图标保留各自的许可及版权声明。

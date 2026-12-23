@@ -1,10 +1,15 @@
-import { createServer, type ServerResponse } from "node:http";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { type ManagementService, message } from "./management.js";
+import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
 
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
 let flameAssets: Set<string> | undefined;
+const language = new AsyncLocalStorage<ReturnType<typeof localeContext>>();
+setLocaleProvider(() => language.getStore());
 
 /**
  * 只放行火焰图入口与构建时逐项校验的离线资源
@@ -23,9 +28,10 @@ function flameAsset(path: string) {
 /**
  * 只返回工作台构建中的固定资源，拒绝任意文件读取
  * @param path 请求路径
- * @param response 本机 HTTP 响应
+ * @param response 工作台 HTTP 响应
+ * @param options 当前服务的部署模式
  */
-function asset(path: string, response: ServerResponse) {
+function asset(path: string, response: ServerResponse, options: IServerOptions) {
 	const name = path === "/" ? "index.html" : /^\/assets\/[a-zA-Z0-9_-]+\.(css|js)$/.test(path) || flameAsset(path) ? path.slice(1) : undefined;
 	if (!name) return response.writeHead(404).end();
 
@@ -33,7 +39,11 @@ function asset(path: string, response: ServerResponse) {
 	if (path === "/") response.setHeader("Content-Security-Policy", policy + "frame-src 'self'; frame-ancestors 'none'");
 	if (path === "/flame/index.html") response.setHeader("Content-Security-Policy", policy + "frame-ancestors 'self'");
 	const type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "text/javascript" : name.endsWith(".json") ? "application/json" : "text/html";
-	const body = readFileSync(fileURLToPath(new URL("./web/" + name, import.meta.url)));
+	let body = readFileSync(fileURLToPath(new URL("./web/" + name, import.meta.url)));
+	if (path === "/") {
+		const attributes = (options.remote ? ' data-server="true"' : "") + (options.service ? ' data-managed="true"' : "");
+		body = Buffer.from(body.toString("utf8").replace("<html", "<html" + attributes));
+	}
 	response.writeHead(200, { "Content-Type": type + "; charset=utf-8" }).end(body);
 }
 
@@ -69,7 +79,7 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 	const cached = workspace.get(params.get("snapshot") ?? "");
 	if (!cached) {
 		response.statusCode = 410;
-		return { error: "快照已失效" };
+		return { error: tr("cli.server.stale", "快照已失效", "Snapshot expired.") };
 	}
 	const { store } = cached;
 	switch (route) {
@@ -95,46 +105,113 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 	}
 }
 
+/** 启动时确定的代理来源和管理能力，演示模式不提供写接口 */
+interface IServerOptions {
+	/** 是否关闭本机编辑器跳转 */
+	remote?: boolean;
+
+	/** 显式允许的独立域名或端口根地址 */
+	origin?: string;
+
+	/** 当前实例的管理服务 */
+	service?: ManagementService;
+}
+
 /**
- * 创建回环服务，限制浏览器来源、方法、资源路径和跨域读取
- * @param workspace 当前进程的会话工作区
+ * 逐块限制管理请求大小，不依赖客户端声明的长度
+ * @param req 已核验来源的 HTTP 请求
+ * @param upload 是否接收压缩包字节
  */
-export function server(workspace: Workspace) {
-	return createServer(async (req, res) => {
+async function body(req: IncomingMessage, upload: boolean): Promise<unknown> {
+	const type = req.headers["content-type"]?.split(";")[0]?.trim();
+	if (type !== (upload ? "application/octet-stream" : "application/json")) throw new Error(tr("cli.server.type", "不支持此请求格式", "Unsupported content type."));
+	const limit = upload ? 16 * 1024 * 1024 : 16 * 1024;
+	const chunks: Buffer[] = [];
+	let size = 0;
+	for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+		size += chunk.length;
+		if (size > limit) throw new Error(tr("cli.server.limit", "请求超过大小限制", "Request too large."));
+		chunks.push(chunk);
+	}
+	const bytes = Buffer.concat(chunks);
+	return upload ? bytes : JSON.parse(bytes.toString("utf8"));
+}
+
+/**
+ * 根据实际监听地址和明确配置的代理域名核验请求，不从转发头推断外部来源
+ * @param req 收到的 HTTP 请求
+ * @param external 部署者声明的公开根地址
+ */
+function allowedOrigin(req: IncomingMessage, external?: string) {
+	const ip = req.socket.localAddress?.replace(/^::ffff:(?=\d+\.)/, "") ?? "";
+	const direct = new URL("http://" + (ip.includes(":") ? "[" + ip + "]" : ip) + ":" + req.socket.localPort);
+	const origin = external && new URL(external).host === req.headers.host ? external
+		: req.headers.host === direct.host ? direct.origin : undefined;
+	const site = req.headers["sec-fetch-site"];
+	if (!origin || site && !["none", "same-origin"].includes(site)) return;
+	if ((req.method === "POST" || req.headers.origin !== undefined) && req.headers.origin !== origin) return;
+	return origin;
+}
+
+/**
+ * 分离会话查询和管理接口，所有写操作要求同源请求及显式工作台请求头
+ * @param workspace 当前进程的会话工作区
+ * @param options 代理及个人服务器选项
+ */
+export function server(workspace: Workspace, options: IServerOptions = {}) {
+	const { service } = options;
+	const app = createServer((req, res) => {
+		const selected = req.headers["x-agent-insights-language"];
+		if (typeof selected === "string" && selected.length <= 64) return language.run(localeContext(selected), handle, req, res);
+		return handle(req, res);
+	});
+
+	/**
+	 * 在当前浏览器的语言环境中响应，其他客户端与后台任务保持独立
+	 * @param req 原始浏览器请求
+	 * @param res 当前连接的响应
+	 */
+	async function handle(req: IncomingMessage, res: ServerResponse) {
 		res.setHeader("Content-Security-Policy", policy + "frame-ancestors 'none'");
 		res.setHeader("X-Content-Type-Options", "nosniff");
 		res.setHeader("Referrer-Policy", "no-referrer");
 		res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 		res.setHeader("Cache-Control", "no-store");
-		const host = "127.0.0.1:" + req.socket.localPort;
-		const origin = "http://" + host;
-		const site = req.headers["sec-fetch-site"];
-		if (req.method !== "GET" || req.headers.host !== host || (req.headers.origin && req.headers.origin !== origin)
-			|| (site && site !== "none" && site !== "same-origin")) {
-			res.writeHead(403).end();
-			return;
-		}
+		const write = req.method === "POST";
 		try {
+			const origin = allowedOrigin(req, options.origin);
+			if (!origin || req.method !== "GET" && !write) return res.writeHead(403).end();
 			const url = new URL(req.url ?? "/", origin);
-			if (url.origin !== origin) {
-				res.writeHead(403).end();
-				return;
-			}
-			if (!url.pathname.startsWith("/api/")) {
-				asset(url.pathname, res);
-				return;
-			}
-			if (req.headers["x-agent-insights"] !== "1") {
-				res.writeHead(403).end();
-				return;
-			}
+			if (url.origin !== origin) return res.writeHead(403).end();
+			if (!write && !url.pathname.startsWith("/api/")) return asset(url.pathname, res, options);
+			if (req.headers["x-agent-insights"] !== "1") return res.writeHead(403).end();
 			res.setHeader("Content-Type", "application/json; charset=utf-8");
-			const data = await query(workspace, url, res);
+			const route = url.pathname.slice(5);
+			let data: unknown;
+			if (write) {
+				if (!service || !/^\/api\/(visible|plugin|upload|language|settings|update)$/.test(url.pathname)) return res.writeHead(403).end();
+				const input = await body(req, route === "upload");
+				if (route === "visible") data = service.pulse();
+				else {
+					await service.execute(route, input);
+					data = service.status();
+				}
+			} else if (route === "languages") data = service?.languages() ?? [];
+			else if (route === "management") data = service?.status();
+			else if (route === "market") data = await service?.market();
+			else if (route === "editor" && options.remote) return res.writeHead(403).end();
+			else {
+				if (route === "catalog") service?.sync();
+				if (!["catalog", "changes"].includes(route) || url.searchParams.get("refresh") === "1") service?.touch();
+				data = await query(workspace, url, res);
+			}
 			if (data === undefined) res.statusCode = 404;
-			res.end(JSON.stringify(data ?? { error: "未知对象" }));
-		} catch {
+			res.end(JSON.stringify(data ?? { error: tr("cli.server.unknown", "未知对象", "Unknown object.") }));
+		} catch (error) {
 			if (!res.headersSent) res.writeHead(400);
-			res.end(JSON.stringify({ error: "无法完成读取，请检查入口或刷新目录" }));
+			res.end(JSON.stringify({ error: write ? message(error) : tr("cli.server.read", "无法完成读取，请检查入口或刷新目录", "Read failed. Check the entry or refresh the catalog.") }));
 		}
-	});
+	}
+	app.once("close", () => service?.close());
+	return app;
 }

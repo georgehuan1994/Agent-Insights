@@ -1,10 +1,15 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Workspace } from "../../packages/engine/workspace.js";
 import type { IInstallation } from "../../packages/engine/process.js";
+import { setLanguagePacks, setLocale, tr } from "../../packages/i18n/index.js";
+import { ManagementService } from "./management.js";
+import { activeLanguages, preferenceCommand, settings } from "./settings.js";
+import { applicationCommand, applicationReady, onApplicationRestart } from "./updates.js";
 import { server } from "./server.js";
 import { extensions, installed } from "./extensions.js";
 
@@ -13,19 +18,29 @@ const env = process.env;
 const home = resolve(env.AGENT_INSIGHTS_HOME || join(homedir(), ".agent-insights"));
 const base = fileURLToPath(new URL(".", import.meta.url));
 
-/** 按当前平台选择用户数据目录，允许显式覆盖官方来源 */
-function official(): IInstallation[] {
-	const settings = process.platform === "win32" ? env.APPDATA || join(homedir(), "AppData", "Roaming")
-		: process.platform === "darwin" ? join(homedir(), "Library", "Application Support") : env.XDG_CONFIG_HOME || join(homedir(), ".config");
-	const roots = [
-		["codex", "codex", env.CODEX_HOME || join(homedir(), ".codex")],
-		["claude", "claude-code", env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude")],
-		["copilot", "copilot", env.COPILOT_HOME || join(homedir(), ".copilot"), env.VSCODE_USER_HOME || join(settings, "Code", "User")],
-		["ued", "ued", env.UED_HOME || join(settings, "Universe Editor")],
-	] as const;
-	return roots.map(([id, name, root, ...extra]) => ({
-		id, module: join(base, "plugins", name + ".mjs"), root: resolve(root), additionalRoots: extra.map(path => resolve(path)),
-	}));
+/**
+ * 取出指定的命令行选项，拒绝缺值以免意外放宽监听范围
+ * @param key 选项名称
+ */
+function option(key: string) {
+	const index = args.indexOf(key);
+	if (index < 0) return;
+	const value = args[index + 1];
+	if (!value || value.startsWith("-")) throw new Error(tr("cli.missing", "缺少参数 {key}", "Missing value for {key}", { key }));
+	return value;
+}
+
+/**
+ * 仅接受指向独立域名或端口根目录的外部地址
+ * @param value 反向代理对浏览器公开的地址
+ */
+function publicOrigin(value?: string) {
+	if (!value) return;
+	const url = new URL(value);
+	if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+		throw new Error(tr("cli.origin", "请使用独立域名或端口的根地址", "Use the root URL of a dedicated domain or port."));
+	}
+	return url.origin;
 }
 
 /**
@@ -36,7 +51,7 @@ function browse(url: string) {
 	const win = process.platform === "win32";
 	const child = spawn(win ? "rundll32.exe" : process.platform === "darwin" ? "open" : "xdg-open",
 		win ? ["url.dll,FileProtocolHandler", url] : [url], { windowsHide: true, detached: true, stdio: "ignore" });
-	child.on("error", () => console.error("请在浏览器中打开上面的地址"));
+	child.on("error", () => console.error(tr("cli.browser", "请在浏览器中打开上面的地址", "Open the address above in your browser.")));
 	child.unref();
 }
 
@@ -46,44 +61,73 @@ function browse(url: string) {
  * @returns 插件重新构建后的目录刷新函数
  */
 async function launch(dev?: IInstallation) {
-	const port = args.includes("--port") ? Number(args[args.indexOf("--port") + 1]) : 4317;
-	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("端口无效");
-	const configs = dev ? [dev] : official();
-	if (!dev) {
-		try {
-			configs.push(...installed(home));
-		} catch {
-			console.error("无法读取外部插件清单，本次仅加载内置来源。请检查配置目录的 plugins.json");
-		}
-	}
-	const workspace = new Workspace(configs);
-	const app = server(workspace);
+	const port = Number(env.AGENT_INSIGHTS_RESTART_PORT || option("--port") || "4317");
+	const host = option("--host") ?? "127.0.0.1";
+	const origin = publicOrigin(option("--public-url"));
+	if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(tr("cli.port", "端口无效", "Invalid port."));
+	if (!isIP(host)) throw new Error(tr("cli.host", "请指定监听 IP 地址", "Specify an IP address to listen on."));
+	const remote = args[0] === "serve" || !!origin || !["127.0.0.1", "::1"].includes(host);
+	if (remote) console.warn(tr("cli.exposure",
+		"服务免登录。能访问此地址的人可以读取会话和安装代码，请限制网络访问。",
+		"No login is required. Anyone with access can read sessions and install code. Restrict network access."));
+	const workspace = new Workspace(dev ? [dev] : installed(home));
+	const service = dev ? undefined : new ManagementService(home, workspace, remote);
+	const app = server(workspace, { remote, origin, service });
 	process.once("exit", () => workspace.close());
+
+	/** 停止监听并释放工作区，启动器仅在请求升级时重启服务 */
 	const shutdown = () => { app.close(); process.exit(0); };
+	onApplicationRestart(shutdown);
 	process.once("SIGINT", shutdown);
 	process.once("SIGTERM", shutdown);
 	if (process.send) process.once("disconnect", shutdown);
 	const listening = once(app, "listening");
-	app.listen(port, "127.0.0.1");
+	app.listen(port, host);
 	await listening;
 	const address = app.address();
-	if (!address || typeof address === "string") throw new Error("无法取得监听端口");
-	const url = "http://127.0.0.1:" + address.port + "/";
+	if (!address || typeof address === "string") throw new Error(tr("cli.listen", "无法取得监听端口", "No listening port."));
+	const local = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host;
+	const url = origin ? origin + "/" : "http://" + (isIP(local) === 6 ? "[" + local + "]" : local) + ":" + address.port + "/";
 	console.log("Agent Insights  " + url);
-	if (!args.includes("--no-open")) browse(url);
+	applicationReady(address.port);
+	if (!remote && !args.includes("--no-open") && env.AGENT_INSIGHTS_RESTART !== "1") browse(url);
 	return () => workspace.refresh();
 }
 
 /** 解析应用与插件子命令，示例数据和实际会话互相隔离 */
 async function main() {
-	if (args[0] === "plugin") return extensions(home, args.slice(1), launch);
-	if (args.includes("--help")) {
-		console.log("agent-insights [--demo] [--no-open] [--port 4317]\nagent-insights plugin create|dev|check|install|list|enable|disable|remove");
+	const language = option("--lang");
+	if (language) args.splice(args.indexOf("--lang"), 2);
+	const standalone = args.includes("--demo") || args[0] === "plugin" && args[1] === "dev";
+	const preferred = standalone ? "auto" : settings(home).locale;
+	setLocale(language || (preferred !== "auto" ? preferred : env.LC_ALL || env.LC_MESSAGES || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale));
+	if (!standalone) setLanguagePacks(activeLanguages(home));
+	if (args.includes("--help") || args.includes("-h")) {
+		console.log([
+			"Agent Insights · " + tr("cli.help.title", "查看本机会话或启动个人服务器", "Explore local sessions or run a personal server"),
+			"ainsights [--demo] [--no-open] [--port 4317] [--lang en|zh-CN]",
+			"ainsights serve [--host 127.0.0.1] [--port 4317] [--public-url https://insights.example.org]",
+			"ainsights plugin list|search|updates|create|dev|check|enable|disable|confirm|cancel|remove|restore [id] [--trust] [--digest sha256] [--root path]",
+			"ainsights plugin install <market:id|npm-name[@version]|dir|file.tgz>",
+			"ainsights plugin update <id> [dir|file.tgz]",
+			"ainsights language list|market|install|update|remove|use [locale]",
+			"ainsights settings [check|app|plugins|languages on|off]",
+			"ainsights update check|status|install [version]|restart|rollback [--json]",
+			"ainsights --version",
+		].join("\n"));
 		return;
+	}
+	if (args[0] === "plugin") return extensions(home, args.slice(1), launch);
+	if (args[0] === "settings" || args[0] === "language") return preferenceCommand(home, args);
+	if (await applicationCommand(home, args)) return;
+	for (let index = ["serve", "start"].includes(args[0] ?? "") ? 1 : 0; index < args.length; index++) {
+		const key = args[index]!;
+		if (["--host", "--port", "--public-url"].includes(key)) index++;
+		else if (!["--demo", "--no-open", "--bundled"].includes(key)) throw new Error(tr("cli.unknown", "未知参数 {key}，请查看 --help", "Unknown argument {key}. See --help.", { key }));
 	}
 	await launch(args.includes("--demo") ? { id: "my-agent", module: join(base, "plugins", "my-agent.mjs"), root: join(base, "example", "fixtures") } : undefined);
 }
 main().catch(error => {
-	console.error(error instanceof Error ? error.message : "启动失败");
+	console.error(error instanceof Error ? error.message : tr("cli.start", "启动失败", "Startup failed."));
 	process.exit(1);
 });

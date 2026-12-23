@@ -1,3 +1,5 @@
+import { getLocale } from "./i18n.ts";
+import { w } from "./messages.ts";
 import { CopyButton, format, Summary, time } from "./display.tsx";
 
 // 只为已知字段补充含义，保留原始键用于核对和复制，插件可另行声明字段标题
@@ -57,8 +59,11 @@ export const activityBlocks = new Map([
 function localDate(value: unknown): string {
 	if (typeof value !== "number" || value < 0 || !Number.isFinite(new Date(value).getTime())) return format(value);
 	const date = new Date(value);
-	return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-")
-		+ " " + time({ start: value });
+	const region = getLocale();
+	const day = date.toLocaleDateString(region, { year: "numeric", month: "2-digit", day: "2-digit" });
+
+	// 简体中文继续沿用旧版检查器的短横线分隔，时区始终取浏览器设置
+	return (region === "zh-CN" ? day.replaceAll("/", "-") : day) + " " + time({ start: value });
 }
 
 /**
@@ -69,7 +74,7 @@ export function ActivityValue({ name, label, value, date = false }: {
 	/** 原始属性键，嵌套时间如 timing.created */
 	name: string;
 
-	/** 中文字段名称 */
+	/** 本地化字段名称 */
 	label: string;
 
 	/** 已脱敏的字段值 */
@@ -82,12 +87,12 @@ export function ActivityValue({ name, label, value, date = false }: {
 
 	// 单位随数值展示，避免窄侧栏拆开单位，复制与悬停仍保留原始精度
 	const milliseconds = (name === "reportedDuration" || name === "wallDuration") && typeof value === "number";
-	const text = date ? localDate(value) : milliseconds ? +value.toFixed(3) + " ms" : typeof value === "boolean" ? value ? "是" : "否" : raw;
+	const text = date ? localDate(value) : milliseconds ? value.toLocaleString(getLocale(), { useGrouping: false, maximumFractionDigits: 3 }) + " ms" : typeof value === "boolean" ? value ? w("yes") : w("no") : raw;
 	const exit = (name === "exitCode" || name === "exit_code") && /^-?\d+$/.test(raw);
 	return <div className="pair"><dt title={name}>{label}</dt>
 		<dd className="field-value mono">
 			<span title={date || milliseconds ? raw : undefined} className={exit ? Number(value) === 0 ? "tok-ok" : "tok-bad" : undefined}>{text}</span>
-			<CopyButton text={raw} label={"复制" + name}/>
+			<CopyButton text={raw} label={w("copy") + name}/>
 		</dd>
 	</div>;
 }
@@ -103,14 +108,14 @@ export function IndexTiming({ fields }: {
 	const timing = fields.timing;
 	const times = timing && typeof timing === "object" && !Array.isArray(timing) ? timing as Record<string, unknown> : {};
 	const items = [
-		["timing.created", "会话创建", times.created],
-		["timing.lastRequestStarted", "最近请求开始", times.lastRequestStarted],
-		["timing.lastRequestEnded", "最近请求结束", times.lastRequestEnded],
-		["lastMessageDate", "最近消息", fields.lastMessageDate]
+		["timing.created", w("sessionCreated"), times.created],
+		["timing.lastRequestStarted", w("lastRequestStarted"), times.lastRequestStarted],
+		["timing.lastRequestEnded", w("lastRequestEnded"), times.lastRequestEnded],
+		["lastMessageDate", w("lastMessage"), fields.lastMessageDate]
 	] as const;
 	const known = items.filter(([,, value]) => value != null);
 	if (!known.length) return null;
-	return <details open><Summary>索引时间 · 本地时间</Summary>
+	return <details open><Summary>{w("indexLocalTime")}</Summary>
 		<dl>{known.map(([name, label, value]) => <ActivityValue key={name} name={name} label={label} value={value} date/>)}</dl>
 	</details>;
 }

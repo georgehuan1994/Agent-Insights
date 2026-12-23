@@ -1,4 +1,12 @@
+import { getLocale, setLocale, tr } from "../../../packages/i18n/index.ts";
+import { quantity, w } from "../messages.ts";
 import type { IFlameApi, IFlameCallbacks, IFlameData, IFlameEntry, TFlameInterval, IFlameState } from "./contract.ts";
+
+setLocale(window.parent.document.documentElement.lang || navigator.language);
+document.documentElement.lang = getLocale();
+document.title = w("executionTimeline");
+document.querySelector("aside")!.setAttribute("aria-label", w("trackNames"));
+document.querySelector("#scrollbar")!.setAttribute("aria-label", w("panHorizontally"));
 
 const host = document.querySelector<HTMLElement>("#chart")!;
 const labels = document.querySelector<HTMLElement>("aside section")!;
@@ -41,10 +49,12 @@ async function initialize() {
 
 	// 两轴沿用现代导航的纵向滚动、Shift 平移和指针缩放，拖动及框选继续交给上游
 	settings.resolve(TimelineSettings.flamechartSelectedNavigationSettingDescriptor).set("modern");
+	// 上游只随应用提供中英文离线资源，其他语言使用英语图表控件
+	const lang = getLocale().startsWith("zh") ? "zh" : "en-US";
 	locale.DevToolsLocale.DevToolsLocale.instance({
-		create: true, data: { navigatorLanguage: "zh", settingLanguage: "zh", lookupClosestDevToolsLocale: () => "zh" },
+		create: true, data: { navigatorLanguage: lang, settingLanguage: lang, lookupClosestDevToolsLocale: () => lang },
 	});
-	await locale.i18n.fetchAndRegisterLocaleData("zh");
+	await locale.i18n.fetchAndRegisterLocaleData(lang);
 	ThemeSupport.instance({ setting: settings.createSetting("ui-theme", "default") });
 	ui.ZoomManager.ZoomManager.instance({ forceNew: true, win: window, frontendHost: host.InspectorFrontendHost.InspectorFrontendHostInstance });
 	ui.UIUtils.initializeUIUtils(document);
@@ -212,7 +222,9 @@ function project(data: IFlameData, folded: Set<string>, toggle: (key: string) =>
 			const button = document.createElement("button");
 			button.textContent = track.title;
 			button.setAttribute("aria-expanded", String(!folded.has(track.key)));
-			button.title = (folded.has(track.key) ? "展开" : "折叠") + track.title + "轨道";
+			button.title = tr("web.trackAction", "{action}{title}轨道", "{action} {title} track", {
+				action: folded.has(track.key) ? w("expand") : w("collapse"), title: track.title
+			});
 			button.onclick = () => {
 				toggle(track.key);
 				labels.children[slot]?.querySelector("button")?.focus({ preventScroll: true });
@@ -383,7 +395,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: IFlameData
 		hasTrackConfigurationMode: () => false,
 		// DevTools 在右边界外多推算一个刻度，该标签只有部分可见时略去
 		formatValue: (value: number) => value + data.full[0] <= view[1] ? format(value) : "",
-		entryTitle: (index: number) => overflow.has(index) ? overflow.get(index)!.length + " 项活动" : entries[index]!.title,
+		entryTitle: (index: number) => overflow.has(index) ? quantity("activities", overflow.get(index)!.length) : entries[index]!.title,
 
 		// 自绘点比上游的默认柱矮，透明底色避免上下露出细线，合并绘制的点仍需保留底色
 		entryColor: (index: number) => {
@@ -460,7 +472,7 @@ function mount(runtime: Awaited<ReturnType<typeof initialize>>, data: IFlameData
 		preparePopoverElement: (index: number) => {
 			const entry = entries[index]!;
 			const popover = document.createElement("div");
-			const result = entry.outcome === "denied" ? "拒绝" : failed(entry) ? "失败" : entry.outcome === "success" ? "成功" : "";
+			const result = entry.outcome === "denied" ? w("denied3") : failed(entry) ? w("failed") : entry.outcome === "success" ? w("success") : "";
 			const duration = data.sequence || entry.end === entry.start ? "" : format(entry.end - entry.start);
 			popover.textContent = [entry.title, format(entry.start - data.full[0]), duration, result, entry.value].filter(v => v !== undefined && v !== "").join(" · ");
 			return popover;
@@ -702,7 +714,7 @@ const api: IFlameApi = {
 			active = mount(runtime, data, callbacks);
 			active.setState(current);
 		}).catch(() => {
-			if (revision === token) host.textContent = "时间轴加载失败，请重新读取工作台";
+			if (revision === token) host.textContent = w("timelineUnavailableReloadTheWorkbench");
 		});
 	},
 	setState: state => {

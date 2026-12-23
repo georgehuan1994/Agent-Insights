@@ -1,3 +1,18 @@
+/** 插件声明的展示文案，未声明的旧插件仍沿用原有字符串 */
+export interface ILocalizedMessage {
+	/** 插件作用域内稳定的消息标识，如 `readFile` */
+	key: string;
+
+	/** 所有语言均缺译时使用的模板，如 `Read {count} files`，省略时沿用原文 */
+	defaultMessage?: string;
+
+	/** 由宿主按区域格式化的命名参数 */
+	args?: Record<string, string | number>;
+}
+
+/** 按消息键、语言标签依次索引的纯文本模板，如 `{ readFile: { en: "Read file", zh: "读取文件" } }` */
+export type TTranslations = Record<string, Record<string, string>>;
+
 /** 插件向工作台注册的展示与统计规则 */
 export interface IContributions {
 	/** 可检索或展示的活动属性 */
@@ -24,6 +39,9 @@ export interface IField {
 	/** 字段显示名称 */
 	title: string;
 
+	/** 可翻译的展示标题，缺省时保留原始标题 */
+	titleMessage?: ILocalizedMessage;
+
 	/** 属性值的数据类型 */
 	type: "string" | "number" | "integer" | "boolean";
 
@@ -41,6 +59,9 @@ export interface IMetric {
 
 	/** 指标显示名称 */
 	title: string;
+
+	/** 可翻译的展示标题，缺省时保留原始标题 */
+	titleMessage?: ILocalizedMessage;
 
 	/** 计量单位，如 `token` */
 	unit: string;
@@ -60,6 +81,9 @@ export interface ITrack {
 	/** 轨道名称 */
 	title: string;
 
+	/** 可翻译的展示标题，缺省时保留原始标题 */
+	titleMessage?: ILocalizedMessage;
+
 	/** 轨道内容，分为指标读数、事件点和持续区间 */
 	type: "counter" | "event" | "span";
 
@@ -78,6 +102,9 @@ export interface IColumn {
 	/** 列标题 */
 	title: string;
 
+	/** 可翻译的展示标题，缺省时保留原始标题 */
+	titleMessage?: ILocalizedMessage;
+
 	/** 该列对应的字段 ID，如 `stage` */
 	field: string;
 }
@@ -89,6 +116,9 @@ export interface IInspector {
 
 	/** 分组标题 */
 	title: string;
+
+	/** 可翻译的展示标题，缺省时保留原始标题 */
+	titleMessage?: ILocalizedMessage;
 
 	/** 分组的展示组件类型 */
 	type: "properties" | "json" | "code" | "markdown" | "diff" | "terminal" | "table";
@@ -150,6 +180,9 @@ export interface IEntryPoint {
 	/** 入口名称，如 `历史分支` */
 	title?: string;
 
+	/** 可翻译的入口名称，缺省时沿用插件提供的标题 */
+	titleMessage?: ILocalizedMessage;
+
 	/** 单文件入口相对于数据根目录的路径，如 `sessions/demo01.jsonl` */
 	resource?: string;
 
@@ -164,6 +197,9 @@ export interface ISessionDescriptor {
 
 	/** 目录项标题 */
 	title: string;
+
+	/** 可翻译的展示标题，缺省时保留原始标题 */
+	titleMessage?: ILocalizedMessage;
 
 	/** 可打开的入口列表，无可用入口时为空数组 */
 	entries: IEntryPoint[];
@@ -227,6 +263,9 @@ export interface IEntity {
 
 	/** 活动标题 */
 	title: string;
+
+	/** 可翻译的展示标题，缺省时保留原始标题 */
+	titleMessage?: ILocalizedMessage;
 
 	/** 入口内的展示序号，取安全整数，不表示因果关系 */
 	sequence: number;
@@ -356,6 +395,9 @@ export interface IMeasurement {
 export interface IDiagnostic {
 	/** 问题描述 */
 	message: string;
+
+	/** 可翻译的诊断文案，缺省时显示原始描述 */
+	messageRef?: ILocalizedMessage;
 
 	/** 问题涉及的活动 ID */
 	entity?: string;
@@ -567,6 +609,9 @@ export interface IPlugin {
 
 	/** 工作台展示与统计规则 */
 	contributes?: IContributions;
+
+	/** 随插件版本发布的语言资源，消息标识仅在当前插件内生效 */
+	translations?: TTranslations;
 
 	/** 插件提供的关联键命名空间，如 `["claude.tool"]` */
 	provides?: string[];

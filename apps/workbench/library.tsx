@@ -1,3 +1,6 @@
+import { Management } from "./management.tsx";
+import { getLocale, useLanguageVersion } from "./i18n.ts";
+import { labelText, localizedContributions, sessionNotice, sessionTitle, w } from "./messages.ts";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Command } from "cmdk";
@@ -21,7 +24,7 @@ function stamp(date?: number) {
 	if (!date) return "";
 	const d = new Date(date), today = new Date();
 	if (d.toDateString() === today.toDateString()) return d.toTimeString().slice(0, 5);
-	return (today.getFullYear() === d.getFullYear() ? "" : d.getFullYear() + "/") + (d.getMonth() + 1) + "/" + d.getDate();
+	return d.toLocaleDateString(getLocale(), { month: "numeric", day: "numeric", year: today.getFullYear() === d.getFullYear() ? undefined : "numeric" });
 }
 
 /** 以项目或收藏为单位的目录分组 */
@@ -98,6 +101,7 @@ export function Library({ directory, onClose }: {
 	}
 
 	// 先筛选和排序，再折叠分组，目录总数不受折叠状态影响
+	const language = useLanguageVersion();
 	const { groups, count } = useMemo(() => {
 		const groups = new Map<string, IGroup>();
 		const stars = new Set(favorites);
@@ -108,19 +112,19 @@ export function Library({ directory, onClose }: {
 			if (client && client !== s.client || workspace && workspace !== s.workspace || period && (s.updatedAt ?? 0) < cutoff) return false;
 			if (!host && !search && !kind && (s.parent || s.archived)) return false;
 			if (kind === "children" && !s.parent || kind === "archived" && !s.archived || kind === "unavailable" && s.entries.length || kind === "star" && !stars.has(preferred(s)?.id ?? "")) return false;
-			return !search || [s.title, s.workspace, s.agent, s.client, s.id].join(" ").toLowerCase().includes(search);
+			return !search || [s.title, sessionTitle(s, catalog.plugins), s.workspace, s.agent, s.client, s.id].join(" ").toLowerCase().includes(search);
 		}).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 
 		// 收藏组始终在前，普通项目即便取名为「收藏」也保留独立分组
 		for (const row of active) {
 			const star = stars.has(preferred(row)?.id ?? "");
 			const key = star ? "stars" : "workspace:" + (row.workspace ?? "");
-			const title = star ? "收藏" : row.workspace || (host ? "诊断记录" : "未指定项目");
+			const title = star ? w("favorites") : row.workspace || (host ? w("diagnosticRecords") : w("noProject"));
 			if (!groups.has(key)) groups.set(key, { key, title, items: [] });
 			groups.get(key)!.items.push(row);
 		}
 		return { groups: [...groups.values()].sort((a, b) => +(b.key === "stars") - +(a.key === "stars")), count: active.length };
-	}, [catalog, host, kind, text, plugin, client, workspace, period, favorites]);
+	}, [catalog, host, kind, text, plugin, client, workspace, period, favorites, language]);
 
 	const items = useMemo(() => {
 		const visible: (IGroup | ISessionRow)[] = [];
@@ -224,16 +228,16 @@ export function Library({ directory, onClose }: {
 		e.preventDefault();
 	}
 
-	return <nav className="library" aria-label={host ? "宿主诊断" : "会话"}>
+	return <nav className="library" aria-label={host ? w("hostDiagnostics") : w("sessions")}>
 		<div className="bar library-head">
-			<b>{host ? "宿主诊断" : "会话"}</b><small>{count.toLocaleString()}</small><i/>
-			<IconButton label="重新扫描目录" icon={Refresh} onClick={() => void discover(true)}/>
-			<IconButton label="关闭会话浏览器" icon={X} onClick={onClose}/>
+			<b>{host ? w("hostDiagnostics") : w("sessions")}</b><small>{count.toLocaleString(getLocale())}</small><i/>
+			<IconButton label={w("rescanDirectory")} icon={Refresh} onClick={() => void discover(true)}/>
+			<IconButton label={w("closeSessionBrowser")} icon={X} onClick={onClose}/>
 		</div>
 		<div className="filter-box">
 			<div className="row">
 				<div className="input"><Search/>
-					<input type="search" id="findSession" placeholder="搜索会话、项目" aria-label="搜索会话" value={text}
+					<input type="search" id="findSession" placeholder={w("searchSessionsAndProjects")} aria-label={w("searchSessions")} value={text}
 						onChange={e => {setFilters({ ...filters, text: e.target.value }); setCollapsed(new Set());}}
 						onKeyDown={e => {
 							if (e.nativeEvent.isComposing) return;
@@ -252,49 +256,49 @@ export function Library({ directory, onClose }: {
 								} else focusRow(Math.max(0, first));
 							}
 						}}/>
-					{text && <IconButton label="清除会话搜索" icon={X} onClick={() => {
+					{text && <IconButton label={w("clearSessionSearch")} icon={X} onClick={() => {
 						setFilters({ ...filters, text: "" });
 						document.getElementById("findSession")?.focus();
 					}}/>}
 				</div>
-				{!host && <Popup label="更多筛选" icon={Filter} open={extra} onOpenChange={setExtra}>
+				{!host && <Popup label={w("moreFilters")} icon={Filter} open={extra} onOpenChange={setExtra}>
 					<div className="session-filters">
 						<label>Agent<select aria-label="Agent" value={plugin} onChange={e => setFilters({ ...filters, plugin: e.target.value })}>
-							<option value="">全部 Agent</option>
+							<option value="">{w("allAgents")}</option>
 							{agents.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
 						</select></label>
-						<label>客户端<select aria-label="客户端" value={client} onChange={e => setFilters({ ...filters, client: e.target.value })}>
-							<option value="">全部客户端</option>{distinct("client").map(c => <option key={c}>{c}</option>)}
+						<label>{w("client")}<select aria-label={w("client")} value={client} onChange={e => setFilters({ ...filters, client: e.target.value })}>
+							<option value="">{w("allClients")}</option>{distinct("client").map(c => <option key={c}>{c}</option>)}
 						</select></label>
-						<label>项目<select aria-label="项目" value={workspace} onChange={e => setFilters({ ...filters, workspace: e.target.value })}>
-							<option value="">全部项目</option>{distinct("workspace").map(c => <option key={c}>{c}</option>)}
+						<label>{w("project")}<select aria-label={w("project")} value={workspace} onChange={e => setFilters({ ...filters, workspace: e.target.value })}>
+							<option value="">{w("allProjects")}</option>{distinct("workspace").map(c => <option key={c}>{c}</option>)}
 						</select></label>
-						<label>时间<select aria-label="时间" value={period} onChange={e => setFilters({ ...filters, period: +e.target.value })}>
-							<option value={0}>全部日期</option>{[1, 7, 30].map(n => <option key={n} value={n}>最近 {n} 天</option>)}
+						<label>{w("time")}<select aria-label={w("time")} value={period} onChange={e => setFilters({ ...filters, period: +e.target.value })}>
+							<option value={0}>{w("allDates")}</option>{[1, 7, 30].map(n => <option key={n} value={n}>{w("last")}{n}{w("days")}</option>)}
 						</select></label>
-						<label>状态<select aria-label="状态" value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
-							<option value="">常规会话</option><option value="all">全部会话</option><option value="star">已收藏</option>
-							<option value="archived">已归档</option><option value="children">子代理</option><option value="unavailable">无法打开</option>
+						<label>{w("status")}<select aria-label={w("status")} value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
+							<option value="">{w("regularSessions")}</option><option value="all">{w("allSessions")}</option><option value="star">{w("starred")}</option>
+							<option value="archived">{w("archived")}</option><option value="children">{w("subagent")}</option><option value="unavailable">{w("unavailable")}</option>
 						</select></label>
-						<button disabled={!filterCount} onClick={() => resetFilters()}>重置筛选</button>
+						<button disabled={!filterCount} onClick={() => resetFilters()}>{w("resetFilters")}</button>
 					</div>
 				</Popup>}
 			</div>
-			{host ? <select aria-label="诊断类别" value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
-				<option value="window">窗口日志</option><option value="session">宿主会话</option><option value="files">文件追踪</option>
-			</select> : <div className="agent-filters" role="group" aria-label="按 Agent 筛选">
+			{host ? <select aria-label={w("diagnosticType")} value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
+				<option value="window">{w("windowLogs")}</option><option value="session">{w("hostSessions")}</option><option value="files">{w("fileTracking")}</option>
+			</select> : <div className="agent-filters" role="group" aria-label={w("filterByAgent")}>
 				{quickAgents.map(([id, label]) => <button key={id} data-plugin={id} aria-pressed={plugin === id}
 					disabled={!agents.some(p => p.id === id)} onClick={() => setFilters({ ...filters, plugin: plugin === id ? "" : id })}>
 					<AgentLogo plugin={id}/>{label}
 				</button>)}
 			</div>}
 			{/* 只有快捷按钮已标明的条件时，省去重复摘要，避免会话列表上下跳动 */}
-			{!host && filterCount > (quickSelected ? 1 : 0) && <button className="filter-summary" onClick={() => resetFilters()} title="清除会话筛选">
-				已应用 {filterCount} 项筛选 <X/>
+			{!host && filterCount > (quickSelected ? 1 : 0) && <button className="filter-summary" onClick={() => resetFilters()} title={w("clearSessionFilters")}>
+				{w("applied")}{filterCount}{w("filters")}<X/>
 			</button>}
 		</div>
 		<div className="scroll sessions" ref={scroller} onKeyDown={navigate} onScroll={e => {directory.current.offset = e.currentTarget.scrollTop;}}>
-			{!items.length && <p className="empty">{catalog.plugins.some(p => p.status === "loading") ? "正在发现会话…" : "没有匹配的会话"}</p>}
+			{!items.length && <p className="empty">{catalog.plugins.some(p => p.status === "loading") ? w("findingSessions") : w("noMatchingSessions")}</p>}
 			<div style={{ height: virtual.getTotalSize(), position: "relative" }}>
 				{virtual.getVirtualItems().map(v => {
 					const row = items[v.index]!;
@@ -312,19 +316,21 @@ export function Library({ directory, onClose }: {
 					}
 					const target = preferred(row)?.id;
 					const star = !!target && favorites.includes(target);
+					const title = sessionTitle(row, catalog.plugins);
+					const notice = sessionNotice(row, catalog.plugins);
 					return <div key={v.key} data-index={v.index} ref={virtual.measureElement} style={style} className="virtual session">
 						<button className="session-action" data-entry={target} aria-current={row.entries.some(e => e.id === entry)}
-							title={row.notice || row.title} onClick={() => target ? open(target) : update({ notice: row.notice ?? "此记录没有可用的入口" })}>
-							<span className="row"><span className="truncate">{row.title}</span><i/><small>{stamp(row.updatedAt)}</small></span>
+							title={notice || title} onClick={() => target ? open(target) : update({ notice: notice ?? w("noEntryPointAvailableForThisRecord") })}>
+							<span className="row"><span className="truncate">{title}</span><i/><small>{stamp(row.updatedAt)}</small></span>
 							<span className="row session-meta">
 								<span className="badge agent-badge" data-plugin={row.plugin} title={row.agent}>
 									<AgentLogo plugin={row.plugin}/><span className="truncate">{row.agent}</span>
 								</span>
 								{row.client && <span className="badge client-badge truncate" title={row.client}>{row.client}</span>}
-								{row.entries.length > 1 && <GitBranch/>}{!target && <small className="warn">不可用</small>}
+								{row.entries.length > 1 && <GitBranch/>}{!target && <small className="warn">{w("unavailable2")}</small>}
 							</span>
 						</button>
-						{target && <IconButton className="star" label={star ? "取消收藏" : "收藏"} active={star} icon={Star} onClick={() => {
+						{target && <IconButton className="star" label={star ? w("removeFromFavorites") : w("favorites")} active={star} icon={Star} onClick={() => {
 							const next = star ? favorites.filter(k => k !== target) : [...favorites, target];
 							setFavorites(next);
 							save("stars", next);
@@ -341,7 +347,7 @@ export function Library({ directory, onClose }: {
 			// 只在进入宿主诊断时自动定位首个可用窗口
 			const target = catalog.sessions.find(s => s.plugin === next && s.diagnostic === "window" && preferred(s));
 			if (target) open(preferred(target)!.id);
-		}}><Diagnostics/>{host === p.id ? "返回会话" : p.name + " 诊断"}<i/><ArrowRight/></button>)}
+		}}><Diagnostics/>{host === p.id ? w("backToSessions") : p.name + w("diagnostics")}<i/><ArrowRight/></button>)}
 	</nav>;
 }
 
@@ -361,35 +367,35 @@ export function Plugins({ onClose }: {
 	const catalog = useApp(s => s.catalog);
 	const error = useApp(s => s.error);
 	const scanning = !error && catalog.plugins.some(plugin => plugin.status === "loading");
-	const labels = new Map([["fields", "字段"], ["metrics", "指标"], ["tracks", "轨道"], ["columns", "事件列"], ["inspectors", "检查器"]]);
-	return <section className="plugin-panel" aria-label="插件管理">
+	const labels = new Map([["fields", w("field")], ["metrics", w("metrics")], ["tracks", w("track")], ["columns", w("eventColumns")], ["inspectors", w("inspector")]]);
+	return <section className="plugin-panel" aria-label={w("managePlugins")}>
 		<div className="bar library-head">
-			<b>插件管理</b><small>{catalog.plugins.length}</small><i/>
-			<IconButton label="关闭插件管理" icon={X} onClick={onClose}/>
+			<b>{w("managePlugins")}</b><small>{catalog.plugins.length}</small><i/>
+			<IconButton label={w("closePluginManager")} icon={X} onClick={onClose}/>
 		</div>
 		<div className="plugins scroll">
 			{catalog.plugins.map(p => <details key={p.id} open={p.status === "error"}>
 				<Summary>
 					<span className="truncate" title={p.name}>{p.name}</span>
 					<span className={{ ready: "ready", loading: "warn", error: "failed", missing: "muted" }[p.status]}>
-						{{ ready: "就绪", loading: "扫描中", error: "异常", missing: "目录缺失" }[p.status]}
+						{{ ready: w("ready"), loading: w("scanning"), error: w("issues3"), missing: w("directoryMissing") }[p.status]}
 					</span>
-					<small className="truncate">{p.version && p.version + " · "}{p.count ?? "—"} 项 · {duration(p.elapsed)}</small>
+					<small className="truncate">{p.version && p.version + " · "}{p.count ?? "—"}{w("items2")}{duration(p.elapsed)}</small>
 				</Summary>
 				<p className="note">{p.name} · {p.id}</p>
-				{p.message && <p className={p.status === "error" ? "failed" : "warn"}>{p.message}</p>}
-				{Object.entries(p.contributes ?? {}).map(([key, values]) => <p className="note" key={key}>
+				{p.message && <p className={p.status === "error" ? "failed" : "warn"}>{labelText(p.message)}</p>}
+				{Object.entries(localizedContributions(p) ?? {}).filter(([, values]) => values?.length).map(([key, values]) => <p className="note" key={key}>
 					{labels.get(key) ?? key} · {values.map((v: {
 						/** 插件声明的扩展项名称 */
 						title: string;
-					}) => v.title).join("、")}
+					}) => v.title).join(getLocale().startsWith("zh") ? "、" : ", ")}
 				</p>)}
 			</details>)}
-			{!catalog.plugins.length && <p className="empty">尚未发现插件</p>}
+			{!catalog.plugins.length && <p className="empty">{w("noPluginsFound")}</p>}
 		</div>
+		<Management/>
 		<div className="plugin-actions">
-			<button disabled={scanning} onClick={() => void discover(true)}><Refresh/>{scanning ? "正在扫描…" : "重新扫描"}</button>
-			<small>通过命令行安装和启用插件</small>
+			<button disabled={scanning} onClick={() => void discover(true)}><Refresh/>{scanning ? w("scanning2") : w("rescan")}</button>
 		</div>
 	</section>;
 }
@@ -444,25 +450,26 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 	const [q, setQ] = useState("");
 	const search = q.toLowerCase().trim();
 	const actions: TChoice[] = [
-		["定位会话", modifier + "P", focusLibrary],
-		["切换主题", "", theme], ["重置布局", "", reset], ["插件管理", "", focusPlugins]
+		[w("findSession"), modifier + "P", focusLibrary],
+		[w("toggleTheme"), "", theme], [w("resetLayout"), "", reset], [w("managePlugins"), "", focusPlugins]
 	];
-	if (data) actions.splice(1, 0, ["筛选活动", modifier + "F", focusQuery]);
-	if (at.entry) actions.push(["重新读取快照", "", () => void load(at.entry)]);
-	const tabs = data ? views.map((view, i): TChoice => ["切换至" + view, "Alt + " + (i + 1), () => switchView(view)]) : [];
+	if (data) actions.splice(1, 0, [w("filterActivities"), modifier + "F", focusQuery]);
+	if (at.entry) actions.push([w("reloadSnapshot"), "", () => void load(at.entry)]);
+	const tabs = data ? views.map((view, i): TChoice => [w("switchTo") + labelText(view), "Alt + " + (i + 1), () => switchView(view)]) : [];
 
 	// 各类结果独立限量，长会话只遍历到命中上限，不为未显示的候选创建节点
 	const sessions: TChoice[] = [], events: TChoice[] = [], files: TChoice[] = [];
 	if (search) {
 		for (const row of catalog.sessions) {
 			const target = preferred(row);
-			if (target && row.title.toLowerCase().includes(search)) sessions.push([row.title, row.agent, () => open(target.id)]);
+			const title = sessionTitle(row, catalog.plugins);
+			if (target && (title.toLowerCase().includes(search) || row.title.toLowerCase().includes(search))) sessions.push([title, row.agent, () => open(target.id)]);
 			if (sessions.length === 12) break;
 		}
 		if (data) for (const row of data.rows) {
 			// 配对区间同时接受起止协议名，中文用途和原始标题也能定位到同一项
 			const a = row.attributes;
-			if ([row.title, row.text, a?.displayName, a?.sourceType, a?.endSourceType, a?.preview]
+			if ([row.title, row.text, activityLabel(row, data.chat), a?.displayName, a?.sourceType, a?.endSourceType, a?.preview]
 				.some(value => typeof value === "string" && value.toLowerCase().includes(search))) {
 				const caption = row.kind === "context" || a?.sourceType ? <ActivityCaption row={row} chat={data.chat}/> : undefined;
 				events.push([activityLabel(row, data.chat), "#" + row.sequence, () => select(row.id, true, { view: at.view === "对话" ? "对话" : "事件" }), caption]);
@@ -476,29 +483,29 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 			else {
 				// 没有修改版本时仍可通过文件名定位已确认的读取记录
 				const read = data?.info.relations.find(r => r.kind === "reads" && r.confidence === "confirmed" && r.to === file.id);
-				if (read) files.push([file.path, "读取", () => select(read.from, true, { view: "文件", panel: "详情" })]);
+				if (read) files.push([file.path, w("read"), () => select(read.from, true, { view: "文件", panel: "详情" })]);
 			}
 			if (files.length === 12) break;
 		}
 	}
 
-	return <Dialog title="命令与搜索" onClose={close}>
-		<Command label="命令与搜索" shouldFilter={false} loop className="commands">
-			<div className="input"><Search/><Command.Input placeholder="搜索命令、会话、活动和文件" value={q} onValueChange={setQ}/></div>
-			<Command.List label="命令与搜索结果" className="scroll">
-				<Command.Empty className="empty">没有匹配结果</Command.Empty>
-				<Results name="命令" items={actions.filter(([title]) => title.includes(search))}/>
-				<Results name="视图" items={tabs.filter(([title]) => title.includes(search))}/>
-				<Results name="会话" items={sessions}/>
-				<Results name="活动" items={events}/>
-				<Results name="文件" items={files}/>
+	return <Dialog title={w("commandsAndSearch")} onClose={close}>
+		<Command label={w("commandsAndSearch")} shouldFilter={false} loop className="commands">
+			<div className="input"><Search/><Command.Input placeholder={w("searchCommandsSessionsActivitiesAndFiles")} value={q} onValueChange={setQ}/></div>
+			<Command.List label={w("commandsAndResults")} className="scroll">
+				<Command.Empty className="empty">{w("noResults")}</Command.Empty>
+				<Results name={w("command")} items={actions.filter(([title]) => title.toLowerCase().includes(search))}/>
+				<Results name={w("views")} items={tabs.filter(([title]) => title.toLowerCase().includes(search))}/>
+				<Results name={w("sessions")} items={sessions}/>
+				<Results name={w("activities2")} items={events}/>
+				<Results name={w("files")} items={files}/>
 			</Command.List>
 		</Command>
 		<div className="command-help">
-			<p className="note">↑ ↓ 选择　Enter 执行　Esc 关闭</p>
-			{!search && <details><Summary>事件导航与筛选快捷键</Summary>
-				<p className="note">事件树 · ↑ ↓ 选择，← → 折叠和展开，Home / End 首尾定位，Enter 打开检查器</p>
-				<p className="note">筛选框 · Enter 下一项，Shift + Enter 上一项，Esc 恢复原条件</p>
+			<p className="note">{w("selectEnterRunEscClose")}</p>
+			{!search && <details><Summary>{w("eventNavigationAndFilterShortcuts")}</Summary>
+				<p className="note">{w("eventTreeSelectCollapseOrExpandHome")}</p>
+				<p className="note">{w("filterEnterNextShiftEnterPreviousEsc")}</p>
 				<p className="note mono">type:tool　status:failed　duration:&gt;2s　agent:reviewer　file:price.ts</p>
 			</details>}
 		</div>

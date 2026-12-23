@@ -1,0 +1,82 @@
+.manage-open {
+	margin: 8px 10px 10px;
+	height: 30px;
+	background: var(--choose);
+	color: var(--accent);
+	font-weight: 600;
+}
+html[data-updates] :is(#show-plugin, .manage-open)::after {
+	content: "";
+	display: block;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--accent);
+}
+html[data-updates] #show-plugin { position: relative; }
+html[data-updates] #show-plugin::after { position: absolute; top: 4px; right: 3px; }
+.dialog:has(.manage) {
+	width: min(740px, 94vw);
+	top: 9vh;
+	background: var(--bg);
+}
+.manage nav, .manage form, .manage article, .manage label, .manage aside, .manage-buttons {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.manage nav {
+	padding: 0 14px;
+	gap: 12px;
+	border-bottom: 1px solid var(--line);
+}
+.manage nav button {
+	padding: 0 4px;
+	border-radius: 0;
+	height: 40px;
+	border-bottom: 2px solid transparent;
+}
+.manage nav button[aria-pressed=true] {
+	background: none;
+	border-bottom-color: var(--accent);
+}
+.dialog .manage .scroll {
+	height: min(480px, 58vh);
+	max-height: none;
+	padding: 16px 18px;
+	overscroll-behavior: contain;
+}
+.manage fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.manage article {
+	padding: 14px 0;
+	border-bottom: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+.manage article:last-child { border: none; }
+.manage article > div, .manage aside code { flex: 1 1 200px; min-width: 0; }
+.manage-identity { display: grid; grid-template-columns: 27px minmax(0, 1fr); gap: 10px; }
+.manage-identity > svg { font-size: 22px; color: var(--bright); margin-top: 2px; }
+.manage-identity details { margin-top: 3px; font-size: 12px; color: var(--muted); }
+.dialog .manage-identity summary { width: fit-content; padding: 0; background: none; border: 0; gap: 3px; color: var(--muted); }
+.manage-identity summary:hover { color: var(--accent); }
+.manage-identity .ready { color: var(--positive); }
+.manage-identity code { color: var(--muted); }
+.manage-identity strong + code { margin-left: 4px; }
+.manage article small { display: block; white-space: normal; margin-top: 3px; }
+.manage p { margin: 12px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.manage > p { margin: 0; padding: 8px 18px; background: var(--panel); color: var(--accent); }
+.manage .failed { color: var(--danger); }
+.manage aside { width: 100%; color: var(--warm); }
+.manage label { padding: 9px 0; }
+.manage .scroll button, .manage form input, .manage input[type=search], .manage select { height: 29px; }
+.manage .scroll button { border: 1px solid var(--edge); padding: 0 10px; }
+.manage form input { min-width: 158px; }
+.manage form button[type=submit] { color: var(--accent); }
+.manage button.remove:hover { color: var(--danger); }
+.manage .manage-buttons:not(:empty), .manage article + button { margin: 12px 0; }
+@media (max-width: 520px) {
+	.manage nav { gap: 4px; padding-inline: 8px; }
+	.dialog .manage .scroll { padding: 10px; height: 50vh; }
+	.manage article > div { flex-basis: 100%; }
+}

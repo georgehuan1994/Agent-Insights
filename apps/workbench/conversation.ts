@@ -1,12 +1,13 @@
+import { pluginText, quantity, w } from "./messages.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
 
 /**
  * 优先使用插件解释的活动名称，保留配对和统计依赖的原始标题
  * @param row 已脱敏的活动摘要或完整活动
  */
-export function activityTitle(row: Pick<IRow, "title" | "attributes">): string {
+export function activityTitle(row: Pick<IRow, "title" | "attributes" | "titleMessage" | "kind">): string {
 	const name = row.attributes?.displayName;
-	return typeof name === "string" && name.trim() ? name : row.title;
+	return typeof name === "string" && name.trim() ? pluginText(name, row.titleMessage) : row.kind === "command" && !row.titleMessage ? row.title : pluginText(row.title, row.titleMessage);
 }
 
 /**
@@ -34,7 +35,7 @@ export function failuresIn(rows: IRow[]) {
 		if (!targets.has(key) || key === row.id) targets.set(key, row);
 	}
 	const count = targets.size;
-	const label = count === matched.length ? count + " 项异常" : count + " 次异常 · " + matched.length + " 条记录";
+	const label = count === matched.length ? quantity("issues", count) : quantity("issuesGrouped", count) + " · " + quantity("records", matched.length);
 	return { matched, targets: [...targets.values()], count, label };
 }
 
@@ -105,14 +106,14 @@ function isSupplement(row: IRow) {
 export function messageLabel(row: IRow): string {
 	switch (messageRole(row)) {
 		case "user":
-			if (isSupplement(row)) return "用户补充";
-			return row.title === "图片输入" ? "用户 · 图片输入" : "用户";
+			if (isSupplement(row)) return w("followUp");
+			return row.title === "图片输入" ? w("userImageInput") : w("user");
 		case "assistant":
 			switch (row.attributes?.phase) {
-				case "commentary": return "助手 · 进度";
-				case "partial_answer": return "助手 · 阶段答复";
-				case "final_answer": return "助手 · 最终答复";
-				default: return "助手";
+				case "commentary": return w("assistantProgress");
+				case "partial_answer": return w("assistantPartialAnswer");
+				case "final_answer": return w("assistantFinalAnswer");
+				default: return w("assistant");
 			}
 		default: return activityTitle(row);
 	}
@@ -144,14 +145,14 @@ export function activityParts(row: IRow, chat?: IConversation) {
 	let preview = typeof value === "string" ? oneLine(value) : "";
 
 	// 命令常同时用作标题和参数，保留更完整的那份文本，避免重复占用有限的列宽
-	if (row.kind === "command" && !a?.displayName && a?.command && title && preview.startsWith(title)) title = "命令执行";
+	if (row.kind === "command" && !a?.displayName && a?.command && title && preview.startsWith(title)) title = w("runCommand");
 	if (!role && title.includes(preview)) preview = "";
 
 	// 环境状态只在详情说明字段遮盖范围，列表为可核对的变更摘要留出空间
 	let protection = "";
 	if (a?.masked === true && source !== "world_state") {
-		protection = preview === "内容受保护" ? preview : "已遮盖";
-		if (preview === protection || preview === "〔内容已遮盖〕") preview = "";
+		protection = preview === "内容受保护" ? w("protectedContent") : w("redacted");
+		if (preview === "内容受保护" || preview === "已遮盖" || preview === "〔内容已遮盖〕") preview = "";
 	}
 	return { source: source === title ? "" : source, title, role, child, preview, protection };
 }
@@ -163,7 +164,7 @@ export function activityParts(row: IRow, chat?: IConversation) {
  */
 export function activityLabel(row: IRow, chat?: IConversation): string {
 	const { source, title, child, preview, protection } = activityParts(row, chat);
-	return [source, child && "子代理", title, preview, protection].filter(Boolean).join(" · ");
+	return [source, child && w("subagent"), title, preview, protection].filter(Boolean).join(" · ");
 }
 
 /**
@@ -180,13 +181,13 @@ export function processSummary(rows: IRow[]): string {
 		const title = oneLine(activityTitle(row));
 		const a = row.attributes;
 		if (row.kind === "command" || a?.track === "command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
-		else if (row.kind === "file") actions.add(a?.path ? "文件 · " + oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);
+		else if (row.kind === "file") actions.add(a?.path ? w("file") + oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);
 		else if (row.kind === "copilot.textEditGroup" || row.kind === "copilot.notebookEditGroup") {
 			const file = typeof a?.resource === "string" ? oneLine(a.resource).split(/[\\/]/).at(-1) : undefined;
-			actions.add([title, file, typeof a?.editCount === "number" ? a.editCount + " 处修改" : undefined].filter(Boolean).join(" · "));
+			actions.add([title, file, typeof a?.editCount === "number" ? quantity("edits", a.editCount) : undefined].filter(Boolean).join(" · "));
 		}
 		else if (row.kind === "agent" || a?.track === "agent") {
-			if (agents.size < 2) agents.add(a?.activity === "started" ? "派发子代理" : title);
+			if (agents.size < 2) agents.add(a?.activity === "started" ? w("delegateToSubagent") : title);
 		} else if (row.kind === "tool" && (a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
 			// 折叠后优先指出操作对象，展开时再展示调用协议
 			const { preview } = activityParts(row);
@@ -207,8 +208,8 @@ export function processSummary(rows: IRow[]): string {
 	const names = [...actions];
 	if (agents.size) names.splice(1, 0, ...Array.from(agents));
 	if (!names.length) names.push(...other);
-	if (!names.length) return rows.length ? oneLine(activityTitle(rows.at(-1)!)) : "执行过程";
-	return names.slice(0, 2).map(s => s.length > 48 ? s.slice(0, 47) + "…" : s).join("、") + (names.length > 2 ? " 等" : "");
+	if (!names.length) return rows.length ? oneLine(activityTitle(rows.at(-1)!)) : w("activity");
+	return names.slice(0, 2).map(s => s.length > 48 ? s.slice(0, 47) + "…" : s).join("、") + (names.length > 2 ? w("andMore") : "");
 }
 
 /** 按已确认的包含关系继承的执行范围 */

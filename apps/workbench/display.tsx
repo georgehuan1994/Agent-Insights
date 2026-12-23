@@ -1,3 +1,5 @@
+import { number } from "./i18n.ts";
+import { labelText, w } from "./messages.ts";
 import { useEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { Dialog as Modal, Popover, Tabs as Tab, Tooltip } from "radix-ui";
 import { buttonWeight, CaretRight, Check, Copy, CopyFailed, groups, statusIcons, X, type Icon } from "./icons.ts";
@@ -37,8 +39,8 @@ export function elapsed(row: Pick<IEntity, "duration" | "start" | "end" | "attri
  */
 export function duration(value?: number): string {
 	if (value === undefined || !Number.isFinite(value)) return "—";
-	if (Math.abs(value) < 1_000) return `${+value.toFixed(2)} ms`;
-	if (Math.abs(value) < 60_000) return `${+(value / 1_000).toFixed(2)} s`;
+	if (Math.abs(value) < 1_000) return `${number(+value.toFixed(2))} ms`;
+	if (Math.abs(value) < 60_000) return `${number(+(value / 1_000).toFixed(2))} s`;
 	return `${Math.trunc(value / 60_000)}m ${Math.floor(Math.abs(value % 60_000) / 1_000)}s`;
 }
 
@@ -58,7 +60,7 @@ export function time(row: Pick<IEntity, "clock" | "start">): string {
  * @param value 可能未记录的字段
  */
 export function format(value: unknown): string {
-	return value === undefined ? "未记录" : typeof value === "string" ? value : JSON.stringify(value, null, 2);
+	return value === undefined ? w("notRecorded") : typeof value === "string" ? value : JSON.stringify(value, null, 2);
 }
 
 /**
@@ -144,14 +146,14 @@ export function Status({ value }: {
 	/** 插件确认的结果，缺失时显示占位符 */
 	value: IEntity["outcome"];
 }) {
-	return <span className={"outcome " + (value ?? "unknown")}>{value && statusIcons[value]}{value ? outcomes[value] : "—"}</span>;
+	return <span className={"outcome " + (value ?? "unknown")}>{value && statusIcons[value]}{value ? labelText(outcomes[value]) : "—"}</span>;
 }
 
 /**
  * 显式复制已经脱敏的内容，短暂反馈期间不改变按钮宽度
  * @param props 复制对象与操作说明
  */
-export function CopyButton({ text, label = "复制内容" }: {
+export function CopyButton({ text, label = w("copyContent") }: {
 	/** 屏幕上显示的文本或定位链接 */
 	text: string;
 
@@ -165,7 +167,7 @@ export function CopyButton({ text, label = "复制内容" }: {
 		return () => clearTimeout(timer);
 	}, [state]);
 	return <span className="copy">
-		<IconButton label={state || label} icon={state === "已复制" ? Check : state ? CopyFailed : Copy} onClick={async () => {
+		<IconButton label={state ? labelText(state) : label} icon={state === "已复制" ? Check : state ? CopyFailed : Copy} onClick={async () => {
 			try {
 				await navigator.clipboard.writeText(text);
 				setState("已复制");
@@ -173,7 +175,7 @@ export function CopyButton({ text, label = "复制内容" }: {
 				setState("复制失败");
 			}
 		}}/>
-		<span className="sr-only" role="status">{state}</span>
+		<span className="sr-only" role="status">{labelText(state)}</span>
 	</span>;
 }
 
@@ -225,7 +227,7 @@ export function Tabs<T extends string>({ items, value, onChange, label, leading,
 			{leading}
 			<Tab.List aria-label={label}>
 				{items.map(item => <Tab.Trigger key={item} value={item}>
-					{renderItem ? renderItem(item) : item}{item === dot && <span className="dot"/>}
+					{renderItem ? renderItem(item) : labelText(item)}{item === dot && <span className="dot"/>}
 				</Tab.Trigger>)}
 			</Tab.List>
 			{children}
@@ -322,7 +324,7 @@ export function Dialog({ title, onClose, children }: IDialog) {
 					if(previous.current instanceof HTMLElement && document.activeElement === document.body) previous.current.focus();
 				}}>
 				<section>
-					<div className="bar"><Modal.Title>{title}</Modal.Title><i/><Modal.Close asChild><IconButton label="关闭" icon={X}/></Modal.Close></div>
+					<div className="bar"><Modal.Title>{title}</Modal.Title><i/><Modal.Close asChild><IconButton label={w("close")} icon={X}/></Modal.Close></div>
 					{children}
 				</section>
 			</Modal.Content>

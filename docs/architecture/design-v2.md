@@ -667,17 +667,18 @@ contributes: {
 提供以下命令。
 
 ```bash
-agent-insights
+ainsights
+ainsights serve
 
-agent-insights plugin create my-agent
-agent-insights plugin dev ./my-agent
-agent-insights plugin check ./my-agent
-agent-insights plugin install ./my-agent
+ainsights plugin create my-agent
+ainsights plugin dev ./my-agent
+ainsights plugin check ./my-agent
+ainsights plugin install ./my-agent
 
-agent-insights plugin list
-agent-insights plugin enable my-agent
-agent-insights plugin disable my-agent
-agent-insights plugin remove my-agent
+ainsights plugin list
+ainsights plugin enable my-agent --trust
+ainsights plugin disable my-agent
+ainsights plugin remove my-agent
 ```
 
 开发模式提供热重载、示例数据、插件日志、执行耗时、解析统计及契约错误定位。
@@ -691,7 +692,7 @@ agent-insights plugin remove my-agent
 - 字段注册及指标聚合规则。
 - 取消、异常和来源变更处理。
 
-首版支持本地 TypeScript 插件开发及编译后的 npm 插件安装。第三方代码必须由用户明确启用并信任。插件在独立进程中运行，限制资源占用并隔离运行故障。
+支持本地 TypeScript 插件开发、市场、npm 包和本地归档安装。第三方代码须逐版确认来源和摘要。插件在独立进程中运行，限制资源占用并隔离运行故障。详见[插件安装与发布](../plugins.md)。
 
 ---
 
@@ -1068,7 +1069,7 @@ agent-insights/
 
 首版只将三个边界作为独立公开发行目标。
 
-- `agent-insights`，用户安装的应用。
+- `@agent-insights/cli`，用户安装的启动器，提供 `ainsights` 命令并附首个应用版本。
 - `@agent-insights/sdk`，第三方插件开发接口。
 - `@agent-insights/testing`，插件验证和测试工具。
 
@@ -1090,7 +1091,7 @@ agent-insights/
 | 只读差异 | diff、react-diff-view，补丁不完整或过大时保留原文 |
 | 本地索引 | SQLite |
 | 插件运行 | 独立 Node.js 进程 |
-| 浏览器通信 | 本机 HTTP API |
+| 浏览器通信 | 同源 HTTP API，可在独立域名根路径反向代理 |
 | 测试 | Node Test Runner、Playwright |
 | 图标及主题 | `@phosphor-icons/react` 2.1.10、自定义设计令牌 |
 
@@ -1191,20 +1192,20 @@ UED 插件继续解析窗口日志、宿主会话和文件追踪，为 Codex 与
 
 ### 5.8 开源与安全
 
-- 默认只监听本机回环地址，原始会话数据只读。
+- 默认只监听本机回环地址，原始会话数据只读。个人服务器免登录，管理接口具有安装代码的权限，需限制工作台的访问范围。详见[部署与更新](../deployment.md)。
 - 不默认上传会话、运行数据或分析结果。
 - 敏感字段处理覆盖目录、活动、证据、搜索、诊断和索引。
 - 第三方插件显式安装及启用，禁止自动执行来源目录中的代码。
 - 使用独立合成样本进行测试和演示。
 - 提供 SDK 参考、插件开发教材、示例工程和贡献指南。
 - 分别维护各插件的解析教材、架构及开发文档，包括 [VS Code 本地聊天](../vscode-copilot.md)的快照和编辑记录。
-- 首版发布前确定开源许可证和发行策略。
+- 项目采用 [MIT 许可证](../../LICENSE)，通过 npm 发行，官方插件可独立更新。
 
 ### 5.9 设计边界
 
 本次重构允许完全重新设计数据结构、应用接口、目录组织和 UI，无需兼容旧项目的接口、链接、缓存、快照及离线回放格式。
 
-首版集中解决单次任务的深度执行分析和第三方 Agent 的便捷接入。跨会话对比、实时采集、团队协作、跨语言插件、自定义可执行 UI、自由面板停靠及远程分析服务留作后续演进方向。
+首版支持个人本地和个人服务器，集中解决单次任务的深度执行分析和第三方 Agent 的便捷接入。跨会话对比、实时采集、团队协作、跨语言插件、自定义可执行 UI 及自由面板停靠留作后续演进方向。
 
 最终形成三个能够长期独立演进的核心体系。
 

@@ -144,8 +144,12 @@ export async function catalog(ctx: IPluginContext, discover: boolean): Promise<I
 		const current = logName(row.rollout_path);
 		const available = group.filter(file => files.get(file.physical));
 		const preferred = group.length === 1 ? available[0] : available.find(file => logName(file.name) === current);
-		const entries: IEntryPoint[] = available.map(file => ({ id: file.physical, resource: file.key,
-			title: (file.physical === id ? "原始日志" : "历史分支") + " · " + file.name.slice(8, 27) + " · " + file.physical.slice(-8) }));
+		const entries: IEntryPoint[] = available.map(file => {
+			const original = file.physical === id;
+			const suffix = file.name.slice(8, 27) + " · " + file.physical.slice(-8);
+			return { id: file.physical, resource: file.key, title: (original ? "原始日志" : "历史分支") + " · " + suffix,
+				titleMessage: { key: original ? "originalEntry" : "historyEntry", defaultMessage: original ? "Original log · {suffix}" : "Historical branch · {suffix}", args: { suffix } } };
+		});
 		const meta = discover && preferred && (!row.originator || !row.cwd) ? await preview(ctx, preferred) : undefined;
 		const workspace = string(row.cwd ?? meta?.cwd)?.replace(/^\\\\\?\\/, "");
 		const fallback = workspace?.split(/[\\/]/).pop();

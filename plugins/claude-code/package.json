@@ -1,11 +1,21 @@
 {
-  "name": "@agent-insights/claude-code",
-  "version": "0.1.0",
+  "name": "@agent-insights/plugin-claude-code",
+  "description": "Claude Code session plugin for Agent Insights",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/georgehuan1994/Agent-Insights.git",
+    "directory": "plugins/claude-code"
+  },
+  "version": "1.0.0",
   "type": "module",
-  "private": true,
-  "main": "index.ts",
+  "main": "dist/index.js",
+  "files": ["dist/index.js"],
+  "publishConfig": { "access": "public" },
   "agentInsights": {
-    "entry": "index.ts"
+    "id": "claude",
+    "apiVersion": 1,
+    "entry": "dist/index.js"
   },
   "dependencies": {
     "@agent-insights/sdk": "workspace:*"

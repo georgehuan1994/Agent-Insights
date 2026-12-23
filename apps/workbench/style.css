@@ -227,7 +227,12 @@ footer button { height: 21px; padding-inline: 6px; border-radius: 0; }
 .popup { padding: 4px; max-width: min(380px,92vw); min-width: 140px; max-height: min(62vh,var(--radix-popper-available-height)); overflow: auto; }
 .popup label, .menu [role=menuitem] { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; border-radius: 3px; }
 .popup label { min-width: 126px; flex: 1; }
-.popup label:hover, .menu [role=menuitem][data-highlighted] { background: var(--hover); outline: none; }
+.menu [role=separator] { border-top: 1px solid var(--line); margin: 4px 0; }
+.menu [role=separator] + div { font-size: 12px; color: var(--muted); padding: 4px 8px; }
+.menu [role=group] { overflow-y: auto; max-height: 35vh; }
+.menu [role=menuitemradio] { padding: 4px 8px 4px 30px; position: relative; border-radius: 3px; cursor: pointer; }
+.menu [role=menuitemradio] [data-state=checked] { position: absolute; left: 8px; }
+.menu [role=menuitemradio][data-highlighted], .popup label:hover, .menu [role=menuitem][data-highlighted] { background: var(--hover); outline: none; }
 .checkbox { width: 14px; height: 14px; padding: 0; border: 1px solid var(--icon); border-radius: 2px; }
 .checkbox[data-state=checked] { color: var(--accent); border-color: currentColor; }
 .checkbox svg { height: 13px; width: 13px; }

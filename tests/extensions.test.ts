@@ -74,7 +74,8 @@ function fixture(t: TestContext) {
 	const cwd = mkdtempSync(join(tmpdir(), "agent-insights-extensions-"));
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	const home = join(cwd, "config");
-	const options = { cwd, env: { ...process.env, AGENT_INSIGHTS_HOME: home }, windowsHide: true };
+	// 固定测试文案语言，防止宿主终端偏好影响中文断言
+	const options = { cwd, env: { ...process.env, LC_ALL: "zh_CN.UTF-8", AGENT_INSIGHTS_HOME: home }, windowsHide: true };
 	const invoke = (...args: string[]) => spawnSync(process.execPath, [cli, "plugin", ...args], {
 		...options, encoding: "utf8", timeout: 30000
 	});

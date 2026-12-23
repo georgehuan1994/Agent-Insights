@@ -1,10 +1,12 @@
+import { changeLanguage, initializeLanguage, languagePreference, languages, setWebLanguagePacks, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
+import { localizedContributions, pluginText, quantity, sessionTitle, w } from "./messages.ts";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Dialog as Sheet, DropdownMenu, Toolbar, Tooltip } from "radix-ui";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { ArrowLeft, ArrowRight, Alert, Extensions, Info, Moon, IconContext, iconDefaults, Sidebar, Refresh, Search, Sessions, Settings, Sun, Warning, X } from "./icons.ts";
-import { boot, load, move, open, select, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
+import { api, boot, load, move, open, select, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
 import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "./display.tsx";
 import { Timeline, axisFor, eventWindow } from "./timeline.tsx";
 import { failuresIn } from "./conversation.ts";
@@ -72,7 +74,7 @@ function Drawer({ side, rail, children }: {
 						document.getElementById(origin.id) ?? document.getElementById("show-" + side);
 					trigger?.focus({ preventScroll: true });
 				}}>
-				<Sheet.Title className="sr-only">{{ nav: "会话浏览器", plugin: "插件管理", inspect: "检查器" }[side]}</Sheet.Title>
+				<Sheet.Title className="sr-only">{{ nav: w("sessionBrowser"), plugin: w("managePlugins"), inspect: w("inspector") }[side]}</Sheet.Title>
 				{children}
 				{rail}
 			</Sheet.Content>
@@ -145,7 +147,7 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 						patch({ collapsed: !layout.collapsed });
 					}}/>
 			</Panel>
-			<Separator className="divider" aria-label="调整时间轴高度" onDoubleClick={() => {
+			<Separator className="divider" aria-label={w("resizeTimeline")} onDoubleClick={() => {
 				patch({ height: 0, collapsed: false }); chart.current?.resize(overviewHeight);
 			}}/>
 			<Panel id="results" minSize="35%"><Browser data={data} axis={axis} extensions={extensions} selectEvent={selectEvent}/></Panel>
@@ -155,6 +157,7 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 
 /** 组装工作台，分别管理桌面共享面板和窄屏抽屉 */
 function App() {
+	const language = useLanguageVersion();
 	const state = useApp();
 	const { at, catalog, busy, error, data, drawer, modal, notice, checkError, summaryError } = state;
 	const [layout, setLayout] = useState(() => {
@@ -178,7 +181,9 @@ function App() {
 	 */
 	const patch = (value: Partial<TLayout>) => setLayout(old => ({ ...old, ...value }));
 	const current = catalog.sessions.find(s => s.entries.some(e => e.id === at.entry));
-	const extensions = catalog.plugins.find(p => p.id === current?.plugin)?.contributes;
+	const source = catalog.plugins.find(p => p.id === current?.plugin);
+	const title = current && sessionTitle(current, catalog.plugins);
+	const extensions = useMemo(() => localizedContributions(source), [source, language]);
 	const nav = narrow ? (drawer === "inspect" ? undefined : drawer) : desktopNav;
 	const inspect = narrow ? drawer === "inspect" : layout.inspect && !!data;
 
@@ -302,18 +307,18 @@ function App() {
 	const notification = message && <div className="notice row" role="status">
 		{error ? <Alert className="failed"/> : notice ? <Info/> : <Warning className="warn"/>}
 		<span>{message}</span>
-		{(error || (!notice && warning?.reload)) && at.entry && <button disabled={busy} onClick={() => void load(at.entry)}><Refresh/>重新读取</button>}
-		<IconButton label="关闭提示" icon={X} onClick={dismiss}/>
+		{(error || (!notice && warning?.reload)) && at.entry && <button disabled={busy} onClick={() => void load(at.entry)}><Refresh/>{w("reload")}</button>}
+		<IconButton label={w("dismiss")} icon={X} onClick={dismiss}/>
 	</div>;
 	const library = nav === "plugin" ? <Plugins onClose={closeNav}/> : <Library directory={directory} onClose={closeNav}/>;
-	const rail = <nav className="activity-bar" aria-label="工作台导航">
-		<IconButton id="show-nav" icon={Sessions} label="会话" tipSide="right" active={!large && nav === "nav"}
+	const rail = <nav className="activity-bar" aria-label={w("workbenchNavigation")}>
+		<IconButton id="show-nav" icon={Sessions} label={w("sessions")} tipSide="right" active={!large && nav === "nav"}
 			onClick={() => !large && nav === "nav" ? closeNav() : focusLibrary()}/>
-		<IconButton id="show-plugin" icon={Extensions} label="插件" tipSide="right" active={!large && nav === "plugin"}
+		<IconButton id="show-plugin" icon={Extensions} label={w("plugins")} tipSide="right" active={!large && nav === "plugin"}
 			onClick={() => !large && nav === "plugin" ? closeNav() : focusPlugins()}/>
 		<i/>
 		<DropdownMenu.Root>
-			<DropdownMenu.Trigger asChild><IconButton label="设置" icon={Settings} tipSide="right" onFocus={e => {
+			<DropdownMenu.Trigger asChild><IconButton label={w("settings")} icon={Settings} tipSide="right" onFocus={e => {
 				if(restoringSettings.current) e.preventDefault();
 			}}/></DropdownMenu.Trigger>
 			<DropdownMenu.Portal container={portal()}>
@@ -322,8 +327,15 @@ function App() {
 					restoringSettings.current = true;
 					queueMicrotask(() => {restoringSettings.current = false;});
 				}}>
-					<DropdownMenu.Item onSelect={theme}>{layout.light ? <Moon/> : <Sun/>}切换主题</DropdownMenu.Item>
-					<DropdownMenu.Item onSelect={reset}>重置布局</DropdownMenu.Item>
+					<DropdownMenu.Item onSelect={theme}>{layout.light ? <Moon/> : <Sun/>}{w("toggleTheme")}</DropdownMenu.Item>
+					<DropdownMenu.Item onSelect={reset}>{w("resetLayout")}</DropdownMenu.Item>
+					<DropdownMenu.Separator/>
+					<DropdownMenu.Label>{w("language")}</DropdownMenu.Label>
+					<DropdownMenu.RadioGroup value={languagePreference()} onValueChange={changeLanguage}>
+						{[["auto", w("followBrowser")], ...languages()].map(([id, name]) => <DropdownMenu.RadioItem key={id} value={id!}>
+							<DropdownMenu.ItemIndicator>✓</DropdownMenu.ItemIndicator>{name}
+						</DropdownMenu.RadioItem>)}
+					</DropdownMenu.RadioGroup>
 				</DropdownMenu.Content>
 			</DropdownMenu.Portal>
 		</DropdownMenu.Root>
@@ -332,27 +344,27 @@ function App() {
 	const diagnostics = data?.info.diagnostics ?? [];
 	const notes = diagnostics.filter(d => d.severity === "info").length;
 	const issues = diagnostics.length - notes;
-	const failures = useMemo(() => failuresIn(data?.rows ?? []), [data?.rows]);
+	const failures = useMemo(() => failuresIn(data?.rows ?? []), [data?.rows, language]);
 
 	// 提示仅显示图标名称，移向相邻按钮时立即释放上一项的悬停区域
 	return <Tooltip.Provider delayDuration={450} disableHoverableContent>
 		<div className={"shell" + (layout.light ? " light" : "")} style={{ "--row-height": ROW_HEIGHT + "px", "--rail": railWidth + "px" } as CSSProperties}>
 			<header className="bar">
 				<div className="brand"><svg viewBox="0 0 24 24" aria-hidden><path d="M3 14V9m6 11V4m6 13V7m6 6v-2"/></svg><span>Agent Insights</span></div>
-				<Toolbar.Root className="row navigation" aria-label="会话导航">
-					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowLeft} label="后退" onClick={() => history.back()}/></Toolbar.Button>
-					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowRight} label="前进" onClick={() => history.forward()}/></Toolbar.Button>
+				<Toolbar.Root className="row navigation" aria-label={w("sessionNavigation")}>
+					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowLeft} label={w("back2")} onClick={() => history.back()}/></Toolbar.Button>
+					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowRight} label={w("forward")} onClick={() => history.forward()}/></Toolbar.Button>
 				</Toolbar.Root>
 				{current && <div className="crumb row">
 					<small className="truncate">{current.workspace?.split(/[\\/]/).filter(Boolean).at(-1) || current.agent}</small><span className="slash">/</span>
-					<span className="truncate" title={current.title}>{current.title}</span>
-					{current.entries.length > 1 && <select aria-label="执行入口" value={at.entry} onChange={e => open(e.target.value)}>
-						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{entry.title ?? "入口 " + (i + 1)}</option>)}
+					<span className="truncate" title={title}>{title}</span>
+					{current.entries.length > 1 && <select aria-label={w("entryPoint")} value={at.entry} onChange={e => open(e.target.value)}>
+						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{pluginText(entry.title ?? w("entry") + (i + 1), entry.titleMessage)}</option>)}
 					</select>}
 				</div>}
 				<i/>
-				<button className="command" aria-label="命令面板" onClick={() => update({ modal: "command" })}><Search/><span>搜索或运行命令</span><kbd>{modifier}K</kbd></button>
-				<IconButton icon={Sidebar} mirrored label="检查器" disabled={!data} active={inspect} onClick={() => inspect ? closeInspector() : update({ drawer: "inspect" })}/>
+				<button className="command" aria-label={w("commandPalette")} onClick={() => update({ modal: "command" })}><Search/><span>{w("searchOrRunACommand")}</span><kbd>{modifier}K</kbd></button>
+				<IconButton icon={Sidebar} mirrored label={w("inspector")} disabled={!data} active={inspect} onClick={() => inspect ? closeInspector() : update({ drawer: "inspect" })}/>
 			</header>
 			{busy && <div className="progress"/>}
 			{!(narrow && drawer) && rail}
@@ -363,30 +375,33 @@ function App() {
 					patch({ left: Math.round(left.current?.getSize().inPixels ?? layout.left), right: Math.round(right.current?.getSize().inPixels ?? layout.right) });
 				}}>
 				{!narrow && nav && <Panel id="catalog" panelRef={left} defaultSize={layout.left} minSize={196} maxSize="32%" groupResizeBehavior="preserve-pixel-size">{library}</Panel>}
-				{!narrow && nav && <Separator className="divider" aria-label="调整左侧面板宽度" onDoubleClick={() => {left.current?.resize(standard.left); patch({ left: standard.left });}}/>}
+				{!narrow && nav && <Separator className="divider" aria-label={w("resizeLeftSidebar")} onDoubleClick={() => {left.current?.resize(standard.left); patch({ left: standard.left });}}/>}
 				<Panel id="central" minSize={narrow ? 0 : 390}>
 					{data ? <Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} extensions={extensions} shortcut={shortcut}/> :
-						<div className="empty landing"><b>{busy ? "正在加载本机会话…" : "选择会话开始分析"}</b>
-							<button onClick={focusLibrary}>会话浏览器</button>
-							<button onClick={focusPlugins}>查看插件状态</button></div>}
+						<div className="empty landing"><b>{busy ? w("loadingSessions") : w("selectASessionToStart")}</b>
+							<button onClick={focusLibrary}>{w("sessionBrowser")}</button>
+							<button onClick={focusPlugins}>{w("viewPluginStatus")}</button></div>}
 				</Panel>
-				{!narrow && inspect && <Separator className="divider" aria-label="调整检查器宽度" onDoubleClick={() => {right.current?.resize(standard.right); patch({ right: standard.right });}}/>}
+				{!narrow && inspect && <Separator className="divider" aria-label={w("resizeInspector")} onDoubleClick={() => {right.current?.resize(standard.right); patch({ right: standard.right });}}/>}
 				{!narrow && inspect && <Panel id="inspector" panelRef={right} defaultSize={layout.right} minSize={288} maxSize="48%" groupResizeBehavior="preserve-pixel-size">{inspector}</Panel>}
 			</Group>
 			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer === "inspect" ? inspector : library}{notification}</Drawer>}
-			<footer className="row"><span>本机只读</span>
-				{data && <><span>{data.rows.length.toLocaleString()} 项活动</span><span>{data.info.actors.length} 位执行者</span>
-					{failures.count > 0 && <span title="同一次调用的失败和返回合并计数，筛选时保留全部证据">{failures.label}</span>}
-					<button onClick={() => move({ view: "统计" }, true)}>{issues > 0 && <Warning className="warn"/>}{issues} 条诊断{notes > 0 && " · " + notes.toLocaleString() + " 条提示"}</button>
-					<i/><span className="mono truncate" title={data.snap.id}>快照 {data.snap.id.slice(0, 8)} · {duration(data.snap.elapsed)}</span></>}
-				{busy && <span>加载中…</span>}
-				{data?.info.pending && <span>分析中…</span>}
+			<footer className="row"><span>{document.documentElement.dataset.server === "true" ? tr("web.serverReadOnly", "服务器只读", "Server · Read-only") : w("readOnly")}</span>
+				{data && <><span>{quantity("activities", data.rows.length)}</span><span>{quantity("actors", data.info.actors.length)}</span>
+					{failures.count > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>{failures.label}</span>}
+					<button onClick={() => move({ view: "统计" }, true)}>{issues > 0 && <Warning className="warn"/>}{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}</button>
+					<i/><span className="mono truncate" title={data.snap.id}>{w("snapshot2")}{data.snap.id.slice(0, 8)} · {duration(data.snap.elapsed)}</span></>}
+				{busy && <span>{w("loading2")}</span>}
+				{data?.info.pending && <span>{w("analyzing")}</span>}
 			</footer>
 			{modal === "command" && <Commands theme={theme} reset={reset} focusLibrary={focusLibrary} focusPlugins={focusPlugins} focusQuery={focusQuery}/>}
 		</div>
 	</Tooltip.Provider>;
 }
 
+// 首屏使用离线内置文案，市场资源加载失败时不阻断会话浏览
+initializeLanguage();
+void api<ILanguagePack[]>("languages", {}).then(setWebLanguagePacks).catch(() => undefined);
 createRoot(document.getElementById("root")!).render(
 	<IconContext.Provider value={iconDefaults}><App/></IconContext.Provider>
 );

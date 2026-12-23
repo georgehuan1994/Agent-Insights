@@ -1,3 +1,5 @@
+import { getLocale, useLanguageVersion } from "./i18n.ts";
+import { labelText, quantity, w } from "./messages.ts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Minus, Plus, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
@@ -83,7 +85,7 @@ export function axisFor(data: ILoaded, clock?: string): IAxis {
 function timelineLabel(data: ILoaded, row: IRow, preview = false) {
 	if (preview) return activityLabel(row, data.chat);
 	const title = messageLabel(row);
-	return data.chat.delegated.has(row.id) && messageRole(row) ? "子代理 · " + title : title;
+	return data.chat.delegated.has(row.id) && messageRole(row) ? w("subagent2") + title : title;
 }
 
 /**
@@ -130,7 +132,7 @@ function tracks(data: ILoaded, axis: IAxis, extensions?: IContributions) {
 			for(const t of matches) append("ext." + t.id, t.title, row.id);
 		} else {
 			const key = group(row);
-			append(key, groups[key]![0], row.id);
+			append(key, labelText(groups[key]![0]), row.id);
 		}
 	}
 
@@ -228,10 +230,11 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 	const [cluster, setCluster] = useState<string[]>([]);
 	const [limit, setLimit] = useState(80);
 	const [hovered, setHovered] = useState<string>();
+	const language = useLanguageVersion();
 	const keys = useRef(shortcut);
 	keys.current = shortcut;
 	const sequence = axis.name === "sequence";
-	const gestures = "滚轮上下滚动 · Shift + 滚轮横移 · Ctrl + 滚轮缩放 · 拖动平移 · Shift + 拖动框选";
+	const gestures = w("scrollVerticallyShiftWheelToPanCtrl");
 	const all = useMemo(() => {
 		const result = tracks(data, axis, extensions);
 		const defaults = Object.keys(groups);
@@ -246,7 +249,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 		const rank = (key: string) => order.includes(key) ? order.indexOf(key) :
 			order.length + (key === "turn" ? 0 : failed.has(key) ? 1 : 2 + (defaults.indexOf(key) + 1 || 99));
 		return result.sort((a, b) => rank(a.key) - rank(b.key));
-	}, [data, axis, extensions, order]);
+	}, [data, axis, extensions, order, language]);
 	const source = useMemo<IFlameData>(() => ({ sequence, full: axis.full, tracks: all.filter(t => !hide.includes(t.key)) }), [sequence, axis, all, hide]);
 	const hasMessages = useMemo(() => source.tracks.some(t => t.entries.some(e => e.role)), [source]);
 
@@ -333,35 +336,35 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 	};
 
 	return <section className={"timeline" + (collapsed ? " collapsed" : "")}>
-		<Tabs items={axis.clocks} value={axis.name} label="时钟域" onChange={clock => move({ clock, range: undefined, window: undefined })}
-			leading={<button className="overview-title" aria-expanded={!collapsed} aria-label={collapsed ? "展开时间轴" : "收起时间轴"} onClick={toggle}>
-				{collapsed ? <CaretRight/> : <CaretDown/>}<span>执行概览</span>
+		<Tabs items={axis.clocks} value={axis.name} label={w("clock")} onChange={clock => move({ clock, range: undefined, window: undefined })}
+			leading={<button className="overview-title" aria-expanded={!collapsed} aria-label={collapsed ? w("expandTimeline") : w("collapseTimeline")} onClick={toggle}>
+				{collapsed ? <CaretRight/> : <CaretDown/>}<span>{w("overview")}</span>
 			</button>}
-			renderItem={name => name === "sequence" ? "顺序轴" : name === "unix" ? "时间轴" : <span className="truncate" title={name}>{name}</span>}
+			renderItem={name => name === "sequence" ? w("sequence") : name === "unix" ? w("timeline") : <span className="truncate" title={name}>{name}</span>}
 			content={<div className="flame-wrap">
-				<iframe title="执行轨道" src="/flame/index.html" onLoad={e => {
+				<iframe title={w("executionTracks")} key={getLocale()} src="/flame/index.html" onLoad={e => {
 					const next = (e.currentTarget.contentWindow as TFlameWindow | null)?.flame;
 					setApi(next); setError(!next);
 				}}/>
-				{(error || !source.tracks.length) && <div className="empty">{error ? "时间轴加载失败，仍可在下方浏览活动" : all.length ? "请在管理轨道中显示轨道" : "当前时钟没有活动"}</div>}
+				{(error || !source.tracks.length) && <div className="empty">{error ? w("timelineUnavailableYouCanStillBrowseActivities") : all.length ? w("showTracksInManageTracks") : w("noActivitiesOnThisClock")}</div>}
 			</div>}>
 			{rangeLabel && <div className="range-slot">
-				<button className="range" aria-label="清除分析区间" title={"清除分析区间 · " + rangeLabel} onClick={() => move({ range: undefined })}>
+				<button className="range" aria-label={w("clearSelection")} title={w("clearSelection2") + rangeLabel} onClick={() => move({ range: undefined })}>
 					<span className="mono truncate">{rangeLabel}</span><X/>
 				</button>
 			</div>}
-			<Toolbar.Root className="row chart-tools" aria-label="时间轴工具">
-				<Toolbar.Button asChild><IconButton label="标记当前活动" icon={Bookmark} active={marks.includes(selected)} disabled={!point}
+			<Toolbar.Root className="row chart-tools" aria-label={w("timelineTools")}>
+				<Toolbar.Button asChild><IconButton label={w("bookmarkActivity")} icon={Bookmark} active={marks.includes(selected)} disabled={!point}
 					onClick={() => setMarks(marks.includes(selected) ? marks.filter(x => x !== selected) : [...marks, selected])}/></Toolbar.Button>
-				<Popup label="管理轨道" icon={SlidersHorizontal} open={menu} onOpenChange={setMenu}>
+				<Popup label={w("manageTracks")} icon={SlidersHorizontal} open={menu} onOpenChange={setMenu}>
 					{all.map((t, i) => <div className="row" key={t.key}>
 						<label><Checkbox.Root className="checkbox" checked={!hide.includes(t.key)} onCheckedChange={visible => {
 							const next = visible ? hide.filter(x => x !== t.key) : [...hide, t.key];
 							setHide(next); save("hide", next);
 						}}><Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
-						<span className="truncate">{t.title}</span><i/><small>{t.entries.length.toLocaleString()}</small></label>
-						<IconButton label={"上移" + t.title} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
-						<IconButton label={"下移" + t.title} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
+						<span className="truncate">{t.title}</span><i/><small>{t.entries.length.toLocaleString(getLocale())}</small></label>
+						<IconButton label={w("moveUp") + t.title} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
+						<IconButton label={w("moveDown") + t.title} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
 					</div>)}
 					{marks.map(id => {
 						const row = data.byId.get(id);
@@ -371,19 +374,19 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 					})}
 				</Popup>
 				<Toolbar.Separator className="rule"/>
-				<Toolbar.Button asChild><IconButton label="缩小" icon={Minus} disabled={collapsed} onClick={() => zoom(1.5)}/></Toolbar.Button>
-				<Toolbar.Button asChild><IconButton label="放大" icon={Plus} disabled={collapsed} onClick={() => zoom(.65)}/></Toolbar.Button>
-				<Toolbar.Button asChild><IconButton label="聚焦当前对象" icon={Focus} disabled={!point || collapsed} onClick={focus}/></Toolbar.Button>
-				<Toolbar.Button asChild><IconButton label="返回全局" icon={FitTimeline} disabled={collapsed} onClick={() => useViewport.setState(undefined, true)}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label={w("zoomOut")} icon={Minus} disabled={collapsed} onClick={() => zoom(1.5)}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label={w("zoomIn")} icon={Plus} disabled={collapsed} onClick={() => zoom(.65)}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label={w("focusActivity")} icon={Focus} disabled={!point || collapsed} onClick={focus}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label={w("resetView")} icon={FitTimeline} disabled={collapsed} onClick={() => useViewport.setState(undefined, true)}/></Toolbar.Button>
 			</Toolbar.Root>
 		</Tabs>
 		<div className="chart-hint truncate" title={gestures}>{hover && (hover.kind === "context" || hover.attributes?.sourceType) ? <ActivityCaption row={hover} chat={data.chat}/>
 			: hover ? timelineLabel(data, hover, true) : selected && !point && !sequence
-			? "所选活动在当前时钟下没有时间坐标，可切换到顺序轴定位"
-			: <>{axis.points.size.toLocaleString()} 项
-				{hasMessages && <> · <span style={{ color: "var(--accent)" }}>◆ 用户</span>　<span style={{ color: "var(--positive)" }}>● 助手</span></>}
+			? w("thisActivityHasNoTimestampOnThe")
+			: <>{quantity("items", axis.points.size)}
+				{hasMessages && <> · <span style={{ color: "var(--accent)" }}>{w("user2")}</span>　<span style={{ color: "var(--positive)" }}>{w("assistant2")}</span></>}
 				{" · " + gestures}</>}</div>
-		{cluster.length > 0 && <Dialog title={"选择活动 · " + cluster.length + " 项"} onClose={() => setCluster([])}>
+		{cluster.length > 0 && <Dialog title={w("selectActivity") + quantity("items", cluster.length)} onClose={() => setCluster([])}>
 			<div className="scroll">{cluster.slice(0, limit).map(id => {
 				const row = data.byId.get(id);
 				return row && <button key={id} className="stretch" title={timelineLabel(data, row, true)} onClick={() => {locateActivity(id); setCluster([]);}}>
@@ -391,7 +394,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 					{(row.outcome === "failed" || row.outcome === "denied") && <Status value={row.outcome}/>}
 					<ActivityCaption row={row} chat={data.chat}/>
 				</button>;
-			})}{cluster.length > limit && <button onClick={() => setLimit(limit + 80)}>显示更多</button>}</div>
+			})}{cluster.length > limit && <button onClick={() => setLimit(limit + 80)}>{w("showMore")}</button>}</div>
 		</Dialog>}
 	</section>;
 }

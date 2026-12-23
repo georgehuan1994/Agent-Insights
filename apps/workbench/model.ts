@@ -1,3 +1,4 @@
+import { selectPlugin, w } from "./messages.ts";
 import { create } from "zustand";
 import { useEffect, useState } from "react";
 import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
@@ -8,6 +9,10 @@ import { conversation, type IConversation } from "./conversation.ts";
 export const views = ["对话", "事件", "文件", "统计"] as const;
 /** 检查器视图 */
 export const inspectors = ["详情", "状态", "关联", "证据"] as const;
+// 新链接使用稳定的英文标识，读取时继续接受已分享的旧版中文标签
+const viewIds = { 对话: "conversation", 事件: "events", 文件: "files", 统计: "stats" };
+const panelIds = { 详情: "details", 状态: "state", 关联: "relations", 证据: "evidence" };
+
 /** 绝对毫秒、独立时钟毫秒或顺序轴下标的范围 */
 export type TInterval = [number, number];
 /** 一次可回到的定位，除对象标识外均只在浏览器内存中保留 */
@@ -174,7 +179,7 @@ interface IState {
  * @param at 定位状态
  */
 export function link(at: ILocation): string {
-	const params = new URLSearchParams({ entry: at.entry, entity: at.selected, tab: at.view, inspect: at.panel, ref: String(at.record) });
+	const params = new URLSearchParams({ entry: at.entry, entity: at.selected, tab: viewIds[at.view], inspect: panelIds[at.panel], ref: String(at.record) });
 	if (at.side === "before") params.set("side", at.side);
 	if (at.anchor) params.set("anchor", at.anchor);
 	return "#" + params;
@@ -186,8 +191,8 @@ function initial(): ILocation {
 	return {
 		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions: false,
 		anchor: params.get("anchor") ?? undefined,
-		panel: inspectors.find(x => x === params.get("inspect")) ?? "详情",
-		view: views.find(x => x === params.get("tab")) ?? "对话",
+		panel: inspectors.find(x => x === params.get("inspect") || panelIds[x] === params.get("inspect")) ?? "详情",
+		view: views.find(x => x === params.get("tab") || viewIds[x] === params.get("tab")) ?? "对话",
 		side: params.get("side") === "before" ? "before" : "after",
 		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true
 	};
@@ -198,6 +203,14 @@ export const useApp = create<IState>(() => ({
 }));
 export const update = useApp.setState;
 const current = useApp.getState;
+
+// 只在目录或会话切换时绑定插件作用域，避免滚动和筛选时重复遍历会话
+useApp.subscribe((next, previous) => {
+	if (next.catalog === previous.catalog && next.at.entry === previous.at.entry) return;
+	const id = next.catalog.sessions.find(row => row.entries.some(entry => entry.id === next.at.entry))?.plugin;
+	const plugin = next.catalog.plugins.find(item => item.id === id);
+	selectPlugin(plugin?.id ?? "", plugin?.translations);
+});
 
 // 时间轴平移和缩放不改变筛选区间，只有画布需要逐帧重绘
 export const useViewport = create<TInterval | undefined>(() => undefined);
@@ -337,8 +350,8 @@ class ExpiredSnapshot extends Error {}
  */
 export async function api<T>(endpoint: string, params: Record<string, string>, signal?: AbortSignal): Promise<T> {
 	const response = await fetch("/api/" + endpoint + "?" + new URLSearchParams(params), { signal, headers: { "x-agent-insights": "1" } });
-	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot("快照已失效，请重新读取");
-	if (!response.ok) throw new Error("无法读取此项，请核对数据来源（" + response.status + "）");
+	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot(w("snapshotExpiredReloadToContinue"));
+	if (!response.ok) throw new Error(w("couldNotReadThisItemCheckThe") + response.status + "）");
 	return response.json();
 }
 
@@ -419,7 +432,7 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
 		const drawer = current().drawer;
 		update({ busy: false, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data: { snap, rows, info, parent, byId, chat }, change: undefined,
-			notice: lost ? "定位失效，原对象已变化或不存在" : undefined });
+			notice: lost ? w("thisLinkHasExpiredTheOriginalObject") : undefined });
 		move({ ...at, view, window: location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
 			record: lost ? 0 : at.record, version: lost ? undefined : at.version });
 	} catch (e) {
@@ -456,7 +469,7 @@ function pollFailure(field: "checkError" | "summaryError", cause: unknown) {
 	if (reload) field = "checkError";
 	if (current()[field]?.reload === reload) return;
 	const message = reload ? cause.message : field === "checkError" ?
-		"暂时无法检查更新，将自动重试" : "暂时无法更新分析结果，将自动重试";
+		w("unableToCheckForChangesRetrying") : w("unableToUpdateAnalysisRetrying");
 	update({ [field]: { message, reload } });
 }
 
@@ -539,7 +552,7 @@ export async function discover(refresh = false) {
 			}
 		}
 	} catch {
-		if (token === discovery) update({ busy: false, error: "无法读取目录，请检查本机服务" });
+		if (token === discovery) update({ busy: false, error: w("unableToReadTheDirectoryCheckThe") });
 	}
 }
 
@@ -555,7 +568,7 @@ export function boot() {
 		useViewport.setState(at.window, true);
 		const data = current().data;
 		if (at.entry === data?.snap.entry && at.anchor && data.byId.get(at.selected)?.anchor !== at.anchor) {
-			update({ at: { ...at, selected: "", record: 0, version: undefined, anchor: undefined }, drawer: undefined, notice: "定位失效，原对象已变化或不存在" });
+			update({ at: { ...at, selected: "", record: 0, version: undefined, anchor: undefined }, drawer: undefined, notice: w("thisLinkHasExpiredTheOriginalObject") });
 			return;
 		}
 		update({ at, drawer: undefined });
@@ -575,14 +588,14 @@ export function boot() {
 
 			// 缺少版本的响应无法确认更新，也不能据此清除已关闭的版本
 			if (typeof result.changed !== "boolean" || result.changed && (typeof result.version !== "string" || !result.version)) {
-				throw new Error("更新检查结果无效");
+				throw new Error(w("invalidUpdateResponse"));
 			}
 
 			// 同一版本沿用已有提示及其关闭状态，来源恢复原状时撤下提示
 			const { change, checkError } = current();
 			const version = result.changed ? result.version : undefined;
 			if (change?.version !== version) {
-				update({ checkError: undefined, change: version ? { version, message: "来源已更新，当前仍显示原快照", reload: true } : undefined });
+				update({ checkError: undefined, change: version ? { version, message: w("sourceChangedViewingTheOriginalSnapshot"), reload: true } : undefined });
 			} else if (checkError) update({ checkError: undefined });
 		} catch (cause) {
 			if (!signal.aborted && !current().checkError?.reload) pollFailure("checkError", cause);
@@ -612,7 +625,7 @@ export function useMatches(snapshot: string, query: string) {
 			}).catch(() => {
 				if (!c.signal.aborted) {
 					set([snapshot, query, new Set()]);
-					update({ notice: "筛选查询失败" });
+					update({ notice: w("filterQueryFailed") });
 				}
 			});
 		}, 180);

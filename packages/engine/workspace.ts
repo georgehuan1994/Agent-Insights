@@ -152,7 +152,7 @@ export class Workspace {
 	 * 启动并行发现，不让慢插件阻塞其他来源
 	 * @param configs 本机明确启用的插件
 	 */
-	constructor(private readonly configs: IInstallation[]) {
+	constructor(private configs: IInstallation[]) {
 		this.refresh();
 	}
 
@@ -174,9 +174,19 @@ export class Workspace {
 		rmSync(this.folder, { recursive: true, force: true, maxRetries: 4 });
 	}
 
-	/** 重新读取已启用的模块，保留当前正在阅读的历史快照 */
-	refresh() {
+	/** 是否有未完成的发现、解析、依赖检查或快照读取 */
+	busy() {
+		return this.builds.size > 0 || this.sources.some(source => source.info.status === "loading")
+			|| [...this.cache.values()].some(item => item.readers > 0 || item.checking !== undefined);
+	}
+
+	/**
+	 * 重新读取已启用的模块，保留当前正在阅读的历史快照
+	 * @param configs 最新安装配置，省略时沿用现有列表
+	 */
+	refresh(configs = this.configs) {
 		this.stop();
+		this.configs = configs;
 		const { signal } = this.controller = new AbortController();
 		this.sources = this.configs.map((config, i) => {
 			const id = config.id ?? "dev-" + i;
@@ -199,14 +209,14 @@ export class Workspace {
 
 				// 按插件合并目录，跨根重名的会话仍须由插件提供可区分的标识
 				const { meta } = available[0]!.report;
-				const { id, name, version, diagnostic, contributes } = meta;
+				const { id, name, version, diagnostic, contributes, translations } = meta;
 				if (this.sources.some(s => s !== source && s.meta?.id === id)) throw new Error("插件标识冲突");
 				for (const { root, report } of available) {
 					for (const session of report.sessions) source.sessions.set(session, root);
 				}
 				if (available.length > 1) validateSessions([...source.sessions.keys()]);
 				source.meta = meta;
-				source.info = { id, name, version, diagnostic, contributes, status: missing ? "missing" : "ready",
+				source.info = { id, name, version, diagnostic, contributes, translations, status: missing ? "missing" : "ready",
 					message: partial ? "部分数据根读取失败" : undefined,
 					count: source.sessions.size, elapsed: Math.round(performance.now() - start) };
 				this.project();
@@ -244,7 +254,7 @@ export class Workspace {
 				const key = createHash("sha256").update(JSON.stringify([source.info.id, root, session.id, entry.id])).digest("base64url");
 				const target = { source, root, session, entry, key };
 				this.targets.set(key, target);
-				listed.entries.push({ id: key, title: entry.title });
+				listed.entries.push({ id: key, title: entry.title, titleMessage: entry.titleMessage });
 				if (preferred === entry.id) listed.preferred = key;
 
 				// 优先关联原生来源确认的活动分支，歧义分支保留全部候选

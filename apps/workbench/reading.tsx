@@ -1,3 +1,5 @@
+import { tr } from "./i18n.ts";
+import { pluginText, quantity, w } from "./messages.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
 import { activityLabel, failureKey, messageLabel, oneLine, type IConversation, type IReadingContext } from "./conversation.ts";
 import { Alert, CaretDown, CaretRight, Robot, User } from "./icons.ts";
@@ -64,11 +66,13 @@ export function SectionToggle({ section, closed, toggle }: {
 	/** 切换这一段的展开状态 */
 	toggle: () => void;
 }) {
-	const label = (closed ? "展开" : "收起") + "发言后的 " + section.count.toLocaleString() + " 项活动";
+	const label = tr("web.toggleActivities", "{action}发言后的 {activities}", "{action} {activities} after this message", {
+		action: closed ? w("expand") : w("collapse2"), activities: quantity("activities", section.count)
+	});
 	return <button className="section-toggle" aria-expanded={!closed} aria-label={label} title={label}
 		onDoubleClick={e => e.stopPropagation()} onClick={e => {e.stopPropagation(); toggle();}}>
 		{!!section.errors && <span className="failed"><Alert/>{section.errors}</span>}
-		<span className="section-count">{section.count.toLocaleString()} 项活动</span>
+		<span className="section-count">{quantity("activities", section.count)}</span>
 		{closed ? <CaretRight/> : <CaretDown/>}
 	</button>;
 }
@@ -98,14 +102,14 @@ export function ReadingBar({ context, first, flat, section, toggle }: {
 	if (!messages.length) return null;
 
 	// 有补充时提问和补充共用一行，限制固定区域占用的垂直空间
-	return <div className="reading-context" role="group" aria-label={flat ? "首条事件的上下文" : "当前对话上下文"}>
+	return <div className="reading-context" role="group" aria-label={flat ? w("contextOfFirstEvent") : w("currentConversationContext")}>
 		{messages.map((row, index) => {
 			const user = row !== assistant;
 			const text = oneLine(row.text || row.title);
 			return <div className="reading-line" key={row.id} data-role={user ? "user" : "assistant"}>
-				{!index && flat && <small>首行</small>}
+				{!index && flat && <small>{w("firstLine")}</small>}
 				{!index && turn && !text.startsWith(turn.title) &&
-					<button className="reading-turn truncate" title={activityLabel(turn)} onClick={() => select(turn.id, true)}>{turn.title}</button>}
+					<button className="reading-turn truncate" title={activityLabel(turn)} onClick={() => select(turn.id, true)}>{pluginText(turn.title, turn.titleMessage)}</button>}
 				<button className="reading-message" title={messageLabel(row) + " · " + text} onClick={() => select(row.id, true)}>
 					{user ? <User weight="fill"/> : <Robot weight="fill"/>}
 					<b>{messageLabel(row)}</b><span className="truncate">{text}</span>

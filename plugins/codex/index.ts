@@ -1,3 +1,4 @@
+import { translations } from "./translations.js";
 import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, string, type ISegment } from "./catalog.js";
 import { messageParts, settingsContext, toolContext, type IContext } from "./context.js";
@@ -231,6 +232,7 @@ function parse(trace: TTrace, segment: ISegment, data: Awaited<ReturnType<typeof
 	const root: IEntity = {
 		id: thread, actor: thread, type: "event", kind: parent ? "agent" : "session",
 		title: actor + " · " + rows.length + " 条记录", sequence: trace.entities.length,
+		titleMessage: { key: rows.length === 1 ? "singleRecord" : "recordSummary", defaultMessage: "{actor} · {count} 条记录", args: { actor, count: rows.length } },
 		attributes, evidence: [project(header.ref, attributes)]
 	};
 	trace.entities.push(root);
@@ -324,6 +326,7 @@ function parse(trace: TTrace, segment: ISegment, data: Awaited<ReturnType<typeof
 		if (event === "task_started" || event === "turn_started") {
 			const seconds = number(p.started_at);
 			const entity = emit("turn", "轮次 " + (turns.size + 1), {
+				titleMessage: { key: "numberedTurn", defaultMessage: "轮次 {index}", args: { index: turns.size + 1 } },
 				type: "span", start: seconds === undefined ? time : seconds * 1000, outcome: "pending",
 				attributes: { turn: explicit, rootTurn: p.root_turn_id, contextWindow: p.model_context_window }
 			}, root);
@@ -615,6 +618,7 @@ export default definePlugin({
 		},
 		open
 	},
+	translations,
 	contributes: {
 		fields: [
 			{ id: "model", type: "string", title: "模型", searchable: true },

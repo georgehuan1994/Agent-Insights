@@ -437,6 +437,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 			sourceType: "toolCallRounds", explanation: "模型在本轮生成的响应和工具提议，记录时刻不代表调用持续时间",
 			preview: [model, toolCount === undefined ? undefined : toolCount + " 项工具提议"].filter(Boolean).join(" · ") };
 		const entity: IEntity = { id, type: "span", kind: "model", title: "模型轮次 " + (position + 1), actor: turn.actor,
+			titleMessage: { key: "numberedModelTurn", defaultMessage: "模型轮次 {index}", args: { index: position + 1 } },
 			start: roundTimestamp, sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, projected(attrs)) };
 		trace.entities.push(entity);
 		index(rounds, round.id, entity);
@@ -658,6 +659,7 @@ export function conversation(trace: TTrace, log: Replay): void {
 
 		// 超长输入只在消息中发布，避免在宿主遮盖前将凭据截成未受保护的标题片段
 		const turn: IEntity = { id, type: "span", kind: "turn", actor, title: input && input.length <= 100 ? input : "请求 " + (row + 1),
+			titleMessage: input && input.length <= 100 ? undefined : { key: "numberedRequest", defaultMessage: "请求 {index}", args: { index: row + 1 } },
 			start: timestamp(request.timestamp), end: timestamp(modelState?.completedAt), duration: count(request.elapsedMs),
 			sequence: trace.entities.length, outcome: statuses[modelState?.value as number] ?? "unknown", attributes: attrs,
 			evidence: log.evidence(root, projected(attrs)) };

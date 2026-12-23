@@ -1,3 +1,5 @@
+import { useLanguageVersion } from "./i18n.ts";
+import { quantity, w } from "./messages.ts";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { IRow } from "../../packages/engine/protocol.ts";
@@ -22,9 +24,9 @@ export function ActivityCaption({ row, chat }: {
 	const { source, title, role, child, preview, protection } = activityParts(row, chat);
 	const [name, phase] = role ? title.split(" · ") : [title];
 	return <span className="activity-caption" data-role={role} data-kind={row.kind} data-source={source || undefined}
-		data-command={row.kind === "command" && name === "命令执行" && !!preview || undefined}>
+		data-command={row.kind === "command" && name === w("runCommand") && !!preview || undefined}>
 		{source && <span className="activity-source truncate">{source}</span>}
-		{child && <span className="activity-child">子代理</span>}
+		{child && <span className="activity-child">{w("subagent")}</span>}
 		<span className="activity-title truncate">{name}</span>
 		{phase && <span className="activity-phase">{phase}</span>}
 		{preview && <span className="activity-preview truncate">{preview}</span>}
@@ -46,6 +48,7 @@ const Message = memo(function Message({ row, current, snapshot }: {
 	/** 所属快照标识 */
 	snapshot: string;
 }) {
+	useLanguageVersion();
 	const long = row.text?.length === 240;
 	const [, full, error] = useDetail(snapshot, current && long ? row.id : "");
 	const body = full?.entity.text ?? row.text;
@@ -53,8 +56,8 @@ const Message = memo(function Message({ row, current, snapshot }: {
 	const phase = row.attributes?.phase;
 	const { imageCount, documentCount } = row.attributes ?? {};
 	const attachments = [
-		typeof imageCount === "number" && imageCount > 0 && imageCount + " 张图片",
-		typeof documentCount === "number" && documentCount > 0 && documentCount + " 份文档"
+		typeof imageCount === "number" && imageCount > 0 && quantity("images", imageCount),
+		typeof documentCount === "number" && documentCount > 0 && quantity("documents", documentCount)
 	].filter(Boolean).join("、");
 	const tone = user ? "user" : phase === "final_answer" ? "final" : phase === "commentary" ? "commentary" : "assistant";
 	return <article className={"message " + tone} aria-current={current} data-entity={row.id} onClick={e => {
@@ -70,7 +73,7 @@ const Message = memo(function Message({ row, current, snapshot }: {
 			{row.outcome && <Status value={row.outcome}/>}<small className="mono">{time(row)}</small>
 		</div>
 		{body && <Markdown text={body}/>}
-		{long && !full && !current && <button className="more-message">查看完整消息<CaretRight/></button>}
+		{long && !full && !current && <button className="more-message">{w("showFullMessage")}<CaretRight/></button>}
 		{current && error && <p className="note">{error}</p>}
 	</article>;
 });
@@ -99,13 +102,14 @@ function Process({ block, open, toggle, hits, chat, selected }: {
 	selected?: string;
 }) {
 	// 筛选外的定位目标可以出现在组内，但不计入活动数和异常数
+	const language = useLanguageVersion();
 	const { count, summary, errors } = useMemo(() => {
 		const rows = block.activities.filter(row => hits.has(row.id));
 		return {
 			count: rows.length, summary: processSummary(rows.length ? rows : block.activities),
 			errors: failuresIn(rows)
 		};
-	}, [block, hits]);
+	}, [block, hits, language]);
 
 	// 从当前选中项继续循环定位本段异常
 	const current = errors.matched.find(row => row.id === selected);
@@ -117,15 +121,15 @@ function Process({ block, open, toggle, hits, chat, selected }: {
 		<button className="process-toggle" aria-expanded={open} aria-current={!!selected && !open} onClick={toggle}>
 			{open ? <CaretDown weight="fill"/> : <CaretRight weight="fill"/>}
 			<span className="truncate" title={summary}>{summary}</span>
-			<small>{count ? count.toLocaleString() + " 项活动" : "筛选外"}</small>
+			<small>{count ? quantity("activities", count) : w("outsideFilter")}</small>
 		</button>
 		{next && <button className="process-error" title={activityLabel(next, chat)} onClick={() => {
 			select(next.id, true, { panel: "详情" });
 			inspect();
 		}}>
 			<Alert weight="fill"/><ActivityCaption row={next} chat={chat}/>
-			<span>{next.outcome === "denied" ? "被拒绝" : "失败"}</span>
-			{errors.matched.length > 1 && <span>{errors.label}{errors.count > 1 && "，定位下一项"}</span>}
+			<span>{next.outcome === "denied" ? w("denied2") : w("failed")}</span>
+			{errors.matched.length > 1 && <span>{errors.label}{errors.count > 1 && w("goToNext")}</span>}
 		</button>}
 	</div>;
 }
@@ -226,9 +230,9 @@ export function Chat({ data, hits, searching }: {
 		}
 	}
 
-	return <div id="events" ref={scroller} role="list" aria-label="对话内容" tabIndex={0}
+	return <div id="events" ref={scroller} role="list" aria-label={w("conversationMessages")} tabIndex={0}
 		className="scroll event-list conversation" onKeyDown={navigate}>
-		{!items.length && <p className="empty">没有匹配的活动</p>}
+		{!items.length && <p className="empty">{w("noMatchingActivities")}</p>}
 		<div style={{ height: list.getTotalSize(), position: "relative" }}>
 			{list.getVirtualItems().map(v => {
 				const item = items[v.index]!;
@@ -251,7 +255,7 @@ export function Chat({ data, hits, searching }: {
 							data-stripe={stripe} data-child={chat.delegated.has(item.id)}
 							onClick={() => {select(item.id, false, { panel: "详情" }); inspect();}}>
 							{groups[group(item)]![1]}<ActivityCaption row={item} chat={chat}/>
-							{!hits.has(item.id) && <small className="outside">筛选外</small>}
+							{!hits.has(item.id) && <small className="outside">{w("outsideFilter")}</small>}
 							{elapsed(item) !== undefined && <small className="mono">{duration(elapsed(item))}</small>}
 							{item.outcome && <Status value={item.outcome}/>}
 							<small className="mono">{time(item)}</small>
@@ -282,16 +286,16 @@ export function MessageDirectory({ messages }: {
 			(!term || activityLabel(row).toLowerCase().includes(term)));
 	}, [open, messages, query, progress]);
 	return <>
-		<button className="directory-open" aria-label="消息目录" title="消息目录" aria-haspopup="dialog"
-			onClick={() => setOpen(true)}><FlatList/><span>消息目录</span><CaretDown/></button>
-		{open && <Dialog title="消息目录" onClose={() => setOpen(false)}>
+		<button className="directory-open" aria-label={w("messageList")} title={w("messageList")} aria-haspopup="dialog"
+			onClick={() => setOpen(true)}><FlatList/><span>{w("messageList")}</span><CaretDown/></button>
+		{open && <Dialog title={w("messageList")} onClose={() => setOpen(false)}>
 			<div className="directory-filter row">
-				<div className="input"><Search/><input type="search" placeholder="搜索消息预览" aria-label="搜索消息预览"
+				<div className="input"><Search/><input type="search" placeholder={w("searchMessagePreviews")} aria-label={w("searchMessagePreviews")}
 					value={query} onChange={e => {setQuery(e.target.value); setLimit(80);}}/></div>
-				<label className="row"><input type="checkbox" checked={progress} onChange={e => setProgress(e.target.checked)}/>包含进度</label>
+				<label className="row"><input type="checkbox" checked={progress} onChange={e => setProgress(e.target.checked)}/>{w("includeProgress")}</label>
 			</div>
 			<div className="scroll directory">
-				{!matched.length && <p className="empty">没有匹配的消息</p>}
+				{!matched.length && <p className="empty">{w("noMatchingMessages")}</p>}
 				{matched.slice(0, limit).map(row => <button key={row.id} data-message={row.id} className="stretch" aria-current={row.id === selected}
 					data-role={messageRole(row)} title={activityLabel(row)} onClick={() => {
 						setOpen(false);
@@ -300,7 +304,7 @@ export function MessageDirectory({ messages }: {
 					<b>{messageLabel(row)}</b><span className="truncate">{oneLine(row.text ?? row.title)}</span>
 					<i/><small className="mono">{time(row)}</small>
 				</button>)}
-				{matched.length > limit && <button className="stretch" onClick={() => setLimit(limit + 80)}>显示更多消息</button>}
+				{matched.length > limit && <button className="stretch" onClick={() => setLimit(limit + 80)}>{w("showMoreMessages")}</button>}
 			</div>
 		</Dialog>}
 	</>;

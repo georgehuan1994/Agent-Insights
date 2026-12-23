@@ -6,6 +6,7 @@
     "core/common/common.js": "653e1700fd03cbb5561203e2749548f7fc966a1867c6ac1bb6cc863dc5908156",
     "core/host/host.js": "87c4b06f249a5b93c7f423b662078f19517c87a332ab8cf223fc880bc73303bf",
     "core/i18n/i18n.js": "a2c3fdf0fe4d51fa59ae4a9e56c215064ec7fe383293d394ee96c9274707f6fe",
+    "core/i18n/locales/en-US.json": "1280ec954edd05affd07e556981f29dd556f4cf98810e11457792a0114c85eca",
     "core/i18n/locales/zh.json": "c9467d8c316407f1ae6ebddce712daf2375ff626802f498f0f5758272c975a0d",
     "core/platform/browser/browser.js": "61799412fcd71e31cbe5da5e61f615c4c5772209060e055b504a6b5cce54cf09",
     "core/platform/platform.js": "74c70357fd38d3ddeb3082bdbf1fc25eb1a8db6db84acb9435da9e76f716e33a",

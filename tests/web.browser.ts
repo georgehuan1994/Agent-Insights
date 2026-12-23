@@ -70,7 +70,7 @@ test("演示工作台从一次失败定位证据、比较复测并查看文件�
 
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];
 	page.on("pageerror", e => errors.push(e.message));
@@ -533,7 +533,7 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 	const url = await startWorkbench(t);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
@@ -714,7 +714,7 @@ test("关闭更新提示后仅提醒新版本，检查失败和快照失效单�
 	const url = await startWorkbench(t);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage();
+	const page = await browser.newPage({ locale: "zh-CN" });
 	page.setDefaultTimeout(6000);
 
 	// 仅替换更新检查接口，错误也按本机服务的约定返回 JSON，保证浏览器能确认响应接收完毕
@@ -777,7 +777,7 @@ test("检查器高亮命令、输出与补丁，查看和复制原文时保留�
 	const url = await startWorkbench(t);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage();
+	const page = await browser.newPage({ locale: "zh-CN" });
 	page.setDefaultTimeout(6000);
 
 	// 同一活动同时携带按 Windows 路径分组的执行结果和工具提交的原始补丁
@@ -847,7 +847,7 @@ test("左侧窄栏在载入和重扫时保留插件面板，切回目录恢复�
 	const url = await startWorkbench(t);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 390, height: 844 } });
 	page.setDefaultTimeout(6000);
 
 	// 暂停首个快照响应，使空白页打开的插件面板与后台会话载入同时存在
@@ -963,7 +963,7 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	const url = await startWorkbench(t, root);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(10_000);
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
@@ -1177,7 +1177,7 @@ test("Claude 同次失败保留两份证据，读取不生成修改版本，累�
 	const url = await startWorkbench(t, root);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1680, height: 980 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 980 } });
 	page.setDefaultTimeout(8_000);
 	await page.goto(url);
 	await page.locator("footer").filter({ hasText: "1 次异常 · 2 条记录" }).waitFor();
@@ -1294,7 +1294,7 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	const url = await startWorkbench(t, root);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1680, height: 980 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 980 } });
 	const errors: string[] = [];
 	page.on("pageerror", e => errors.push(e.message));
 	page.setDefaultTimeout(10_000);
@@ -1408,7 +1408,7 @@ test("从 Copilot 事件定位火焰图时保留缩放，工具卡片和模型�
 	const url = await startWorkbench(t, root);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1440, height: 880 }, deviceScaleFactor: 1.375 });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 880 }, deviceScaleFactor: 1.375 });
 	page.setDefaultTimeout(10_000);
 	const errors: string[] = [];
 	page.on("pageerror", e => errors.push(e.message));
@@ -1586,7 +1586,7 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	const url = await startWorkbench(t, root);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
 	page.setDefaultTimeout(10_000);
 	const errors: string[] = [];
 	const inspected = new Set<string>();
@@ -1969,7 +1969,7 @@ test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮�
 	const url = await startWorkbench(t, root);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
 	page.setDefaultTimeout(8_000);
 	const chat = page.getByRole("list", { name: "对话内容" });
 	const events = page.getByRole("tree", { name: "事件列表" });
@@ -2148,7 +2148,7 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	assert.ok(url);
 	const browser = await chromium.launch({ executablePath, headless: true });
 	t.after(() => browser.close());
-	const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
 	let pages = 0;
@@ -2293,4 +2293,61 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	await page.getByRole("button", { name: "下一项异常" }).click();
 	await page.locator("#detail h2").filter({ hasText: /^检查 1$/ }).waitFor();
 	assert.deepEqual(errors, []);
+});
+
+test("浏览器语言、扩展词典与旧链接共用会话定位，离线切换时保留原文和筛选", { timeout: 30_000 }, async t => {
+	assert.ok(executablePath, "请通过 CHROME_PATH 指定 Chromium 浏览器");
+	const url = await startWorkbench(t);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ locale: "en-GB", viewport: { width: 1366, height: 768 } });
+	page.setDefaultTimeout(6000);
+	const failures: string[] = [];
+	page.on("pageerror", e => failures.push(e.message));
+	page.on("request", request => {
+		if (!request.url().startsWith(url) && !request.url().startsWith("data:")) failures.push(request.url());
+	});
+
+	// 只给扩展词典提供一个按钮名称，其他项目必须逐项使用英语
+	await page.route("**/api/languages*", route => route.fulfill({ json: [
+		{ name: "Français", locale: "fr", messages: { "web.settings": "Paramètres" } }
+	] }));
+	await page.goto(url);
+	const frame = page.frameLocator("iframe");
+	const text = /空购物车也可以/;
+	await page.getByRole("list", { name: "Conversation messages" }).getByText(text).waitFor();
+	await frame.locator("canvas").first().waitFor();
+	await frame.locator("aside").getByText("Test commands", { exact: true }).waitFor();
+	await page.getByRole("tab", { name: "Events", exact: true }).click();
+	const query = page.locator("#query");
+	await query.fill("type:message.user");
+	const current = page.locator('#events [data-entity="ask"][aria-selected="true"]');
+	await current.waitFor();
+	const hash = new URL(page.url()).hash;
+	assert.match(hash, /tab=events/);
+
+	// 同一标签页内即时切换语言，旧的文档和选中对象不应失效
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.getByRole("menuitemradio", { name: "简体中文" }).click();
+	await page.getByRole("tab", { name: "事件", selected: true }).waitFor();
+	await frame.locator("aside").getByText("测试命令", { exact: true }).waitFor();
+	assert.equal(await query.inputValue(), "type:message.user");
+	assert.match(await current.innerText(), text);
+	assert.equal(new URL(page.url()).hash, hash);
+	await page.getByRole("button", { name: "设置", exact: true }).click();
+	await page.getByRole("menuitemradio", { name: "Français" }).click();
+	await page.getByRole("button", { name: "Paramètres", exact: true }).waitFor();
+	await page.getByRole("tab", { name: "Events", selected: true }).waitFor();
+
+	// 刷新后仍使用显式偏好，同时核验旧中文页签映射为同一证据入口
+	const legacy = new URLSearchParams(hash.slice(1));
+	legacy.set("tab", "事件");
+	legacy.set("inspect", "证据");
+	await page.goto("about:blank");
+	await page.goto(url + "#" + legacy);
+	await page.getByRole("button", { name: "Paramètres", exact: true }).waitFor();
+	await page.getByRole("tab", { name: "Evidence", selected: true }).waitFor();
+	await current.waitFor();
+	assert.match(await current.innerText(), text);
+	assert.deepEqual(failures, []);
 });

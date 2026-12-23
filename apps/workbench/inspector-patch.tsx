@@ -1,3 +1,4 @@
+import { labelText, w } from "./messages.ts";
 import { memo } from "react";
 import { format, Summary } from "./display.tsx";
 import { highlightTokens } from "./inspector-code.tsx";
@@ -216,14 +217,14 @@ export const InspectorPatch = memo(function InspectorPatch({ value }: {
 	return <div className="inspector-patch">{files.map((file, index) => {
 		const address = file.move ? file.path + " → " + file.move : file.path;
 		const path = file.move || file.path;
-		const name = path.split(/[\\/]/).pop() || "差异片段";
+		const name = path.split(/[\\/]/).pop() || w("diffSnippet");
 		const folder = path.slice(0, -name.length - 1);
 		const code = highlight && /\.(?:[cm]?[jt]sx?|json|py|java|go|c|cpp|cs|h|rs|css|scss|vue|rb|php|kt|swift)$/i.test(name);
 		const numbered = file.lines.some(row => row.before !== undefined || row.after !== undefined);
 		return <details open key={index + ":" + address} className="inspector-patch-file">
 			<Summary title={address}>
 				<span className="truncate patch-name">{name}</span>
-				{(file.move || file.action) && <small className="tag">{file.move ? "移动" : file.action}</small>}
+				{(file.move || file.action) && <small className="tag">{file.move ? w("moved") : labelText(file.action ?? "")}</small>}
 				<small className="truncate patch-folder">{folder}</small>
 				{file.lines.length > 0 && <>
 					<span className="mono added">+{file.added}</span>
@@ -231,7 +232,7 @@ export const InspectorPatch = memo(function InspectorPatch({ value }: {
 				</>}
 			</Summary>
 			{file.move && <div className="mono inspector-patch-move">{address}</div>}
-			{!file.lines.length ? <p className="note">没有差异正文</p> :
+			{!file.lines.length ? <p className="note">{w("noDiffContent")}</p> :
 			<table className="mono" aria-label={address || name}><tbody>{file.lines.map((row, i) =>
 				<tr key={i} className={"inspector-patch-line " + row.kind}>
 					{row.kind === "hunk" ? <td colSpan={numbered ? 4 : 2}>{row.text}</td> : <>

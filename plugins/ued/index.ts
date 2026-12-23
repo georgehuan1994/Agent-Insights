@@ -1,3 +1,4 @@
+import { translations } from "./translations.js";
 import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
 import { observe } from "./observe.js";
@@ -147,6 +148,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 	for (const [session, items] of files) {
 		const id = "changes~" + session;
 		yield { id, title: "文件追踪 · " + session, diagnostic: "files", client: "UED", updatedAt: Math.max(...items.map(file => file.mtime)),
+			titleMessage: { key: "trackedSession", defaultMessage: "文件追踪 · {session}", args: { session } },
 			entries: [{ id, data: { session, files: items.map(file => file.key) } }] };
 	}
 }
@@ -194,6 +196,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 export default definePlugin({
 	id: "ued", name: "UED", version: "1.0.0", apiVersion: 1, diagnostic: true, source: { discover, open },
 	consumes: ["claude.session", "claude.tool", "claude.message", "codex.session", "codex.tool", "codex.message", "codex.item"],
+	translations,
 	contributes: {
 		fields: ["method", "channel", "session", "inner", "toolCallId", "messageId", "origin"].map(id => ({ id, title: id, type: "string", searchable: true })),
 		metrics: [{ id: "context.tokens", title: "宿主上下文", mode: "gauge", unit: "token", aggregation: "last" }],

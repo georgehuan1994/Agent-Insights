@@ -1,0 +1,48 @@
+[
+  {
+    "kind": "official",
+    "id": "codex",
+    "name": "Codex",
+    "description": "Codex CLI & Desktop",
+    "package": "@agent-insights/plugin-codex",
+    "version": "1.0.0",
+    "apiVersion": 1
+  },
+  {
+    "kind": "official",
+    "id": "claude",
+    "name": "Claude Code",
+    "description": "Claude Code",
+    "package": "@agent-insights/plugin-claude-code",
+    "version": "1.0.0",
+    "apiVersion": 1
+  },
+  {
+    "kind": "official",
+    "id": "copilot",
+    "name": "GitHub Copilot",
+    "description": "Copilot CLI & VS Code",
+    "package": "@agent-insights/plugin-copilot",
+    "version": "1.0.0",
+    "apiVersion": 1
+  },
+  {
+    "kind": "official",
+    "id": "ued",
+    "name": "Universe Editor",
+    "description": "Universe Editor (ACP)",
+    "package": "@agent-insights/plugin-ued",
+    "version": "1.0.0",
+    "apiVersion": 1
+  },
+  {
+    "kind": "language",
+    "id": "lang-ja",
+    "name": "日本語",
+    "locale": "ja",
+    "description": "日本語 · Preview",
+    "version": "0.1.0",
+    "url": "market/ja.json",
+    "sha256": "7f7c413451f3bad76b0db25df8448785452fb77c0e36359e90ed7de2ab118fa1"
+  }
+]

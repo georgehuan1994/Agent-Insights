@@ -1,0 +1,101 @@
+import { strict as assert } from "node:assert";
+import { execFileSync, fork } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+// 从仓库外 npm 安装目录定位入口，用户数据与演练产物单独隔离
+const location = resolve(process.argv[2] ?? ".", "node_modules", "@agent-insights", "cli");
+const manifest = readFileSync(join(location, "package.json"), "utf8");
+assert.ok(!manifest.includes("workspace:"));
+const product = JSON.parse(manifest);
+assert.equal(product.name, "@agent-insights/cli");
+assert.equal(product.bin.ainsights, "dist/launcher.mjs");
+const launcher = join(location, product.bin.ainsights);
+const root = mkdtempSync(join(tmpdir(), "ainsights-package-"));
+const env = {
+	...process.env, AGENT_INSIGHTS_HOME: join(root, "home"), CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude"),
+	COPILOT_HOME: join(root, "copilot"), VSCODE_USER_HOME: join(root, "vscode"), UED_HOME: join(root, "ued"),
+	AGENT_INSIGHTS_RELEASES: join(root, "offline"), AGENT_INSIGHTS_MARKET: join(root, "offline.json"),
+};
+const executablePath = [
+	process.env.CHROME_PATH, "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome", chromium.executablePath(),
+].find(path => path && existsSync(path));
+
+/**
+ * 用独立安装包执行一次性命令，不读取当前仓库的入口或示例
+ * @param args 入口参数
+ */
+function command(...args) {
+	return execFileSync(process.execPath, [launcher, ...args], { cwd: root, encoding: "utf8", env, timeout: 20000 });
+}
+
+/**
+ * 使用真实启动器和浏览器验证离线应用入口，禁止页面访问外部资源
+ * @param browser 无头 Chromium 实例
+ * @param demo 是否只加载演示数据
+ */
+async function verify(browser, demo) {
+	const child = fork(launcher, [demo ? "--demo" : "serve", "--port", "0", "--no-open"], { cwd: root, env, silent: true, execArgv: [] });
+	try {
+		const [output] = await once(child.stdout, "data", { signal: AbortSignal.timeout(15000) });
+		const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(String(output))?.[0];
+		assert.ok(url);
+		const page = await browser.newPage({ locale: "zh-CN" });
+		page.setDefaultTimeout(10000);
+		const errors = [];
+		page.on("pageerror", error => errors.push(error.message));
+		page.on("response", response => { if (response.status() >= 400) errors.push(response.url()); });
+		await page.route("**/*", route => {
+			if (route.request().url().startsWith(url)) return route.continue();
+			errors.push(route.request().url());
+			return route.abort();
+		});
+		await page.goto(url);
+		if (demo) {
+			await page.getByRole("list", { name: "对话内容" }).getByText(/空购物车也可以/).waitFor();
+			await page.frameLocator("iframe").locator("canvas").first().waitFor();
+			await page.locator("#detail h2").first().waitFor();
+		} else {
+			await page.locator("#show-plugin").click();
+			await page.locator(".manage-open").click();
+			await page.locator(".manage article").nth(3).waitFor();
+			const state = await (await fetch(url + "api/management", { headers: { "x-agent-insights": "1" } })).json();
+			assert.equal(state.app.managed, true);
+			assert.equal(state.app.current, product.version);
+			assert.deepEqual(state.plugins.map(item => item.id).sort(), ["claude", "codex", "copilot", "ued"]);
+			assert.ok(state.plugins.every(item => item.enabled && !item.broken));
+		}
+		assert.deepEqual(errors, []);
+		await page.close();
+	} finally {
+		if (child.connected) {
+			const exit = once(child, "exit");
+			child.disconnect();
+			await exit;
+		}
+	}
+}
+
+try {
+	assert.ok(command("--version").includes(product.version));
+	assert.match(command("--help"), /ainsights serve/);
+	command("settings", "check", "off");
+	command("plugin", "create", "example");
+	command("plugin", "check", "./example");
+	command("plugin", "install", "./example");
+	command("plugin", "remove", "example");
+	const browser = await chromium.launch({ executablePath });
+	try {
+		await verify(browser, true);
+		await verify(browser, false);
+	} finally {
+		await browser.close();
+	}
+	console.log(product.name, product.version, "· 安装包、示例插件、离线会话与时间轴、个人服务器验证通过");
+} finally {
+	rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+}

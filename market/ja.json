@@ -1,0 +1,28 @@
+{
+  "locale": "ja",
+  "name": "日本語",
+  "version": "0.1.0",
+  "messages": {
+    "web.sessions": "セッション",
+    "web.plugins": "プラグイン",
+    "web.language": "表示言語",
+    "web.settings": "設定",
+    "web.manage.open": "プラグインと更新を管理",
+    "web.manage.title": "管理センター",
+    "web.manage.installed": "インストール済み",
+    "web.manage.market": "マーケット",
+    "web.manage.updates": "更新",
+    "web.manage.languages": "言語",
+    "web.manage.check": "更新を確認",
+    "web.manage.enable": "有効にする",
+    "web.manage.disable": "無効にする",
+    "web.manage.remove": "削除",
+    "web.manage.install": "インストール",
+    "web.manage.restore": "復元",
+    "web.manage.enabled": "有効",
+    "web.manage.disabled": "無効",
+    "web.manage.version": "バージョン",
+    "web.manage.auto": "ブラウザーに合わせる",
+    "cli.help.title": "ローカルでセッションを表示するか、個人用サーバーを起動します"
+  }
+}

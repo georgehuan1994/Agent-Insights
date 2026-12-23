@@ -19,7 +19,7 @@ node dist/cli.mjs plugin create cart-agent
 node dist/cli.mjs plugin check ./cart-agent
 ```
 
-`pnpm build` 生成命令行程序、Worker、SDK 和开发模板。`plugin create` 在当前目录新建项目，已有的同名目录会阻止创建。使用已安装的命令行程序时，可将后续命令中的 `node dist/cli.mjs` 替换成 `agent-insights`。
+`pnpm build` 生成命令行程序、Worker、SDK 和开发模板。`plugin create` 在当前目录新建项目，已有的同名目录会阻止创建。使用已安装的命令行程序时，可将后续命令中的 `node dist/cli.mjs` 替换成 `ainsights`。
 
 ```text
 cart-agent/
@@ -400,11 +400,11 @@ node dist/cli.mjs plugin enable cart-agent --trust
 node dist/cli.mjs --no-open
 ```
 
-安装命令读取包清单、打包模块并记录 SHA-256 摘要。新安装的插件默认禁用。启用时，`--trust` 表示用户已经审阅并信任插件代码及其依赖。启用后重新启动工作台，即可在内置来源旁使用该插件。
+安装命令读取包清单、打包模块并记录 SHA-256 摘要。新安装的第三方插件默认禁用。启用时，`--trust` 表示用户已经审阅并信任插件代码及其依赖。启用后，正在运行的工作台会重新读取安装清单。使用已安装的应用时，可将 `node dist/cli.mjs` 换成 `ainsights`。
 
 `plugin dev` 和 `plugin check` 都会立即执行所指定的插件。`readPlugin` 还会在测试进程内直接运行代码。只对可信代码执行这些命令。独立 Worker 提供故障隔离和资源限制，插件代码仍具有本机账户权限。SDK 的路径约束只覆盖经由 SDK 发起的资源读取。
 
-本地插件默认读取原项目的 `fixtures` 目录。安装或启用时可通过 `--root` 指定真实的数据目录。安装的模块是构建时的副本，编辑原项目后可继续用开发命令调试。正式更新时移除旧安装、重新安装并核对后启用。
+CLI 从目录安装时，默认读取原项目的 `fixtures` 目录。安装或启用时可通过 `--root` 指定真实的数据目录。安装的模块是构建时的副本，编辑原项目后可继续用开发命令调试。正式更新时运行 `ainsights plugin update cart-agent ./cart-agent`，旧版继续工作，核对新版后运行 `ainsights plugin confirm cart-agent --trust`。
 
 ```sh
 node dist/cli.mjs plugin disable cart-agent
@@ -418,5 +418,7 @@ node dist/cli.mjs plugin remove cart-agent
 独立插件可以将 TypeScript 编译为 ES 模块，再将 `main` 和 `agentInsights.entry` 都指向发布包中实际存在的文件，例如 `dist/index.js`。插件只应依赖公开 SDK，测试代码单独依赖测试工具。发布前检查打包清单，排除真实会话、用户配置、备份和任何凭据。
 
 安装已发布的插件时，将 `plugin install` 的目录参数替换为实际包名或带版本的包名，并用 `--root` 明确指定本机数据根。命令行使用 npm 下载到临时目录，禁用安装脚本，随后把入口及可打包依赖构建为单个模块。需要安装脚本、原生二进制或运行时额外资源的依赖应先单独验证。npm 包缺省数据根为配置目录内的 `data/<插件标识>`，不会自动复制发布包里的用户数据。
+
+网页与 CLI 的市场安装、离线导入、版本确认和官方发布步骤见[插件安装与发布](../plugins.md)。
 
 本教程涉及的参考实现保存在 [示例插件](../../examples/my-agent/index.ts)、[SDK 类型声明](../../packages/sdk/index.ts) 和 [测试工具](../../packages/testing/index.ts) 中。仓库的本地构建与安装流程可以独立验证，公共仓库是否已有对应版本仍需以实际发布情况为准。

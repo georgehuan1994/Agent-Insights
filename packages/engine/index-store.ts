@@ -165,7 +165,9 @@ export function publish(file: string, trace: TTrace): void {
 			if (row.kind === "context" && row.text && row.attributes) delete row.attributes.preview;
 			if (!attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = operationPreview(row);
 			const full = JSON.stringify({ ...row, evidence: refs });
-			const anchor = createHash("sha256").update(full).digest("base64url").slice(0, 22);
+			// 纯展示译文不参与活动定位，插件补充翻译后旧链接仍指向同一条证据
+			const stable = row.titleMessage ? JSON.stringify({ ...row, titleMessage: undefined, evidence: refs }) : full;
+			const anchor = createHash("sha256").update(stable).digest("base64url").slice(0, 22);
 			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor };
 			const search = [row.title, row.text, row.kind, safe(names.get(row.actor ?? "") ?? ""), JSON.stringify(row.attributes), ...refs.map(searchable)].join("\n").toLowerCase();
 			put.run(n, row.id, JSON.stringify(brief), full, search,

@@ -1,3 +1,5 @@
+import { getLocale, useLanguageVersion } from "./i18n.ts";
+import { labelText, pluginText, w } from "./messages.ts";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff";
 import { Collapsible, ToggleGroup } from "radix-ui";
@@ -92,9 +94,9 @@ function Block({ name, label, value, type, collapsed = false }: {
 		<Summary>
 			{Icon && <Icon className="preview-icon"/>}
 			<span className="truncate" title={name}>{label && label !== name ? label + " · " : ""}{name}</span><i/>
-			{preview && <button className="preview-toggle" aria-label={"查看" + name + (raw ? "预览" : "原文")}
-				onClick={e => {e.preventDefault(); setRaw(!raw);}}>{raw ? "预览" : "原文"}</button>}
-			<CopyButton label={"复制" + name} text={content}/>
+			{preview && <button className="preview-toggle" aria-label={w("show") + name + (raw ? w("preview") : w("source2"))}
+				onClick={e => {e.preventDefault(); setRaw(!raw);}}>{raw ? w("preview") : w("source2")}</button>}
+			<CopyButton label={w("copy") + name} text={content}/>
 		</Summary>
 		{preview ? raw ? <pre className="raw-value">{content}</pre> : <>
 			{preview.kind === "patch" ? <InspectorPatch value={preview.value}/> :
@@ -120,7 +122,7 @@ export function Patch({ text }: {
 	if (text.length > 300_000 || !/^(?:diff --git |--- [^\n]*\n\+\+\+ )/.test(text) || text.split("\n", 3001).length > 3000) {
 		return <pre className="raw-patch">{text}</pre>;
 	}
-	return <Suspense fallback={<p className="note" role="status">正在加载差异…</p>}><DiffView text={text}/></Suspense>;
+	return <Suspense fallback={<p className="note" role="status">{w("loadingDiff")}</p>}><DiffView text={text}/></Suspense>;
 }
 
 /**
@@ -130,7 +132,7 @@ export function Patch({ text }: {
  * @returns 统一补丁或内容一致提示，超出计算预算时返回 undefined
  */
 export function diff(a: string, b: string) {
-	if (a === b) return "内容一致";
+	if (a === b) return w("identicalContent");
 
 	// 使用固定版本名，避免把本机路径写入生成的补丁或让路径中的换行改变补丁结构
 	return createTwoFilesPatch("a/before", "b/after", a, b, undefined, undefined, {
@@ -174,24 +176,24 @@ export function Evidence({ refData, records, record = 0, openSource }: {
 		}
 	}, [refData.raw]);
 	const pos = address(refData);
-	const content = (pretty && formatted || refData.raw) ?? "此处只保留了定位信息";
+	const content = (pretty && formatted || refData.raw) ?? w("onlyTheLocationIsAvailable");
 	return <section className="proof">
 		<div className="bar proof-address">
 			{records && records.length > 1 ? <>
-				<IconButton icon={CaretLeft} label="上一条证据" disabled={record <= 0} onClick={() => move({ record: record - 1 }, true)}/>
-				<select aria-label="证据位置" title={pos} value={record} onChange={e => move({ record: +e.target.value }, true)}>
+				<IconButton icon={CaretLeft} label={w("previousEvidence")} disabled={record <= 0} onClick={() => move({ record: record - 1 }, true)}/>
+				<select aria-label={w("evidenceLocation")} title={pos} value={record} onChange={e => move({ record: +e.target.value }, true)}>
 					{records.map((r, i) => <option key={i} value={i}>{i + 1} / {records.length} · {r.label ? r.label + " · " : ""}{address(r)}</option>)}
 				</select>
-				<IconButton icon={CaretRight} label="下一条证据" disabled={record >= records.length - 1} onClick={() => move({ record: record + 1 }, true)}/>
+				<IconButton icon={CaretRight} label={w("nextEvidence")} disabled={record >= records.length - 1} onClick={() => move({ record: record + 1 }, true)}/>
 			</> : <span className="mono" title={pos}>{refData.label && refData.label + " · "}{pos}</span>}
-			<CopyButton text={pos} label="复制证据位置"/>
+			<CopyButton text={pos} label={w("copyEvidenceLocation")}/>
 		</div>
 		{(openSource || refData.projected || refData.masked || refData.raw !== undefined) && <div className="bar proof-tools">
-			{openSource && <button onClick={openSource} aria-label="在 VS Code 打开原文件" title="本机原文件可能含有工作台已遮盖的内容"><ExternalLink/>VS Code</button>}
-			{refData.projected && <span className="tag">投影</span>}
-			{refData.masked && <span className="tag warn">已遮盖</span>}
-			<i/>{formatted && <button aria-pressed={pretty} onClick={() => setPretty(!pretty)}>格式化</button>}
-			{refData.raw !== undefined && <CopyButton text={content} label="复制证据正文"/>}
+			{openSource && <button onClick={openSource} aria-label={w("openOriginalFileInVsCode")} title={w("theOriginalFileMayContainInformationRedacted")}><ExternalLink/>VS Code</button>}
+			{refData.projected && <span className="tag">{w("projection")}</span>}
+			{refData.masked && <span className="tag warn">{w("redacted")}</span>}
+			<i/>{formatted && <button aria-pressed={pretty} onClick={() => setPretty(!pretty)}>{w("formatted")}</button>}
+			{refData.raw !== undefined && <CopyButton text={content} label={w("copyEvidenceText")}/>}
 		</div>}
 		{pretty && formatted ? <InspectorCode kind="json" text={content}/> : <pre>{content}</pre>}</section>;
 }
@@ -204,9 +206,9 @@ export function Evidence({ refData, records, record = 0, openSource }: {
 function comparable(entity: IEntity, metrics: IMeasurement[]) {
 	const values = new Map<string, unknown>(Object.entries({
 		名称: activityTitle(entity), 类型: entity.kind, 执行者: entity.actor, 耗时: duration(elapsed(entity)),
-		结果: entity.outcome ? outcomes[entity.outcome] : "—"
+		结果: entity.outcome ? labelText(outcomes[entity.outcome]) : "—"
 	}));
-	for (const [k, v] of Object.entries(entity.attributes ?? {})) values.set("属性 · " + k, v);
+	for (const [k, v] of Object.entries(entity.attributes ?? {})) values.set(w("property") + k, v);
 	const readings = new Map<string, number[]>();
 	for (const m of metrics) {
 		const key = [m.metric, m.unit, m.mode, m.scope].join(" · ");
@@ -240,15 +242,15 @@ function ComparisonTable({ left, right }: {
 	 */
 	const content = (value: unknown) => {
 		const raw = format(value);
-		if (raw.length > 350) return <details><Summary><span className="truncate">{raw.slice(0, 60)}…</span></Summary><pre>{raw}</pre><CopyButton text={raw} label="复制属性值"/></details>;
+		if (raw.length > 350) return <details><Summary><span className="truncate">{raw.slice(0, 60)}…</span></Summary><pre>{raw}</pre><CopyButton text={raw} label={w("copyPropertyValue")}/></details>;
 		return value === "" ? '""' : raw;
 	};
 	const count = pairs.filter(p => p.changed).length;
 	return <div className="compare">
-		<div className="bar"><small>{count} 个字段有变化</small><i/><button aria-pressed={changedOnly} onClick={() => setChanged(!changedOnly)}>仅看变化</button></div>
-		<table><thead><tr><th>字段</th><th>基准</th><th>当前</th></tr></thead><tbody>
+		<div className="bar"><small>{count}{w("fieldsChanged")}</small><i/><button aria-pressed={changedOnly} onClick={() => setChanged(!changedOnly)}>{w("changesOnly")}</button></div>
+		<table><thead><tr><th>{w("field")}</th><th>{w("baseline")}</th><th>{w("current")}</th></tr></thead><tbody>
 			{pairs.filter(p => !changedOnly || p.changed).map(({ k, a, b, changed }) => <tr key={k} className={changed ? "changed" : ""}>
-				<th scope="row">{k}</th><td>{content(a)}</td><td>{content(b)}</td>
+				<th scope="row">{labelText(k)}</th><td>{content(a)}</td><td>{content(b)}</td>
 			</tr>)}
 		</tbody></table>
 	</div>;
@@ -274,16 +276,16 @@ function Compare({ base, entity, metrics }: {
 	const patch = useMemo(() => a.text !== undefined && b.text !== undefined ? diff(a.text, b.text) : undefined, [a.text, b.text]);
 	return <Collapsible.Root defaultOpen className="comparison">
 		<Collapsible.Trigger className="comparison-heading">
-			<CaretRight aria-hidden/>比较结果<i/>
-			{delta !== undefined && <small className="mono">耗时 {delta > 0 ? "+" : ""}{duration(delta)}</small>}
+			<CaretRight aria-hidden/>{w("comparison")}<i/>
+			{delta !== undefined && <small className="mono">{w("duration2")}{delta > 0 ? "+" : ""}{duration(delta)}</small>}
 		</Collapsible.Trigger>
 		<Collapsible.Content>
 			<ComparisonTable left={comparable(a, base.measurements)} right={comparable(b, metrics)}/>
-			{patch !== undefined ? <Block name="正文差异" value={patch} type="diff"/> :
+			{patch !== undefined ? <Block name={w("textDiff")} value={patch} type="diff"/> :
 				(a.text !== undefined || b.text !== undefined) && <>
-					<p className="note">{a.text === undefined ? "基准未记录正文" : b.text === undefined ? "当前活动未记录正文" : "差异过大，分别显示两份正文"}</p>
-					{a.text !== undefined && <Block name="基准正文" value={a.text}/>}
-					{b.text !== undefined && <Block name="当前正文" value={b.text}/>}
+					<p className="note">{a.text === undefined ? w("noBaselineTextRecorded") : b.text === undefined ? w("noTextRecordedForTheCurrentActivity") : w("diffTooLargeShowingBothTextsSeparately")}</p>
+					{a.text !== undefined && <Block name={w("baselineText")} value={a.text}/>}
+					{b.text !== undefined && <Block name={w("currentText")} value={b.text}/>}
 				</>}
 		</Collapsible.Content>
 	</Collapsible.Root>;
@@ -362,60 +364,61 @@ function Properties({ entity, data, extensions, metrics }: IInspector & {
 	const key = group(entity);
 	const terminal = key === "command" || key === "tool";
 
-	// 优先使用插件注册的中文名称，保留既有字段标签和未知字段的原名
+	// 优先使用插件注册的显示名称，保留既有字段标签和未知字段的原名
 	const request = entity.kind === "turn" && extra.sourceType === "requests";
 	const reference = context && (extra.sourceType === "variableData.variables" || extra.sourceType === "contentReferences");
 	const labeled = described && (!context || reference);
+	const language = useLanguageVersion();
 	const labels = useMemo(() => {
-		const result = new Map(metadata);
-		if (labeled) for (const [key, title] of activityFields) result.set(key, title);
+		const result = new Map(Array.from(metadata, ([key, label]) => [key, labelText(label)]));
+		if (labeled) for (const [key, title] of activityFields) result.set(key, labelText(title));
 		if (reference) {
-			result.set("type", "材料类型");
-			result.set("name", "材料名称");
+			result.set("type", w("materialType"));
+			result.set("name", w("materialName"));
 		}
-		if (request) result.set("state", "响应状态码");
+		if (request) result.set("state", w("responseCode"));
 		for (const field of extensions?.fields ?? []) {
 			if (field.title !== field.id) result.set(field.id, field.title);
 		}
 		return result;
-	}, [labeled, reference, request, extensions?.fields]);
+	}, [labeled, reference, request, extensions?.fields, language]);
 
 	// 将实际命令、输入和输出放在通用属性前，保留插件声明的字段分组及重复参数的原文
 	const fields = Object.entries(extra).filter(([k]) => !handled.has(k) && !primary.includes(k));
 	const compact = fields.filter(([k, v]) => labels.has(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"));
 	const blockLabels = labeled ? activityBlocks : undefined;
 	return <>
-		{explanation && <p className="context-explanation">{explanation}</p>}
+		{explanation && <p className="context-explanation">{pluginText(explanation)}</p>}
 		{declarations && <ToolDeclarations groups={declarations}/>}
 		{changes && <WorldChanges entries={changes} full={extra.full === true}/>}
 		{preview && !declarations && !changes && preview !== extra.command && preview !== entity.text &&
 			<p className="note context-preview">{preview}</p>}
 		{index && <IndexTiming fields={extra}/>}
-		{call && <button className="stretch" onClick={() => select(call.id, true, { view: "事件", panel: "详情" })}>对应调用 #{call.sequence} · {activityTitle(call)}<i/><ArrowRight/></button>}
-		{notification && <button className="stretch" onClick={() => select(notification.id, true, { view: "事件", panel: "详情" })}>后续任务通知 #{notification.sequence} · {activityTitle(notification)}<i/><ArrowRight/></button>}
-		{delivery && <button className="stretch" onClick={() => select(delivery.id, true, { view: "事件", panel: "详情" })}>消息交付记录 #{delivery.sequence} · {activityTitle(delivery)}<i/><ArrowRight/></button>}
-		{read && <button className="stretch" onClick={() => {select(entity.id, true, { view: "文件" }); update({ drawer: undefined });}}>{fileIcon}查看文件读取记录<i/><ArrowRight/></button>}
-		{versions.length > 0 && <button className="stretch" onClick={() => {move({ view: "文件", reveal: true }, true); update({ drawer: undefined });}}>{fileIcon}{versions.length} 个文件版本<i/><ArrowRight/></button>}
+		{call && <button className="stretch" onClick={() => select(call.id, true, { view: "事件", panel: "详情" })}>{w("relatedCall")}{call.sequence} · {activityTitle(call)}<i/><ArrowRight/></button>}
+		{notification && <button className="stretch" onClick={() => select(notification.id, true, { view: "事件", panel: "详情" })}>{w("taskNotification")}{notification.sequence} · {activityTitle(notification)}<i/><ArrowRight/></button>}
+		{delivery && <button className="stretch" onClick={() => select(delivery.id, true, { view: "事件", panel: "详情" })}>{w("messageDelivery")}{delivery.sequence} · {activityTitle(delivery)}<i/><ArrowRight/></button>}
+		{read && <button className="stretch" onClick={() => {select(entity.id, true, { view: "文件" }); update({ drawer: undefined });}}>{fileIcon}{w("viewFileRead")}<i/><ArrowRight/></button>}
+		{versions.length > 0 && <button className="stretch" onClick={() => {move({ view: "文件", reveal: true }, true); update({ drawer: undefined });}}>{fileIcon}{versions.length}{w("fileVersions")}<i/><ArrowRight/></button>}
 		{primary.filter(k => !handled.has(k) && Object.hasOwn(extra, k)).map(k => {
 			const value = extra[k];
 			const duplicate = (k === "input" || k === "arguments") && typeof extra.command === "string" &&
 				(value === extra.command || value && typeof value === "object" && "command" in value && value.command === extra.command);
 			return <Block key={k} name={k} label={blockLabels?.get(k)} value={value} collapsed={!!duplicate}/>;
 		})}
-		{entity.text !== undefined && <Block name={terminal ? "执行结果" : "正文"} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
+		{entity.text !== undefined && <Block name={terminal ? w("result2") : w("text")} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
 		<details open>
-			<Summary>活动属性</Summary>
+			<Summary>{w("activityProperties")}</Summary>
 			<dl>
-				<dt>类型</dt><dd>{entity.kind} · {entity.type}</dd>
-				{entity.phase && <><dt>阶段</dt><dd>{entity.phase}</dd></>}
-				{entity.actor && <><dt>执行者</dt><dd>{actor?.name ?? entity.actor}</dd></>}
-				{!index && <><dt>{roundTime ? "记录时间" : firstRecord ? "首条记录" : "开始"}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd></>}
-				{roundTime && <><dt>耗时</dt><dd>只记录了轮次时刻，未提供耗时</dd></>}
-				{fromCard && <><dt>计时来源</dt><dd>关联的 VS Code 工具调用</dd></>}
+				<dt>{w("type")}</dt><dd>{entity.kind} · {entity.type}</dd>
+				{entity.phase && <><dt>{w("phase")}</dt><dd>{entity.phase}</dd></>}
+				{entity.actor && <><dt>{w("actor")}</dt><dd>{actor?.name ? pluginText(actor.name) : entity.actor}</dd></>}
+				{!index && <><dt>{roundTime ? w("recordedAt") : firstRecord ? w("firstRecord") : w("start")}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd></>}
+				{roundTime && <><dt>{w("duration")}</dt><dd>{w("turnTimestampOnlyDurationIsUnavailable")}</dd></>}
+				{fromCard && <><dt>{w("timingSource")}</dt><dd>{w("relatedVsCodeToolCall")}</dd></>}
 				{compact.map(([k, value]) => <ActivityValue key={k} name={k} label={labels.get(k)!} value={value} date={k === "responseTimestamp" || k === "observedEnd" || k === "costStartTime"}/>)}
 				{metrics.map((m, i) => <div className="pair" key={i}>
 					<dt title={m.metric}>{extensions?.metrics?.find(def => def.id === m.metric && def.unit === m.unit)?.title ?? m.metric}</dt>
-					<dd className="mono">{m.value.toLocaleString()} {m.unit} · {m.mode}</dd>
+					<dd className="mono">{m.value.toLocaleString(getLocale())} {m.unit} · {m.mode}</dd>
 				</div>)}
 			</dl>
 		</details>
@@ -428,10 +431,10 @@ function Properties({ entity, data, extensions, metrics }: IInspector & {
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
 		{fields.filter(field => !compact.includes(field)).map(([k, v]) => <Block key={k} collapsed={index && k === "timing"}
-			label={index && k === "timing" ? "索引时间原值" : blockLabels?.get(k)}
-			name={context && k === "tools" ? "已识别的工具" : context && k === "state" ? "可见状态字段" : k} value={v}/>)}
-		{changes && !!extra.state && Object.keys(extra.state).length > 0 && <Block name="本条状态字段" value={extra.state} collapsed/>}
-		<Block name="对象标识" value={entity.id} collapsed/>
+			label={index && k === "timing" ? w("rawIndexTime") : blockLabels?.has(k) ? labelText(blockLabels.get(k)!) : undefined}
+			name={context && k === "tools" ? w("knownTools") : context && k === "state" ? w("visibleStateFields") : k} value={v}/>)}
+		{changes && !!extra.state && Object.keys(extra.state).length > 0 && <Block name={w("recordedStateFields")} value={extra.state} collapsed/>}
+		<Block name={w("objectId")} value={entity.id} collapsed/>
 	</>;
 }
 
@@ -452,26 +455,26 @@ function StateView({ detail, data, base }: IInspector & {
 	 * 标明状态采样时点，避免混淆选中活动与比较基准各自的状态边界
 	 * @param value 采样位于事件之前或之后
 	 */
-	const sideTitle = (value: string) => value === "before" ? "事件前" : "事件后";
+	const sideTitle = (value: string) => value === "before" ? w("beforeEvent") : w("afterEvent");
 	return <>
 		<div className="bar">
-			<ToggleGroup.Root className="detail-mode row" type="single" aria-label="状态边界" value={side}
+			<ToggleGroup.Root className="detail-mode row" type="single" aria-label={w("stateBoundary")} value={side}
 				onValueChange={v => {if (v === "before" || v === "after") move({ side: v }, true);}}>
 				{(["before", "after"] as const).map(v => <ToggleGroup.Item key={v} value={v}>{sideTitle(v)}</ToggleGroup.Item>)}
 			</ToggleGroup.Root>
 			<i/><small>#{detail.entity.sequence}</small>
 		</div>
-		<p className="note">仅展示可从已采集记录还原的状态，缺失项未知</p>
-		{base && <details open><Summary>基准{sideTitle(base.side)}与当前{sideTitle(side)}</Summary>
+		<p className="note">{w("onlyRecordedStateIsShownMissingValues")}</p>
+		{base && <details open><Summary>{w("baseline")}{sideTitle(base.side)}{w("vsCurrent")}{sideTitle(side)}</Summary>
 			<ComparisonTable left={new Map(Object.entries(base.detail.state))} right={new Map(entries)}/>
 		</details>}
 		<dl className="state-text">{entries.filter(([, value]) => !Array.isArray(value) && typeof value !== "object").map(([k, v]) =>
-			<div className="pair" key={k}><dt>{k}</dt><dd>{format(v)}</dd></div>
+			<div className="pair" key={k}><dt>{labelText(k)}</dt><dd>{k === "边界" ? labelText(format(v)) : format(v)}</dd></div>
 		)}</dl>
 		{entries.map(([k, v]) => {
 			if (!Array.isArray(v)) return typeof v === "object" ? <Block key={k} value={v} name={k}/> : null;
-			return <details open={v.length > 0} key={k}><Summary>{k}<small>{v.length}</small><i/><CopyButton text={format(v)} label={"复制" + k}/></Summary>
-				{!v.length && <p className="note">暂无可显示的记录</p>}
+			return <details open={v.length > 0} key={k}><Summary>{labelText(k)}<small>{v.length}</small><i/><CopyButton text={format(v)} label={w("copy") + k}/></Summary>
+				{!v.length && <p className="note">{w("noRecordsToShow")}</p>}
 				{v.map((item, i) => {
 					const version = typeof item?.版本 === "string" ? data.info.revisions.find(r => r.id === item.版本) : undefined;
 					if (version) return <button className="relation" key={i} onClick={() => {
@@ -479,7 +482,7 @@ function StateView({ detail, data, base }: IInspector & {
 						update({ drawer: undefined });
 					}}>
 						<div className="row">{fileIcon}<span className="truncate" title={item.路径}>{item.路径}</span><i/><ArrowRight/></div>
-						<small>{item.材料}{item.检查点 && " · " + item.检查点}{item.生效 === false && " · 未生效"}</small>
+						<small>{labelText(item.材料 ?? "")}{item.检查点 && " · " + item.检查点}{item.生效 === false && w("inactive")}</small>
 					</button>;
 					return <div key={i} className="state-item">{format(item)}</div>;
 				})}
@@ -527,7 +530,7 @@ function Relationships({ data, detail, recheck }: IInspector & {
 			if (!c.signal.aborted && useApp.getState().at === origin) open(peer.entry, peer.entity.id, checked);
 		} catch {
 			if (!c.signal.aborted) {
-				update({ notice: "关联快照已变化或暂不可用，正在重新核对" });
+				update({ notice: w("theRelatedSnapshotChangedOrIsUnavailable") });
 				recheck();
 			}
 		} finally {
@@ -535,33 +538,33 @@ function Relationships({ data, detail, recheck }: IInspector & {
 		}
 	};
 	return <>
-		<h3>执行关系 · {relatives.length}</h3>
+		<h3>{w("relationships")}{relatives.length}</h3>
 		{relatives.map((r, i) => {
 			const target = data.byId.get(r.from === id ? r.to : r.from);
 			// 已核实的读取关系指向文件，文件标识不属于活动表
 			if (r.kind === "reads" && r.from === id && r.confidence === "confirmed") {
 				const file = data.info.artifacts.find(f => f.id === r.to);
 				if (file) return <button key={i} className="relation" onClick={() => select(id, true, { view: "文件", panel: "详情" })}>
-					<small>读取文件 · 已确认</small><div className="row"><span className="truncate">{file.path}</span><i/><ArrowRight/></div>
+					<small>{w("fileReadConfirmed")}</small><div className="row"><span className="truncate">{file.path}</span><i/><ArrowRight/></div>
 				</button>;
 			}
 			return <button className="relation" key={i} disabled={!target} onClick={() => target && select(target.id, true, { view: "事件" })}>
-				<small>{r.from === id ? "下游" : "上游"} · {r.kind} · {r.confidence === "confirmed" ? "已确认" : "推断"}</small>
-				<div className="row"><span className="truncate">{target ? activityTitle(target) : "目标缺失"}</span><i/><ArrowRight/></div>
+				<small>{r.from === id ? w("downstream") : w("upstream")} · {r.kind} · {r.confidence === "confirmed" ? w("confirmed") : w("inferred")}</small>
+				<div className="row"><span className="truncate">{target ? activityTitle(target) : w("missingTarget")}</span><i/><ArrowRight/></div>
 			</button>;
 		})}
-		<h3>跨来源记录 · {detail.related.length}</h3>
-		{detail.pending && <p className="note">正在核对其他来源…</p>}
-		{detail.notice && <p className="note">{detail.notice}</p>}
-		{!detail.related.length && !detail.pending && !detail.notice && <p className="note">未找到可核对的关联记录</p>}
-		{checking && <p className="note">正在验证快照…</p>}
+		<h3>{w("otherSources")}{detail.related.length}</h3>
+		{detail.pending && <p className="note">{w("checkingOtherSources")}</p>}
+		{detail.notice && <p className="note">{labelText(detail.notice)}</p>}
+		{!detail.related.length && !detail.pending && !detail.notice && <p className="note">{w("noRelatedRecordsFound")}</p>}
+		{checking && <p className="note">{w("verifyingSnapshot")}</p>}
 		{detail.related.map(({ entity, agent, confidence }, i) => <section key={i}>
 			<button className="relation" disabled={checking} onClick={() => void follow(detail.related[i]!)}>
-				<small>{agent} · {confidence === "confirmed" ? "已确认" : "候选"} · {entity.phase ?? entity.type}</small>
+				<small>{agent} · {confidence === "confirmed" ? w("confirmed") : w("candidate")} · {entity.phase ?? entity.type}</small>
 				<div className="row">{activityTitle(entity)}<i/><ArrowRight/></div>
 			</button>
-			{entity.text && <Block name="记录" value={entity.text}/>}
-			{entity.evidence.map((ref, j) => <details key={j}><Summary>关联证据 {j + 1}</Summary><Evidence refData={ref}/></details>)}
+			{entity.text && <Block name={w("record")} value={entity.text}/>}
+			{entity.evidence.map((ref, j) => <details key={j}><Summary>{w("relatedEvidence")}{j + 1}</Summary><Evidence refData={ref}/></details>)}
 		</section>)}
 	</>;
 }
@@ -601,7 +604,7 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 			if (current.data?.snap.id !== data.snap.id || current.at.selected !== selected || current.at.record !== record) return;
 			if (result.uri.startsWith("vscode://file/")) window.location.assign(result.uri);
 		} catch {
-			update({ notice: "源文件已变化或不可用，请刷新后重新定位" });
+			update({ notice: w("theSourceChangedOrIsUnavailableRefresh") });
 		}
 	};
 
@@ -630,7 +633,7 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 	const body = <div id="detail" ref={ref} className="scroll">
 		<div className="inspector-head">
 			{identity && <div className="identity">
-				<div className="row"><span>{groups[group(identity)]![0]} <span className="mono">#{identity.sequence}</span></span>
+				<div className="row"><span>{labelText(groups[group(identity)]![0])} <span className="mono">#{identity.sequence}</span></span>
 					<i/>{elapsed(identity) !== undefined && <span className="mono">{duration(elapsed(identity))}</span>}
 					{identity.outcome && <Status value={identity.outcome}/>}
 				</div>
@@ -639,41 +642,41 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 			</div>}
 			{base && <div className="bar pinned">
 				<Pin aria-hidden/>
-				<span className="truncate" title={base.detail.entity.title + " · " + base.snapshot}>基准 #{base.detail.entity.sequence} · {activityTitle(base.detail.entity)}</span>
-				{base.snapshot !== data.snap.id && <small title={base.snapshot}>快照 {base.snapshot.slice(0, 6)}</small>}
+				<span className="truncate" title={base.detail.entity.title + " · " + base.snapshot}>{w("baseline2")}{base.detail.entity.sequence} · {activityTitle(base.detail.entity)}</span>
+				{base.snapshot !== data.snap.id && <small title={base.snapshot}>{w("snapshot2")}{base.snapshot.slice(0, 6)}</small>}
 				{canCompare && panel !== "详情" && <button className="compare-action" aria-pressed={preview} onClick={() => {
 					if (!preview) previousScroll.current = ref.current?.scrollTop ?? 0;
 					setComparing(!preview);
-				}}>{preview ? "返回" + panel : "查看比较"}</button>}
-				{base.snapshot === data.snap.id && <IconButton label="定位比较基准" icon={ArrowRight} onClick={() => select(base.detail.entity.id, true, { side: base.side, view: "事件", panel: "详情" })}/>}
-				<IconButton label="清除基准" icon={X} onClick={() => update({ base: undefined })}/>
+				}}>{preview ? w("back") + labelText(panel) : w("compare")}</button>}
+				{base.snapshot === data.snap.id && <IconButton label={w("goToBaseline")} icon={ArrowRight} onClick={() => select(base.detail.entity.id, true, { side: base.side, view: "事件", panel: "详情" })}/>}
+				<IconButton label={w("clearBaseline")} icon={X} onClick={() => update({ base: undefined })}/>
 			</div>}
 		</div>
-		{!detail ? <p className="empty">{!selected ? "选择活动以查看详情" : error ?? "正在加载…"}</p> : <>
+		{!detail ? <p className="empty">{!selected ? w("selectAnActivityForDetails") : error ?? w("loading")}</p> : <>
 			{canCompare && (panel === "详情" || preview) && <Compare base={base} entity={detail.entity} metrics={metrics}/>}
 			<div hidden={preview} key={selected}>
 				{panel === "详情" && <>
-					{pinned && <p className="note">已固定为基准，选择另一项活动即可比较</p>}
+					{pinned && <p className="note">{w("baselineSetSelectAnotherActivityToCompare")}</p>}
 					<Properties entity={detail.entity} data={data} extensions={extensions} metrics={metrics}/>
 				</>}
 				{panel === "状态" && <StateView data={data} detail={detail} base={pinned ? undefined : base}/>}
 				{panel === "关联" && <Relationships data={data} detail={detail} recheck={() => setGeneration(n => n + 1)}/>}
 				{panel === "证据" && (active ? <Evidence refData={active} records={evidence} record={record}
-					openSource={/\.(?:jsonl?|log|txt|ndjson)$/i.test(active.path) ? showSource : undefined}/> :
-					<div className="empty">{evidence.length ? <>证据定位已失效<button onClick={() => move({ record: 0 }, true)}>查看第一条证据</button></> : "此对象没有附加证据"}</div>)}
+					openSource={document.documentElement.dataset.server !== "true" && /\.(?:jsonl?|log|txt|ndjson)$/i.test(active.path) ? showSource : undefined}/> :
+					<div className="empty">{evidence.length ? <>{w("evidenceLocationExpired")}<button onClick={() => move({ record: 0 }, true)}>{w("showFirstEvidence")}</button></> : w("noEvidenceAttached")}</div>)}
 			</div>
 		</>}
 	</div>;
 
-	return <aside className="inspector" aria-label="活动检查器">
-		<Tabs items={inspectors} value={panel} label="检查器视图" onChange={p => move({ panel: p }, true)}
+	return <aside className="inspector" aria-label={w("activityInspector")}>
+		<Tabs items={inspectors} value={panel} label={w("inspectorViews")} onChange={p => move({ panel: p }, true)}
 			dot={detail?.related.length ? "关联" : undefined} content={body}>
-			<IconButton className="inspect-resize" label={large ? "还原检查器" : "最大化检查器"} icon={large ? Restore : Maximize} onClick={toggle}/>
-			<IconButton label="关闭检查器" icon={X} onClick={onClose ?? (() => update({ drawer: undefined }))}/>
+			<IconButton className="inspect-resize" label={large ? w("restoreInspector") : w("maximizeInspector")} icon={large ? Restore : Maximize} onClick={toggle}/>
+			<IconButton label={w("closeInspector")} icon={X} onClick={onClose ?? (() => update({ drawer: undefined }))}/>
 		</Tabs>
 		<div className="bar inspect-foot">
-			<button disabled={!detail || pinned} onClick={() => detail && update({ base: { snapshot: data.snap.id, entry: at.entry, detail, side, measurements: metrics } })}><CompareIcon/>{pinned ? "当前基准" : base ? "替换基准" : "设为比较基准"}</button>
-			<i/><small>定位链接</small><CopyButton label="复制定位链接" text={location.origin + location.pathname + link(at)}/>
+			<button disabled={!detail || pinned} onClick={() => detail && update({ base: { snapshot: data.snap.id, entry: at.entry, detail, side, measurements: metrics } })}><CompareIcon/>{pinned ? w("currentBaseline") : base ? w("replaceBaseline") : w("setAsBaseline")}</button>
+			<i/><small>{w("link")}</small><CopyButton label={w("copyLink")} text={location.origin + location.pathname + link(at)}/>
 		</div>
 	</aside>;
 }
