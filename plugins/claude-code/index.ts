@@ -1,3 +1,4 @@
+import pluginPackage from "./package.json" with { type: "json" };
 import { translations } from "./translations.js";
 import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
 import { linkNotifications, rememberNotification } from "./notifications.js";
@@ -1150,7 +1151,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint) {
 }
 
 export default definePlugin({
-	id: "claude", name: "Claude Code", apiVersion: 1, version: "1.0.0",
+	id: "claude", name: "Claude Code", apiVersion: 1, version: pluginPackage.version,
 	provides: ["claude.session", "claude.message", "claude.tool"],
 	source: { discover, open },
 	translations,

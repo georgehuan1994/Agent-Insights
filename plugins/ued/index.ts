@@ -1,3 +1,4 @@
+import pluginPackage from "./package.json" with { type: "json" };
 import { translations } from "./translations.js";
 import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
@@ -194,7 +195,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 }
 
 export default definePlugin({
-	id: "ued", name: "UED", version: "1.0.0", apiVersion: 1, diagnostic: true, source: { discover, open },
+	id: "ued", name: "UED", version: pluginPackage.version, apiVersion: 1, diagnostic: true, source: { discover, open },
 	consumes: ["claude.session", "claude.tool", "claude.message", "codex.session", "codex.tool", "codex.message", "codex.item"],
 	translations,
 	contributes: {

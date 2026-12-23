@@ -1,3 +1,4 @@
+import codexPackage from "../plugins/codex/package.json" with { type: "json" };
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -225,7 +226,7 @@ test("市场收录的第三方包不自动替换，官方条目校验完整性�
 	entry.sha256 = digest(pack("1.1.0", "next"));
 	writeFileSync(catalog, JSON.stringify([entry, { ...release, sha256: "0".repeat(64) }]));
 	await assert.rejects(checkPlugins(home, true));
-	assert.equal(plugins(home).find(item => item.id === "codex")?.version, "1.0.0");
+	assert.equal(plugins(home).find(item => item.id === "codex")?.version, codexPackage.version);
 
 	// 官方自动更新仍保留禁用选择，第三方只提示可更新
 	await managePlugin(home, { action: "disable", target: "codex" });

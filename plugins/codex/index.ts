@@ -1,3 +1,4 @@
+import pluginPackage from "./package.json" with { type: "json" };
 import { translations } from "./translations.js";
 import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, string, type ISegment } from "./catalog.js";
@@ -606,7 +607,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint) {
 }
 
 export default definePlugin({
-	id: "codex", name: "Codex", apiVersion: 1, version: "1.0.0",
+	id: "codex", name: "Codex", apiVersion: 1, version: pluginPackage.version,
 	provides: ["codex.session", "codex.tool", "codex.item", "codex.message"],
 	source: {
 		/**

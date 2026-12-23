@@ -1,7 +1,13 @@
 name: Validate release packages
-on: workflow_dispatch
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
 permissions:
   contents: read
+
 jobs:
   validate:
     strategy:
@@ -11,28 +17,47 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-      - run: npm install --global pnpm@12.28.0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '12.28.0'
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright-core install chromium
+      - name: Install Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            pnpm exec playwright-core install --with-deps chromium
+          else
+            pnpm exec playwright-core install chromium
+          fi
+          node -p "'CHROME_PATH=' + require('playwright-core').chromium.executablePath()" >> "$GITHUB_ENV"
       - run: pnpm check
       - run: pnpm test
       - run: pnpm test:web
+      - name: Pack and inspect all seven packages
+        run: node scripts/pack-release.mjs "${{ runner.temp }}/release"
       - name: Verify installed CLI outside the repository
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          pnpm pack
-          dest="$(mktemp -d)"
-          npm install --ignore-scripts --no-audit --no-fund --prefix "$dest" ./agent-insights-cli-*.tgz
-          node scripts/verify-install.mjs "$dest"
-      - name: Pack SDK, testing tools and official plugins
-        shell: bash
-        run: |
-          set -euo pipefail
-          for pkg in packages/sdk packages/testing plugins/codex plugins/claude-code plugins/copilot plugins/ued; do
-            pnpm --dir "$pkg" pack
-          done
+          $dest = Join-Path $env:RUNNER_TEMP 'ainsights-install'
+          $cli = Get-Item (Join-Path $env:RUNNER_TEMP 'release/agent-insights-cli-*.tgz')
+          npm install --ignore-scripts --no-audit --no-fund --prefix $dest $cli.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-install.mjs $dest
+      - name: Upload tested Linux archives
+        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: ${{ runner.temp }}/release/*.tgz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          overwrite: true

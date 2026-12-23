@@ -46,13 +46,20 @@ pnpm test:web
 
 ## 本地打包
 
-先运行 `pnpm build`，再分别运行 `pnpm pack`、`pnpm --dir packages/sdk pack` 和 `pnpm --dir packages/testing pack`。pnpm 打包会将工作区依赖替换为具体版本。四个插件通过 `pnpm --dir plugins/codex pack` 等命令单独打包，版本与[市场清单](market.json)保持一致。独立发行和校验摘要步骤见[插件安装与发布](docs/plugins.md)。
+在仓库根目录运行以下命令。输出位置须为新目录或空目录。
+
+```sh
+pnpm build
+node scripts/pack-release.mjs .local/packages
+```
+
+脚本按各自的 `package.json` 版本生成 CLI、SDK、测试工具和四个官方插件的七份 `.tgz`，并打印 SHA-256 摘要。它会核对工作区依赖解析结果、入口、MIT 许可证、插件与预装代码的一致性，以及工作台和时间轴所需的离线资源。
 
 用仓库外的空目录验证安装。将下方路径和版本替换为本次产物。验证脚本从该目录的 `node_modules` 启动真实应用，隔离本机配置，检查命令、插件构建、演示会话、离线时间轴和四个预装来源。
 
 ```sh
-npm install --ignore-scripts --no-fund --no-audit --prefix /tmp/ainsights-test ./agent-insights-cli-0.1.0.tgz
-node scripts/verify-install.mjs /tmp/ainsights-test
+npm install --ignore-scripts --no-fund --no-audit --prefix ../ainsights-test ./.local/packages/agent-insights-cli-0.1.1.tgz
+node scripts/verify-install.mjs ../ainsights-test
 ```
 
-可在 GitHub Actions 手动运行 `Validate release packages`，分别验证 Windows、macOS 和 Linux。公开发布前需核对 npm 作用域归属和发布权限、版本、插件摘要、市场目录控制权、许可证、随包文件和各平台验证结果。仓库的本地验收和此工作流均不会发布任何包。
+在 GitHub Actions 手动运行 `Validate release packages` 可单独验证 Windows、macOS 和 Linux。推送到 `main` 或手动运行 `Release` 只会演练发布。正式发布由稳定版标签触发，版本选择、npm 授权和市场同步见[发布指南](docs/release.md)。

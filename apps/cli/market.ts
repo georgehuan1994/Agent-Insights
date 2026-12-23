@@ -4,6 +4,10 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { valid } from "semver";
 import { tr } from "../../packages/i18n/index.js";
+import codex from "../../plugins/codex/package.json" with { type: "json" };
+import claude from "../../plugins/claude-code/package.json" with { type: "json" };
+import copilot from "../../plugins/copilot/package.json" with { type: "json" };
+import ued from "../../plugins/ued/package.json" with { type: "json" };
 import catalog from "../../market.json" with { type: "json" };
 
 /** 由部署者选定的市场目录条目，语言包只提供翻译数据 */
@@ -39,9 +43,10 @@ export interface IMarketItem {
 	locale?: string;
 }
 
-// 内置清单使用随包插件，默认市场离线时无需重新下载同版本归档
+// 市场清单在 npm 发布成功后才会更新，离线版本始终跟随本次构建的预装插件
+const bundled = new Map([codex, claude, copilot, ued].map(pkg => [pkg.name, pkg.version]));
 const baseline: IMarketItem[] = (catalog as IMarketItem[]).map(item =>
-	item.kind === "official" ? { ...item, url: undefined, sha256: undefined } : item);
+	item.kind === "official" ? { ...item, version: bundled.get(item.package ?? "") ?? item.version, url: undefined, sha256: undefined } : item);
 
 /** 预装插件的固定身份，市场收录的第三方条目不能占用 */
 export const official = new Map(baseline.filter(item => item.kind === "official").map(item => [item.id, item as IMarketItem]));

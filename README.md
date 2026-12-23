@@ -13,7 +13,7 @@ npm install -g @agent-insights/cli
 ainsights
 ```
 
-已有本地发行包时，可用 `npm install -g ./agent-insights-cli-0.1.0.tgz` 安装。源码开发可在仓库运行 `pnpm install --frozen-lockfile` 和 `pnpm dev`。从源码生成发行包见[贡献指南](CONTRIBUTING.md#本地打包)。
+已有本地发行包时，可用 `npm install -g ./agent-insights-cli-0.1.1.tgz` 安装。源码开发可在仓库运行 `pnpm install --frozen-lockfile` 和 `pnpm dev`。从源码生成发行包见[贡献指南](CONTRIBUTING.md#本地打包)。
 
 浏览器会自动打开[本机工作台](http://127.0.0.1:4317/)。`ainsights --demo` 只加载合成样本。添加 `--no-open` 可关闭自动打开浏览器，`--port 0` 让系统分配端口。按 `Ctrl+C` 退出。
 
@@ -74,7 +74,7 @@ UED 通过 ACP 使用 Codex 或 Claude Code。已核实由 UED 创建的会话�
 
 ## 开发
 
-阅读[架构与产品设计](docs/architecture/design-v2.md)、[插件开发教材](docs/architecture/plugin-development.md)和[贡献指南](CONTRIBUTING.md)。
+阅读[架构与产品设计](docs/architecture/design-v2.md)、[插件开发教材](docs/architecture/plugin-development.md)和[贡献指南](CONTRIBUTING.md)。维护者可按[发布指南](docs/release.md)演练整套发行或单独更新官方插件。
 
 ## 许可证
 

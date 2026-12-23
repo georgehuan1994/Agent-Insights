@@ -1,3 +1,4 @@
+import pluginPackage from "./package.json" with { type: "json" };
 import { translations } from "./translations.js";
 import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
@@ -71,7 +72,7 @@ function open(ctx: IPluginContext, entry: IEntryPoint) {
 }
 
 export default definePlugin({
-	id: "copilot", name: "GitHub Copilot", apiVersion: 1, version: "1.0.0", source: { discover, open },
+	id: "copilot", name: "GitHub Copilot", apiVersion: 1, version: pluginPackage.version, source: { discover, open },
 	translations,
 	contributes: {
 		fields: Object.entries({
