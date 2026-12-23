@@ -41,7 +41,8 @@ function asset(path: string, response: ServerResponse, options: IServerOptions) 
 	const type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "text/javascript" : name.endsWith(".json") ? "application/json" : "text/html";
 	let body = readFileSync(fileURLToPath(new URL("./web/" + name, import.meta.url)));
 	if (path === "/") {
-		const attributes = (options.remote ? ' data-server="true"' : "") + (options.service ? ' data-managed="true"' : "");
+		const attributes = (options.remote ? ' data-server="true"' : "") + (options.service ? ' data-managed="true"' : "")
+			+ (options.demo ? ' data-demo="true"' : "");
 		body = Buffer.from(body.toString("utf8").replace("<html", "<html" + attributes));
 	}
 	response.writeHead(200, { "Content-Type": type + "; charset=utf-8" }).end(body);
@@ -107,6 +108,9 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 
 /** 启动时确定的代理来源和管理能力，演示模式不提供写接口 */
 interface IServerOptions {
+	/** 是否仅加载随包合成会话 */
+	demo?: boolean;
+
 	/** 是否关闭本机编辑器跳转 */
 	remote?: boolean;
 

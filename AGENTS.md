@@ -1,8 +1,36 @@
-# 源码注释规范
+# Agent 协作指南
+
+## Git 提交
+
+- 仅在用户明确要求时创建提交。保留用户现有的 Git 作者身份，不修改 Git 配置。
+- 用户要求「提交仓库中的改动」时，默认在独立分支上提交并推送，向默认分支创建 GitHub PR，完成后提供 PR 链接。未经明确要求，不直接推送默认分支，不合并 PR，不执行 `pnpm release`。
+- 用户明确要求仅本地提交时，不推送，也不创建 PR。
+- 提交消息遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)。标题使用 `type(scope): description`，根据改动选择 `feat`、`fix`、`docs` 等类型。用中文概括改动，保留 API 名称、技术术语和字面值的原文。
+
+### Agent 共同署名
+
+只为实际参与本次改动的 Agent 署名，使用各自的账号名称和关联邮箱。其他 Agent 使用其官方或用户指定的身份，无法确认时向用户核实，不猜测邮箱或借用其他 Agent 的账号。
+
+| 参与者 | 提交消息末尾的署名 |
+| --- | --- |
+| Codex | `Co-authored-by: Codex <noreply@openai.com>` |
+| GitHub Copilot | `Co-authored-by: Copilot <223556219+copilot@users.noreply.github.com>` |
+
+署名区块与标题或正文之间留一行空白。多个 Agent 共同参与时，每个身份单独一行、只列一次。使用 squash merge 时，在最终提交中保留实际参与者的共同署名。
+
+以下示例适用于仅由 Copilot 协助的提交。
+
+```text
+docs(workbench): 补充失败命令的排查步骤
+
+Co-authored-by: Copilot <223556219+copilot@users.noreply.github.com>
+```
+
+## 源码注释规范
 
 本规范适用于 `src/` 下的业务源码、测试、测试辅助代码和 Worker 入口，新增或修改代码时同步维护相关注释
 
-## 声明与成员
+### 声明与成员
 
 - 使用简洁、准确的中文，所有说明性注释及 JSDoc 标签说明末尾均不加中文或英文句号
 - 在每个 `interface`、`type` 和 `class` 上方用 `/** ... */` 说明它表示的数据或承担的职责，内部声明和导出声明遵循同一规则
@@ -27,7 +55,7 @@ interface IPreview {
 }
 ```
 
-## 函数与业务步骤
+### 函数与业务步骤
 
 - 具名函数、嵌套函数、构造函数和方法的 JSDoc 首句直接说明功能、结果或副作用，让调用者无需阅读实现就能理解用途
 - 用 `@param` 说明各参数的业务含义，返回值含义不直观时用 `@returns` 解释结果及特殊返回值
@@ -61,7 +89,7 @@ function caption(value: unknown): string {
 }
 ```
 
-## 典型取值示例
+### 典型取值示例
 
 - 先说明业务含义，再为格式不直观或容易混淆的值举例，如组合 ID、文件路径、定位表达式、协议事件和版本标记
 - 优先覆盖接口字段、公共函数参数和跨模块传递的数据，类型别名、类成员及返回值有特殊格式时也可举例

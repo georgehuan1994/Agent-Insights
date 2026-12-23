@@ -6,7 +6,7 @@ Agent Insights 从本机日志还原一次任务。用户先在会话目录中�
 
 一次最小接入只需实现两个操作。`discover` 列出可供用户选择的会话。用户选择其中一个入口后，`open` 读取所需材料，依次交出解析结果。宿主负责启动插件进程、校验结果、建立查询索引和展示界面。
 
-本书使用一个合成任务贯穿开发过程。用户报告空购物车仍可提交订单。助手第一次运行结算测试时失败，完成修改后再次运行同一条命令，测试通过。插件需要同时保留两次执行、各自的结果以及对应的日志位置。
+本书以关卡编辑器的网格拾取为例。地图工具用 TypeScript 将世界横坐标 `x` 转换为网格列号。每格宽 `32` 像素，`x = -33` 落在区间 `[-64, -32)`，应该选中第 `-2` 列。原实现用 `Math.trunc(-33 / 32)` 得到 `-1`，选中了右边一格。助手将取整方式改为 `Math.floor`，补充边界用例，再次运行同一条测试命令。插件需要保留两次执行的结果及其各自的日志位置。
 
 ### 开发环境
 
@@ -15,14 +15,14 @@ Agent Insights 从本机日志还原一次任务。用户先在会话目录中�
 ```sh
 pnpm install
 pnpm build
-node dist/cli.mjs plugin create cart-agent
-node dist/cli.mjs plugin check ./cart-agent
+node dist/cli.mjs plugin create grid-agent
+node dist/cli.mjs plugin check ./grid-agent
 ```
 
 `pnpm build` 生成命令行程序、Worker、SDK 和开发模板。`plugin create` 在当前目录新建项目，已有的同名目录会阻止创建。使用已安装的命令行程序时，可将后续命令中的 `node dist/cli.mjs` 替换成 `ainsights`。
 
 ```text
-cart-agent/
+grid-agent/
 ├── package.json
 ├── index.ts
 └── fixtures/
@@ -36,14 +36,21 @@ cart-agent/
 ### 第一次调试
 
 ```sh
-node dist/cli.mjs plugin dev ./cart-agent --port 0
+node dist/cli.mjs plugin dev ./grid-agent --port 0
 ```
 
 `--port 0` 让操作系统选择空闲端口。命令会输出本机地址并打开浏览器。附加 `--no-open` 可以保留终端地址并关闭自动打开浏览器的行为。开发工作台只载入当前调试的插件。
 
-打开“修复空购物车的结算逻辑”。在事件树中找到第一个 `pnpm test checkout`。该记录的标识为 `first`，耗时 2,390 毫秒，结果为失败。第二次运行的标识为 `second`，耗时 1,820 毫秒，结果为成功。检查器中的证据分别位于 `demo.log` 第 5 行和第 13 行。
+打开“修复负坐标下的拾取偏移”，在事件树中找到两次 `vitest run grid`。这两条命令来自合成日志，阅读示例无需安装 Vitest。
 
-将 `index.ts` 内的会话标题改为“结算回归测试”并保存。开发命令会重建模块、核对目录并通知工作台刷新。打开新入口查看新版本。先前打开的快照仍记录原来的分析结果。修改日志样本后可以手动刷新目录。按 `Ctrl+C` 结束开发进程。
+| 活动标识 | 耗时 | 结果 | 证据位置 |
+| --- | --- | --- | --- |
+| `first` | 2,390 毫秒 | 失败，`Expected -2, received -1` | `demo.log` 第 5 行 |
+| `second` | 1,820 毫秒 | 成功，`6 passed` | `demo.log` 第 13 行 |
+
+沿着两次运行之间的活动查看变更。第 11 行记录了 `src/grid.ts` 的取整修复，第 12 行记录了 `tests/grid.test.ts` 新增的五个边界用例。第二次运行期间还启动了 `tsc --noEmit`，可以在时间线上看到两个命令的重叠区间。
+
+将 `index.ts` 内的会话标题改为“网格拾取回归测试”并保存。开发命令会重建模块、核对目录并通知工作台刷新。打开新入口查看新版本。先前打开的快照仍记录原来的分析结果。修改日志样本后可以手动刷新目录。按 `Ctrl+C` 结束开发进程。
 
 ## 第二章　清单与入口
 
@@ -53,12 +60,12 @@ node dist/cli.mjs plugin dev ./cart-agent --port 0
 
 ```json
 {
-  "name": "cart-agent",
+  "name": "grid-agent",
   "version": "0.1.0",
   "type": "module",
   "main": "index.ts",
   "agentInsights": {
-    "id": "cart-agent",
+    "id": "grid-agent",
     "entry": "index.ts"
   },
   "dependencies": {
@@ -67,7 +74,7 @@ node dist/cli.mjs plugin dev ./cart-agent --port 0
 }
 ```
 
-`agentInsights.entry` 指向包内入口文件。省略时依次查找 `main` 和 `index.ts`。`agentInsights.id` 省略时，命令行使用去掉 npm 作用域的包名。例如，`@example/cart-agent` 对应 `cart-agent`。插件默认导出的 `id` 必须与安装标识相同。
+`agentInsights.entry` 指向包内入口文件。省略时依次查找 `main` 和 `index.ts`。`agentInsights.id` 省略时，命令行使用去掉 npm 作用域的包名。例如，`@example/grid-agent` 对应 `grid-agent`。插件默认导出的 `id` 必须与安装标识相同。
 
 命令行接受以小写英文字母开头、由小写字母、数字、点和连字符组成的标识。长度不超过 100 个字符，末尾不能是点。`codex`、`claude`、`copilot` 和 `ued` 留给内置插件。发布后的标识参与入口定位，升级版本时应保持稳定。
 
@@ -111,8 +118,8 @@ export default definePlugin({
 ```
 
 ```jsonl
-{"role":"user","text":"检查购物车的提交条件。"}
-{"role":"assistant","text":"空购物车应该禁止提交。"}
+{"role":"user","text":"关卡编辑器每格宽 32 像素，为什么点在 x = -33 时会选中第 -1 列？"}
+{"role":"assistant","text":"Math.trunc 向零截断得到 -1。用 Math.floor 向下取整，结果才是 -2。"}
 ```
 
 执行 `node dist/cli.mjs plugin check ./chat-reader`，预期得到一个入口和两个活动。`async *` 声明异步生成器，`yield` 每次交出一项结果。`discover` 交出 `ISessionDescriptor`，`open` 交出 `ITraceBatch`。宿主会合并各批次并检查完整追踪。
@@ -158,8 +165,8 @@ export default definePlugin({
 
 ```typescript
 yield {
-    id: "checkout",
-    title: "修复结算逻辑",
+    id: "grid",
+    title: "修复负坐标下的拾取偏移",
     entries: [
         { id: "base", title: "初始历史", resource: "base.log" },
         { id: "retry", title: "回退后继续", resource: "retry.log" }
@@ -172,7 +179,7 @@ yield {
 
 ### 读取服务
 
-`IPluginContext` 是宿主传给两个入口函数的上下文。数据根目录由运行配置提供。开发和检查默认使用插件下的 `fixtures`。开发者也可以执行 `node dist/cli.mjs plugin check ./cart-agent --root ./cart-agent/fixtures`，显式选择同一目录。
+`IPluginContext` 是宿主传给两个入口函数的上下文。数据根目录由运行配置提供。开发和检查默认使用插件下的 `fixtures`。开发者也可以执行 `node dist/cli.mjs plugin check ./grid-agent --root ./grid-agent/fixtures`，显式选择同一目录。
 
 以内置的 [`copilot` 插件](../copilot.md)为例，应用启动时分别为 SDK 和 VS Code 用户目录创建只读服务。插件通过 `ctx.files.glob("session-state/*/events.jsonl")` 枚举 SDK 日志，核对 `session.start` 和目录名。工作台本地聊天按窗口配对会话文件、索引和编辑状态。集成测试启动应用前，将 `COPILOT_HOME` 与 `VSCODE_USER_HOME` 分别指向临时目录，避免读取真实会话。
 
@@ -238,7 +245,7 @@ const evidence = {
 | `text?`、`attributes?` | 正文及结构化属性，例如 `input`、`output`、`command`、`exitCode`、`model`、`path` |
 | `keys?`、`evidence` | 可选跨来源键和必填证据数组 |
 
-`cart-agent` 采用日志中的 `id` 作为活动标识。两次命令文字相同，`first` 和 `second` 仍然可以独立选择。若按命令文字生成标识，第二次运行就会与第一次冲突。
+`grid-agent` 采用日志中的 `id` 作为活动标识。根活动 `grid` 包含两次 `vitest run grid`。它们的标识分别是 `first` 和 `second`，因此可以独立选择。若按命令文字生成标识，第二次运行就会与第一次冲突。
 
 `sequence` 负责排列记录。只有可核对的时刻才应写入 `start` 和 `end`。并行命令耗时求和得到累计工作量，最晚结束与最早开始之差得到覆盖区间。两种结果可以同时成立。
 
@@ -330,7 +337,7 @@ const sessionKey = {
 const toolKey = {
     namespace: "claude.tool",
     scope: sessionKey.value,
-    value: "toolu_checkout_01"
+    value: "toolu_grid_01"
 };
 ```
 
@@ -348,7 +355,7 @@ const toolKey = {
 
 ### 自动化测试
 
-在仓库根目录生成的 `cart-agent` 中创建 `index.test.ts`。以下示例使用工作区提供的 `@agent-insights/testing` 包。独立发布的项目需要将该包和测试运行器作为开发依赖。
+在仓库根目录生成的 `grid-agent` 中创建 `index.test.ts`。以下示例使用工作区提供的 `@agent-insights/testing` 包。独立发布的项目需要将该包和测试运行器作为开发依赖。
 
 ```typescript
 import assert from "node:assert/strict";
@@ -357,19 +364,21 @@ import { fileURLToPath } from "node:url";
 import { readPlugin } from "@agent-insights/testing";
 import plugin from "./index.js";
 
-test("结算测试保留失败、重试及各自的物理位置", async () => {
+test("网格拾取测试保留失败、重试及各自的物理位置", async () => {
     const root = fileURLToPath(new URL("./fixtures", import.meta.url));
     const { sessions, trace } = await readPlugin(plugin, root);
     assert.equal(sessions.length, 1);
-    const runs = trace.entities.filter(item => item.title === "pnpm test checkout");
+    const runs = trace.entities.filter(item => item.title === "vitest run grid");
     assert.deepEqual(runs.map(item => item.outcome), ["failed", "success"]);
     assert.deepEqual(runs.map(item => item.evidence[0]?.line), [5, 13]);
+    assert.match(runs[0]!.text!, /Expected -2, received -1/);
+    assert.match(runs[1]!.text!, /6 passed/);
 });
 ```
 
 ```sh
-node --import tsx --test cart-agent/index.test.ts
-node dist/cli.mjs plugin check ./cart-agent
+node --import tsx --test grid-agent/index.test.ts
+node dist/cli.mjs plugin check ./grid-agent
 ```
 
 `readPlugin(plugin, root, entryId?)` 在当前 Node.js 进程内运行插件，返回 `sessions` 和已合并的 `trace`。省略入口时只打开首个可用入口。多分支样例应为每个入口单独编写断言。测试工具还导出 `context`、`emptyTrace`、`merge`、`validatePlugin`、`validateSessions` 和 `validateTrace`，便于分步骤检查。
@@ -394,9 +403,9 @@ node dist/cli.mjs plugin check ./cart-agent
 ### 本机安装
 
 ```sh
-node dist/cli.mjs plugin install ./cart-agent
+node dist/cli.mjs plugin install ./grid-agent
 node dist/cli.mjs plugin list
-node dist/cli.mjs plugin enable cart-agent --trust
+node dist/cli.mjs plugin enable grid-agent --trust
 node dist/cli.mjs --no-open
 ```
 
@@ -404,11 +413,11 @@ node dist/cli.mjs --no-open
 
 `plugin dev` 和 `plugin check` 都会立即执行所指定的插件。`readPlugin` 还会在测试进程内直接运行代码。只对可信代码执行这些命令。独立 Worker 提供故障隔离和资源限制，插件代码仍具有本机账户权限。SDK 的路径约束只覆盖经由 SDK 发起的资源读取。
 
-CLI 从目录安装时，默认读取原项目的 `fixtures` 目录。安装或启用时可通过 `--root` 指定真实的数据目录。安装的模块是构建时的副本，编辑原项目后可继续用开发命令调试。正式更新时运行 `ainsights plugin update cart-agent ./cart-agent`，旧版继续工作，核对新版后运行 `ainsights plugin confirm cart-agent --trust`。
+CLI 从目录安装时，默认读取原项目的 `fixtures` 目录。安装或启用时可通过 `--root` 指定真实的数据目录。安装的模块是构建时的副本，编辑原项目后可继续用开发命令调试。正式更新时运行 `ainsights plugin update grid-agent ./grid-agent`，旧版继续工作，核对新版后运行 `ainsights plugin confirm grid-agent --trust`。
 
 ```sh
-node dist/cli.mjs plugin disable cart-agent
-node dist/cli.mjs plugin remove cart-agent
+node dist/cli.mjs plugin disable grid-agent
+node dist/cli.mjs plugin remove grid-agent
 ```
 
 禁用会保留安装信息。移除会删除清单项和校验通过的受管模块，原项目和用户数据保留。默认配置目录为 `~/.agent-insights`，可用 `AGENT_INSIGHTS_HOME` 覆盖。`plugins.json` 保存安装状态，`plugins` 目录保存编译后的模块。模块内容改变时，原有信任失效。

@@ -4,6 +4,9 @@ import type { IInspector } from "@agent-insights/sdk";
 /** 检查器中可按词元着色的只读文本 */
 export type TCodeKind = "command" | "output" | "json";
 
+/** 读取回执和补丁预览共用的源码文件扩展名 */
+export const sourceFile = /\.(?:[cm]?[jt]sx?|json|py|java|go|c|cpp|cs|h|hpp|hlsli?|rs|css|scss|vue|rb|php|kt|swift)$/i;
+
 /** 保留工具参数中除命令、补丁或输出以外的附加信息 */
 interface IPreview {
 	/** 主体内容的展示方式 */
@@ -140,7 +143,7 @@ const patterns = {
 	source: grammar({
 		comment: /\/\/.*|\/\*.*?\*\/|^\s*#.*/,
 		string: /(?<!\\)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\\n])*\x60)/,
-		keyword: /\b(?:as|async|await|break|case|catch|class|const|continue|def|default|else|enum|export|extends|for|from|function|if|import|interface|let|new|private|public|return|static|switch|throw|try|type|var|while|yield)\b/,
+		keyword: /\b(?:as|async|await|break|case|catch|cbuffer|class|const|continue|def|default|else|enum|export|extends|float[1-4]?|for|from|function|if|import|interface|let|new|private|public|return|static|struct|switch|throw|try|type|var|void|while|yield)\b/,
 		literal: /\b(?:true|false|null|undefined|True|False|None)\b/,
 		program: /\b[A-Za-z_$][\w$]*(?=\()/,
 		number: /\b\d+(?:\.\d+)?\b/
@@ -199,7 +202,7 @@ interface ICodeProps {
 	text: string;
 
 	/** 文本的着色规则 */
-	kind: TCodeKind;
+	kind: TCodeKind | "source";
 }
 
 /**

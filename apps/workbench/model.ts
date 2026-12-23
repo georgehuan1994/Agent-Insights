@@ -426,7 +426,13 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 		const chat = conversation(rows, byId, parent);
 		const at = location ?? current().at;
 		const view = at.view === "对话" && !chat.messages.length ? "事件" : at.view;
-		const selected = at.selected || (view === "对话" ? chat.messages[0]?.id : rows[0]?.id) || "";
+		// 演示优先打开有回执的文件读取，其他样本从工具或命令切入，保留链接中的明确定位
+		let selected = at.selected;
+		if (!selected && view === "对话" && document.documentElement.dataset.demo === "true") {
+			const read = info.relations.find(r => r.kind === "reads" && r.confidence === "confirmed" && chat.owner.has(r.from));
+			selected = read?.from ?? rows.find(r => (r.kind === "tool" || r.kind === "command") && chat.owner.has(r.id))?.id ?? "";
+		}
+		selected ||= (view === "对话" ? chat.messages[0]?.id : rows[0]?.id) || "";
 		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor !== at.anchor);
 
 		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
@@ -544,6 +550,8 @@ export async function discover(refresh = false) {
 				if (!pending.size || catalog.sessions.some(s => s.entries.some(e => e.id === at.entry))) void load(at.entry);
 			}
 			else {
+				// 等合成目录齐备再按更新时间选择首条，避免插件扫描先后改变演示的起点
+				if (pending.size && document.documentElement.dataset.demo === "true") return;
 				const entry = catalog.sessions.find(s => !s.diagnostic && !s.parent && !s.archived && preferred(s));
 				if (entry) {
 					move({ entry: preferred(entry)!.id });

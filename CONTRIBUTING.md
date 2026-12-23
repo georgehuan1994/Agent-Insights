@@ -9,7 +9,8 @@
 - `plugins` 存放四个可单独发行的预装插件。新增格式时先用最小样本描述原生事实，再给出可复验的归属、计量及证据位置。
 - `apps/cli` 负责启动器、本机和个人服务器、管理接口和 CLI 命令。`apps/workbench` 统一解释展示声明，禁止插件注入脚本或外部资源。
 - `packages/i18n` 负责语言选择、模板参数与回退规则。维护语言资源时参考[本地化说明](docs/localization.md)。
-- `examples/my-agent` 提供可独立运行的 TypeScript 示例。接入流程见[插件开发教材](docs/architecture/plugin-development.md)。
+- `examples/demo` 生成游戏开发场景的合成日志。演示启动时按客户端的原生格式写入临时目录，由随包插件解析。请保持调用、回执、文件版本与时间戳一致，并核对 UED 和 Claude Code 的会话及工具标识。
+- `examples/my-agent` 提供独立的 TypeScript 教学插件。运行 `pnpm dev plugin dev ./examples/my-agent` 调试负坐标拾取案例，接入流程见[插件开发教材](docs/architecture/plugin-development.md)。
 
 四份产品教材按产品原生格式维护。有关 Agent Insights 本身的设计、协议和贡献说明放在 `docs/architecture` 或本指南。
 
@@ -39,6 +40,8 @@ pnpm check
 pnpm test
 pnpm test:web
 ```
+
+更新 README 截图时，将环境变量 `INSIGHTS_SCREENSHOT` 设为 `screenshots/screenshot-001.png`，再运行 `pnpm test:web`。演示测试会用简体中文界面和两倍像素密度截取工作台。日常测试请移除该变量，避免覆盖截图。
 
 `tests/performance.test.ts` 对十万条合成活动测量索引构建时间、文件大小和本机查询 P95。`tests/web.browser.ts` 在真实插件、HTTP 和浏览器链路中单独测量事件选择到详情显示的延迟，以及连续缩放时的动画帧回调频率。后者受无头模式和调度影响，不能代替显卡实际呈现帧率。报告性能变化时附上系统、Node.js 版本、数据规模和测量范围。
 

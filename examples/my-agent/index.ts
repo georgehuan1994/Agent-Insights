@@ -26,7 +26,7 @@ export default definePlugin({
 		 */
 		async *discover(ctx) {
 			for await (const file of ctx.files.glob("*.log")) {
-				yield { ...ctx.session.fromFile(file), title: "修复空购物车的结算逻辑", workspace: "storefront", client: "My Agent CLI" };
+				yield { ...ctx.session.fromFile(file), title: "修复负坐标下的拾取偏移", workspace: "MapEditor", client: "My Agent CLI" };
 			}
 		},
 

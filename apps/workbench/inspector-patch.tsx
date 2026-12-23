@@ -1,7 +1,7 @@
 import { labelText, w } from "./messages.ts";
 import { memo } from "react";
 import { format, Summary } from "./display.tsx";
-import { highlightTokens } from "./inspector-code.tsx";
+import { highlightTokens, sourceFile } from "./inspector-code.tsx";
 import "./inspector-patch.css";
 
 /** 检查器中保留原始行前缀的单行差异 */
@@ -219,7 +219,7 @@ export const InspectorPatch = memo(function InspectorPatch({ value }: {
 		const path = file.move || file.path;
 		const name = path.split(/[\\/]/).pop() || w("diffSnippet");
 		const folder = path.slice(0, -name.length - 1);
-		const code = highlight && /\.(?:[cm]?[jt]sx?|json|py|java|go|c|cpp|cs|h|rs|css|scss|vue|rb|php|kt|swift)$/i.test(name);
+		const code = highlight && sourceFile.test(name);
 		const numbered = file.lines.some(row => row.before !== undefined || row.after !== undefined);
 		return <details open key={index + ":" + address} className="inspector-patch-file">
 			<Summary title={address}>

@@ -56,9 +56,21 @@ async function verify(browser, demo) {
 		});
 		await page.goto(url);
 		if (demo) {
-			await page.getByRole("list", { name: "对话内容" }).getByText(/空购物车也可以/).waitFor();
+			await page.getByRole("list", { name: "对话内容" }).locator('.process-activity[aria-current="true"]').waitFor();
 			await page.frameLocator("iframe").locator("canvas").first().waitFor();
-			await page.locator("#detail h2").first().waitFor();
+			await page.locator('#detail .inspector-code[data-kind="source"]').filter({ hasText: "HistoryUV" }).waitFor();
+
+			// 每个来源都须独立打开，防止发布包只带目录或遗漏某个解析模块
+			const headers = { "x-agent-insights": "1" };
+			const catalog = await (await fetch(url + "api/catalog", { headers })).json();
+			assert.deepEqual(catalog.plugins.map(p => p.id).sort(), ["claude", "codex", "copilot", "ued"]);
+			assert.ok(catalog.plugins.every(p => p.status === "ready" && p.count > 0));
+			assert.equal(catalog.sessions.filter(session => !session.diagnostic).length, 12);
+			for (const session of catalog.sessions) {
+				const entry = session.preferred ?? session.entries[0].id;
+				const snap = await (await fetch(url + "api/open?entry=" + encodeURIComponent(entry), { headers })).json();
+				assert.ok(snap.count > 0, session.title);
+			}
 		} else {
 			await page.locator("#show-plugin").click();
 			await page.locator(".manage-open").click();
