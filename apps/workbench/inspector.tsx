@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff";
 import { Collapsible, ToggleGroup } from "radix-ui";
 import { ArrowRight, BracketsCurly, CaretLeft, CaretRight, ExternalLink, fileIcon, Compare as CompareIcon, Maximize, Restore, Pin, Terminal, TextOutput, X, groups } from "./icons.ts";
-import { InspectorCode, previewValue } from "./inspector-code.tsx";
+import { InspectorCode, previewValue, sourceFile } from "./inspector-code.tsx";
 import { InspectorPatch } from "./inspector-patch.tsx";
 import { records, ToolDeclarations, WorldChanges } from "./context-details.tsx";
 import { activityBlocks, activityFields, ActivityValue, IndexTiming } from "./activity-details.tsx";
@@ -100,7 +100,8 @@ function Block({ name, label, value, type, collapsed = false }: {
 		</Summary>
 		{preview ? raw ? <pre className="raw-value">{content}</pre> : <>
 			{preview.kind === "patch" ? <InspectorPatch value={preview.value}/> :
-				<InspectorCode text={preview.value === value ? content : format(preview.value)} kind={preview.kind}/>}
+				<InspectorCode text={preview.value === value ? content : format(preview.value)}
+					kind={type === "code" && preview.kind === "output" ? "source" : preview.kind}/>}
 			{preview.extra && <InspectorCode text={format(preview.extra)} kind="json"/>}
 		</> : type === "markdown" ? <Markdown text={content}/> :
 			type === "diff" ? <Patch text={content}/> :
@@ -403,7 +404,11 @@ function Properties({ entity, data, extensions, metrics }: IInspector & {
 			const value = extra[k];
 			const duplicate = (k === "input" || k === "arguments") && typeof extra.command === "string" &&
 				(value === extra.command || value && typeof value === "object" && "command" in value && value.command === extra.command);
-			return <Block key={k} name={k} label={blockLabels?.get(k)} value={value} collapsed={!!duplicate}/>;
+
+			// 只给有明确读取关系和源码路径的文件正文着色，终端控制序列仍由输出预览处理
+			const code = read && k === "output" && typeof extra.path === "string" && sourceFile.test(extra.path)
+				&& typeof value === "string" && !value.includes("\x1b");
+			return <Block key={k} name={k} label={blockLabels?.get(k)} value={value} type={code ? "code" : undefined} collapsed={!!duplicate}/>;
 		})}
 		{entity.text !== undefined && <Block name={terminal ? w("result2") : w("text")} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
 		<details open>

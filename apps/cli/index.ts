@@ -70,9 +70,15 @@ async function launch(dev?: IInstallation) {
 	if (remote) console.warn(tr("cli.exposure",
 		"服务免登录。能访问此地址的人可以读取会话和安装代码，请限制网络访问。",
 		"No login is required. Anyone with access can read sessions and install code. Restrict network access."));
-	const workspace = new Workspace(dev ? [dev] : installed(home));
-	const service = dev ? undefined : new ManagementService(home, workspace, remote);
-	const app = server(workspace, { remote, origin, service });
+
+	// 演示仅按需加载随包的样本生成器，不枚举个人数据目录和已安装的插件
+	const demo = !dev && args.includes("--demo");
+	const sources: IInstallation[] = dev ? [dev] : demo
+		? (await import(new URL("./demo.mjs", import.meta.url).href)).demoSources(base)
+		: installed(home);
+	const workspace = new Workspace(sources);
+	const service = dev || demo ? undefined : new ManagementService(home, workspace, remote);
+	const app = server(workspace, { remote, origin, service, demo });
 	process.once("exit", () => workspace.close());
 
 	/** 停止监听并释放工作区，启动器仅在请求升级时重启服务 */
@@ -125,7 +131,7 @@ async function main() {
 		if (["--host", "--port", "--public-url"].includes(key)) index++;
 		else if (!["--demo", "--no-open", "--bundled"].includes(key)) throw new Error(tr("cli.unknown", "未知参数 {key}，请查看 --help", "Unknown argument {key}. See --help.", { key }));
 	}
-	await launch(args.includes("--demo") ? { id: "my-agent", module: join(base, "plugins", "my-agent.mjs"), root: join(base, "example", "fixtures") } : undefined);
+	await launch();
 }
 main().catch(error => {
 	console.error(error instanceof Error ? error.message : tr("cli.start", "启动失败", "Startup failed."));
