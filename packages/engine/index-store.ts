@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type { ICorrelationKey, IEntity, IEvidenceRef, IMeasurement, IRevision } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
-import type { IOverview, IPage, IRow } from "./protocol.js";
+import type { IDetail, IOverview, IPage, IRow } from "./protocol.js";
+import { searchable, searchMatch, searchTerms, toolPeers, toolValues, type ISearchTerm } from "./search.js";
 
 const hidden = "〔内容已遮盖〕";
 const protectedTag = /<(?:system(?:-reminder)?|developer(?:_instructions)?|env(?:ironment)?_variables|env|thinking|reasoning|attachment|input_image)\b/i;
@@ -110,43 +111,27 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
 }
 
 /**
- * 避免将同行其他内容块的专有字段当作当前调用命中
- * @param ref 脱敏后的证据
- */
-function searchable(ref: IEvidenceRef): string {
-	if (ref.block === undefined || !ref.raw) return ref.raw ?? "";
-	try {
-		const object = JSON.parse(ref.raw);
-		if (Array.isArray(object?.message?.content)) {
-			object.message.content = [object.message.content[ref.block]];
-			return JSON.stringify(object);
-		}
-	} catch {
-		// 无法定位块时只搜索活动自身已经确认的内容
-	}
-	return "";
-}
-
-/**
  * 仅将安全的摘要、正文及关联键写入私有临时索引
  * @param file 由宿主创建的快照数据库
  * @param trace 已校验的完整事实
+ * @param plugin 已核验的来源插件 ID，缺省时不推断工具配对
  */
-export function publish(file: string, trace: TTrace): void {
+export function publish(file: string, trace: TTrace, plugin?: string): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=MEMORY;
 			BEGIN;
-			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL);
+			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL,peer INTEGER);
 			CREATE TABLE lookup(key TEXT,id TEXT,PRIMARY KEY(key,id));
 			CREATE TABLE revision(id TEXT PRIMARY KEY,body TEXT);
 			CREATE TABLE file_state(artifact TEXT,n INTEGER,summary TEXT,PRIMARY KEY(artifact,n));
 			CREATE TABLE usage(n INTEGER,summary TEXT);
 			CREATE TABLE overview(body TEXT);`);
-		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?)");
+		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?,?)");
 		const link = db.prepare("INSERT OR IGNORE INTO lookup VALUES(?,?)");
 		const names = new Map(trace.actors.map(a => [a.id, a.name]));
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
+		const peers = plugin === "claude" ? toolPeers(trace.entities) : undefined;
 		for (const [n, item] of trace.entities.entries()) {
 			const { keys, evidence, ...values } = item;
 			const row = safe(values);
@@ -168,11 +153,18 @@ export function publish(file: string, trace: TTrace): void {
 			// 纯展示译文不参与活动定位，插件补充翻译后旧链接仍指向同一条证据
 			const stable = row.titleMessage ? JSON.stringify({ ...row, titleMessage: undefined, evidence: refs }) : full;
 			const anchor = createHash("sha256").update(stable).digest("base64url").slice(0, 22);
-			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor };
-			const search = [row.title, row.text, row.kind, safe(names.get(row.actor ?? "") ?? ""), JSON.stringify(row.attributes), ...refs.map(searchable)].join("\n").toLowerCase();
+
+			// 配对及搜索只改变列表投影，保持完整详情、证据顺序和旧定位链接稳定
+			const peer = peers?.get(n);
+			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
+			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, match: undefined };
+			const actor = safe(names.get(row.actor ?? "") ?? "");
+			const fields = peer === undefined ? [row.title, row.text, row.kind, actor, JSON.stringify(row.attributes), ...refs.map(searchable)]
+				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];
+			const search = fields.join("\n").toLowerCase();
 			put.run(n, row.id, JSON.stringify(brief), full, search,
 				row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
-				row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : null));
+				row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : null), peer ?? null);
 			for (const key of keys ?? []) if (key.value) link.run(identity(key), row.id);
 		}
 		// 最近状态及并发区间单独建索引，检查器不必在每次点击时反序列化所有活动
@@ -207,46 +199,82 @@ export function publish(file: string, trace: TTrace): void {
 }
 
 /**
- * 构造严格参数绑定的条件，插件字段匹配不接受 SQL 片段
- * @param q 查询表达式
+ * 构造单项条件，字段名、定位位置和筛选值均作为参数绑定
+ * @param term 已区分内容和结构的条件
+ * @param params 按占位符顺序追加的查询参数
  */
-function conditions(q: string) {
-	const clauses: string[] = [];
-	const params: (string | number)[] = [];
-	for (const token of q.trim().toLowerCase().match(/(?:[^\s"]+|"[^"]*")+/g) ?? []) {
-		const term = token.replaceAll('"', "");
-		const field = /^([a-z][a-z0-9_.-]*):(.+)$/.exec(term);
-		const location = /^(?:(.*)[:：])?l?(\d+)(?:\[(\d+)\])?$/.exec(term);
-		const duration = /^duration:(>=|<=|>|<|=)?([\d.]+)(ms|s|m)?$/.exec(term);
+function condition(term: ISearchTerm, params: (string | number)[]) {
+	const { field, value, line, block } = term;
+	if (line !== undefined) {
+		params.push(line, value);
+		if (block !== undefined) params.push(block);
+		return "EXISTS (SELECT 1 FROM json_each(full,'$.evidence') e WHERE json_extract(e.value,'$.line')=? AND instr(lower(json_extract(e.value,'$.path')),?)>0" +
+			(block !== undefined ? " AND json_extract(e.value,'$.block')=?" : "") + ")";
+	}
+	if (!field) {
+		params.push(value);
+		return "instr(search,?)>0";
+	}
+	if (field === "duration") {
+		const duration = /^(>=|<=|>|<|=)?([\d.]+)(ms|s|m)?$/.exec(value);
 		if (duration && Number.isFinite(Number(duration[2]))) {
-			clauses.push("coalesce(json_extract(brief,'$.duration'),json_extract(brief,'$.end')-json_extract(brief,'$.start')) " + (duration[1] ?? "=") + " ?");
 			params.push(Number(duration[2]) * (duration[3] === "m" ? 60000 : duration[3] === "s" ? 1000 : 1));
-		} else if (location && (!field || location[3] || /[./\\]/.test(location[1] ?? "")) && (location[1] || location[3] || term.startsWith("l"))) {
-			clauses.push("EXISTS (SELECT 1 FROM json_each(full,'$.evidence') e WHERE json_extract(e.value,'$.line')=? AND instr(lower(json_extract(e.value,'$.path')),?)>0" + (location[3] ? " AND json_extract(e.value,'$.block')=?" : "") + ")");
-			params.push(Number(location[2]), location[1] ?? "");
-			if (location[3]) params.push(Number(location[3]));
-		} else if (field) {
-			const name = field[1]!;
-			const value = field[2]!;
-			if (name === "type") {
-				clauses.push("(lower(json_extract(brief,'$.kind'))=? OR lower(json_extract(brief,'$.type'))=?)");
-				params.push(value, value);
-			} else if (name === "status") {
-				clauses.push("json_extract(brief,'$.outcome')=?");
-				params.push(value);
-			} else if (name === "agent") {
-				clauses.push("instr(lower(json_extract(brief,'$.actor')),?)>0");
-				params.push(value);
-			} else {
-				clauses.push("EXISTS (SELECT 1 FROM json_each(full,'$.attributes') f WHERE lower(f.key) IN (?,?) AND instr(lower(CAST(f.value AS TEXT)),?)>0)");
-				params.push(name, name === "file" ? "path" : name === "model" ? "model.name" : name, value);
-			}
-		} else {
-			clauses.push("instr(search,?)>0");
-			params.push(term);
+			return "coalesce(json_extract(brief,'$.duration'),json_extract(brief,'$.end')-json_extract(brief,'$.start')) " + (duration[1] ?? "=") + " ?";
 		}
 	}
-	return { where: clauses.length ? " WHERE " + clauses.join(" AND ") : "", params };
+	if (field === "type") {
+		params.push(value, value);
+		return "(lower(json_extract(brief,'$.kind'))=? OR lower(json_extract(brief,'$.type'))=?)";
+	}
+	if (field === "status") {
+		params.push(value);
+		return "json_extract(brief,'$.outcome')=?";
+	}
+	if (field === "agent") {
+		params.push(value);
+		return "instr(lower(json_extract(brief,'$.actor')),?)>0";
+	}
+
+	// 普通插件沿用原属性查询，已确认的调用只按输入查找，标准流取自对应的行级回执
+	params.push(field, field === "file" ? "path" : field === "model" ? "model.name" : field, value);
+	const attribute = "EXISTS (SELECT 1 FROM json_each(full,'$.attributes') f WHERE lower(f.key) IN (?,?) AND instr(lower(CAST(f.value AS TEXT)),?)>0)";
+	if (!term.content) return attribute;
+	if (field === "input") {
+		// 按实际参数值匹配，避免 JSON 序列化将路径分隔符和引号重复转义
+		params.push(value);
+		return "(CASE WHEN peer IS NULL THEN " + attribute + " ELSE kind='tool' AND EXISTS " +
+			"(SELECT 1 FROM json_tree(full,'$.attributes.input') i WHERE instr(lower(CAST(i.atom AS TEXT)),?)>0) END)";
+	}
+	const kind = field === "command" ? "tool" : "tool.result";
+	const prefix = field === "stdout" || field === "stderr" ? "$.attributes.receipt." : "$.attributes.";
+	params.push(kind, prefix + field, value);
+	return "(CASE WHEN peer IS NULL THEN " + attribute + " ELSE kind=? AND instr(lower(CAST(json_extract(full,?) AS TEXT)),?)>0 END)";
+}
+
+/**
+ * 对每行独立应用结构化条件，多项正文条件用各自的位记录两端的覆盖情况
+ * @param q 查询表达式，调用前已限制为至多 32 个词
+ */
+function conditions(q: string) {
+	const terms = searchTerms(q);
+	const content = terms.filter(term => term.content);
+	if (content.length > 32) throw new Error("搜索条件过长");
+	const params: (string | number)[] = [];
+	const clauses = content.map(term => condition(term, params));
+	const filters = terms.filter(term => !term.content).map(term => condition(term, params));
+	const range = [...filters, "n>=?", "n<?"].join(" AND ");
+
+	// 单个关键词或纯字段筛选无需核对另一端
+	const all = 2 ** content.length - 1;
+	if (content.length < 2) {
+		return { sql: "SELECT n FROM activity WHERE " + [...clauses, range].join(" AND ") + " ORDER BY n", params, content, all };
+	}
+
+	// 仅传回完整命中和可参与跨端匹配的非空部分，避免将大段输出送入 JS
+	const mask = clauses.map((clause, i) => "(CASE WHEN " + clause + " THEN " + 2 ** i + " ELSE 0 END)").join("+");
+	const sql = "SELECT * FROM (SELECT n,id,peer," + mask + " AS hits FROM activity WHERE " + range + ")" +
+		" WHERE hits=" + all + " OR (peer IS NOT NULL AND hits>0) ORDER BY n";
+	return { sql, params, content, all };
 }
 
 /** 按需打开发布后的只读快照 */
@@ -261,6 +289,12 @@ export class IndexStore {
 
 		/** 与条件匹配的物理行号 */
 		rows: number[];
+
+		/** 共同满足条件的两行各自指向同一结果 ID，分页时保持一致 */
+		targets: Map<number, string>;
+
+		/** 当前页可用于生成关键词片段的正文条件 */
+		content: ISearchTerm[];
 	};
 
 	/**
@@ -303,22 +337,75 @@ export class IndexStore {
 		};
 		if (q.length > 1024 || q.trim().split(/\s+/).length > 32) throw new Error("搜索条件过长");
 		if (this.last?.q !== q) {
-			const { where, params } = conditions(q);
+			const { sql, params, content, all } = conditions(q);
+
 			// 按主键区间扫描，让无命中的查询也能定期响应取消及其他请求
 			const rows: number[] = [];
+			const targets = new Map<number, string>();
+			const partial = new Map<number, number>();
 			const last = Number(this.db.prepare("SELECT max(n) AS n FROM activity").get()?.n ?? -1);
-			const statement = this.db.prepare("SELECT n FROM activity" + where + (where ? " AND " : " WHERE ") + "n>=? AND n<? ORDER BY n");
+			const statement = this.db.prepare(sql);
 			for (let start = 0; start <= last; start += 1024) {
 				if (start) await setImmediate();
 				signal?.throwIfAborted();
-				for (const row of statement.all(...params, start, start + 1024)) rows.push(Number(row.n));
+				for (const row of statement.all(...params, start, start + 1024)) {
+					const n = Number(row.n);
+					if (row.hits === undefined || row.hits === all) {
+						rows.push(n);
+						continue;
+					}
+
+					// 仅当两端都无法独立满足条件时合并，按结果 ID 导航，避免并行调用之间串配
+					const peer = Number(row.peer);
+					if (peer > n) partial.set(n, Number(row.hits));
+					else {
+						const first = partial.get(peer);
+						if (first === undefined || ((first | Number(row.hits)) >>> 0) !== all) continue;
+						targets.set(peer, String(row.id));
+						targets.set(n, String(row.id));
+						rows.push(peer, n);
+					}
+				}
 			}
-			this.last = { q, rows };
+			if (targets.size) rows.sort((a, b) => a - b);
+			this.last = { q, rows, targets, content };
 		}
-		const rows = this.last.rows;
-		const items = this.db.prepare("SELECT brief FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n")
-			.all(JSON.stringify(rows.slice(offset, offset + limit))).map(r => JSON.parse(String(r.brief)));
+		const { rows, targets, content } = this.last;
+
+		// 命中工具名或短属性时直接使用摘要，缺少正文才逐条读取本页的完整活动
+		const items: IRow[] = [];
+		const full = this.db.prepare("SELECT full FROM activity WHERE n=?");
+		const page = this.db.prepare("SELECT n,brief,peer FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n");
+		for (const item of page.iterate(JSON.stringify(rows.slice(offset, offset + limit)))) {
+			const row: IRow = JSON.parse(String(item.brief));
+			if (content.length) {
+				const n = Number(item.n);
+				const target = targets.get(n);
+				const paired = item.peer !== null;
+				const match = (content.length === 1 ? searchMatch(row, content, paired, row.toolName) : undefined) ??
+					searchMatch(JSON.parse(String(full.get(n)!.full)), content, paired, row.toolName);
+				if (match || target) row.match = target ? { ...match, target } : match;
+			}
+			items.push(row);
+		}
 		return { total: rows.length, items };
+	}
+
+	/**
+	 * 读取已配对工具结果的原请求，避免重复传输完整输出和双方证据
+	 * @param id 当前快照中的结果活动 ID
+	 * @returns 已脱敏的工具名和输入，无法唯一确认时返回空值
+	 */
+	request(id: string): IDetail["request"] {
+		const row = this.db.prepare("SELECT json_extract(r.brief,'$.toolName') AS name, c.full -> '$.attributes.input' AS input," +
+			" json_extract(c.full,'$.attributes.command') AS command FROM activity r JOIN activity c ON c.n=r.peer WHERE r.id=? AND r.kind='tool.result'").get(id);
+		if (!row || typeof row.name !== "string") return;
+		const input = row.input === null ? undefined : JSON.parse(String(row.input));
+		const command = typeof row.command === "string" && row.command !== input?.command && row.command !== input ? row.command : undefined;
+		const request: IDetail["request"] = { toolName: row.name };
+		if (input !== undefined) request.input = input;
+		if (command !== undefined) request.command = command;
+		return request;
 	}
 
 	/**

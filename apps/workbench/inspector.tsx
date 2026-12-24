@@ -8,7 +8,7 @@ import { InspectorCode, previewValue, sourceFile } from "./inspector-code.tsx";
 import { InspectorPatch } from "./inspector-patch.tsx";
 import { records, ToolDeclarations, WorldChanges } from "./context-details.tsx";
 import { activityBlocks, activityFields, ActivityValue, IndexTiming } from "./activity-details.tsx";
-import { activityTitle } from "./conversation.ts";
+import { activityTitle, oneLine } from "./conversation.ts";
 import type { IContributions, IEntity, IEvidenceRef, IInspector as Component, IMeasurement } from "@agent-insights/sdk";
 import type { IDetail, IRelated, ISnapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
@@ -67,7 +67,7 @@ export function useDetail(snapshot: string, entity: string, side = "after", watc
  * 为长文本和嵌套值提供可复制的独立块
  * @param props 标签、内容及展示模式
  */
-function Block({ name, label, value, type, collapsed = false }: {
+function Block({ name, label, value, type, collapsed = false, shownOutput }: {
 	/** 字段名称 */
 	name: string;
 
@@ -82,15 +82,25 @@ function Block({ name, label, value, type, collapsed = false }: {
 
 	/** 是否默认收起低频属性 */
 	collapsed?: boolean;
+
+	/** 已在输出区展示的内容，仅用于省略工具回执中重复的预览 */
+	shownOutput?: unknown;
 }) {
 	const [raw, setRaw] = useState(false);
 	const content = useMemo(() => format(value), [value]);
 
 	// 插件专属的 Markdown、表格和完整差异仍使用既有组件，预览不会改变复制内容
-	const preview = useMemo(() => type === "markdown" || type === "table" || type === "diff" ? undefined :
-		previewValue(name, value, type), [name, value, type]);
+	const preview = useMemo(() => {
+		if (type === "markdown" || type === "table" || type === "diff") return;
+		const body = previewValue(name, value, type);
+
+		// 回执重复输出时只预览其余字段，没有附加字段则收起整块，原文和复制仍保留完整回执
+		if (shownOutput !== undefined && body?.value === shownOutput && body.extra) return previewValue(name, body.extra);
+		return body;
+	}, [name, value, type, shownOutput]);
+	const duplicate = shownOutput !== undefined && preview?.value === shownOutput;
 	const Icon = preview && previewIcons[preview.kind];
-	return <details open={!collapsed} className="block" data-preview={preview?.kind}>
+	return <details open={!collapsed && !duplicate} className="block" data-preview={preview?.kind}>
 		<Summary>
 			{Icon && <Icon className="preview-icon"/>}
 			<span className="truncate" title={name}>{label && label !== name ? label + " · " : ""}{name}</span><i/>
@@ -305,13 +315,14 @@ interface IInspector {
  * 呈现执行详情、可检索的属性和来源提供的扩展
  * @param props 已解析的对象与快照
  */
-function Properties({ entity, data, extensions, metrics }: IInspector & {
-	/** 选中的完整对象 */
-	entity: IEntity;
+function Properties({ detail, data, extensions, metrics }: IInspector & {
+	/** 选中的完整对象及所在快照核实的调用参数 */
+	detail: IDetail;
 
 	/** 当前对象对应的计量读数 */
 	metrics: IMeasurement[];
 }) {
+	const { entity, request: toolRequest } = detail;
 	const extra = entity.attributes ?? {};
 	const blocks = extensions?.inspectors ?? [];
 	const handled = new Set(blocks.flatMap(b => b.fields));
@@ -323,7 +334,10 @@ function Properties({ entity, data, extensions, metrics }: IInspector & {
 	const declarations = context ? records(extra.toolGroups) : undefined;
 	const changes = context && extra.sourceType === "world_state" ? records(extra.stateDelta) : undefined;
 
-	// 用途、轨道和摘要已用于标题或专属说明，保留原始记录类别供复制和核对
+	// 已配对结果的原始类别在证据中核对，详情直接展示对应工具及其参数
+	if (toolRequest) handled.add("sourceType");
+
+	// 用途、轨道和摘要已用于标题或专属说明
 	if (described) {
 		handled.add("masked");
 		handled.add("displayName");
@@ -400,6 +414,9 @@ function Properties({ entity, data, extensions, metrics }: IInspector & {
 		{delivery && <button className="stretch" onClick={() => select(delivery.id, true, { view: "事件", panel: "详情" })}>{w("messageDelivery")}{delivery.sequence} · {activityTitle(delivery)}<i/><ArrowRight/></button>}
 		{read && <button className="stretch" onClick={() => {select(entity.id, true, { view: "文件" }); update({ drawer: undefined });}}>{fileIcon}{w("viewFileRead")}<i/><ArrowRight/></button>}
 		{versions.length > 0 && <button className="stretch" onClick={() => {move({ view: "文件", reveal: true }, true); update({ drawer: undefined });}}>{fileIcon}{versions.length}{w("fileVersions")}<i/><ArrowRight/></button>}
+		{/* 结构化参数中的命令和其余选项在同一块内预览，复制时保留整份参数 */}
+		{toolRequest?.command !== undefined && <Block name="command" label={w("command")} value={toolRequest.command}/>}
+		{toolRequest?.input !== undefined && <Block name="input" label={w("arguments")} value={toolRequest.input}/>}
 		{primary.filter(k => !handled.has(k) && Object.hasOwn(extra, k)).map(k => {
 			const value = extra[k];
 			const duplicate = (k === "input" || k === "arguments") && typeof extra.command === "string" &&
@@ -408,7 +425,8 @@ function Properties({ entity, data, extensions, metrics }: IInspector & {
 			// 只给有明确读取关系和源码路径的文件正文着色，终端控制序列仍由输出预览处理
 			const code = read && k === "output" && typeof extra.path === "string" && sourceFile.test(extra.path)
 				&& typeof value === "string" && !value.includes("\x1b");
-			return <Block key={k} name={k} label={blockLabels?.get(k)} value={value} type={code ? "code" : undefined} collapsed={!!duplicate}/>;
+			const label = blockLabels?.get(k);
+			return <Block key={k} name={k} label={label && labelText(label)} value={value} type={code ? "code" : undefined} collapsed={!!duplicate}/>;
 		})}
 		{entity.text !== undefined && <Block name={terminal ? w("result2") : w("text")} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
 		<details open>
@@ -436,6 +454,7 @@ function Properties({ entity, data, extensions, metrics }: IInspector & {
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
 		{fields.filter(field => !compact.includes(field)).map(([k, v]) => <Block key={k} collapsed={index && k === "timing"}
+			shownOutput={toolRequest && k === "receipt" ? extra.output : undefined}
 			label={index && k === "timing" ? w("rawIndexTime") : blockLabels?.has(k) ? labelText(blockLabels.get(k)!) : undefined}
 			name={context && k === "tools" ? w("knownTools") : context && k === "state" ? w("visibleStateFields") : k} value={v}/>)}
 		{changes && !!extra.state && Object.keys(extra.state).length > 0 && <Block name={w("recordedStateFields")} value={extra.state} collapsed/>}
@@ -620,7 +639,8 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 	const preview = canCompare && comparing && panel !== "详情";
 	const identity = detail?.entity ?? data.byId.get(selected);
 	const name = identity && activityTitle(identity);
-	const source = identity?.attributes?.sourceType;
+	const original = identity?.attributes?.sourceType;
+	const source = detail?.request ? oneLine(detail.request.toolName) : original;
 	const protocol = typeof source === "string" && source !== name ? source : undefined;
 	useLayoutEffect(() => {
 		previousScroll.current = undefined;
@@ -642,7 +662,9 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 					<i/>{elapsed(identity) !== undefined && <span className="mono">{duration(elapsed(identity))}</span>}
 					{identity.outcome && <Status value={identity.outcome}/>}
 				</div>
-				{detail ? <h2 title={identity.title}>{protocol && <code className="context-protocol">{protocol}</code>}{name}</h2> :
+				{detail ? <h2 title={detail.request ? [protocol, name].filter(Boolean).join(" · ") : identity.title}>
+					{protocol && <code className="context-protocol">{protocol}</code>}{name}
+				</h2> :
 					<strong className="truncate">{name}</strong>}
 			</div>}
 			{base && <div className="bar pinned">
@@ -662,10 +684,12 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 			<div hidden={preview} key={selected}>
 				{panel === "详情" && <>
 					{pinned && <p className="note">{w("baselineSetSelectAnotherActivityToCompare")}</p>}
-					<Properties entity={detail.entity} data={data} extensions={extensions} metrics={metrics}/>
+					<Properties detail={detail} data={data} extensions={extensions} metrics={metrics}/>
 				</>}
 				{panel === "状态" && <StateView data={data} detail={detail} base={pinned ? undefined : base}/>}
 				{panel === "关联" && <Relationships data={data} detail={detail} recheck={() => setGeneration(n => n + 1)}/>}
+				{panel === "证据" && detail.request && typeof original === "string" &&
+					<dl><ActivityValue name="sourceType" label={w("originalType")} value={original}/></dl>}
 				{panel === "证据" && (active ? <Evidence refData={active} records={evidence} record={record}
 					openSource={document.documentElement.dataset.server !== "true" && /\.(?:jsonl?|log|txt|ndjson)$/i.test(active.path) ? showSource : undefined}/> :
 					<div className="empty">{evidence.length ? <>{w("evidenceLocationExpired")}<button onClick={() => move({ record: 0 }, true)}>{w("showFirstEvidence")}</button></> : w("noEvidenceAttached")}</div>)}

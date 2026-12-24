@@ -1,13 +1,35 @@
 import { pluginText, quantity, w } from "./messages.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
 
+/** 列表摘要和完整活动提供的标题字段，工具名仅在已核实的结果摘要中提供 */
+type TActivityName = Pick<IRow, "title" | "attributes" | "titleMessage" | "kind" | "toolName">;
+
 /**
- * 优先使用插件解释的活动名称，保留配对和统计依赖的原始标题
+ * 翻译插件提供的活动用途，保留配对和统计依赖的原始标题
  * @param row 已脱敏的活动摘要或完整活动
  */
-export function activityTitle(row: Pick<IRow, "title" | "attributes" | "titleMessage" | "kind">): string {
+function activityPurpose(row: TActivityName): string {
 	const name = row.attributes?.displayName;
-	return typeof name === "string" && name.trim() ? pluginText(name, row.titleMessage) : row.kind === "command" && !row.titleMessage ? row.title : pluginText(row.title, row.titleMessage);
+	if (typeof name !== "string" || !name.trim()) return row.kind === "command" && !row.titleMessage ? row.title : pluginText(row.title, row.titleMessage);
+
+	// Claude Code 用调用用途拼接结果标题，词典中有完整译文或专属启动回执时优先保留
+	const title = pluginText(name, row.titleMessage);
+	if (!row.titleMessage && title === name && row.kind === "tool.result" && row.attributes?.sourceType === "tool_result" && name.endsWith("结果")) {
+		const prefix = name.slice(0, -2);
+		const operation = pluginText(prefix);
+		if (operation !== prefix) return operation + " · " + w("result");
+	}
+	return title;
+}
+
+/**
+ * 为时间轴和关联列表等单列标题补上已核实的工具名称
+ * @param row 已脱敏的活动摘要或完整活动
+ */
+export function activityTitle(row: TActivityName): string {
+	const title = activityPurpose(row);
+	const tool = typeof row.toolName === "string" && oneLine(row.toolName);
+	return tool && tool !== title ? tool + " · " + title : title;
 }
 
 /**
@@ -137,10 +159,10 @@ export function activityParts(row: IRow, chat?: IConversation) {
 	const role = messageRole(row);
 	const child = !!role && chat?.delegated.has(row.id);
 
-	// 兼容 Codex 工具的 protocol 和各插件提供的原始记录类别
-	const protocol = a?.sourceType ?? (row.kind === "tool" ? a?.protocol : undefined);
+	// 配对结果与原调用共用工具名称，未确认的记录保留原始类别，兼容 Codex 工具的 protocol
+	const protocol = row.toolName ?? a?.sourceType ?? (row.kind === "tool" ? a?.protocol : undefined);
 	const source = typeof protocol === "string" ? oneLine(protocol) : "";
-	let title = oneLine(messageLabel(row));
+	let title = oneLine(row.toolName ? activityPurpose(row) : messageLabel(row));
 	const value = a?.preview ?? a?.command ?? a?.path ?? row.text ?? a?.cwd;
 	let preview = typeof value === "string" ? oneLine(value) : "";
 

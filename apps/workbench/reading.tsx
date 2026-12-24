@@ -1,6 +1,6 @@
 import { tr } from "./i18n.ts";
 import { pluginText, quantity, w } from "./messages.ts";
-import type { IRow } from "../../packages/engine/protocol.ts";
+import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { activityLabel, failureKey, messageLabel, oneLine, type IConversation, type IReadingContext } from "./conversation.ts";
 import { Alert, CaretDown, CaretRight, Robot, User } from "./icons.ts";
 import { select } from "./model.ts";
@@ -13,8 +13,11 @@ export interface IEventSection {
 	/** 执行段之前的真实主线发言 */
 	message: IRow;
 
-	/** 命中筛选的活动数，包含已收起的后代 */
+	/** 参与当前范围的活动数，包含已收起的后代 */
 	count: number;
+
+	/** 关键词命中的位置数，一次跨调用和结果的组合只计一处 */
+	hits?: number;
 
 	/** 命中筛选并按已知调用去重的异常数 */
 	errors: number;
@@ -23,26 +26,31 @@ export interface IEventSection {
 /**
  * 按筛选前的发言边界统计事件段，避免把来源切换或轮次切换后的操作归到上一段
  * @param chat 当前快照的对话及前文索引
- * @param hits 查询、框选与异常条件的交集
+ * @param scope 可展示的活动范围，关键词搜索时包含上下文
+ * @param matches 关键词命中的活动及其组合定位目标
  */
-export function eventSections(chat: IConversation, hits: ReadonlySet<string>) {
+export function eventSections(chat: IConversation, scope: ReadonlySet<string>, matches?: ReadonlyMap<string, IRowMatch>) {
 	const byMessage = new Map<string, IEventSection>();
 	const byGroup = new Map<string, IEventSection>();
 	for (const [index, block] of chat.stream.entries()) {
 		if (!("activities" in block)) continue;
 		const message = chat.stream[index - 1];
-		if (!message || "activities" in message || !hits.has(message.id)) continue;
+		if (!message || "activities" in message || !scope.has(message.id)) continue;
 
 		// 只有发言和段首共享已核实的前文才能收起，缺少发言的筛选结果始终可读
 		const context = chat.context.get(message.id);
 		if (!context || context !== chat.context.get(block.id)) continue;
-		const section = { id: block.id, message, count: 0, errors: 0 };
+		const section: IEventSection = { id: block.id, message, count: 0, errors: 0 };
+		const targets = new Set<string>();
 		const failures = new Set<string>();
 		for (const row of block.activities) {
-			if (!hits.has(row.id)) continue;
+			if (!scope.has(row.id)) continue;
 			section.count++;
+			if (matches && !matches.has(row.id)) continue;
+			if (matches) targets.add(matches.get(row.id)?.target ?? row.id);
 			if (row.outcome === "failed" || row.outcome === "denied") failures.add(failureKey(row));
 		}
+		if (matches) section.hits = targets.size;
 		section.errors = failures.size;
 		if (section.count) {
 			byMessage.set(message.id, section);
@@ -66,13 +74,16 @@ export function SectionToggle({ section, closed, toggle }: {
 	/** 切换这一段的展开状态 */
 	toggle: () => void;
 }) {
-	const label = tr("web.toggleActivities", "{action}发言后的 {activities}", "{action} {activities} after this message", {
+	const count = section.hits === undefined ? quantity("activities", section.count) :
+		tr("web.groupHits", "命中 {hits} / {total}", "{hits} hits / {total}", { hits: section.hits, total: section.count });
+	const action = tr("web.toggleActivities", "{action}发言后的 {activities}", "{action} {activities} after this message", {
 		action: closed ? w("expand") : w("collapse2"), activities: quantity("activities", section.count)
 	});
+	const label = section.hits === undefined ? action : action + " · " + count;
 	return <button className="section-toggle" aria-expanded={!closed} aria-label={label} title={label}
 		onDoubleClick={e => e.stopPropagation()} onClick={e => {e.stopPropagation(); toggle();}}>
 		{!!section.errors && <span className="failed"><Alert/>{section.errors}</span>}
-		<span className="section-count">{quantity("activities", section.count)}</span>
+		<span className="section-count">{count}</span>
 		{closed ? <CaretRight/> : <CaretDown/>}
 	</button>;
 }

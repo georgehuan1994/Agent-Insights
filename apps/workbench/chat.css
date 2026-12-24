@@ -203,7 +203,26 @@
 	background:var(--hover);
 }
 @container process (max-width:490px) {
-	.process-activity>.mono:last-child { display:none; }
+	.process-activity>small.mono:last-of-type { display:none; }
+}
+/* 第二行独占标题和时间下方的空间，原摘要和右侧状态仍按原列对齐 */
+.process-activity:has(.match-excerpt) {
+	position:relative;
+	height:46px;
+	padding-bottom:18px;
+}
+.process-activity .match-excerpt {
+	position:absolute;
+	bottom:2px;
+	left:52px;
+	width:calc(100% - 64px);
+}
+.process-activity[data-child=true] .match-excerpt {
+	left:70px;
+	width:calc(100% - 82px);
+}
+.conversation .message .match-excerpt {
+	padding-left:21px;
 }
 .process-activity>svg {
 	color:var(--icon);
@@ -248,7 +267,7 @@
 }
 @media(max-width:560px) {
 	.directory-open span,.directory-open svg:last-child,
-	.process-activity .mono:last-child {
+	.process-activity>small.mono:last-of-type {
 		display:none;
 	}
 	.process-error {

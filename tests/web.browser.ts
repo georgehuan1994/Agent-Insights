@@ -1443,6 +1443,115 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	assert.deepEqual(errors, []);
 });
 
+test("Claude 搜索保留对话和事件上下文，组合命中只定位到同一次调用的结果", { timeout: 45_000 }, async t => {
+	assert.ok(executablePath);
+	const root = mkdtempSync(join(tmpdir(), "insights-search-"));
+	const project = join(root, "claude", "projects", "D--demo");
+	mkdirSync(project, { recursive: true });
+	const sessionId = "123e4567-e89b-42d3-a456-426614174009";
+	const lines: object[] = [{ type: "user", uuid: "q", message: { content: "核对工具输出" } }];
+
+	// 两处关键词分别藏在同次调用的长命令和输出末尾，另一次输出专供排除错误组合
+	for (let i = 0; i < 16; i++) {
+		const id = "call-" + i;
+		const command = i === 7 ? "echo " + "prefix ".repeat(60) + "needle-request" : "echo " + i;
+		const output = i === 7 ? "line ".repeat(80) + "needle-result" : i === 8 ? "another-result" : "done " + i;
+		lines.push({ type: "assistant", uuid: id, message: { id, content: [
+			{ type: "tool_use", id, name: "Bash", input: { command, description: "核对样例 " + i } }
+		] } }, { type: "user", uuid: "reply-" + i, sourceToolAssistantUUID: id, toolUseResult: { stdout: output, exitCode: 0 },
+			message: { content: [{ type: "tool_result", tool_use_id: id, content: output }] } });
+	}
+	writeFileSync(join(project, sessionId + ".jsonl"), lines.map(row => JSON.stringify({ sessionId, ...row })).join("\n") + "\n");
+	const url = await startWorkbench(t, root);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 980 } });
+	page.setDefaultTimeout(6000);
+	await page.goto(url);
+	await page.locator("article.message.user").filter({ hasText: "核对工具输出" }).waitFor();
+	const query = page.locator("#query");
+	const count = page.locator(".match-count");
+	const hits = page.locator("#events [data-search=hit]");
+	const gap = page.locator("#events .search-gap").first();
+	const clear = page.getByRole("button", { name: "清除筛选", exact: true });
+
+	// 只输入关键词不浏览，清空后应回到原先展开的长段末尾
+	const list = page.locator("#events");
+	await list.locator(".process-toggle").last().click();
+	await list.locator(".process-activity").first().waitFor();
+	await list.evaluate(el => {el.scrollTop = el.scrollHeight;});
+	const last = list.locator(".process-activity").filter({ hasText: "done 15" });
+	await last.waitFor();
+	const before = await list.evaluate(el => el.scrollTop);
+	assert.ok(before > 0);
+	await query.fill("needle");
+	await count.filter({ hasText: /^2$/ }).waitFor();
+	await clear.click();
+	await last.waitFor();
+	assert.ok(Math.abs(await list.evaluate(el => el.scrollTop) - before) <= 1);
+	await list.evaluate(el => {el.scrollTop = 0;});
+	await list.locator('.process-toggle[aria-expanded="true"]').click();
+
+	// 搜索临时展开命中段，两个窗口重叠时只保留四个未命中的邻居
+	await query.fill("needle");
+	await count.filter({ hasText: /^2$/ }).waitFor();
+	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["needle", "needle"]);
+	assert.equal(await hits.locator(".activity-preview").count(), 2);
+	assert.equal(await page.locator(".process-activity[data-search=near]").count(), 4);
+	await gap.click();
+	await page.locator("#events .search-gap[aria-expanded=true]").first().click();
+	await query.press("Enter");
+	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
+	await query.press("Shift+Enter");
+	await count.filter({ hasText: /^2 \/ 2$/ }).waitFor();
+
+	// 工具结果直接呈现请求参数和返回值，原始类型仍在证据中可核对
+	const result = page.locator(".process-activity[aria-current=true]");
+	assert.equal(await result.locator(".activity-source").innerText(), "Bash");
+	const detail = page.locator("#detail");
+	await detail.locator("h2").filter({ hasText: /Bash\s*执行命令结果/ }).waitFor();
+	const input = detail.locator('.block[open][data-preview="command"]').first();
+	await input.filter({ hasText: "needle-request" }).filter({ hasText: "核对样例 7" }).waitFor();
+	await detail.locator(".block[open]").filter({ hasText: "needle-result" }).first().waitFor();
+	assert.doesNotMatch(await detail.innerText(), /tool_result/);
+	await page.getByRole("tab", { name: "证据", exact: true }).click();
+	await detail.getByText("tool_result", { exact: true }).first().waitFor();
+	const id = await result.getAttribute("data-entity");
+	assert.ok(id);
+	await clear.click();
+	await hits.first().waitFor({ state: "detached" });
+	await result.waitFor();
+	assert.equal(await result.getAttribute("data-entity"), id);
+	await query.fill("needle-request another-result");
+	await count.filter({ hasText: /^0$/ }).waitFor();
+	await query.fill("needle-request needle-result");
+	await count.filter({ hasText: /^1$/ }).waitFor();
+	await hits.first().click();
+	await page.getByRole("button", { name: "下一处命中", exact: true }).click();
+	await result.filter({ hasText: "needle-result" }).waitFor();
+
+	// 两个视图都保留匹配两端，清空后还原行高并继续显示主动定位的结果
+	await page.keyboard.press("Alt+2");
+	await page.locator(".event[data-search=hit]").last().waitFor();
+	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["needle-request", "needle-result"]);
+	assert.equal(await count.innerText(), "1");
+	await page.getByRole("button", { name: "切换到平铺视图" }).click();
+	await page.getByRole("button", { name: "切换到层级视图" }).waitFor();
+	await gap.click();
+	await page.locator("#events .search-gap[aria-expanded=true]").first().click();
+	await clear.click();
+	await hits.first().waitFor({ state: "detached" });
+	const selected = page.locator('.event[aria-selected=true]');
+	await selected.waitFor();
+	assert.equal(await selected.getAttribute("data-entity"), id);
+	assert.equal(await selected.locator(".match-excerpt").count(), 0);
+	assert.ok(await selected.evaluate(el => {
+		const box = el.getBoundingClientRect();
+		const list = el.closest("#events")!.getBoundingClientRect();
+		return box.top >= list.top && box.bottom <= list.bottom;
+	}));
+});
+
 test("Claude 同次失败保留两份证据，读取不生成修改版本，累计耗时采用起止区间", { timeout: 45_000 }, async t => {
 	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-read-"));
