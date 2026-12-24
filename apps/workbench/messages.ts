@@ -41,6 +41,7 @@ const quantities = {
 	versions: ["个版本", "version", "versions"],
 	reads: ["次读取", "read", "reads"],
 	items: ["项", "item", "items"],
+	tokens: ["Token", "token", "tokens"],
 	tools: ["项工具", "tool", "tools"],
 	namespaces: ["个命名空间", "namespace", "namespaces"],
 } as const;

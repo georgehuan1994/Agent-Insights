@@ -7,23 +7,8 @@ import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.
 import { Workspace } from "../../packages/engine/workspace.js";
 
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
-let flameAssets: Set<string> | undefined;
 const language = new AsyncLocalStorage<ReturnType<typeof localeContext>>();
 setLocaleProvider(() => language.getStore());
-
-/**
- * 只放行火焰图入口与构建时逐项校验的离线资源
- * @param path 同源静态路径，如 `/flame/frame.js`
- */
-function flameAsset(path: string) {
-	if (!path.startsWith("/flame/")) return false;
-	if (!flameAssets) {
-		const manifest = JSON.parse(readFileSync(new URL("./web/flame/manifest.json", import.meta.url), "utf8"));
-		flameAssets = new Set(["/flame/index.html", "/flame/frame.js",
-			...Object.keys(manifest.sha256).map(name => "/flame/upstream/" + name)]);
-	}
-	return flameAssets.has(path);
-}
 
 /**
  * 只返回工作台构建中的固定资源，拒绝任意文件读取
@@ -32,13 +17,14 @@ function flameAsset(path: string) {
  * @param options 当前服务的部署模式
  */
 function asset(path: string, response: ServerResponse, options: IServerOptions) {
-	const name = path === "/" ? "index.html" : /^\/assets\/[a-zA-Z0-9_-]+\.(css|js)$/.test(path) || flameAsset(path) ? path.slice(1) : undefined;
+	const timeline = path === "/flame/index.html" || path === "/flame/frame.js";
+	const name = path === "/" ? "index.html" : /^\/assets\/[a-zA-Z0-9_-]+\.(css|js)$/.test(path) || timeline ? path.slice(1) : undefined;
 	if (!name) return response.writeHead(404).end();
 
-	// 工作台自身拒绝嵌入，仅允许火焰图文档由本机同源页面加载
+	// 工作台自身拒绝嵌入，仅允许时间轴文档由本机同源页面加载
 	if (path === "/") response.setHeader("Content-Security-Policy", policy + "frame-src 'self'; frame-ancestors 'none'");
 	if (path === "/flame/index.html") response.setHeader("Content-Security-Policy", policy + "frame-ancestors 'self'");
-	const type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "text/javascript" : name.endsWith(".json") ? "application/json" : "text/html";
+	const type = name.endsWith(".css") ? "text/css" : name.endsWith(".js") ? "text/javascript" : "text/html";
 	let body = readFileSync(fileURLToPath(new URL("./web/" + name, import.meta.url)));
 	if (path === "/") {
 		const attributes = (options.remote ? ' data-server="true"' : "") + (options.service ? ' data-managed="true"' : "")

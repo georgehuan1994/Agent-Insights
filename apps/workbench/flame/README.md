@@ -1,20 +1,20 @@
-# DevTools 时间轴
+# 工作台时间轴
 
-此目录使用 [Chrome DevTools Frontend](https://github.com/ChromeDevTools/devtools-frontend) 预编译的 `PerfUI.FlameChart`。上游负责绘图、刻度、命中和手势处理。工作台提供同一时钟的活动摘要，将图中的下标映射回快照内的活动标识。
+工作台把同一时钟内的活动投影到轨道上，独立的同源页面用 Canvas 2D 绘制。图中的点、条带和柱子都可通过活动 ID 回到检查器。证据正文与文件内容留在工作台。
 
-时间轴和顺序轴都使用 DevTools 的 `modern` 导航模式。鼠标在图表或轨道名称上滚动时，轨道和名称一起上下移动。按住 Shift 滚动、触控板横滑、横向拖动画布或拖动底部滑块可以平移。按住 Ctrl 滚动会围绕图表中的指针位置缩放。子页在 macOS 上也将 Ctrl 映射到上游的缩放操作。
+## 从活动到画布
 
-底部滑块与画布、工具栏和列表定位共用同一个可见区间。聚焦滑块后，用左右方向键微调，Page Up 和 Page Down 移动一屏，Home 和 End 移到两端。按住 Shift 拖动画布可以框选分析区间，平移、缩放和返回全局均保留框选。
+- [timeline-data.ts](../timeline-data.ts) 计算时钟坐标，划分轨道，确认派发与调用的归属。只有同一时钟、已确认归属且位于派发区间内的子调用才能嵌入父条带。
+- [timeline.tsx](../timeline.tsx) 管理轨道顺序、显示偏好、候选选择和工具栏。通过 [contract.ts](contract.ts) 分开传递轨道数据和交互状态，平移、缩放与选择复用同一份活动索引。
+- [layout.ts](layout.ts) 计算重叠层、并行派发和输出分桶。只汇总 `tokens.output` 的 `delta` 读数，单位为 `token`。区间锚定时钟起点，左闭右开，最后一区间包含末端。主助手和子代理分别计数。
+- [draw.ts](draw.ts) 绘制标尺、活动、输出和选中标记。每帧只登记可见图形的命中区域，[hit-test.ts](hit-test.ts) 据此识别嵌套调用和密集候选。
+- [frame.ts](frame.ts) 管理子页面生命周期、鼠标与键盘交互、滚动条和重绘。面板放大与时间缩放分别控制可见行数和时间范围，保持已框选的分析区间。
 
-DevTools 加载时会扩展 DOM 原型。独立的同源页面将这些扩展限制在子窗口中。父页面通过 `contract.ts` 声明的接口更新状态，证据正文和文件内容留在工作台。子页面只加载本机资源，使用内存中的设置和本地中英文词典。
+## 离线分发与验证
 
-## 离线资源
+`pnpm build` 将脚本及其依赖打成 `dist/web/flame/frame.js`，从同目录的 `index.html` 相对加载。保留这两个路径，旧版升级器会在启用候选前逐项核验。CLI 仅允许访问这两个时间轴文件，静态演示复用同一目录。
 
-`upstream/manifest.json` 记录了官方修订、资源基址和每个文件的 SHA-256。`devtools.json.gz` 保存相对路径与原始 UTF-8 文本的映射。构建时逐项校验后展开，保留上游模块之间的相对路径。发行目录同时包含 Chromium 许可和引入的第三方许可。
-
-## 更新上游版本
-
-1. 在仓库根目录将 `scripts/sync-devtools.mjs` 中的 `revision` 改为目标提交的完整哈希。运行 `node scripts/sync-devtools.mjs`，只有这一步需要联网。
-2. 检查清单差异及随附的许可。同步脚本跟踪静态模块依赖，另行收集动态加载的浏览器平台模块和中英文词典。上游新增动态依赖时应将实际使用的资源明确加入清单。
-3. 对照目标版本的 `FlameChartDataProvider` 和 `FlameChartDelegate` 核对适配层。用合成样本检查深浅主题、末端点、重叠区间、顺序轴和快捷键。
-4. 依次运行 `pnpm check`、`pnpm test` 和 `pnpm test:web`。浏览器测试覆盖静态资源限制、真实绘制、框选和十万条活动下的缩放。
+1. 运行 `pnpm check` 和 `pnpm test`，检查轨道投影、布局、升级器与离线归档。
+2. 运行 `pnpm test:web`，核对缩放、平移、框选及真实活动定位。十万条混合活动样本会报告画布点击至检查器详情加载的 P95 延迟和连续缩放、平移帧率。
+3. 运行 `pnpm test:pages`，确认静态演示在子路径下可直接点击文件轨进入修改详情。
+4. 验证发行包时，按 [release-check 工作流](../../../.github/workflows/release-check.yml) 将生成的 CLI 归档安装到独立目录。运行 `node scripts/verify-install.mjs <安装目录>`，验证离线演示的文件轨点击和个人服务器。

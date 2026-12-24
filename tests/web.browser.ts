@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { chromium, type Locator } from "playwright-core";
+import type { TFlameWindow } from "../apps/workbench/flame/contract.ts";
 import type { ICatalog, TChanges } from "../packages/engine/protocol.js";
 import { executablePath } from "./chromium.js";
 
@@ -220,11 +221,149 @@ test("桌面默认分栏随窗口缩放，手动尺寸在刷新后保留，双�
 	assert.equal(await page.locator("#catalog").evaluate(el => el.clientWidth), 324);
 	assert.equal(await page.locator("#inspector").evaluate(el => el.clientWidth), 571);
 	assert.equal(await page.locator("#overview").evaluate(el => el.clientHeight), 220);
+
+	// 临时放大时随窗口缩放，还原和刷新都回到上次手动设置的像素高度
+	const enlarge = page.getByRole("button", { name: "放大时间轴面板" });
+	const restore = page.getByRole("button", { name: "还原时间轴面板" });
+	const divider = page.getByRole("separator", { name: "调整时间轴高度" });
+	await enlarge.click();
+	await restore.waitFor();
+	await page.setViewportSize({ width: 1366, height: 768 });
+	await page.waitForFunction(() => {
+		const overview = document.getElementById("overview")!.clientHeight;
+		const results = document.getElementById("results")!.clientHeight;
+		return Math.abs(overview - (overview + results) * .6) < 1;
+	});
+	await restore.click();
+	await page.waitForFunction(() => document.getElementById("overview")!.clientHeight === 220);
+	await enlarge.click();
+	await restore.waitFor();
+	await page.setViewportSize(viewport);
+	await page.reload();
+	await enlarge.waitFor();
+	assert.equal(await page.locator("#overview").evaluate(el => el.clientHeight), 220);
+
+	// 从临时放大直接收起只保留工具栏，下次展开恢复原来的手动高度
+	await enlarge.click();
+	await page.getByRole("button", { name: "收起时间轴" }).click();
+	await page.waitForFunction(() => document.getElementById("overview")!.clientHeight === 32);
+	await page.getByRole("button", { name: "展开时间轴" }).click();
+	await page.waitForFunction(() => document.getElementById("overview")!.clientHeight === 220);
+
+	// 在放大模式下主动拖动或用方向键调整会恢复常规模式，双击分隔条和重置布局都清除手动高度
+	await enlarge.click();
+	await divider.press("ArrowUp");
+	await enlarge.waitFor();
+	await page.waitForFunction(() => {
+		const saved = JSON.parse(localStorage.getItem("ai.layout")!);
+		return saved.height > 220 && saved.height === document.getElementById("overview")!.clientHeight;
+	});
+	await enlarge.click();
+	await divider.dblclick();
+	await checkDefault();
+	await enlarge.click();
 	await right.press("ArrowRight");
 	await page.locator("#show-settings").click();
 	await page.getByRole("menuitem", { name: "重置布局" }).click();
 	await checkDefault();
+	await enlarge.waitFor();
 	await page.locator(".shell.light").waitFor();
+});
+
+test("TAA 执行概览默认展示五条主轨道，放大和还原面板保留选择、书签、视窗与分析区间", { timeout: 30_000 }, async t => {
+	assert.ok(executablePath);
+	const url = await startWorkbench(t, ["--demo"]);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 940 } });
+	page.setDefaultTimeout(6000);
+	const errors: string[] = [];
+	page.on("pageerror", error => errors.push(error.message));
+	await page.goto(url);
+	const selected = page.locator('.process-activity[aria-current="true"]').filter({ hasText: "读取文件" });
+	await selected.waitFor();
+	const frame = page.frameLocator('iframe[title="执行轨道"]');
+	const canvas = frame.locator("canvas").first();
+	const bar = frame.getByRole("scrollbar", { name: "水平平移" });
+	const range = page.getByRole("button", { name: "清除分析区间" });
+	const bookmark = page.getByRole("button", { name: "标记当前活动" });
+	const overview = page.locator("#overview");
+
+	// 初始视图无需滚动即可看到最后的子代理轨道，排在主轨之后的原始记录仍可访问
+	const tracks = frame.locator("aside section > div");
+	const agent = frame.locator('aside section > div[data-visual="agent"]');
+	await agent.waitFor();
+	assert.deepEqual(await tracks.evaluateAll(rows => rows.slice(0, 5).map(row => row.getAttribute("data-visual"))),
+		["prompt", "output", "file", "command", "agent"]);
+	const agentBox = (await agent.boundingBox())!;
+	assert.ok(agentBox.y + agentBox.height <= (await bar.boundingBox())!.y + 1);
+	await page.locator(".chart-hint").filter({ hasText: /主助手.*子代理/ }).waitFor();
+
+	// 先标记所选文件读取，再框选一段与当前视窗不同的范围，防止放大面板误触发时间缩放
+	await bookmark.click();
+	const box = (await canvas.boundingBox())!;
+	await page.mouse.move(box.x + box.width * .05, box.y + 38);
+	await page.keyboard.down("Shift");
+	await page.mouse.down();
+	await page.mouse.move(box.x + box.width * .75, box.y + 38, { steps: 5 });
+	await page.mouse.up();
+	await page.keyboard.up("Shift");
+	await range.waitFor();
+	await page.getByRole("button", { name: "放大", exact: true }).click();
+	await frame.locator('#scrollbar[aria-disabled="false"]').waitFor();
+
+	/** 记录工作台与图表分别维护的状态，避免只通过面板尺寸判断还原成功 */
+	const snapshot = async () => ({
+		selection: await selected.getAttribute("data-entity"),
+		bookmark: await bookmark.getAttribute("aria-pressed"),
+		range: await range.getAttribute("title"),
+		start: await bar.getAttribute("aria-valuenow"),
+		width: (await bar.locator("span").boundingBox())!.width,
+	});
+	const before = await snapshot();
+	assert.equal(before.bookmark, "true");
+	const height = (await overview.boundingBox())!.height;
+	await page.getByRole("button", { name: "放大时间轴面板" }).click();
+	await page.getByRole("button", { name: "还原时间轴面板" }).waitFor();
+	assert.ok((await overview.boundingBox())!.height > height * 1.7);
+	assert.deepEqual(await snapshot(), before);
+	await page.getByRole("button", { name: "还原时间轴面板" }).click();
+	await page.getByRole("button", { name: "放大时间轴面板" }).waitFor();
+	assert.ok(Math.abs((await overview.boundingBox())!.height - height) < 1);
+	assert.deepEqual(await snapshot(), before);
+
+	// 同一毫秒的模型输出和文件编辑各自可选，三个内层调用之间的空白仍属于父代理
+	await range.click();
+	await page.getByRole("button", { name: "返回全局" }).click();
+	await frame.locator('#scrollbar[aria-disabled="true"]').waitFor();
+	assert.deepEqual(errors, []);
+	const current = page.locator('.process-activity[aria-current="true"]');
+	for (const [track, ms, sequence, caption] of [
+		["output", 42967, 31, "模型响应"],
+		["file", 42967, 33, "Edit"],
+		["agent", 12300, 50, "Grep"],
+		["agent", 14800, 53, "TAA.cpp"],
+		["agent", 17000, 56, "ViewState.cpp"],
+		["agent", 18000, 13, "Explore"],
+	] as const) {
+		// 演示会话的两轮从首条指令到末次回答共 59425 毫秒，定位时使用各轨道自身的中线
+		const row = (await frame.locator('aside section > div[data-visual="' + track + '"]').boundingBox())!;
+		await canvas.click({ position: { x: box.width * ms / 59425, y: row.y - box.y + row.height / 2 } });
+		await page.locator("#detail .identity").getByText("#" + sequence, { exact: true }).waitFor();
+		await current.filter({ hasText: caption }).waitFor();
+	}
+
+	// 用户调整的顺序优先于五条主轨道的默认顺序，隐藏指令轨道后刷新也不应自动补回
+	await page.getByRole("button", { name: "管理轨道" }).click();
+	await page.getByRole("button", { name: "上移文件操作" }).click();
+	await page.getByRole("checkbox", { name: /用户指令/ }).click();
+	await page.keyboard.press("Escape");
+	await page.reload();
+	await agent.waitFor();
+	assert.deepEqual(await tracks.evaluateAll(rows => rows.slice(0, 4).map(row => row.getAttribute("data-visual"))),
+		["file", "output", "command", "agent"]);
+	assert.equal(await frame.locator('aside section > div[data-visual="prompt"]').count(), 0);
+	assert.deepEqual(errors, []);
 });
 
 test("工作区设置复用会话旁的标签页，分类滚动、搜索和快捷浮窗共用偏好", { timeout: 30_000 }, async t => {
@@ -630,7 +769,7 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 	await waitForMarker(true);
 	assert.equal(await entity("first").getAttribute("aria-selected"), "true");
 
-	// 火焰图中的框选限制分析范围，缩放和恢复全局不应悄悄清除范围
+	// 时间轴中的框选限制分析范围，缩放和恢复全局不应悄悄清除范围
 	await page.mouse.move(box.x + box.width * .15, box.y + failure.y);
 	await page.keyboard.down("Shift");
 	await page.mouse.down();
@@ -875,25 +1014,35 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 		assert.ok(Math.abs(track.width - box.width) < 1 && track.y >= box.y + box.height - 1);
 		assert.equal((await thumb.boundingBox())!.width, track.width);
 
-		// 滚到底部后，沿轨道名称中心线点击最后一项计量，验证画布没有被滑块覆盖
+		// 滚到底部后点击末轨，时间轴是第 6930 毫秒的权限记录，顺序轴是第 15 项的输出计量
 		const top = await labels.evaluate(el => el.getBoundingClientRect().y);
 		await canvas.hover();
 		await page.mouse.wheel(0, 5000);
 		await chart.waitForFunction(() => document.querySelector("aside section")!.getBoundingClientRect().bottom <= document.querySelector("#scrollbar")!.getBoundingClientRect().top);
-		const last = (await frame.getByText("输出 Token", { exact: true }).boundingBox())!;
+		const last = (await frame.getByText(sequence ? "输出 Token" : "权限", { exact: true }).boundingBox())!;
 		assert.ok(last.y + last.height <= track.y && last.y >= box.y);
 		assert.equal((await thumb.boundingBox())!.width, track.width);
-		await page.mouse.move(box.x + box.width * (sequence ? 14 / 15 : .9), last.y + last.height / 2);
-		await page.locator(".chart-hint").filter({ hasText: "汇总验证结果" }).waitFor();
+		await page.mouse.move(box.x + box.width * (sequence ? 14 / 15 : 6930 / 14320), last.y + last.height / 2);
+		await page.locator(".chart-hint").filter({ hasText: sequence ? "汇总验证结果" : "允许修改工作区" }).waitFor();
 		await page.mouse.down();
 		await page.mouse.up();
-		await page.locator('[data-entity="summarize"][aria-selected=true]').waitFor();
+		await page.locator(sequence ? '[data-entity="summarize"][aria-selected=true]' : '[data-entity="write"][aria-selected=true]').waitFor();
 
 		// 轨道名称也能滚回第一层，普通滚动不应改变倍率
 		await page.mouse.move(last.x + 10, last.y + last.height / 2);
 		await page.mouse.wheel(0, -5000);
 		await chart.waitForFunction(y => document.querySelector("aside section")!.getBoundingClientRect().y === y, top);
 		assert.equal((await thumb.boundingBox())!.width, track.width);
+
+		// 时间轴的输出柱在指令下方，按模型开始时刻定位，避免把整段模型耗时当成输出
+		if (!sequence) {
+			const output = (await frame.getByText("输出 Token", { exact: true }).boundingBox())!;
+			const x = box.x + box.width * 12200 / 14320, y = output.y + output.height / 2;
+			await page.mouse.move(x, y);
+			await page.locator(".chart-hint").filter({ hasText: "汇总验证结果" }).waitFor();
+			await page.mouse.click(x, y);
+			await page.locator('[data-entity="summarize"][aria-selected=true]').waitFor();
+		}
 
 		// 从全局框选一段含一次失败的区间，顺序轴从首项 #1 到末项 #16
 		const y = box.y + 38;
@@ -1807,7 +1956,7 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	assert.deepEqual(errors, []);
 });
 
-test("从 Copilot 事件定位火焰图时保留缩放，工具卡片和模型提议只累计一次耗时", { timeout: 45_000 }, async t => {
+test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型提议只累计一次耗时", { timeout: 45_000 }, async t => {
 	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-timing-"));
 	const chat = join(root, "Code", "User", "workspaceStorage", "sample", "chatSessions");
@@ -2783,4 +2932,158 @@ test("浏览器语言、扩展词典与旧链接共用会话定位，离线切�
 	await current.waitFor();
 	assert.match(await current.innerText(), text);
 	assert.deepEqual(failures, []);
+});
+
+test("并行同名代理在合并、展开和反向定位时保留真实调用，堆叠输出可选中原响应", { timeout: 30_000 }, async t => {
+	assert.ok(executablePath);
+	const root = mkdtempSync(join(tmpdir(), "insights-parallel-"));
+	t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "parallel-test", main: "index.ts" }));
+
+	// 两个同名代理同时执行 Read，只有第二个失败，主线与第二个代理同一时刻返回响应
+	writeFileSync(join(root, "index.ts"), `export default {
+		id: "parallel-test", name: "并行派发", apiVersion: 1, version: "1.0.0",
+		contributes: { metrics: [{ id: "tokens.output", title: "输出", mode: "delta", unit: "token", aggregation: "sum" }] },
+		source: {
+			async *discover() { yield { id: "parallel", title: "并行回归", entries: [{ id: "pair" }] }; },
+			async *open() {
+				const rows = [
+					["start", "event", "开始", 0], ["a", "agent", "Explore", 1000, 6000],
+					["b", "agent", "Explore", 1500, 6000], ["ra", "tool", "Read", 2500, 1000],
+					["rb", "tool", "Read", 2500, 1000], ["main", "message.assistant", "主线响应", 5000],
+					["child", "message.assistant", "并行响应", 5000], ["end", "event", "结束", 10000]
+				];
+				yield {
+					entities: rows.map(([id, kind, title, start, duration], sequence) => ({ id, kind, title, sequence, start, duration,
+						type: duration ? "span" : "event", outcome: id === "rb" ? "failed" : "success", evidence: [] })),
+					relations: [["a", "ra"], ["b", "rb"], ["b", "child"]].map(([from, to]) => ({ from, to, kind: "contains", confidence: "confirmed" })),
+					measurements: ["main", "child"].map((subject, i) => ({ subject, scope: subject, metric: "tokens.output",
+						value: i ? 44 : 249, mode: "delta", unit: "token" }))
+				};
+			}
+		}
+	}`);
+	const url = await startWorkbench(t, ["plugin", "dev", root, "--root", root]);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
+	page.setDefaultTimeout(5000);
+	const errors: string[] = [];
+	page.on("pageerror", e => errors.push(e.message));
+	await page.goto(url);
+	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	const frame = page.frameLocator("iframe");
+	const agent = frame.locator('[data-visual="agent"]');
+	const canvas = frame.locator("canvas");
+	const toggle = agent.getByRole("button");
+	const bar = frame.locator("#scrollbar");
+	await toggle.waitFor();
+	assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+	assert.ok(await agent.evaluate(row => row.classList.contains("error")));
+
+	/**
+	 * 按时间轴上可见条带的相对位置点击，避开轨道文字和边框
+	 * @param row 目标轨道
+	 * @param x 全局时间占比
+	 * @param y 轨道内部高度占比
+	 */
+	async function point(row: Locator, x: number, y: number) {
+		const line = (await row.boundingBox())!, box = (await canvas.boundingBox())!;
+		await page.mouse.click(box.x + x * box.width, line.y + y * line.height);
+	}
+
+	/**
+	 * 从实际选中行核对调用身份，同名时不能单凭详情标题判断
+	 * @param id 合成样本的原始标识
+	 */
+	const selected = (id: string) => page.locator('#events [data-entity="' + id + '"][aria-selected=true]').waitFor();
+
+	// 紧凑时先点第一个调用，再点右端的 +1 展开，第二行应能独立选中
+	await point(agent, .30, .5);
+	await selected("ra");
+	await point(agent, .965, .5);
+	await frame.locator('div[data-visual="agent"] button[aria-expanded="true"]').waitFor();
+	await point(agent, .30, .75);
+	await selected("rb");
+	await page.getByRole("button", { name: "还原时间轴面板" }).click();
+	await point(agent, .60, .5);
+	await selected("b");
+	await page.locator('#events [data-entity="ra"]').click();
+	await point(agent, .60, .5);
+	await selected("a");
+	assert.equal(await bar.getAttribute("aria-disabled"), "true");
+	await page.locator(".exceptions").filter({ hasText: "异常 1" }).waitFor();
+
+	// 同刻输出柱应同时保留两种来源，直接从候选列表定位子代理响应
+	const output = frame.locator('[data-visual="output"]');
+	const area = (await output.boundingBox())!, box = (await canvas.boundingBox())!;
+	await page.mouse.move(box.x + box.width * .51, area.y + area.height / 2);
+	await frame.locator("#tooltip").filter({ hasText: /293 Tokens.*249.*44$/ }).waitFor();
+	await point(output, .51, .5);
+	const dialog = page.getByRole("dialog", { name: /选择活动/ });
+	await dialog.getByText("主助手 249 Token", { exact: true }).waitFor();
+	await dialog.getByText("子代理 44 Token", { exact: true }).click();
+	await selected("child");
+	assert.deepEqual(errors, []);
+});
+
+test("视窗边缘按实际成员命中重叠条，离屏输出不参与点击，键盘定位保留倍率", async t => {
+	assert.ok(executablePath);
+	const url = await startWorkbench(t, ["--demo"]);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ viewport: { width: 1000, height: 260 } });
+	await page.goto(url + "flame/index.html");
+	const canvas = page.locator("canvas");
+	await page.evaluate(() => {
+		const api = (window as typeof window & TFlameWindow).flame;
+
+		// 前七层占满窗口，第八层两项重叠，前一项和两次模型读数均落在窗口左侧
+		const busy = Array.from({ length: 7 }, (_, id) => ({ id: "task-" + id, title: "任务", start: 0, end: 1000 }));
+		const samples = [599.8, 599.9].map(start => ({ id: "m-" + start, title: "响应", start, end: start, value: 10 }));
+		api.mount({ full: [0, 1000], sequence: false, tracks: [
+			{ key: "output", title: "输出", visual: "output", entries: samples },
+			{ key: "command", title: "任务", visual: "command", entries: [...busy,
+				{ id: "early", title: "先结束", start: 0, end: 400 },
+				{ id: "late", title: "后结束", start: 300, end: 1000 }] },
+		] }, {
+			/**
+			 * 记录点选的唯一活动
+			 * @param id 命中的活动标识
+			 */
+			select(id) { document.body.dataset.selection = id; },
+
+			/**
+			 * 记录重叠候选，便于区分误命中与单选
+			 * @param ids 同一指针位置命中的活动标识
+			 */
+			cluster(ids) { document.body.dataset.selection = ids.join(","); },
+
+			/**
+			 * 记录键盘定位产生的视窗
+			 * @param view 当前时钟的可见区间
+			 */
+			window(view) { document.body.dataset.view = view.join(","); },
+
+			/** 测试不放大面板 */
+			expand() {},
+
+			/** 测试不请求预览 */
+			hover() {},
+
+			/** 测试不框选区间 */
+			range() {}
+		});
+		api.setState({ light: true, expanded: false, marks: [], selected: "", window: [600, 900] });
+	});
+	const box = (await canvas.boundingBox())!;
+	const output = (await page.locator('[data-visual="output"]').boundingBox())!;
+	const commands = (await page.locator('[data-visual="command"]').boundingBox())!;
+	const result = page.locator("body");
+	await canvas.click({ position: { x: 1, y: output.y + output.height / 2 } });
+	assert.equal(await result.getAttribute("data-selection"), null);
+	await canvas.click({ position: { x: box.width / 2, y: commands.y + commands.height * 15 / 16 } });
+	assert.equal(await result.getAttribute("data-selection"), "late");
+	await canvas.press("End");
+	assert.equal(await result.getAttribute("data-view"), "150,450");
 });

@@ -116,7 +116,7 @@ function verifyLibrary(read, manifest) {
 }
 
 /**
- * 核对应用可执行文件、开发样例、工作台动态资源及火焰图的离线依赖
+ * 核对应用可执行文件、开发样例、工作台动态资源及时间轴入口
  * @param read 命令行 npm 归档读取器
  * @param manifest 命令行发布清单
  * @param stage 隔离用户设置的临时目录
@@ -128,7 +128,6 @@ function verifyCli(read, manifest, stage) {
 	for (const path of [
 		"cli.mjs", "worker.mjs", "sdk.mjs", "demo.mjs", "plugins/my-agent.mjs", "example/index.ts", "example/fixtures/demo.log",
 		"web/THIRD_PARTY_LICENSES.md", "web/LOBE-ICONS-LICENSE.txt", "web/flame/index.html", "web/flame/frame.js",
-		"web/flame/LICENSE", "web/flame/THIRD_PARTY_NOTICES",
 	]) read("dist/" + path);
 
 	// 除 HTML 引用的首屏脚本外，文件差异视图还会按需加载独立资源
@@ -142,11 +141,10 @@ function verifyCli(read, manifest, stage) {
 	}
 	for (const file of readdirSync(join(root, "dist/web/assets"))) read("dist/web/assets/" + file);
 
-	// 以源码清单为准逐项比对上游版本与内容，避免同时漏打模块和相应清单条目
-	const flame = JSON.parse(read("dist/web/flame/manifest.json"));
-	assert.deepEqual(flame, JSON.parse(readFileSync(join(root, "apps/workbench/flame/upstream/manifest.json"), "utf8")));
-	for (const locale of ["en-US", "zh"]) assert.ok(flame.sha256["core/i18n/locales/" + locale + ".json"]);
-	for (const [name, hash] of Object.entries(flame.sha256)) assert.equal(digest(read("dist/web/flame/upstream/" + name)), hash, name);
+	// 时间轴独立打包，旧版升级器要求固定路径，静态站点还要求从子目录加载相对脚本
+	assert.deepEqual(readdirSync(join(root, "dist/web/flame")).sort(), ["frame.js", "index.html"]);
+	assert.match(read("dist/web/flame/index.html").toString(), /<script\b[^>]*src="\.\/frame\.js"/);
+
 	const catalog = JSON.parse(read("market.json"));
 	const language = catalog.find(item => item.kind === "language" && item.locale === "ja");
 	assert.equal(digest(read("market/ja.json")), language?.sha256);

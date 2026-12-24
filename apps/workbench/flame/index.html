@@ -7,39 +7,18 @@
 	<style>
 		:root {
 			color-scheme: dark;
-			--bg: #1f1f1f;
-			--line: #343434;
+			--bg: #181a1b;
+			--line: #303435;
 			--text: #b9bfc8;
-			--muted: #989fa9;
-			--accent: #69ade5;
-			--label-width: clamp(92px, 13vw, 126px);
+			--muted: #adb4b4;
+			--accent: #9dcaf4;
+			--label-width: clamp(91px, 13vw, 118px);
 			--scroll-height: 11px;
 			--level-line: color-mix(in srgb, var(--line) 55%, var(--bg));
 			--track-hover: color-mix(in srgb, var(--accent) 8%, var(--bg));
 			--mark: #d3af77;
-			--danger: #f08f8b;
-			--sys-color-on-surface: var(--muted);
-			--sys-color-primary: var(--accent);
-			--sys-color-state-focus-ring: var(--accent);
-			--sys-color-state-hover-on-subtle: #8883;
-			--sys-color-state-ripple-primary: color-mix(in srgb, var(--accent) 12%, transparent);
-			--sys-color-cdt-base-container: var(--bg);
-			--sys-color-neutral-container: var(--line);
-			--sys-color-on-surface-subtle: var(--muted);
-			--sys-color-token-subtle: var(--muted);
-			--sys-color-neutral-outline: var(--line);
-			--ref-palette-neutral10: var(--line);
-			--ref-palette-pink50: var(--accent);
-			--app-color-strokestyle: var(--line);
-			--color-background-opacity-80: var(--bg);
-			--sys-size-1: 1px;
-			--sys-size-2: 2px;
-			--sys-size-3: 4px;
-			--sys-size-4: 6px;
-			--sys-size-5: 8px;
-			--sys-size-8: 14px;
-			--sys-size-9: 16px;
-			--drop-shadow: 0 1px 6px #0004;
+			--danger: #ff8179;
+			--current: #ff8652;
 		}
 		:root.light {
 			color-scheme: light;
@@ -50,16 +29,17 @@
 			--accent: #005fb8;
 			--mark: #875500;
 			--danger: #b42318;
+			--current: #b94b0c;
 		}
-		body { margin: 0; display: flex; height: calc(100vh - var(--scroll-height)); overflow: hidden; background: var(--bg); color: var(--text); font: 12px/var(--row-height) "Segoe UI","Microsoft YaHei UI",sans-serif }
-		/* 标签与横线共享轨道行，透明画布覆盖右侧且仍由 DevTools 处理命中 */
+		body { margin: 0; display: flex; height: calc(100vh - var(--scroll-height)); overflow: hidden; background: var(--bg); color: var(--text); font: 12px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif }
+		/* 标签与横线共享轨道行，透明画布覆盖右侧并接收指针事件 */
 		aside { position: absolute; inset: 0 0 var(--scroll-height); overflow: clip; color: var(--muted) }
-		aside::after { content: ""; position: absolute; inset: 0 0 auto; height: var(--ruler-height); background: var(--bg); box-shadow: inset 0 -1px var(--line) }
+		aside header { padding-left: 14px; line-height: var(--ruler-height); position: absolute; inset: 0 0 auto; height: var(--ruler-height); background: var(--bg); box-shadow: inset 0 -1px var(--line) }
 		aside section { --scroll: 0px; transform: translateY(calc(var(--ruler-height) - var(--scroll))) }
 		aside div {
 			/* 多层轨道滚到标尺下方时，标题仅在本轨道内吸顶 */
 			--title-top: clamp(0px, calc(var(--scroll) - var(--offset, 0px)), calc(100% - var(--row-height)));
-			position: relative;
+			position: relative; line-height: var(--row-height);
 			box-shadow: inset 0 -1px var(--line);
 			background-image: repeating-linear-gradient(transparent 0 calc(var(--row-height) - 1px), var(--level-line) calc(var(--row-height) - 1px) var(--row-height));
 			background-position: var(--label-width) 0;
@@ -70,19 +50,24 @@
 		aside .error::after { content: "!"; position: absolute; left: calc(var(--label-width) - 9px); top: var(--title-top); color: var(--danger); font-weight: bold; pointer-events: none }
 		aside span, aside button { display: block; width: var(--label-width); padding: 0 12px 0 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box }
 		aside button { position: absolute; top: var(--title-top); border: 0; color: inherit; font: inherit; background: none; cursor: pointer; text-align: left }
-		aside button::before { content: ""; width: 5px; height: 5px; border-right: 1px solid; border-bottom: 1px solid; position: absolute; top: 5px; left: 6px; transform: rotate(-45deg) }
+		aside button::before { content: ""; width: 5px; height: 5px; border-right: 1px solid; border-bottom: 1px solid; position: absolute; top: calc(50% - 4px); left: 6px; transform: rotate(-45deg) }
 		aside button[aria-expanded=true]::before { transform: rotate(45deg) translateY(-1px) }
 		aside button:hover { color: var(--text) }
 		aside button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
 		main, #chart { position: relative; min-width: 0; flex: auto; display: flex }
-		main { margin-left: var(--label-width); border-left: 1px solid var(--line) }
-		.vbox { display: flex; flex-direction: column }
-		.flex-auto { flex: auto }
-		/* 标记和水平滚动条共用实际画布宽度，避开右侧纵向滚动条 */
-		#overlays, #scrollbar { position: absolute; left: 0; width: min(100%, var(--plot-width, 100%)) }
+		main { margin-right: 8px; margin-left: var(--label-width); border-left: 1px solid var(--line) }
+		canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; user-select: none }
+		canvas:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
+		#tooltip { position: fixed; max-width: min(440px, 82vw); padding: 5px 8px; pointer-events: none; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; box-shadow: 0 2px 8px #0003 }
+		#vertical { position: absolute; right: -8px; top: var(--ruler-height); bottom: 0; width: 8px; overflow-y: scroll; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent }
+		#vertical::-webkit-scrollbar { width: 7px }
+		#vertical::-webkit-scrollbar-thumb { border: 1px solid transparent; background: var(--muted); background-clip: padding-box; border-radius: 7px }
+		/* 画布、标记和水平滑块共享同一宽度 */
+		#overlays, #scrollbar { position: absolute; left: 0; width: 100% }
 		#overlays { top: calc(var(--ruler-height) - 1px); bottom: 0; overflow: hidden; pointer-events: none }
-		#overlays i { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--accent) }
-		#overlays .range { border-inline: 1px solid var(--accent); background: var(--sys-color-state-ripple-primary) }
+		#overlays i { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--current) }
+		#overlays .terminal { transform: translateX(-1px) }
+		#overlays .range { border-inline: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent) }
 		#overlays .mark { border-color: var(--mark); border-left-style: dashed }
 		#overlays .mark::before { content: ""; position: absolute; width: 5px; height: 5px; background: var(--mark) }
 		/* 预留独立的拖动区域，半透明滑块仅占中间五像素 */
@@ -101,13 +86,15 @@
 	</style>
 </head>
 <body>
-	<aside aria-label="轨道名称"><section></section></aside>
+	<aside aria-label="轨道名称"><section></section><header></header></aside>
 	<main>
-		<div id="chart"></div>
+		<div id="chart"><canvas tabindex="0"></canvas></div>
 		<div id="overlays"></div>
 		<div id="scrollbar" role="scrollbar" aria-label="水平平移" aria-controls="chart" aria-orientation="horizontal"
 			aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true"><span></span></div>
+		<div id="vertical" hidden><div></div></div>
 	</main>
+	<div id="tooltip" role="tooltip" hidden></div>
 	<script type="module" src="./frame.js"></script>
 </body>
 </html>

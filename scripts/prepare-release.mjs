@@ -48,7 +48,7 @@ export function affects(slug, path) {
 	// CLI 归档内含预装插件、工作台、源码示例和随包文档
 	return /^(apps|docs|examples|market|screenshots|packages\/(engine|i18n|testing))\//.test(path) ||
 		(path.startsWith("plugins/") && !path.endsWith(".md")) ||
-		["README.md", "CONTRIBUTING.md", "package.json", "market.json", "scripts/sync-devtools.mjs"].includes(path);
+		["README.md", "CONTRIBUTING.md", "package.json", "market.json"].includes(path);
 }
 
 /**

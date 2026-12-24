@@ -52,5 +52,11 @@ test("离线打包七个独立版本的发行包，输出仅含已校验的归�
 		for (const path of ["package.json", "LICENSE", name.startsWith("agent-insights-cli-") ? "dist/launcher.mjs" : "dist/index.js"]) {
 			assert.ok(paths.has("package/" + path), name + " 缺少 " + path);
 		}
+
+		// 从归档自身核对升级器要求的两个入口，防止上次构建的资源混入发行包
+		if (name.startsWith("agent-insights-cli-")) {
+			const prefix = "package/dist/web/flame/";
+			assert.deepEqual([...paths].filter(path => path.startsWith(prefix)).sort(), [prefix + "frame.js", prefix + "index.html"]);
+		}
 	}
 });
