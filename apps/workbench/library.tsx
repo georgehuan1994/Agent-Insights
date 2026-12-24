@@ -10,7 +10,7 @@ import { ActivityCaption } from "./chat.tsx";
 import { activityLabel } from "./conversation.ts";
 import type { ISessionRow } from "../../packages/engine/protocol.ts";
 import { Dialog, duration, IconButton, modifier, Popup, pref, save, Summary } from "./display.tsx";
-import { discover, load, open, preferred, select, switchView, update, useApp, views } from "./model.ts";
+import { discover, load, open, openSettings, preferred, select, switchView, update, useApp, views } from "./model.ts";
 import "./explorer.css";
 
 /** 按展示顺序关联内置来源的插件 ID 和快捷筛选名称 */
@@ -451,6 +451,7 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 	const search = q.toLowerCase().trim();
 	const actions: TChoice[] = [
 		[w("findSession"), modifier + "P", focusLibrary],
+		[w("openSettings"), "", () => openSettings()],
 		[w("toggleTheme"), "", theme], [w("resetLayout"), "", reset], [w("managePlugins"), "", focusPlugins]
 	];
 	if (data) actions.splice(1, 0, [w("filterActivities"), modifier + "F", focusQuery]);

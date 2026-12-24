@@ -136,6 +136,202 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	await page.goto(link);
 	await selected.filter({ hasText: "读取文件" }).waitFor();
 	assert.equal(page.url(), link);
+
+	// 演示模式没有管理服务，设置仍可用，选择左侧其他会话后应直接看到新会话
+	await page.getByRole("button", { name: "设置", exact: true }).click();
+	await page.getByRole("menuitem", { name: "打开设置…" }).click();
+	await page.locator("#settings-search:focus").waitFor();
+	assert.equal(await page.locator("#settings-updates").count(), 0);
+	assert.equal(await page.getByRole("button", { name: "管理语言包" }).count(), 0);
+	await sessions.filter({ hasText: "回滚后角色位置跳变" }).click();
+	await page.getByRole("tab", { name: "会话分析", selected: true }).waitFor();
+	await detail.locator(".inspector-code").filter({ hasText: "correction=+100 mm" }).first().waitFor();
+	assert.deepEqual(errors, []);
+});
+
+test("桌面默认分栏随窗口缩放，手动尺寸在刷新后保留，双击和重置恢复默认比例", { timeout: 30_000 }, async t => {
+	assert.ok(executablePath);
+	const url = await startWorkbench(t);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+
+	// 以 1.375 倍缩放还原 2560 × 1239 的桌面，允许分隔线和子像素取整产生少量偏差
+	const viewport = { width: 1862, height: 901 };
+	const page = await browser.newPage({ locale: "zh-CN", viewport, deviceScaleFactor: 1.375 });
+	page.setDefaultTimeout(5000);
+	await page.goto(url);
+	const left = page.locator("#workspace > .divider");
+	const right = page.locator("#session-panes > .divider");
+
+	/** 核对三栏与时间轴的分隔线位置，确保两层横向面板使用各自的比例基准 */
+	async function checkDefault() {
+		await page.waitForFunction(() => {
+			const x = document.querySelector("#workspace > .divider")?.getBoundingClientRect().x;
+			const y = document.querySelector("#analysis > .divider")?.getBoundingClientRect().y;
+			const inspector = document.querySelector("#session-panes > .divider")?.getBoundingClientRect().x;
+			return x && y && inspector && Math.abs(x * devicePixelRatio - 509) < 2 &&
+				Math.abs(inspector * devicePixelRatio - 1774) < 2 && Math.abs(y * devicePixelRatio - 444) < 2;
+		});
+	}
+
+	await checkDefault();
+	await page.setViewportSize({ width: 1366, height: 768 });
+	await page.waitForFunction(() => Math.abs(document.getElementById("catalog")!.clientWidth - 235) <= 1 &&
+		Math.abs(document.getElementById("inspector")!.clientWidth - 415) <= 1);
+
+	// 方向键调整后保存新尺寸，放大窗口并刷新仍使用手动宽度
+	await left.press("ArrowRight");
+	await right.press("ArrowLeft");
+	await page.waitForFunction(() => {
+		const saved = JSON.parse(localStorage.getItem("ai.layout")!);
+		return saved.left > 235 && saved.right > 415 && saved.left === document.getElementById("catalog")!.clientWidth &&
+			saved.right === document.getElementById("inspector")!.clientWidth;
+	});
+	const sizes = await page.evaluate(() => JSON.parse(localStorage.getItem("ai.layout")!));
+	await page.setViewportSize(viewport);
+	await page.reload();
+	await page.locator("#inspector").waitFor();
+	assert.equal(await page.locator("#catalog").evaluate(el => el.clientWidth), sizes.left);
+	assert.equal(await page.locator("#inspector").evaluate(el => el.clientWidth), sizes.right);
+	await left.dblclick();
+	await right.dblclick();
+	await checkDefault();
+
+	// 旧版自动写入的默认宽度切换为比例，保留用户的时间轴高度与主题，重置时只恢复布局
+	await page.evaluate(() => localStorage.setItem("ai.layout", JSON.stringify({ left: 240, right: 360, height: 220, light: true })));
+	await page.reload();
+	await page.locator(".shell.light #inspector").waitFor();
+	assert.equal(await page.locator("#catalog").evaluate(el => el.clientWidth), 324);
+	assert.equal(await page.locator("#inspector").evaluate(el => el.clientWidth), 571);
+	assert.equal(await page.locator("#overview").evaluate(el => el.clientHeight), 220);
+	await right.press("ArrowRight");
+	await page.locator("#show-settings").click();
+	await page.getByRole("menuitem", { name: "重置布局" }).click();
+	await checkDefault();
+	await page.locator(".shell.light").waitFor();
+});
+
+test("工作区设置复用会话旁的标签页，分类滚动、搜索和快捷浮窗共用偏好", { timeout: 30_000 }, async t => {
+	assert.ok(executablePath);
+	const url = await startWorkbench(t);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1200, height: 600 } });
+	page.setDefaultTimeout(6000);
+	const errors: string[] = [];
+	page.on("pageerror", error => errors.push(error.message));
+	const gear = page.getByRole("button", { name: "设置", exact: true });
+	const open = page.getByRole("menuitem", { name: "打开设置…" });
+	const settingsTab = page.getByRole("tab", { name: "设置", exact: true });
+	const search = page.locator("#settings-search");
+	const scroll = page.locator(".settings-scroll");
+	const theme = page.locator("#settings-theme");
+	await page.goto(url);
+	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	await page.locator("#query").fill("type:message.user");
+	const current = page.locator('#events [data-entity="ask"][aria-selected="true"]');
+	await current.waitFor();
+	const link = page.url();
+
+	// 语言清单只在二级菜单出现，插件开发模式下设置页不展示实例配置
+	await gear.click();
+	await open.waitFor();
+	assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["打开设置…", "切换主题", "显示语言", "重置布局"]);
+	assert.equal(await page.getByRole("menuitemradio").count(), 0);
+	await open.click();
+	await search.and(page.locator(":focus")).waitFor();
+	assert.equal(await page.locator("#settings-updates").count(), 0);
+	assert.equal(page.url(), link);
+
+	// 常用设置和外观共用一个值，浮窗也应能反向修改已打开的面板
+	await page.locator("#settings-common-theme").selectOption("light");
+	await page.locator(".shell.light").waitFor();
+	assert.equal(await theme.inputValue(), "light");
+	await gear.click();
+	await page.getByRole("menuitem", { name: "切换主题" }).click();
+	assert.equal(await theme.inputValue(), "dark");
+
+	// 分类点击定位末组，手动滚回顶部后高亮应回到常用设置
+	await page.locator('.settings-nav button[data-category="layout"]').click();
+	await page.locator('.settings-nav [data-category="layout"][aria-current="true"]').waitFor();
+	assert.ok(await scroll.evaluate(el => el.scrollTop > 0));
+	await scroll.evaluate(el => {el.scrollTop = 0;});
+	await page.locator('.settings-nav [data-category="common"][aria-current="true"]').waitFor();
+
+	// 搜索仅匹配一份主题，切换工作区标签再打开设置时应保留查询
+	await page.keyboard.press("Control+f");
+	await search.and(page.locator(":focus")).waitFor();
+	await search.fill("颜色主题");
+	await theme.waitFor();
+	assert.equal(await scroll.getByRole("combobox").count(), 1);
+	await page.getByRole("tab", { name: "会话分析" }).click();
+	await current.waitFor();
+	assert.equal(await page.locator("#query").inputValue(), "type:message.user");
+	await gear.click();
+	await open.click();
+	await search.waitFor();
+	assert.equal(await settingsTab.count(), 1);
+	assert.equal(await search.inputValue(), "颜色主题");
+	await search.fill("没有这个设置项");
+	assert.equal(await scroll.getByRole("combobox").count(), 0);
+	await page.getByRole("button", { name: "清除搜索", exact: true }).click();
+	await page.locator("#settings-common-theme").waitFor();
+
+	// 分析快捷键应切回目标会话，关闭设置不应改变原来的定位
+	await page.keyboard.press("Alt+2");
+	await current.waitFor();
+	await settingsTab.click();
+	await page.getByRole("button", { name: "关闭设置" }).click();
+	await settingsTab.waitFor({ state: "detached" });
+	await current.waitFor();
+	assert.equal(page.url(), link);
+
+	// 普通关闭应回到最大化的检查器
+	await page.getByRole("button", { name: "最大化检查器" }).click();
+	await page.locator(".workspace.maximized").waitFor();
+	await gear.click();
+	await open.click();
+	await page.getByRole("button", { name: "关闭设置" }).click();
+	await page.locator(".workspace.maximized .inspect-resize:focus").waitFor();
+
+	// 从设置标签按钮打开命令面板，关闭弹窗时恢复焦点不能再次激活设置或遮挡事件
+	await gear.click();
+	await open.click();
+	await search.and(page.locator(":focus")).waitFor();
+	await page.getByRole("tab", { name: "会话分析" }).click();
+	await settingsTab.click();
+	await settingsTab.and(page.locator(":focus")).waitFor();
+	await page.keyboard.press("Control+k");
+	await page.locator(".commands [cmdk-item]").filter({ hasText: "切换至事件" }).click();
+	await page.locator(".commands").waitFor({ state: "detached" });
+	await page.getByRole("tab", { name: "会话分析", selected: true }).waitFor();
+	await page.locator(".workspace.maximized").waitFor({ state: "detached" });
+	await current.click({ trial: true });
+	await page.getByRole("button", { name: "关闭设置" }).click();
+
+	// 从窄屏抽屉内进入设置时，焦点不能退回已关闭的抽屉，跨过断点仍可访问表单
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.getByRole("button", { name: "会话", exact: true }).click();
+	await page.locator(".drawer.nav").waitFor();
+	await gear.click();
+	await open.click();
+	await page.locator(".drawer").waitFor({ state: "detached" });
+	await search.and(page.locator(":focus")).waitFor();
+
+	// 翻译换行会改变前面分类的高度，语言分类仍应高亮并停在列表顶部
+	const language = page.locator("#settings-display-language");
+	for (const width of [390, 946, 947]) {
+		await page.setViewportSize({ width, height: 844 });
+		await page.locator(".settings-nav [data-category=language]").click();
+		for (const locale of ["en", "zh-CN"]) {
+			await language.selectOption(locale);
+			await page.locator('.settings-nav [data-category="language"][aria-current="true"]').waitFor();
+			await page.waitForFunction(() => Math.abs(document.querySelector("#settings-language")!.getBoundingClientRect().top
+				- document.querySelector(".settings-scroll")!.getBoundingClientRect().top) <= 1);
+			assert.equal(await page.locator("#settings-common-display-language").inputValue(), locale);
+			assert.ok(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+		}
+	}
 	assert.deepEqual(errors, []);
 });
 
@@ -983,6 +1179,8 @@ test("左侧窄栏在载入和重扫时保留插件面板，切回目录恢复�
 	await page.locator("#findSession:focus").waitFor();
 	await plugins.click();
 	await sidebar.getByRole("button", { name: "设置" }).click();
+	await page.getByRole("menuitem", { name: "显示语言" }).press("ArrowRight");
+	await page.getByRole("menuitemradio", { name: "跟随浏览器", checked: true }).waitFor();
 	await page.keyboard.press("Escape");
 	await sidebar.getByRole("button", { name: "设置" }).and(page.locator(":focus")).waitFor();
 	assert.ok(await panel.isVisible());
@@ -2181,7 +2379,19 @@ test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮�
 	const bar = frame.locator('#scrollbar[aria-disabled="false"]');
 	await bar.press("End");
 	await frame.locator('#scrollbar[aria-valuenow="100"]').waitFor();
-	await readSecond(events, .9);
+
+	// 返回会话要保留时间轴和实际阅读位置，不能滚回离屏的第一轮失败
+	const reading = await readSecond(events, .9);
+	const offset = await events.evaluate(el => el.scrollTop);
+	await page.getByRole("button", { name: "设置", exact: true }).click();
+	await page.getByRole("menuitem", { name: "打开设置…" }).click();
+	await page.getByRole("button", { name: "关闭设置" }).click();
+	await checkPosition(events, reading);
+	assert.equal(await events.evaluate(el => el.scrollTop), offset);
+	assert.equal(await range.innerText(), interval);
+	assert.equal(await bar.getAttribute("aria-valuenow"), "100");
+
+	// 显式定位异常后再核对详情证据
 	await page.getByRole("button", { name: "下一项异常" }).click();
 	await checkPosition(events, failure);
 	await page.getByRole("tab", { name: "证据", exact: true }).click();
@@ -2424,6 +2634,7 @@ test("浏览器语言、扩展词典与旧链接共用会话定位，离线切�
 
 	// 同一标签页内即时切换语言，旧的文档和选中对象不应失效
 	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.getByRole("menuitem", { name: "Display language" }).click();
 	await page.getByRole("menuitemradio", { name: "简体中文" }).click();
 	await page.getByRole("tab", { name: "事件", selected: true }).waitFor();
 	await frame.locator("aside").getByText("测试命令", { exact: true }).waitFor();
@@ -2431,6 +2642,7 @@ test("浏览器语言、扩展词典与旧链接共用会话定位，离线切�
 	assert.match(await current.innerText(), text);
 	assert.equal(new URL(page.url()).hash, hash);
 	await page.getByRole("button", { name: "设置", exact: true }).click();
+	await page.getByRole("menuitem", { name: "显示语言" }).click();
 	await page.getByRole("menuitemradio", { name: "Français" }).click();
 	await page.getByRole("button", { name: "Paramètres", exact: true }).waitFor();
 	await page.getByRole("tab", { name: "Events", selected: true }).waitFor();

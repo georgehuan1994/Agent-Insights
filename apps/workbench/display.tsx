@@ -321,7 +321,11 @@ export function Dialog({ title, onClose, children }: IDialog) {
 				}}
 				onCloseAutoFocus={e => {
 					e.preventDefault();
-					if(previous.current instanceof HTMLElement && document.activeElement === document.body) previous.current.focus();
+					if (!(previous.current instanceof HTMLElement) || document.activeElement !== document.body) return;
+
+					// 命令可能已经切换标签，聚焦旧标签会触发 Radix 自动激活并撤销跳转
+					const selected = previous.current.closest('[role="tablist"]')?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+					(selected ?? previous.current).focus({ preventScroll: true });
 				}}>
 				<section>
 					<div className="bar"><Modal.Title>{title}</Modal.Title><i/><Modal.Close asChild><IconButton label={w("close")} icon={X}/></Modal.Close></div>

@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { chromium } from "playwright-core";
+import { chromium, type Route } from "playwright-core";
 import { create } from "tar";
 import { managedServer } from "./managed-server.js";
 
@@ -47,31 +47,120 @@ test("管理中心在真实浏览器中上传、授权、卸载、恢复、切�
 	await example.getByText("Uninstall", { exact: true }).click();
 	await example.waitFor({ state: "detached" });
 
-	// 全部预装插件卸载后，刷新页面仍须能通过管理入口恢复
+	// 卸载全部预装插件，构造没有可用会话的实例
 	for (const id of ["codex", "claude", "copilot", "ued"]) {
 		const item = panel.locator('[data-id="' + id + '"]');
 		await item.getByText("Uninstall", { exact: true }).click();
 		await item.waitFor({ state: "detached" });
 	}
 	await page.reload();
+
+	// 首次读取实例配置失败时仍能打开设置和切换主题，重试后显示真实的更新选项
+	await page.route("**/api/management*", route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.getByRole("menuitem", { name: "Open Settings…" }).click();
+	const updates = page.locator("#settings-updates");
+	await updates.getByRole("alert").waitFor();
+	await page.locator("#settings-common-theme").selectOption("light");
+	await page.locator(".shell.light").waitFor();
+	await updates.getByRole("button", { name: "Retry" }).click();
+	await page.locator("#settings-check:enabled").waitFor();
+
+	// 暂扣上一次进入设置时的响应，切回时应立即读取 CLI 的修改，迟到的旧值不能覆盖新值
+	const sessionTab = page.getByRole("tab", { name: "Session Analysis" });
+	const settingsTab = page.getByRole("tab", { name: "Settings", exact: true });
+	await sessionTab.click();
+	let capture!: (route: Route) => void;
+	const pending = new Promise<Route>(resolve => {capture = resolve;});
+	await page.route("**/api/management*", capture, { times: 1 });
+	await settingsTab.click();
+	const route = await pending;
+	const previous = await route.fetch();
+	await sessionTab.click();
+	cli("settings", "languages", "on");
+	await settingsTab.click();
+	try {
+		await page.locator("#settings-languages:enabled:checked").waitFor();
+	} finally {
+		await route.fulfill({ response: previous });
+	}
+	assert.ok(await page.locator("#settings-languages").isChecked());
+	assert.equal(await updates.getByRole("alert").count(), 0);
+
+	// 再次进入时断网，最后确认的值应保留且不可写，重试成功后恢复编辑
+	await sessionTab.click();
+	await page.route("**/api/management*", request => request.fulfill({ status: 503, json: {} }), { times: 1 });
+	await settingsTab.click();
+	await updates.getByRole("alert").waitFor();
+	await page.locator("#settings-languages:disabled:checked").waitFor();
+	await updates.getByRole("button", { name: "Retry" }).click();
+	await page.locator("#settings-languages:enabled:checked").waitFor();
+	await page.getByRole("button", { name: "Close Settings" }).click();
+
+	// 空白工作台仍可通过管理中心恢复预装插件
 	await page.locator("#show-plugin").click();
 	await page.locator(".manage-open").click();
 	await button("Marketplace").click();
 	await panel.locator("article").filter({ hasText: "Codex" }).getByText("Restore bundled version").click();
 	await panel.locator('[data-id="codex"]').waitFor();
+
+	// 安装语言包后从管理中心跳到设置，往返时保留未提交的包名与市场搜索词
+	await panel.getByLabel("npm package").fill("@example/draft");
 	await button("Marketplace").click();
+	await panel.getByRole("searchbox").fill("日本語");
 	await panel.locator("article").filter({ hasText: "日本語" }).getByText("Install", { exact: true }).click();
 	await panel.getByText(/Installed · 0.1.0/).waitFor();
 	await button("Languages").click();
-	await panel.locator("select").selectOption("ja");
-	await button("インストール済み").waitFor();
-	await panel.locator("select").selectOption("zh-CN");
+	assert.equal(await panel.getByRole("combobox").count(), 0);
+	await button("Set display language").click();
+	const language = page.locator("#settings-display-language");
+	await language.and(page.locator(":focus")).waitFor();
+	await language.selectOption("ja");
+	await page.locator("#settings-language").getByRole("button", { name: "Manage language packs" }).click();
+	await panel.getByRole("button", { name: "言語", pressed: true }).waitFor();
+	await button("インストール済み").click();
+	assert.equal(await panel.getByLabel("npm package").inputValue(), "@example/draft");
+	await button("マーケット").click();
+	assert.equal(await panel.getByRole("searchbox").inputValue(), "日本語");
+	await button("言語").click();
+	await button("Set display language").click();
+	await language.selectOption("zh-CN");
+
+	// 手动检查仍在管理中心，定向打开更新设置时应解除遮挡目标的筛选
+	const search = page.locator("#settings-search");
+	await search.fill("主题");
+	await page.locator(".manage-open").click();
 	await button("更新").click();
 	await button("检查更新").click();
 	await panel.getByText("尚未检查").waitFor({ state: "detached" });
-	await panel.getByText("自动更新官方插件", { exact: true }).click();
-	await panel.locator('fieldset:not([disabled])').waitFor();
-	assert.equal(JSON.parse(cli("settings")).plugins, true);
+	assert.equal(await panel.getByRole("checkbox").count(), 0);
 	assert.equal(await panel.getByRole("alert").count(), 0);
+	await button("配置自动更新").click();
+	await page.locator("#settings-check:focus").waitFor();
+	assert.equal(await search.inputValue(), "");
+	assert.equal(await updates.getByRole("checkbox").count(), 4);
+
+	// 只提交本次变动，CLI 能读到已保存的开关，关闭自动检查后仍应保留子项偏好
+	const request = page.waitForRequest(url + "api/settings");
+	await page.locator("#settings-plugins").click();
+	assert.deepEqual((await request).postDataJSON(), { action: "save", settings: { plugins: true } });
+	await page.locator("#settings-plugins:enabled:checked").waitFor();
+	assert.equal(JSON.parse(cli("settings")).plugins, true);
+	await page.locator("#settings-check").click();
+	await page.locator("#settings-check:enabled:not(:checked)").waitFor();
+	assert.equal(await updates.locator("input:disabled").count(), 3);
+	assert.ok(await page.locator("#settings-plugins").isChecked());
+	await page.locator("#settings-check").click();
+	await page.locator("#settings-plugins:enabled:checked").waitFor();
+
+	// 模拟一次被拒绝的写入，错误应保留到显式重试，不能把失败的值显示为已保存
+	await page.route(url + "api/settings", route => route.fulfill({ status: 400, json: { error: "模拟保存失败" } }), { times: 1 });
+	await page.locator("#settings-plugins").click();
+	await updates.getByRole("alert").filter({ hasText: "模拟保存失败" }).waitFor();
+	assert.ok(await page.locator("#settings-plugins").isChecked());
+	await updates.getByRole("button", { name: "重试" }).click();
+	await updates.getByRole("alert").waitFor({ state: "hidden" });
+	await page.locator("#settings-plugins:enabled:checked").waitFor();
+	assert.equal(JSON.parse(cli("settings")).plugins, true);
 	assert.deepEqual(errors, []);
 });

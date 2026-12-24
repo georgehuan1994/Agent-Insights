@@ -1,26 +1,43 @@
-import { changeLanguage, initializeLanguage, languagePreference, languages, setWebLanguagePacks, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
+import { initializeLanguage, setWebLanguagePacks, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
 import { localizedContributions, pluginText, quantity, sessionTitle, w } from "./messages.ts";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Dialog as Sheet, DropdownMenu, Toolbar, Tooltip } from "radix-ui";
+import { Dialog as Sheet, Toolbar, Tooltip } from "radix-ui";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
-import { ArrowLeft, ArrowRight, Alert, Extensions, Info, Moon, IconContext, iconDefaults, Sidebar, Refresh, Search, Sessions, Settings, Sun, Warning, X } from "./icons.ts";
-import { api, boot, load, move, open, select, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
+import { ArrowLeft, ArrowRight, Alert, Extensions, Info, IconContext, iconDefaults, Sidebar, Refresh, Search, Sessions, Warning, X } from "./icons.ts";
+import { api, boot, load, open, openSettings, select, showSession, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
 import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "./display.tsx";
 import { Timeline, axisFor, eventWindow } from "./timeline.tsx";
 import { failuresIn } from "./conversation.ts";
 import { Inspector } from "./inspector.tsx";
 import { Browser } from "./events.tsx";
 import { Commands, Library, Plugins, useDirectory } from "./library.tsx";
+import { ManagementDialog } from "./management.tsx";
+import { SettingsMenu, Workspace } from "./workspace.tsx";
 import type { IContributions } from "@agent-insights/sdk";
 
-const standard = { left: 240, right: 360, height: 0, inspect: true, light: false, collapsed: false };
-/** 按像素保存手动调整的尺寸，时间轴高度为零时使用默认比例 */
+const standard = { version: 2, left: 0, right: 0, height: 0, inspect: true, light: false, collapsed: false };
+/** 按像素保存手动调整的尺寸，宽度或高度为零时使用对应面板的默认比例 */
 type TLayout = typeof standard;
 /** 会话目录和插件管理共用一个可调宽度的左侧面板 */
 type TSidebarView = "nav" | "plugin";
+
+// 左侧栏按整个工作区计算，检查器按扣除左侧栏后的宽度计算，三栏约占 18%、51%、31%
+const sidebarWidth = "17.85%";
+const inspectorWidth = "38.3%";
 const overviewHeight = "34%";
+
+/**
+ * 键盘调整分隔条时布局回调早于面板尺寸更新，等浏览器应用新布局后再保存像素值
+ * @param panel 用户刚调整的面板
+ * @param commit 接收面板的实际宽度或高度，单位为像素
+ */
+function rememberSize(panel: ReturnType<typeof usePanelRef>, commit: (pixels: number) => void) {
+	requestAnimationFrame(() => {
+		if (panel.current) commit(panel.current.getSize().inPixels);
+	});
+}
 
 // 窄栏常驻，按扣除窄栏后的可用宽度判断能否容纳三栏
 const railWidth = 46;
@@ -58,6 +75,7 @@ function Drawer({ side, rail, children }: {
 	children: ReactNode;
 }) {
 	const [origin] = useState(() => document.activeElement);
+	const [previousSettings] = useState(() => useApp.getState().settings);
 	return <Sheet.Root open onOpenChange={open => {if(!open) update({ drawer: undefined });}}>
 		<Sheet.Portal container={portal()}>
 			<Sheet.Overlay className="shade"/>
@@ -68,8 +86,9 @@ function Drawer({ side, rail, children }: {
 				onCloseAutoFocus={e => {
 					e.preventDefault();
 
-					// 切换抽屉时由新面板接管焦点，关闭时重新查找移回工作台的窄栏按钮
-					if(useApp.getState().drawer || !(origin instanceof HTMLElement)) return;
+					// 抽屉或设置页切换时由新面板接管焦点，普通关闭时重新查找移回工作台的窄栏按钮
+					const { drawer, settings } = useApp.getState();
+					if(drawer || (settings?.active && settings !== previousSettings) || !(origin instanceof HTMLElement)) return;
 					const trigger = origin.isConnected && origin !== document.body ? origin :
 						document.getElementById(origin.id) ?? document.getElementById("show-" + side);
 					trigger?.focus({ preventScroll: true });
@@ -136,7 +155,8 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 		<Group orientation="vertical" id="analysis" onLayoutChanged={(_, meta) => {
 			if(!meta.isUserInteraction || !chart.current) return;
 			const collapsed = chart.current.isCollapsed();
-			patch({ collapsed, height: collapsed ? layout.height : Math.round(chart.current.getSize().inPixels) });
+			if (collapsed) patch({ collapsed });
+			else rememberSize(chart, pixels => patch({ collapsed, height: pixels }));
 		}}>
 			<Panel id="overview" panelRef={chart} minSize={106} maxSize="60%" defaultSize={layout.collapsed ? 32 : height}
 				collapsible collapsedSize={32} groupResizeBehavior={layout.height ? "preserve-pixel-size" : "preserve-relative-size"}>
@@ -147,7 +167,8 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 						patch({ collapsed: !layout.collapsed });
 					}}/>
 			</Panel>
-			<Separator className="divider" aria-label={w("resizeTimeline")} onDoubleClick={() => {
+			<Separator className="divider" aria-label={w("resizeTimeline")} onDoubleClick={event => {
+				event.preventDefault();
 				patch({ height: 0, collapsed: false }); chart.current?.resize(overviewHeight);
 			}}/>
 			<Panel id="results" minSize="35%"><Browser data={data} axis={axis} extensions={extensions} selectEvent={selectEvent}/></Panel>
@@ -159,19 +180,22 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 function App() {
 	const language = useLanguageVersion();
 	const state = useApp();
-	const { at, catalog, busy, error, data, drawer, modal, notice, checkError, summaryError } = state;
+	const { at, catalog, busy, error, data, drawer, large, modal, management, settings, notice, checkError, summaryError } = state;
 	const [layout, setLayout] = useState(() => {
-		// 沿用已有尺寸和主题等偏好，移除旧版目录的固定标记
-		const saved = { ...standard, ...pref("layout", standard) };
+		// 旧版会自动写入两栏的默认像素值，只在首次迁移时将它们换成随窗口变化的比例
+		const previous = pref("layout", standard);
+		const saved = { ...standard, ...previous };
+		if (!previous.version) {
+			if (saved.left === 240) saved.left = standard.left;
+			if (saved.right === 360) saved.right = standard.right;
+		}
 		if("pinned" in saved) delete saved.pinned;
 		return saved;
 	});
-	const [large, setLarge] = useState(false);
 
 	// 桌面初次显示会话目录，窄屏抽屉的切换不覆盖本页的桌面选择
 	const [desktopNav, setDesktopNav] = useState<TSidebarView | undefined>("nav");
 	const directory = useDirectory();
-	const restoringSettings = useRef(false);
 	const narrow = useSyncExternalStore(watchWidth, () => compact.matches);
 	const left = usePanelRef(), right = usePanelRef(), chart = usePanelRef();
 
@@ -186,6 +210,7 @@ function App() {
 	const extensions = useMemo(() => localizedContributions(source), [source, language]);
 	const nav = narrow ? (drawer === "inspect" ? undefined : drawer) : desktopNav;
 	const inspect = narrow ? drawer === "inspect" : layout.inspect && !!data;
+	const maximized = large && !settings?.active;
 
 	/** 切换工作台和时间轴的明暗主题 */
 	const theme = () => patch({ light: !layout.light });
@@ -194,13 +219,12 @@ function App() {
 	const reset = () => {
 		setLayout({ ...standard, light: layout.light });
 		setDesktopNav("nav");
-		setLarge(false);
-		update({ drawer: undefined });
+		update({ large: false, drawer: undefined });
 
 		// 已挂载的面板不会重新应用初始尺寸，待布局更新后再同步实际大小
 		requestAnimationFrame(() => {
-			left.current?.resize(standard.left);
-			right.current?.resize(standard.right);
+			left.current?.resize(sidebarWidth);
+			right.current?.resize(inspectorWidth);
 			chart.current?.resize(overviewHeight);
 		});
 	};
@@ -217,8 +241,7 @@ function App() {
 	/** 退出最大化并关闭当前检查器 */
 	const closeInspector = () => {
 		if(!narrow) patch({ inspect: false });
-		setLarge(false);
-		update({ drawer: undefined });
+		update({ large: false, drawer: undefined });
 	};
 
 	/**
@@ -228,9 +251,11 @@ function App() {
 	const showSidebar = (view: TSidebarView) => {
 		// 快捷键可能在目录尚未挂载时触发，同步展开后再聚焦，避免延迟回调抢走后续操作的焦点
 		flushSync(() => {
-			setLarge(false);
 			if(narrow) update({ drawer: view });
-			else setDesktopNav(view);
+			else {
+				if(maximized) update({ large: false });
+				setDesktopNav(view);
+			}
 		});
 		focusSidebar(view);
 	};
@@ -243,8 +268,8 @@ function App() {
 
 	/** 退出覆盖分析区的面板，确保筛选框可见后再接收键盘输入 */
 	const focusQuery = () => {
-		setLarge(false);
-		update({ drawer: undefined });
+		showSession();
+		update({ large: false, drawer: undefined });
 		requestAnimationFrame(() => document.getElementById("query")?.focus());
 	};
 
@@ -265,17 +290,21 @@ function App() {
 	 * @param key 归一化的按键组合，如 `Ctrl+f`
 	 */
 	const shortcut = (key: string) => {
-		if(modal) return;
+		if(modal || management) return;
 		if(key === "Escape"){
 			if(drawer) update({ drawer: undefined });
-			else if(large) setLarge(false);
+			else if(maximized) update({ large: false });
 			else if(nav && document.activeElement?.closest("#catalog")) closeNav();
 			else dismiss();
-		} else if(/^Alt\+[1-4]$/.test(key)){
+		} else if(data && /^Alt\+[1-4]$/.test(key)){
+			update({ large: false, drawer: undefined });
 			switchView(views[Number(key.at(-1)) - 1]!);
 		} else if(key === "Ctrl+k") update({ modal: "command" });
 		else if(key === "Ctrl+p") focusLibrary();
-		else if(key === "Ctrl+f") focusQuery();
+		else if(key === "Ctrl+f") {
+			if (settings?.active) openSettings();
+			else focusQuery();
+		}
 	};
 
 	// 从事件行显式请求检查器时，在桌面展开持久面板，窄屏保留临时抽屉
@@ -285,7 +314,7 @@ function App() {
 			update({ drawer: undefined });
 		}
 	}, [drawer, narrow]);
-	useEffect(() => {setLarge(false); update({ drawer: undefined });}, [narrow]);
+	useEffect(() => {update({ large: false, drawer: undefined });}, [narrow]);
 	useEffect(() => {save("layout", layout);}, [layout]);
 	useEffect(() => {
 		/**
@@ -293,7 +322,7 @@ function App() {
 		 * @param e 工作台主文档收到的键盘事件
 		 */
 		const keydown = (e: KeyboardEvent) => {
-			if(e.defaultPrevented || modal || e.isComposing) return;
+			if(e.defaultPrevented || modal || management || e.isComposing) return;
 			const key = e.ctrlKey || e.metaKey ? "Ctrl+" + e.key.toLowerCase() : e.altKey ? "Alt+" + e.key : e.key;
 			if(!/^(Ctrl\+[kpf]|Alt\+[1-4]|Escape)$/.test(key)) return;
 			if(key === "Escape" && document.querySelector('[role="dialog"], [role="menu"]')) return;
@@ -312,35 +341,14 @@ function App() {
 	</div>;
 	const library = nav === "plugin" ? <Plugins onClose={closeNav}/> : <Library directory={directory} onClose={closeNav}/>;
 	const rail = <nav className="activity-bar" aria-label={w("workbenchNavigation")}>
-		<IconButton id="show-nav" icon={Sessions} label={w("sessions")} tipSide="right" active={!large && nav === "nav"}
-			onClick={() => !large && nav === "nav" ? closeNav() : focusLibrary()}/>
-		<IconButton id="show-plugin" icon={Extensions} label={w("plugins")} tipSide="right" active={!large && nav === "plugin"}
-			onClick={() => !large && nav === "plugin" ? closeNav() : focusPlugins()}/>
+		<IconButton id="show-nav" icon={Sessions} label={w("sessions")} tipSide="right" active={!maximized && nav === "nav"}
+			onClick={() => !maximized && nav === "nav" ? closeNav() : focusLibrary()}/>
+		<IconButton id="show-plugin" icon={Extensions} label={w("plugins")} tipSide="right" active={!maximized && nav === "plugin"}
+			onClick={() => !maximized && nav === "plugin" ? closeNav() : focusPlugins()}/>
 		<i/>
-		<DropdownMenu.Root>
-			<DropdownMenu.Trigger asChild><IconButton label={w("settings")} icon={Settings} tipSide="right" onFocus={e => {
-				if(restoringSettings.current) e.preventDefault();
-			}}/></DropdownMenu.Trigger>
-			<DropdownMenu.Portal container={portal()}>
-				<DropdownMenu.Content className="popup menu" side="right" align="end" sideOffset={4} onCloseAutoFocus={() => {
-					// 菜单关闭后抑制焦点触发的气泡，让下一次 Esc 可以关闭外层抽屉
-					restoringSettings.current = true;
-					queueMicrotask(() => {restoringSettings.current = false;});
-				}}>
-					<DropdownMenu.Item onSelect={theme}>{layout.light ? <Moon/> : <Sun/>}{w("toggleTheme")}</DropdownMenu.Item>
-					<DropdownMenu.Item onSelect={reset}>{w("resetLayout")}</DropdownMenu.Item>
-					<DropdownMenu.Separator/>
-					<DropdownMenu.Label>{w("language")}</DropdownMenu.Label>
-					<DropdownMenu.RadioGroup value={languagePreference()} onValueChange={changeLanguage}>
-						{[["auto", w("followBrowser")], ...languages()].map(([id, name]) => <DropdownMenu.RadioItem key={id} value={id!}>
-							<DropdownMenu.ItemIndicator>✓</DropdownMenu.ItemIndicator>{name}
-						</DropdownMenu.RadioItem>)}
-					</DropdownMenu.RadioGroup>
-				</DropdownMenu.Content>
-			</DropdownMenu.Portal>
-		</DropdownMenu.Root>
+		<SettingsMenu light={layout.light} theme={theme} reset={reset}/>
 	</nav>;
-	const inspector = data && <Inspector data={data} extensions={extensions} large={large} toggle={() => setLarge(!large)} onClose={closeInspector}/>;
+	const inspector = data && <Inspector data={data} extensions={extensions} large={large} toggle={() => update({ large: !large })} onClose={closeInspector}/>;
 	const diagnostics = data?.info.diagnostics ?? [];
 	const notes = diagnostics.filter(d => d.severity === "info").length;
 	const issues = diagnostics.length - notes;
@@ -364,37 +372,57 @@ function App() {
 				</div>}
 				<i/>
 				<button className="command" aria-label={w("commandPalette")} onClick={() => update({ modal: "command" })}><Search/><span>{w("searchOrRunACommand")}</span><kbd>{modifier}K</kbd></button>
-				<IconButton icon={Sidebar} mirrored label={w("inspector")} disabled={!data} active={inspect} onClick={() => inspect ? closeInspector() : update({ drawer: "inspect" })}/>
+				<IconButton icon={Sidebar} mirrored label={w("inspector")} disabled={!data} active={!settings?.active && inspect} onClick={() => {
+					showSession();
+					if (!settings?.active && inspect) closeInspector();
+					else update({ drawer: "inspect" });
+				}}/>
 			</header>
 			{busy && <div className="progress"/>}
 			{!(narrow && drawer) && rail}
 			{!(narrow && drawer) && notification}
-			<Group orientation="horizontal" id="workspace" className={"workspace" + (large ? " maximized" : "")}
+			<Group orientation="horizontal" id="workspace" className={"workspace" + (maximized ? " maximized" : "")}
 				onLayoutChanged={(_, meta) => {
-					if(!meta.isUserInteraction) return;
-					patch({ left: Math.round(left.current?.getSize().inPixels ?? layout.left), right: Math.round(right.current?.getSize().inPixels ?? layout.right) });
+					if (meta.isUserInteraction) rememberSize(left, pixels => patch({ left: pixels }));
 				}}>
-				{!narrow && nav && <Panel id="catalog" panelRef={left} defaultSize={layout.left} minSize={196} maxSize="32%" groupResizeBehavior="preserve-pixel-size">{library}</Panel>}
-				{!narrow && nav && <Separator className="divider" aria-label={w("resizeLeftSidebar")} onDoubleClick={() => {left.current?.resize(standard.left); patch({ left: standard.left });}}/>}
-				<Panel id="central" minSize={narrow ? 0 : 390}>
-					{data ? <Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} extensions={extensions} shortcut={shortcut}/> :
-						<div className="empty landing"><b>{busy ? w("loadingSessions") : w("selectASessionToStart")}</b>
-							<button onClick={focusLibrary}>{w("sessionBrowser")}</button>
-							<button onClick={focusPlugins}>{w("viewPluginStatus")}</button></div>}
+				{!narrow && nav && <Panel id="catalog" panelRef={left} defaultSize={layout.left || sidebarWidth} minSize={196} maxSize="32%"
+					groupResizeBehavior={layout.left ? "preserve-pixel-size" : "preserve-relative-size"}>{library}</Panel>}
+				{!narrow && nav && <Separator className="divider" aria-label={w("resizeLeftSidebar")} onDoubleClick={event => {
+					event.preventDefault();
+					patch({ left: standard.left }); left.current?.resize(sidebarWidth);
+				}}/>}
+				<Panel id="editor" minSize={narrow ? 0 : inspect ? 390 + 288 + 1 : 390}>
+					<Workspace light={layout.light} theme={theme} reset={reset}>
+						<Group orientation="horizontal" id="session-panes" onLayoutChanged={(_, meta) => {
+							if (meta.isUserInteraction) rememberSize(right, pixels => patch({ right: pixels }));
+						}}>
+							<Panel id="central" minSize={narrow ? 0 : 390}>
+								{data ? <Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} extensions={extensions} shortcut={shortcut}/> :
+									<div className="empty landing"><b>{busy ? w("loadingSessions") : w("selectASessionToStart")}</b>
+										<button onClick={focusLibrary}>{w("sessionBrowser")}</button>
+										<button onClick={focusPlugins}>{w("viewPluginStatus")}</button></div>}
+							</Panel>
+							{!narrow && inspect && <Separator className="divider" aria-label={w("resizeInspector")} onDoubleClick={event => {
+								event.preventDefault();
+								patch({ right: standard.right }); right.current?.resize(inspectorWidth);
+							}}/>}
+							{!narrow && inspect && <Panel id="inspector" panelRef={right} defaultSize={layout.right || inspectorWidth} minSize={288} maxSize="48vw"
+								groupResizeBehavior={layout.right ? "preserve-pixel-size" : "preserve-relative-size"}>{inspector}</Panel>}
+						</Group>
+					</Workspace>
 				</Panel>
-				{!narrow && inspect && <Separator className="divider" aria-label={w("resizeInspector")} onDoubleClick={() => {right.current?.resize(standard.right); patch({ right: standard.right });}}/>}
-				{!narrow && inspect && <Panel id="inspector" panelRef={right} defaultSize={layout.right} minSize={288} maxSize="48%" groupResizeBehavior="preserve-pixel-size">{inspector}</Panel>}
 			</Group>
 			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer === "inspect" ? inspector : library}{notification}</Drawer>}
 			<footer className="row"><span>{document.documentElement.dataset.server === "true" ? tr("web.serverReadOnly", "服务器只读", "Server · Read-only") : w("readOnly")}</span>
 				{data && <><span>{quantity("activities", data.rows.length)}</span><span>{quantity("actors", data.info.actors.length)}</span>
 					{failures.count > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>{failures.label}</span>}
-					<button onClick={() => move({ view: "统计" }, true)}>{issues > 0 && <Warning className="warn"/>}{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}</button>
+					<button onClick={() => switchView("统计")}>{issues > 0 && <Warning className="warn"/>}{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}</button>
 					<i/><span className="mono truncate" title={data.snap.id}>{w("snapshot2")}{data.snap.id.slice(0, 8)} · {duration(data.snap.elapsed)}</span></>}
 				{busy && <span>{w("loading2")}</span>}
 				{data?.info.pending && <span>{w("analyzing")}</span>}
 			</footer>
 			{modal === "command" && <Commands theme={theme} reset={reset} focusLibrary={focusLibrary} focusPlugins={focusPlugins} focusQuery={focusQuery}/>}
+			<ManagementDialog/>
 		</div>
 	</Tooltip.Provider>;
 }
