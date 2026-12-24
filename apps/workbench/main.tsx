@@ -29,6 +29,7 @@ type TSidebarView = "nav" | "plugin";
 const sidebarWidth = "17.85%";
 const inspectorWidth = "38.3%";
 const overviewHeight = "34%";
+const expandedHeight = "60%";
 
 /**
  * 键盘调整分隔条时布局回调早于面板尺寸更新，等浏览器应用新布局后再保存像素值
@@ -107,7 +108,7 @@ function Drawer({ side, rail, children }: {
  * 以同一时钟组织时间轴和分析视图，拖动分隔条不改变分析区间
  * @param props 当前快照、布局和来源声明
  */
-function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
+function Analysis({ data, layout, patch, expanded, setExpanded, extensions, shortcut, chart }: {
 	/** 已发布的活动数据 */
 	data: ILoaded;
 
@@ -116,6 +117,12 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 
 	/** 保存操作完成后的尺寸 */
 	patch: (value: Partial<TLayout>) => void;
+
+	/** 是否临时放大执行概览并分行展示并行子代理 */
+	expanded: boolean;
+
+	/** 记录临时显示模式，保留上次手动调整的高度 */
+	setExpanded: (value: boolean) => void;
 
 	/** 插件提供的列和轨道 */
 	extensions?: IContributions;
@@ -131,7 +138,7 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 	useSummary(data.snap.id, data.info.pending);
 	const axis = useMemo(() => axisFor(data, clock), [data, clock]);
 
-	// 768 像素高的桌面约能展示十层轨道，小窗口仍为事件表保留足够高度
+	// 临时放大期间沿用原先的高度偏好，还原时按新窗口的可用空间重新计算
 	const height = layout.height || overviewHeight;
 
 	/**
@@ -157,13 +164,26 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 		<Group orientation="vertical" id="analysis" onLayoutChanged={(_, meta) => {
 			if(!meta.isUserInteraction || !chart.current) return;
 			const collapsed = chart.current.isCollapsed();
-			if (collapsed) patch({ collapsed });
-			else rememberSize(chart, pixels => patch({ collapsed, height: pixels }));
+			if (collapsed) {
+				setExpanded(false);
+				patch({ collapsed });
+			} else {
+				// 读完拖动后的像素值再退出放大模式，避免提前应用旧的首选高度
+				rememberSize(chart, pixels => {
+					setExpanded(false);
+					patch({ collapsed, height: pixels });
+				});
+			}
 		}}>
-			<Panel id="overview" panelRef={chart} minSize={106} maxSize="60%" defaultSize={layout.collapsed ? 32 : height}
-				collapsible collapsedSize={32} groupResizeBehavior={layout.height ? "preserve-pixel-size" : "preserve-relative-size"}>
+			<Panel id="overview" panelRef={chart} minSize={106} maxSize={expandedHeight} defaultSize={layout.collapsed ? 32 : expanded ? expandedHeight : height}
+				collapsible collapsedSize={32} groupResizeBehavior={layout.height && !expanded ? "preserve-pixel-size" : "preserve-relative-size"}>
 				<Timeline data={data} axis={axis} extensions={extensions} light={layout.light} shortcut={shortcut} locate={locate}
+					expanded={expanded} expand={value => {
+						setExpanded(value);
+						chart.current?.resize(value ? expandedHeight : height);
+					}}
 					collapsed={layout.collapsed} toggle={() => {
+						setExpanded(false);
 						if(layout.collapsed) chart.current?.resize(height);
 						else chart.current?.collapse();
 						patch({ collapsed: !layout.collapsed });
@@ -171,6 +191,7 @@ function Analysis({ data, layout, patch, extensions, shortcut, chart }: {
 			</Panel>
 			<Separator className="divider" aria-label={w("resizeTimeline")} onDoubleClick={event => {
 				event.preventDefault();
+				setExpanded(false);
 				patch({ height: 0, collapsed: false }); chart.current?.resize(overviewHeight);
 			}}/>
 			<Panel id="results" minSize="35%"><Browser data={data} axis={axis} extensions={extensions} selectEvent={selectEvent}/></Panel>
@@ -197,6 +218,7 @@ function App() {
 
 	// 桌面初次显示会话目录，窄屏抽屉的切换不覆盖本页的桌面选择
 	const [desktopNav, setDesktopNav] = useState<TSidebarView | undefined>("nav");
+	const [expanded, setExpanded] = useState(false);
 	const directory = useDirectory();
 	const narrow = useSyncExternalStore(watchWidth, () => compact.matches);
 	const left = usePanelRef(), right = usePanelRef(), chart = usePanelRef();
@@ -220,6 +242,7 @@ function App() {
 	/** 恢复面板的默认尺寸和显示状态，保留当前主题 */
 	const reset = () => {
 		setLayout({ ...standard, light: layout.light });
+		setExpanded(false);
 		setDesktopNav("nav");
 		update({ large: false, drawer: undefined });
 
@@ -407,7 +430,8 @@ function App() {
 							if (meta.isUserInteraction) rememberSize(right, pixels => patch({ right: pixels }));
 						}}>
 							<Panel id="central" minSize={narrow ? 0 : 390}>
-								{data ? <Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} extensions={extensions} shortcut={shortcut}/> :
+								{data ? <Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} expanded={expanded}
+									setExpanded={setExpanded} extensions={extensions} shortcut={shortcut}/> :
 									<div className="empty landing"><b>{busy ? pagesMode ? w("loading") : w("loadingSessions") : w("selectASessionToStart")}</b>
 										<button onClick={focusLibrary}>{w("sessionBrowser")}</button>
 										<button onClick={focusPlugins}>{w("viewPluginStatus")}</button></div>}

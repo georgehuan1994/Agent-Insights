@@ -1,8 +1,7 @@
 <h1 align="center">Agent Insights</h1>
 
 <p align="center">
-  复盘 AI Agent 的执行过程，发现意外行为<br>
-  Review agent runs for unexpected behavior
+  复盘 AI Agent 的执行过程，发现意外行为 · Review agent runs for unexpected behavior
 </p>
 
 <p align="center">
@@ -14,14 +13,10 @@
 </p>
 
 <p align="center">
-  <a href="https://georgehuan1994.github.io/Agent-Insights/?lang=zh-CN">产品主页</a> ·
-  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?lang=zh-CN">在线演示</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/?lang=zh-CN">交互指南</a><br>
-  <a href="https://georgehuan1994.github.io/Agent-Insights/?lang=en">Home</a> ·
-  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en">Demo</a> ·
-  <a href="#快速开始">Quick start</a> ·
-  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/?lang=en">Interactive guide</a>
+  <a href="https://georgehuan1994.github.io/Agent-Insights/?lang=en">产品主页 Home</a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en">在线演示 Demo</a> ·
+  <a href="#快速开始">快速开始 Quick start</a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/?lang=en">交互指南 Interactive guide</a>
 </p>
 
 Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe Editor** 的会话日志整理成可搜索的时间轴，串联对话、工具调用、子代理活动和文件改动。<br>
@@ -30,7 +25,7 @@ Agent Insights turns local session logs from **Codex, Claude Code, GitHub Copilo
 只改了两行代码，Agent 为什么搜遍了整个项目？它读过任务范围外的文件吗？哪些指令或记忆可能影响了它的选择？<br>
 Why did the agent search the entire project for a two-line change? Did it read files outside the task’s scope? Which instructions or memories might have influenced its choices?
 
-![工作台左侧列出 12 段游戏开发会话，中间展示活动时间轴，右侧显示着色器读取参数和源码。The workbench shows 12 game development sessions on the left, the activity timeline in the center, and the shader read parameters and source code on the right.](screenshots/screenshot-001.png)
+![工作台左侧列出 12 段游戏开发会话，中间的时间轴展示输出 Token 数和子代理的三次调用，右侧显示选中的着色器文件读取参数和源码。The workbench lists 12 game development sessions on the left. The timeline shows output token counts and three calls by a subagent. The inspector on the right shows the selected file read and shader source code.](screenshots/screenshot-001.png)
 
 <a name="快速开始"></a>
 
@@ -53,7 +48,7 @@ In the TAA ghosting example that opens first, go to **Files** and check the time
 本地运行需要 [Node.js](https://nodejs.org/zh-cn/download) 22.23.2 或更高版本及 npm，支持 Windows、macOS 和 Linux。<br>
 To run locally on Windows, macOS, or Linux, you’ll need [Node.js](https://nodejs.org/en/download) 22.23.2 or later and npm.
 
-```sh
+```powershell
 npx @agent-insights/cli@latest --bundled --demo
 ```
 
@@ -64,7 +59,7 @@ npx @agent-insights/cli@latest --bundled --demo
 安装 CLI 并启动工作台，浏览器默认打开 [http://127.0.0.1:4317](http://127.0.0.1:4317/)。<br>
 Install the CLI and start the workbench. It opens [http://127.0.0.1:4317](http://127.0.0.1:4317/) in your browser by default.
 
-```sh
+```powershell
 npm install -g @agent-insights/cli
 ainsights
 ```
@@ -141,10 +136,8 @@ pnpm install --frozen-lockfile
 pnpm dev --demo
 ```
 
-- [贡献指南](CONTRIBUTING.md) · [架构与产品设计](docs/architecture/design-v2.md) · [发布流程](docs/release.md)<br>
-  [Contributing](CONTRIBUTING.md) · [Architecture and product design](docs/architecture/design-v2.md) · [Release process](docs/release.md)
-- [插件开发指南](docs/architecture/plugin-development.md) · [插件 SDK](https://www.npmjs.com/package/@agent-insights/sdk) · [测试工具](https://www.npmjs.com/package/@agent-insights/testing)<br>
-  [Plugin development guide](docs/architecture/plugin-development.md) · [Plugin SDK](https://www.npmjs.com/package/@agent-insights/sdk) · [Testing tools](https://www.npmjs.com/package/@agent-insights/testing)
+- [贡献指南 Contributing](CONTRIBUTING.md) · [架构与产品设计 Architecture and product design](docs/architecture/design-v2.md) · [发布流程 Release process](docs/release.md)
+- [插件开发指南 Plugin development guide](docs/architecture/plugin-development.md) · [Plugin SDK](https://www.npmjs.com/package/@agent-insights/sdk) · [测试工具 Testing tools](https://www.npmjs.com/package/@agent-insights/testing)
 
 <a name="许可证"></a>
 

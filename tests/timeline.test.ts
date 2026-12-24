@@ -1,0 +1,217 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { readPlugin } from "@agent-insights/testing";
+import { conversation } from "../apps/workbench/conversation.ts";
+import { buckets, layout } from "../apps/workbench/flame/layout.ts";
+import { axisFor, tracks } from "../apps/workbench/timeline-data.ts";
+import { IndexStore, publish } from "../packages/engine/index-store.ts";
+import type { IOverview, IRow } from "../packages/engine/protocol.ts";
+import claude from "../plugins/claude-code/index.ts";
+
+/**
+ * 用合成记录构造与工作台相同的摘要索引
+ * @param rows 按来源顺序排列的活动
+ * @param parent 已排除歧义与环的包含关系，键为子活动
+ * @param summary 可选的计量和执行者信息
+ */
+function snapshot(rows: IRow[], parent = new Map<string, string>(), summary: Partial<IOverview> = {}) {
+	const byId = new Map(rows.map(row => [row.id, row]));
+	const info: IOverview = { actors: [], artifacts: [], relations: [], revisions: [], measurements: [], diagnostics: [], ...summary };
+	return { rows, byId, parent, info, chat: conversation(rows, byId, parent) };
+}
+
+/**
+ * 构造带独立定位标识的活动摘要
+ * @param id 快照内唯一标识
+ * @param kind 业务类别
+ * @param start 同一时钟内的起点，缺失表示只在顺序轴可见
+ * @param end 终点，省略时为点事件
+ */
+function activity(id: string, kind: string, start?: number, end?: number): IRow {
+	return { id, title: id, anchor: id, sequence: 1, type: end === undefined ? "event" : "span", kind, start, end };
+}
+
+test("TAA 演示从插件索引还原两条指令、混合输出、并行文件操作和三次真实子调用", async t => {
+	const { writeClaude } = await import(new URL("../examples/demo/claude.mjs", import.meta.url).href);
+	const dir = mkdtempSync(join(tmpdir(), "insights-timeline-"));
+	let store: IndexStore | undefined;
+	t.after(() => {
+		store?.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+	writeClaude(dir);
+	const { sessions } = await readPlugin(claude, dir);
+	const entry = sessions.find(item => item.title.includes("TAA 拖影"))?.entries[0];
+	assert.ok(entry);
+	const { trace } = await readPlugin(claude, dir, entry.id);
+	const file = join(dir, "trace.sqlite");
+	publish(file, trace, claude.id);
+	store = new IndexStore(file);
+	const rows = (await store.page("", 0, trace.entities.length)).items;
+	const info = store.summary();
+	const links = info.relations.filter(link => link.kind === "contains" && link.confidence === "confirmed");
+	const data = snapshot(rows, new Map(links.map(link => [link.to, link.from])), info);
+	const axis = axisFor(data);
+	const result = tracks(data, axis, claude.contributes);
+	const zero = axis.full[0];
+
+	// 轮次结束标记决定输入区间，子代理派发输入单独保留在消息轨
+	const prompts = result.find(track => track.visual === "prompt")!.entries;
+	assert.deepEqual(prompts.map(e => [e.start - zero, e.end - zero]), [[0, 27097], [34597, 59425]]);
+	assert.match(prompts[0]!.label!, /先查原因，别改代码/);
+	const messages = result.find(track => track.key === "message")!.entries;
+	assert.deepEqual(messages.filter(e => e.role === "user").map(e => e.id), prompts.map(e => e.id));
+	assert.equal(messages.filter(e => !e.role).length, 2);
+
+	// 主线的 Read 与 CaptureProbe 发生在派发期间，子代理的同名调用只能出现在所属父条内
+	const agent = result.find(track => track.visual === "agent")!.entries;
+	assert.deepEqual(agent.map(e => [e.label, e.end - e.start]), [["Explore", 10598]]);
+	assert.deepEqual(agent[0]!.children!.map(e => [e.label, e.start - zero]), [["Grep", 11695], ["Read", 14545], ["Read", 16680]]);
+	const files = result.find(track => track.visual === "file")!.entries;
+	assert.deepEqual(files.map(e => e.label), ["Grep", "Read", "Read", "Edit"]);
+	const commands = result.find(track => track.visual === "command")!.entries;
+	assert.deepEqual(commands.map(e => e.label), ["CaptureProbe", "python3", "ctest", "ctest", "git diff"]);
+	assert.deepEqual(commands.filter(e => e.label === "ctest").map(e => e.outcome), ["failed", "success"]);
+	assert.equal(result.find(track => track.key === "ext.agents")?.title, "子代理日志");
+	const chart = layout({ tracks: result, full: axis.full, sequence: false });
+	assert.equal(chart.locations.get(agent[0]!.children![0]!.id)?.root.id, agent[0]!.id);
+	assert.deepEqual(new Set(chart.locations.keys()), new Set(axis.points.keys()));
+
+	// 同一时刻的编辑和模型输出分别可定位，合并区间后主线与子代理的和保持不变
+	const tokens = result.find(track => track.visual === "output")!;
+	assert.equal(tokens.title, "输出 Token");
+	const output = tokens.entries;
+	assert.equal(output.length, 14);
+	assert.equal(files.at(-1)!.start - zero, 42967);
+	assert.equal(output.find(e => e.start === files.at(-1)!.start)?.value, 383);
+	const { result: groups } = buckets(output, axis.full, 10000);
+	assert.deepEqual(groups.map(g => [g.main, g.child]), [[462, 0], [0, 230], [249, 44], [115, 0], [496, 0], [133, 0]]);
+	assert.equal(groups.reduce((sum, g) => sum + g.main + g.child, 0), 1729);
+});
+
+test("并行派发、晚写入的上级和递归派发仅收纳同钟同范围内确认的调用", () => {
+	// 两条并行派发同名且起点相同，按时间或显示名归属都会吞掉另一条派发的命令
+	const rows = [
+		activity("nestedRead", "tool", 3, 4), activity("nested", "agent", 2, 5),
+		{ ...activity("other", "agent", 0, 8), title: "Explore" }, { ...activity("outer", "agent", 0, 10), title: "Explore" },
+		activity("check", "command", 2, 7), activity("early", "tool", 1, 2),
+		activity("late", "tool", 9, 12), activity("unrelated", "tool", 3, 4),
+		activity("reply", "tool.result", 7), activity("missing", "agent"),
+		activity("untimedParent", "command", 2, 7), { ...activity("independent", "tool", 2, 3), clock: "other" },
+		{ ...activity("notice", "tool", 4, 6), title: "SendMessage", attributes: { track: "agent" } },
+	];
+	const parent = new Map([["nestedRead", "nested"], ["nested", "outer"], ["early", "outer"], ["check", "other"],
+		["late", "outer"], ["reply", "check"], ["untimedParent", "missing"], ["independent", "outer"]]);
+	const data = snapshot(rows, parent);
+	const axis = axisFor(data);
+	const result = tracks(data, axis);
+	const agents = result.find(t => t.visual === "agent")!.entries;
+	assert.deepEqual(agents.map(e => [e.id, e.label]), [["outer", "Explore"], ["other", "Explore"]]);
+	assert.deepEqual(agents[0]!.children!.map(e => e.id), ["early", "nested"]);
+	assert.deepEqual(agents[0]!.children![1]!.children!.map(e => e.id), ["nestedRead"]);
+	assert.deepEqual(agents[1]!.children!.map(e => e.id), ["check"]);
+	const visible = new Set(result.flatMap(track => track.entries.map(e => e.id)));
+	assert.deepEqual(visible, new Set(["outer", "other", "late", "unrelated", "reply", "untimedParent", "notice"]));
+	assert.deepEqual(tracks(data, axisFor(data, "other")).flatMap(track => track.entries.map(e => e.id)), ["independent"]);
+
+	// 无时钟活动必须能够按原序号选择，顺序轴不生成推断的时间段
+	const entries = tracks(data, axisFor(data, "sequence")).flatMap(track => track.entries);
+	assert.deepEqual(entries.sort((a, b) => a.start - b.start).map(e => e.id), rows.map(row => row.id));
+	assert.ok(entries.every(e => e.start === e.end && !e.children));
+});
+
+test("只按活动合计已去重的输出增量，保留零值并隔离请求累计、其他指标和不同单位", () => {
+	const rows = [activity("main", "model", 10, 40), { ...activity("review", "model", 10), actor: "worker" },
+		activity("empty", "model", 25), activity("request", "turn", 30), activity("unknown", "model", 40)];
+	const delta = { metric: "tokens.output", unit: "token", mode: "delta" as const, scope: "session", subject: "main", value: 8 };
+	const data = snapshot(rows, new Map(), {
+		actors: [{ id: "worker", role: "subagent", name: "审查" }],
+		measurements: [delta, { ...delta, value: 5 }, { ...delta, subject: "review", value: 3 }, { ...delta, subject: "empty", value: 0 },
+			{ ...delta, subject: "request", mode: "cumulative", value: 90 }, { ...delta, mode: "gauge", value: 7 },
+			{ ...delta, metric: "tokens.input" }, { ...delta, unit: "byte" }, { ...delta, subject: "missing" }],
+	});
+	const result = tracks(data, axisFor(data), { tracks: [{ id: "custom", title: "模型增量", type: "counter", metric: "tokens.output" }] });
+	const output = result.find(t => t.visual === "output")!;
+	assert.equal(output.title, "模型增量");
+	assert.deepEqual(output.entries.map(e => [e.id, e.value, e.start, e.end, e.child]), [
+		["main", 13, 10, 10, false], ["review", 3, 10, 10, true], ["empty", 0, 25, 25, false]
+	]);
+	assert.equal(result.filter(t => t.key.startsWith("metric.") && !t.visual).length, 4);
+
+	// 仅有请求汇总和瞬时读数的会话也不能混成一条可加的输出轨道
+	const totals = snapshot(rows, new Map(), { measurements: [
+		{ ...delta, subject: "request", scope: "request", mode: "cumulative" }, { ...delta, mode: "gauge" }
+	] });
+	const counters = tracks(totals, axisFor(totals)).filter(t => t.key.startsWith("metric."));
+	assert.deepEqual(counters.map(t => t.title), ["请求合计", "输出快照"]);
+	assert.ok(counters.every(t => !t.visual));
+
+	// 顺序轴按活动序号分桶，同刻的两条读数仍能分别定位
+	const sequence = tracks(data, axisFor(data, "sequence")).find(track => track.visual === "output")!;
+	assert.deepEqual(sequence.entries.map(e => [e.id, e.start, e.end]), [["main", 1, 1], ["review", 2, 2], ["empty", 3, 3]]);
+});
+
+test("扩展轨道保留命名，工具提议仅在执行卡片的计时完全一致时共用图形", () => {
+	const timing = { timingSource: "toolInvocationSerialized", timingEntity: "card", track: "model" };
+	const data = snapshot([
+		{ ...activity("proposal", "copilot.toolCall", 1, 3), attributes: timing },
+		{ ...activity("mismatch", "copilot.toolCall", 1, 4), attributes: timing },
+		{ ...activity("card", "tool", 1, 3), attributes: { toolId: "copilot_readFile", track: "tool" } },
+		activity("vitest", "command", 2, 5),
+	]);
+	const axis = axisFor(data);
+	const result = tracks(data, axis, { tracks: [{ id: "tests", title: "测试命令", type: "span", kind: "command" }] });
+	assert.deepEqual([...axis.timingSources], [["proposal", "card"]]);
+	assert.deepEqual(result.find(t => t.key === "model")!.entries.map(e => e.id), ["mismatch"]);
+	assert.deepEqual(result.find(t => t.visual === "file")!.entries.map(e => e.id), ["card"]);
+	assert.equal(result.find(t => t.key === "ext.tests")?.title, "测试命令");
+	const sequence = axisFor(data, "sequence");
+	assert.equal(sequence.timingSources.size, 0);
+	assert.deepEqual(tracks(data, sequence).find(t => t.key === "model")!.entries.map(e => e.id), ["proposal", "mismatch"]);
+});
+
+test("代理扩展先收到状态点仍可定位稍后的嵌套调用，命令扩展保留独立轨道", () => {
+	const data = snapshot([
+		activity("notice", "agent", 0), activity("review", "agent", 1, 10),
+		activity("read", "tool", 2, 3), activity("test", "command", 4, 5),
+	], new Map([["read", "review"], ["test", "review"]]));
+	const result = tracks(data, axisFor(data), { tracks: [
+		{ id: "review", title: "审查", type: "span", kind: "agent" },
+		{ id: "test", title: "测试", type: "span", kind: "command" },
+	] });
+	const review = result.find(t => t.key === "ext.review")!;
+	assert.equal(review.visual, "agent");
+	assert.deepEqual(review.entries.map(e => e.id), ["notice", "review"]);
+	assert.deepEqual(review.entries[1]!.children!.map(e => e.id), ["read"]);
+	assert.deepEqual(result.find(t => t.key === "ext.test")!.entries.map(e => e.id), ["test"]);
+});
+
+test("一条 Copilot 提问可覆盖多个助手轮次，不借用未结束或独立时钟的执行", () => {
+	const data = snapshot([
+		activity("ask", "message.user", 0), activity("a", "turn", 1, 3), activity("b", "turn", 4, 6),
+		activity("pending", "turn", 10), { ...activity("other", "turn", 15, 20), clock: "other" },
+	], new Map([["a", "ask"], ["b", "ask"], ["pending", "ask"], ["other", "ask"]]));
+	const result = tracks(data, axisFor(data));
+	const prompts = result.find(t => t.visual === "prompt")!.entries;
+	assert.deepEqual(prompts.map(e => [e.id, e.start, e.end]), [["ask", 0, 6]]);
+});
+
+test("未确认的轮次边界不会补齐跨度，短标签移除控制符并保护已遮盖内容", () => {
+	const data = snapshot([
+		{ ...activity("turn", "turn", 0, 20), clock: "other" },
+		{ ...activity("ask", "message.user", 1), text: "请\n检查\u202e 文件" },
+		{ ...activity("hide", "message.user", 2), attributes: { masked: true }, text: "不可作为标签" },
+		{ ...activity("follow", "message.user", 3), attributes: { delivery: "steering" }, text: "x".repeat(110) },
+		{ ...activity("observation", "message.user", 4), type: "observation" },
+	], new Map([["ask", "turn"]]));
+	const result = tracks(data, axisFor(data));
+	const prompts = result.find(t => t.visual === "prompt")!.entries;
+	assert.deepEqual(prompts.map(e => e.id), ["ask", "hide", "follow"]);
+	assert.equal(prompts[0]!.label, "请 检查 文件");
+	assert.ok(prompts.every(e => e.start === e.end));
+	assert.equal(prompts.at(-1)!.label!.length, 80);
+	assert.doesNotMatch(JSON.stringify(result), /不可作为标签/);
+});

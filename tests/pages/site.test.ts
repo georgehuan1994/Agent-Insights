@@ -5,6 +5,8 @@ import { chromium, type Browser } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 import { executablePath } from "../chromium.js";
 
+const { verifyTimeline } = await import(new URL("../../scripts/verify-timeline.mjs", import.meta.url).href);
+
 let server: PreviewServer;
 let browser: Browser;
 let root: string;
@@ -61,6 +63,7 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	assert.equal(readdirSync("dist/web/assets").some(name => /worker|sqlite|\.wasm/.test(name)), false);
 	assert.deepEqual(readdirSync("apps/site/dist").sort(), ["demo", "docs", "index.html", "mark.svg", "site.css", "site.js"]);
 	assert.deepEqual(readdirSync("apps/site/dist/docs"), ["index.html"]);
+	assert.deepEqual(readdirSync("apps/site/dist/demo/flame").sort(), ["frame.js", "index.html"]);
 	const version = await page.locator("footer span").innerText();
 	assert.match(version, /本地预览|main 预览 · [a-f0-9]{8}/);
 
@@ -129,6 +132,7 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 		assert.equal(await target.getAttribute("href"), "./demo/?scene=taa-" + name + "&lang=zh-CN");
 		await target.click();
 		await page.locator("#detail .block").filter({ hasText: text }).first().waitFor();
+		if (name === "read") await verifyTimeline(page);
 		await page.locator("a.brand").click();
 		await page.waitForURL(home);
 	}

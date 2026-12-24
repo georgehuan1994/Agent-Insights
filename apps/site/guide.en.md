@@ -122,7 +122,11 @@ In local mode, you can open a text source file in VS Code if it hasn’t changed
 
 ## Analyze a time range
 
-[Open the full demo](https://georgehuan1994.github.io/Agent-Insights/demo/) and find “Delegate to subagent” on the timeline in the TAA session. During that interval, check when the main assistant runs `CaptureProbe` and reads the frame capture.
+[Open the full demo](https://georgehuan1994.github.io/Agent-Insights/demo/) and find the purple `Explore` bar in the TAA session. Click one of the short bars inside it to inspect a call made by the subagent. Check the file and command tracks to see when the main assistant runs `CaptureProbe` and reads the frame capture.
+
+The compact timeline groups overlapping subagents. Choose “Enlarge timeline panel” to give each one a separate row. “Restore timeline panel” returns to the previous height. Both actions keep your selection, bookmarks and visible time range.
+
+The numbers above the columns show output tokens. When you zoom out, each stacked column totals the recorded increments over one interval. Green shows the main assistant’s contribution and purple shows the subagents’ share. Click a stack to inspect individual responses.
 
 Hold `Shift` and drag on the timeline to select a range. Switch to “Statistics” to see the activity breakdown and usage. “Combined intervals” counts overlapping time only once. “Total duration” includes nested and parallel intervals, so it can exceed elapsed time. If timestamps are missing, switch to “Sequence” to locate events by number. This view makes no assumptions about duration.
 

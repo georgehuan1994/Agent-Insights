@@ -26,9 +26,9 @@
 
 优先使用[工作台已有的组件和交互库](docs/architecture/design-v2.md#52-技术选型)。新增视图复用 `apps/workbench/display.tsx` 的按钮、页签、弹层和状态展示。调整事件行高时同步核对虚拟列表和窄屏布局。
 
-按[图标用途与样式](docs/architecture/design-v2.md#视觉与图标)复用 `apps/workbench/icons.ts` 中的图标。新增图标在该模块按需引入 Phosphor 组件，继承主题颜色。纯图标按钮提供操作名称和提示。保留品牌标识和 DevTools 原生资源。
+按[图标用途与样式](docs/architecture/design-v2.md#视觉与图标)复用 `apps/workbench/icons.ts` 中的图标。新增图标在该模块按需引入 Phosphor 组件，继承主题颜色。纯图标按钮提供操作名称和提示。保留品牌标识。
 
-时间轴使用固定修订的 Chrome DevTools Frontend。日常构建从仓库中的归档校验并展开资源。更新时按[离线资源维护说明](apps/workbench/flame/README.md)复核依赖清单、上游接口、许可及浏览器测试。
+时间轴在同源子页面中使用 Canvas 2D 绘制。调整轨道、交互或构建时，按[时间轴维护说明](apps/workbench/flame/README.md)核对活动定位、密集数据表现及离线升级兼容性。
 
 ## 产品主页、指南和在线演示
 

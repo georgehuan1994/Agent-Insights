@@ -204,11 +204,15 @@ test("升级拒绝包路径、损坏版本和并发冲突，相同目标复用�
 	const release = claim(home, "update")!;
 	assert.equal(claim(home, "update"), undefined);
 	release();
-	const worker = join(next, "dist", "worker.mjs");
-	rmSync(worker);
-	await assert.rejects(prepareApplication(home, candidate));
-	assert.equal(applicationStatus(home).pending, undefined);
-	writeFileSync(worker, "");
+
+	// 逐项模拟漏打 Worker 或旧版升级器必需的时间轴入口，损坏的候选不得生效
+	for (const name of ["worker.mjs", "web/flame/index.html", "web/flame/frame.js"]) {
+		const path = join(next, "dist", name);
+		rmSync(path);
+		await assert.rejects(prepareApplication(home, candidate));
+		assert.equal(applicationStatus(home).pending, undefined);
+		writeFileSync(path, "");
+	}
 
 	// 模拟跨磁盘暂存时空间耗尽，清理不完整版本后允许再次安装
 	const disk = t.mock.method(files, "cp", async () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); });

@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
+import { verifyTimeline } from "./verify-timeline.mjs";
 
 // 从仓库外 npm 安装目录定位入口，用户数据与演练产物单独隔离
 const location = resolve(process.argv[2] ?? ".", "node_modules", "@agent-insights", "cli");
@@ -57,8 +58,9 @@ async function verify(browser, demo) {
 		await page.goto(url);
 		if (demo) {
 			await page.getByRole("list", { name: "对话内容" }).locator('.process-activity[aria-current="true"]').waitFor();
-			await page.frameLocator("iframe").locator("canvas").first().waitFor();
 			await page.locator('#detail .inspector-code[data-kind="source"]').filter({ hasText: "HistoryUV" }).waitFor();
+			await verifyTimeline(page);
+			assert.equal((await fetch(url + "flame/manifest.json")).status, 404);
 
 			// 每个来源都须独立打开，防止发布包只带目录或遗漏某个解析模块
 			const headers = { "x-agent-insights": "1" };

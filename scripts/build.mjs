@@ -3,7 +3,6 @@ import { buildWorkbench } from "./workbench.mjs";
 import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
-import { unpackDevtools } from "./sync-devtools.mjs";
 
 const options = {
 	platform: "node", format: "esm", target: "node22", bundle: true, legalComments: "inline",
@@ -65,9 +64,7 @@ writeFileSync("packages/testing/dist/index.d.ts", 'export * from "./testing/inde
 
 await buildWorkbench(resolve("dist/web"));
 
-// 火焰图在单独页面初始化 DevTools 环境，保留上游模块的相对导入
-unpackDevtools("dist/web/flame");
-cpSync("apps/workbench/flame/index.html", "dist/web/flame/index.html");
-cpSync("apps/workbench/flame/upstream/LICENSE", "dist/web/flame/LICENSE");
-cpSync("apps/workbench/flame/upstream/THIRD_PARTY_NOTICES", "dist/web/flame/THIRD_PARTY_NOTICES");
+// 旧版升级器在激活候选版本前会核验这两个时间轴入口
+mkdirSync("dist/web/flame", { recursive: true });
 await build({ entryPoints: ["apps/workbench/flame/frame.ts"], outfile: "dist/web/flame/frame.js", format: "esm", target: "es2022", bundle: true });
+cpSync("apps/workbench/flame/index.html", "dist/web/flame/index.html");

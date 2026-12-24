@@ -1,7 +1,7 @@
 /** 同一时钟内的起止毫秒或从 1 开始的顺序轴编号 */
 export type TFlameInterval = [number, number];
 
-/** 火焰图显示的活动摘要，不传入原始证据或完整消息 */
+/** 时间轴显示的活动摘要，不传入原始证据或完整消息 */
 export interface IFlameEntry {
 	/** 当前快照内的活动标识，如 `check-2` */
 	id: string;
@@ -14,6 +14,15 @@ export interface IFlameEntry {
 
 	/** 活动标题 */
 	title: string;
+
+	/** 轨道内的脱敏短标签，如 `Explore`，省略时使用活动标题 */
+	label?: string;
+
+	/** 是否为子代理的输出读数 */
+	child?: boolean;
+
+	/** 确认归属于本次派发的子调用，空数组表示未观测到调用 */
+	children?: IFlameEntry[];
 
 	/** 消息发言者，仅用于区分用户和助手标记，其他活动及计量读数省略 */
 	role?: "user" | "assistant";
@@ -29,6 +38,9 @@ export interface IFlameEntry {
 export interface IFlameTrack {
 	/** 轨道语义键，插件如 `ext.tests` */
 	key: string;
+
+	/** 可使用专用布局的活动类别，其他轨道保留通用分层 */
+	visual?: "prompt" | "output" | "file" | "command" | "agent";
 
 	/** 轨道名称 */
 	title: string;
@@ -54,6 +66,9 @@ export interface IFlameState {
 	/** 是否使用浅色主题 */
 	light: boolean;
 
+	/** 是否临时放大面板并展开并行代理 */
+	expanded: boolean;
+
 	/** 当前活动标识，空字符串表示没有选择 */
 	selected: string;
 
@@ -75,8 +90,11 @@ export interface IFlameCallbacks {
 	/** 定位单个活动 */
 	select: (id: string) => void;
 
+	/** 由并行代理的数量标记或轨道标题切换临时放大 */
+	expand: () => void;
+
 	/** 显示同一位置的所有候选活动 */
-	cluster: (ids: string[]) => void;
+	cluster: (ids: string[], visual?: IFlameTrack["visual"]) => void;
 
 	/** 更新可见视窗 */
 	window: (value: TFlameInterval) => void;
@@ -91,7 +109,7 @@ export interface IFlameCallbacks {
 	key?: (key: string) => void;
 }
 
-/** 隔离页面提供的火焰图控制接口 */
+/** 隔离页面提供的时间轴控制接口 */
 export interface IFlameApi {
 	/** 替换轨道数据和事件回调 */
 	mount: (data: IFlameData, callbacks: IFlameCallbacks) => void;
@@ -103,7 +121,7 @@ export interface IFlameApi {
 	dispose: () => void;
 }
 
-/** 已完成初始化的同源火焰图页面 */
+/** 已完成初始化的同源时间轴页面 */
 export type TFlameWindow = Window & {
 	/** 独立于主页面 DOM 的图表实例接口 */
 	flame: IFlameApi;

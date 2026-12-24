@@ -161,7 +161,7 @@ function guide(content, preview, lang, t) {
 		return Renderer.prototype.link.call(this, { ...token, href });
 	};
 	renderer.code = function(token) {
-		return /^(sh|bash|shell)$/.test(token.lang) ? terminal(token.text, t) : Renderer.prototype.code.call(this, token);
+		return /^(sh|bash|shell|powershell)$/.test(token.lang) ? terminal(token.text, t) : Renderer.prototype.code.call(this, token);
 	};
 
 	// 只替换独占段落的教学链接，保留普通段落中的演示跳转
@@ -321,7 +321,7 @@ export function writePages(version) {
 }
 
 if (import.meta.main) {
-	// 复用 CLI 已核对的火焰图目录，单独保留浏览器运行库的第三方许可
+	// 复用 CLI 构建的时间轴子页面，单独保留浏览器运行库的第三方许可
 	const version = revision();
 	await buildWorkbench(demo, version);
 	cpSync("dist/web/flame", join(demo, "flame"), { recursive: true });
