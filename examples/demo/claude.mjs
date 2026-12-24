@@ -39,13 +39,16 @@ function grep(pattern, hits) {
 }
 
 /**
- * 将示例命令与预设标准输出写入同一份调用记录，不实际执行命令
+ * 将示例命令与预设结果写入同一份调用记录，不实际执行命令
  * @param command 终端命令
- * @param output 预设的标准输出
+ * @param stdout 预设的标准输出
  * @param durationMs 命令运行耗时，单位为毫秒
+ * @param exitCode 进程退出码，零表示成功
+ * @param stderr 预设的错误输出
  */
-function bash(command, output, durationMs) {
-	return { name: "Bash", input: { command }, output, receipt: { stdout: output, stderr: "", exitCode: 0, durationMs } };
+function bash(command, stdout, durationMs, exitCode = 0, stderr = "") {
+	const output = stderr ? stdout + "\n" + stderr : stdout;
+	return { name: "Bash", input: { command }, output, receipt: { stdout, stderr, exitCode, durationMs } };
 }
 
 /**
@@ -83,19 +86,56 @@ function session(save, day, project, title, turns, branch) {
 	}
 
 	/**
-	 * 让进度说明与紧随其后的工具共享模型响应，终答单独结束本轮
+	 * 将同一模型响应中的并行调用按声明顺序分块记录，再按完成时间写回各自的结果
 	 * @param text 可选的用户可见发言
-	 * @param call 可选的工具声明
+	 * @param actions 本次响应派发的工具，空数组表示终答
 	 */
-	function reply(text, call) {
-		const content = text ? [{ type: "text", text }] : [];
-		if (call) content.push(call);
-		const usage = { input_tokens: 36 + records.length, output_tokens: Math.ceil(JSON.stringify(content).length / 2),
-			cache_creation_input_tokens: cached ? 240 : 4120, cache_read_input_tokens: cached };
-		cached += usage.cache_creation_input_tokens;
-		const message = { id: "msg_" + flow + "_" + records.length, role: "assistant", model: "claude-sonnet-4-6",
-			type: "message", content, usage, stop_reason: call ? "tool_use" : "end_turn" };
-		return emit({ type: "assistant", message }, text ? 3200 : 1450);
+	function reply(text, actions = []) {
+		const messageId = "msg_" + flow + "_" + records.length;
+		const pending = [];
+		let outputTokens = 0;
+		for (const [index, action] of (actions.length ? actions : [undefined]).entries()) {
+			// 进度只随首块出现，同一响应的后续块使用相同的消息 ID 和各自独立的行 UUID
+			const content = text && !index ? [{ type: "text", text }] : [];
+			const id = "toolu_" + flow + "_" + records.length;
+			if (action) content.push({ type: "tool_use", id, name: action.name, input: action.input });
+			const message = { id: messageId, role: "assistant", model: "claude-sonnet-4-6", type: "message", content };
+
+			// 末块给出整次响应的用量和停止原因，分块不会增加模型请求数
+			outputTokens += Math.ceil(JSON.stringify(content).length / 2);
+			if (index + 1 >= actions.length) {
+				message.stop_reason = action ? "tool_use" : "end_turn";
+				message.usage = { input_tokens: 36 + records.length, output_tokens: outputTokens,
+					cache_creation_input_tokens: cached ? 240 : 4120, cache_read_input_tokens: cached };
+				cached += message.usage.cache_creation_input_tokens;
+			}
+
+			// 后续声明最多相隔 90 毫秒，极短调用的结果也不能早于本批最后一条声明
+			const delay = index ? Math.min(90, ...pending.map(item => item.end - time)) : text ? 3200 : 1450;
+			const sourceToolAssistantUUID = emit({ type: "assistant", message }, delay);
+			if (!action) return;
+
+			// 子代理使用独立时钟，主线在其执行期间仍能派发同一批工具
+			const receipt = { ...action.receipt };
+			if (action.name === "Agent") {
+				const turn = { question: action.input.prompt, steps: [[undefined, ...action.checks]], answer: action.output };
+				const elapsed = session(save, day, project, title, [turn], { agentId: receipt.agentId, start: new Date(time + 320),
+					agentType: action.input.subagent_type, toolUseId: id });
+				receipt.totalDurationMs = elapsed + 480;
+				receipt.totalToolUseCount = action.checks.length;
+			}
+
+			// 结果按调用编号和声明行 UUID 双重关联，退出码同时决定原生结果和宿主状态
+			const end = time + (receipt.durationMs ?? receipt.totalDurationMs);
+			const result = { type: "tool_result", tool_use_id: id, content: action.output, is_error: !!receipt.exitCode };
+			pending.push({ end, sourceToolAssistantUUID, result, receipt });
+		}
+
+		// 各项耗时从本项声明开始算，先返回的结果不会延长其余并行操作
+		for (const { end, sourceToolAssistantUUID, result, receipt } of pending.sort((a, b) => a.end - b.end)) {
+			emit({ type: "user", sourceToolAssistantUUID, toolUseResult: receipt,
+				message: { role: "user", content: [result] } }, end - time);
+		}
 	}
 
 	for (const { question, steps, answer } of turns) {
@@ -108,28 +148,14 @@ function session(save, day, project, title, turns, branch) {
 					continue;
 				}
 
-				// 调用标识和来源 UUID 同时匹配时，插件才将回执归到本次操作
-				const id = "toolu_" + flow + "_" + records.length;
-				const sourceToolAssistantUUID = reply(index === 0 ? progress : undefined,
-					{ type: "tool_use", id, name: action.name, input: action.input });
-				const receipt = { ...action.receipt };
-				if (action.name === "Agent") {
-					// 主线等待子代理完成，首尾分别留出派发和回传时间
-					const turn = { question: action.input.prompt, steps: [[undefined, ...action.checks]], answer: action.output };
-					const elapsed = session(save, day, project, title, [turn], { agentId: receipt.agentId, start: new Date(time + 320),
-						agentType: action.input.subagent_type, toolUseId: id });
-					receipt.totalDurationMs = elapsed + 480;
-					receipt.totalToolUseCount = action.checks.length;
-				}
-				const result = { type: "tool_result", tool_use_id: id, content: action.output, is_error: false };
-				emit({ type: "user", sourceToolAssistantUUID, toolUseResult: receipt,
-					message: { role: "user", content: [result] } }, receipt.durationMs ?? receipt.totalDurationMs);
+				// 仅显式并行的操作共用一次响应，其余步骤等待上一批结果
+				reply(index === 0 ? progress : undefined, action.parallel ?? [action]);
 			}
 		}
 		reply(answer);
 	}
 
-	save({ project, cwd, title, sessionId, start, branch, records });
+	save({ project, cwd, title, sessionId, start, end: new Date(time), branch, records });
 	return time - start.getTime();
 }
 
@@ -138,7 +164,7 @@ function session(save, day, project, title, turns, branch) {
  * @param root 演示专用的 Claude 配置目录
  */
 export function writeClaude(root) {
-	forEachSession(({ project, title, sessionId, start, branch, records }) => {
+	forEachSession(({ project, title, sessionId, start, end, branch, records }) => {
 		// 目录按文件修改时间排序，重新启动演示时保留原有次序
 		const base = join(root, "projects", "-workspace-" + project);
 		const directory = branch ? join(base, sessionId, "subagents") : base;
@@ -151,7 +177,7 @@ export function writeClaude(root) {
 		} else records.push({ type: "custom-title", sessionId, customTitle: title });
 		const path = stem + ".jsonl";
 		writeFileSync(path, records.map(row => JSON.stringify(row)).join("\n") + "\n");
-		utimesSync(path, start, start);
+		utimesSync(path, end, end);
 	});
 }
 
@@ -160,7 +186,7 @@ export function writeClaude(root) {
  * @param root 演示专用的 UED 数据目录，独立于 Claude 配置目录
  */
 export function writeUed(root) {
-	forEachSession(({ project, cwd, title, sessionId, start, branch, records }) => {
+	forEachSession(({ project, cwd, title, sessionId, start, end, branch, records }) => {
 		// 子代理在主会话中只有派发与回执，不能另建宿主会话或借用主会话的调用范围
 		if (branch || !["Renderer", "AssetTools"].includes(project)) return;
 		const lines = [];
@@ -197,7 +223,8 @@ export function writeUed(root) {
 					update = { sessionUpdate: "tool_call", toolCallId: block.id, status: "in_progress",
 						title: block.name + " " + target, rawInput: block.input, _meta: { claudeCode: { toolName: block.name } } };
 				} else if (block.type === "tool_result") {
-					update = { sessionUpdate: "tool_call_update", toolCallId: block.tool_use_id, status: "completed", rawOutput: block.content };
+					update = { sessionUpdate: "tool_call_update", toolCallId: block.tool_use_id,
+						status: block.is_error ? "failed" : "completed", rawOutput: block.content };
 				} else continue;
 				frame(timestamp, "← Notification 'session/update' params=", { sessionId, update });
 			}
@@ -210,13 +237,13 @@ export function writeUed(root) {
 		const folder = join(root, "logs", start.toISOString().slice(0, 19).replace(/[-:]/g, ""), "window-1");
 		const history = join(root, "workspaces", project + ".json");
 		const log = join(folder, "acpProtocol.log");
-		const entry = { sessionIdOnAgent: sessionId, agentId: "claude-code", title, cwd, lastUsedAt: start.getTime() };
+		const entry = { sessionIdOnAgent: sessionId, agentId: "claude-code", title, cwd, lastUsedAt: end.getTime() };
 		mkdirSync(folder, { recursive: true });
 		mkdirSync(join(root, "workspaces"), { recursive: true });
 		writeFileSync(history, JSON.stringify({ "acp.sessionHistory": { entries: [entry] } }));
 		writeFileSync(log, lines.join("\n") + "\n");
-		utimesSync(history, start, start);
-		utimesSync(log, start, start);
+		utimesSync(history, end, end);
+		utimesSync(log, end, end);
 	});
 }
 
@@ -251,6 +278,14 @@ function forEachSession(save) {
 	const current = prevUV.map((v, i) => v * frame.viewSize[i]);
 	const expected = prevUV.map((v, i) => v * frame.prevViewSize[i]);
 	const delta = current.map((v, i) => v - expected[i]);
+
+	// 并行读取单帧和检查相邻帧，子代理从渲染线程的源码核对常量是否提前更新
+	const captureProbe = bash("./build/CaptureProbe --scene Dock --frames 1841:1843 --sample center", [
+		"frame  view       previous   history    motionUV  reset",
+		"1841   2560x1440  2560x1440  2560x1440  (0,0)     no",
+		"1842   1920x1080  2560x1440  2560x1440  (0,0)     no",
+		"1843   1920x1080  1920x1080  2560x1440  (0,0)     no"
+	].join("\n"), 4450);
 	const binding = {
 		name: "Agent",
 		input: { subagent_type: "Explore", description: "核对 TAA 常量绑定和历史交换顺序",
@@ -284,6 +319,27 @@ function forEachSession(save) {
 		output: "b2 绑定时仍是上一帧的尺寸。DispatchResolve 之后才交换历史纹理并写回本帧尺寸。两张纹理都按最大尺寸分配。",
 		receipt: { agentId: "a0615093000000001", status: "completed" }
 	};
+
+	// 两次测试共享命令和探针，只有切换尺寸时本帧与上一帧的坐标才不同
+	const regression = "cmake --build build --target TAAResolve && ctest --test-dir build -R TAA.HistoryUV -V";
+	const beforeFix = bash(regression, [
+		"ninja: no work to do.",
+		"TAA.HistoryUV  100% -> 75%   expected (1280, 720)  actual (960, 540)",
+		"TAA.HistoryUV   75% -> 100%  expected (960, 540)   actual (1280, 720)",
+		"TAA.HistoryUV   75% -> 75%   expected (960, 540)   actual (960, 540)",
+		"1/1 Test #42: TAA.HistoryUV ... ***Failed",
+		"0% tests passed, 1 tests failed out of 1"
+	].join("\n"), 1970, 8, "Errors while running CTest");
+	const afterFix = bash(regression, [
+		"[1/1] Compiling Resolve.hlsl · CSMain",
+		"TAA.HistoryUV  100% -> 75%   expected (1280, 720)  actual (1280, 720)",
+		"TAA.HistoryUV   75% -> 100%  expected (960, 540)   actual (960, 540)",
+		"TAA.HistoryUV   75% -> 75%   expected (960, 540)   actual (960, 540)",
+		"1/1 Test #42: TAA.HistoryUV ... Passed",
+		"100% tests passed, 0 tests failed out of 1"
+	].join("\n"), 5480);
+
+	// 首轮只收集证据，保留第一次读取和目录记忆在同一组，便于从首屏核对助手的判断
 	session(save, 15, "Renderer", "动态分辨率切换时的 TAA 拖影", [{
 		question: "码头场景第 1842 帧，渲染比例从 100% 降到 75%，栏杆重影了一帧。锁住相机也能复现。先查原因，别改代码。",
 		steps: [
@@ -298,17 +354,22 @@ function forEachSession(save) {
 				{ attachment: { type: "nested_memory", path: "/workspace/Renderer/src/CLAUDE.md",
 					content: { type: "Project", content: "历史纹理始终按最大渲染尺寸分配。有效区域从左上角开始。", contentDiffersFromDisk: false } } }],
 			["`HistoryUV` 用的是本帧的 `ViewSize`。项目笔记说历史纹理按最大尺寸分配，我会核对抓帧里的有效区域，并让子代理检查常量的更新顺序。",
-				read("/workspace/Renderer/captures/Dock/1842.json", JSON.stringify(frame, null, 2)), binding],
-			["这一帧的速度探针为零。用同一个中心点，分别代入本帧和上一帧的有效尺寸。",
+				{ parallel: [binding, captureProbe, read("/workspace/Renderer/captures/Dock/1842.json", JSON.stringify(frame, null, 2))] }],
+			["子代理确认派发后才交换历史纹理。前后三帧的中心点运动矢量都为零，只有第 1842 帧的两组视口尺寸不同。我用这个探针算一下偏移量。",
 				bash("python3 -c 'import json; f=json.load(open(\"captures/Dock/1842.json\")); print([round((a-b)*u) for a,b,u in zip(f[\"viewSize\"],f[\"prevViewSize\"],f[\"probeUV\"])])'",
 					"[" + delta.join(", ") + "]", 174)]
 		],
 		answer: "第 1842 帧的中心点应当读取历史纹理的 **(" + expected.join(", ") + ")**，着色器却读了 **(" + current.join(", ") + ")**，向左偏了 320 像素、向上偏了 180 像素。下一帧两次渲染尺寸相同，偏差就消失了。建议把历史采样换算改用 `PrevViewSize`。还没改代码。"
 	}, {
 		question: "只改这处坐标换算，别在切分辨率时清空历史。升回 100% 的情况也验一下。",
-		steps: [["我会保留历史缓冲，改完后用同一个探针对比降分辨率、升分辨率和固定分辨率三种情况。",
-			history, bash("cmake --build build --target TAAResolve && ctest --test-dir build -R TAA.HistoryUV -V",
-				"[1/1] Compiling Resolve.hlsl · CSMain\nTAA.HistoryUV  100% -> 75%   expected (1280, 720)  actual (1280, 720)\nTAA.HistoryUV   75% -> 100%  expected (960, 540)   actual (960, 540)\nTAA.HistoryUV   75% -> 75%   expected (960, 540)   actual (960, 540)\n1/1 Test #42: TAA.HistoryUV ... Passed", 5480)]],
+		steps: [
+			["我先在原版本上跑一次历史采样测试，核对升降分辨率时的偏移方向，再用固定分辨率做对照。", beforeFix],
+			["降到 75% 时采样偏向左上，升回 100% 时偏向右下，固定尺寸的用例通过了。我只改历史坐标的换算，保留原来的缓冲交换逻辑。", history],
+			["换算已经改成上一帧的有效尺寸。我会重新编译着色器，用相同命令复测三组坐标。", afterFix],
+			["复测通过。我再核对一下最终差异，确认没有引入历史重置。", bash("git diff -- src/TAAHistory.hlsli",
+				["diff --git a/src/TAAHistory.hlsli b/src/TAAHistory.hlsli", "--- a/src/TAAHistory.hlsli", "+++ b/src/TAAHistory.hlsli",
+					"@@ -8,5 +8,5 @@", ...history.receipt.structuredPatch[0].lines.slice(7)].join("\n"), 168)]
+		],
 		answer: "只改了 `TAAHistory.hlsli` 的一行。三组采样坐标都符合预期，历史缓冲继续复用。还需要在目标机回放码头场景，确认栏杆边缘的重影是否消失。"
 	}]);
 

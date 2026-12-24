@@ -7,6 +7,7 @@ import type { IEntity, IMeasurement, IPlugin } from "@agent-insights/sdk";
 import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } from "./contract.js";
 import { identity, IndexStore, publish, readings, safe } from "./index-store.js";
 import { changed, context, editorLocation, ReadBoundary, type TStamps } from "./resources.js";
+import { entryKey } from "./workspace.js";
 
 /**
  * 为每次读取建立独立的临时目录
@@ -25,6 +26,14 @@ function directory(t: TestContext) {
 function event(sequence: number): IEntity {
 	return { id: "id" + sequence, type: "event", kind: "message.user", title: "用户", sequence, evidence: [] };
 }
+
+test("目录入口摘要偶然匹配遮盖规则时仍可打开，普通入口沿用原来的键", () => {
+	// 第 357 个合成目录的 Base64URL 摘要中部恰好包含凭据前缀，旧版会将整个键替换为遮盖提示
+	const special = entryKey("claude", "/workspace/fixtures/357", "demo", "primary");
+	assert.match(special, /^[a-f0-9]{64}$/);
+	assert.equal(safe({ id: special }).id, special);
+	assert.match(entryKey("claude", "/workspace/fixtures/1", "demo", "primary"), /^[\w-]{43}$/);
+});
 
 test("允许跨批次前向引用，发布前拒绝重复键、断开的边以及越界证据", () => {
 	const t = emptyTrace();

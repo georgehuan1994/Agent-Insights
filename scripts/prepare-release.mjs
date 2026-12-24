@@ -41,6 +41,10 @@ export function affects(slug, path) {
 	if (slug.startsWith("plugin-")) return path.startsWith("plugins/" + slug.slice(7) + "/");
 	if (slug !== "cli") return false;
 
+	// 官网单独部署，只有两个入口共用的工作台构建逻辑影响 CLI 归档
+	if (path.startsWith("apps/site/") || path.startsWith("apps/workbench/static/")) return false;
+	if (path === "scripts/workbench.mjs") return true;
+
 	// CLI 归档内含预装插件、工作台、源码示例和随包文档
 	return /^(apps|docs|examples|market|screenshots|packages\/(engine|i18n|testing))\//.test(path) ||
 		(path.startsWith("plugins/") && !path.endsWith(".md")) ||

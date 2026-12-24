@@ -26,6 +26,11 @@ test("包范围遵循运行依赖、随包资源和构建来源，忽略纯测�
 	assert.deepEqual(changed("packages/testing/index.ts"), ["testing", "cli"]);
 	assert.deepEqual(changed("plugins/claude-code/index.ts"), ["plugin-claude-code", "cli"]);
 	assert.deepEqual(changed("apps/workbench/display.tsx"), ["cli"]);
+
+	// 校验官网独立构建和共用的工作台构建脚本分别影响哪些发布包
+	assert.deepEqual(changed("apps/site/build.mjs"), []);
+	assert.deepEqual(changed("apps/workbench/static/client.ts"), []);
+	assert.deepEqual(changed("scripts/workbench.mjs"), ["cli"]);
 	assert.deepEqual(changed("market/ja.json"), ["cli"]);
 	for (const path of ["scripts/release.mjs", ".github/workflows/release.yml", "tests/web.browser.ts", "packages/sdk/index.test.ts"]) {
 		assert.deepEqual(changed(path), []);

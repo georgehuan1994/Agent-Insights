@@ -10,6 +10,9 @@
 </p>
 
 <p align="center">
+  <a href="https://georgehuan1994.github.io/Agent-Insights/">产品主页</a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/">在线试用</a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/">交互指南</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="docs/workbench.md">使用指南</a> ·
   <a href="docs/deployment.md">个人部署</a> ·
@@ -24,23 +27,29 @@ Agent Insights 是面向开发者的本地分析工具。它将 **Codex、Claude
 
 ## 快速开始
 
-支持 Windows、macOS 和 Linux。请先安装 [Node.js](https://nodejs.org/zh-cn/download) 22.23.2 或更高版本及 npm。
+直接[在浏览器中试用](https://georgehuan1994.github.io/Agent-Insights/demo/)，无需安装或提供个人日志。在线版展示 `main` 分支的预览，部分功能可能先于 npm 正式版上线。
 
 ### 体验演示会话
 
-无需全局安装。演示包含 **12 段游戏开发会话**，Codex、Claude Code 和 GitHub Copilot 各 4 段。全部使用随包提供的合成数据，不读取你的会话。
-
-```sh
-npx @agent-insights/cli@latest --bundled --demo
-```
+演示包含 **12 段游戏开发会话**，Codex、Claude Code 和 GitHub Copilot 各 4 段。全部使用合成数据，不读取你的会话。
 
 左侧会话列表标明了客户端。Claude Code 会话来自 UED 和 Claude CLI，GitHub Copilot 会话来自 VS Code 聊天和 Copilot CLI。
 
 工作台会打开「动态分辨率切换时的 TAA 拖影」。第 1842 帧的渲染比例从 100% 降到 75%，静止的栏杆却出现了重影。右侧的 `Read` 回执显示，着色器用本帧的 `ViewSize` 计算上一帧的采样位置。
 
-用户第一轮只要求定位原因。沿时间轴查看助手何时读取抓帧、派发子代理、修改着色器，再对照第二轮用户授权。也可以切换到「回滚后角色位置跳变」或「关闭关卡预览窗口后崩溃」，[跟着日志复盘三个案例](docs/workbench.md#从演示会话看执行顺序)。体验结束后，在终端按 `Ctrl+C` 停止演示。
+用户第一轮只要求定位原因。沿时间轴查看助手何时读取抓帧、派发子代理、修改着色器，再对照第二轮用户授权。也可以切换到「回滚后角色位置跳变」或「关闭关卡预览窗口后崩溃」，[跟着日志复盘三个案例](docs/workbench.md#从演示会话看执行顺序)。
+
+### 在本机试用 npm 正式版
+
+支持 Windows、macOS 和 Linux。安装 [Node.js](https://nodejs.org/zh-cn/download) 22.23.2 或更高版本及 npm 后，运行以下命令。体验结束后，在终端按 `Ctrl+C` 停止服务。
+
+```sh
+npx @agent-insights/cli@latest --bundled --demo
+```
 
 ### 查看自己的会话
+
+个人会话由本机版读取。安装 Node.js 和 npm 后运行以下命令。
 
 ```sh
 npm install -g @agent-insights/cli

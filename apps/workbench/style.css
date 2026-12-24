@@ -145,6 +145,8 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 12
 header.bar, footer { grid-column: 1 / -1; }
 header.bar { height: 36px; padding: 0 10px; gap: 6px; background: var(--panel); user-select: none; }
 .brand { display: flex; align-items: center; gap: 7px; margin-right: 10px; white-space: nowrap; color: var(--text); font-weight: 600; }
+a.brand { text-decoration: none; }
+a.brand:hover { color: var(--accent); }
 .brand svg { height: 18px; width: 18px; stroke: var(--icon); stroke-width: 3; stroke-linecap: round; }
 .navigation { gap: 2px; }
 .crumb { color: var(--text); margin-left: 4px; max-width: 52vw; }

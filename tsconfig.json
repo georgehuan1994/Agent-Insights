@@ -11,5 +11,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["apps/**/*.ts", "apps/**/*.tsx", "packages/**/*.ts", "plugins/**/*.ts", "examples/**/*.ts", "tests/**/*.ts"]
+  "include": ["apps/**/*.ts", "apps/**/*.tsx", "packages/**/*.ts", "plugins/**/*.ts", "examples/**/*.ts", "tests/**/*.ts", "scripts/export-demo.ts"]
 }

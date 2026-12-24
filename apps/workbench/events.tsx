@@ -1,4 +1,5 @@
 import { getLocale, useLanguageVersion } from "./i18n.ts";
+import { pagesMode } from "./host.ts";
 import { labelText, w } from "./messages.ts";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCoreRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
@@ -291,7 +292,7 @@ function ColumnPicker({ table }: {
  * 虚拟化展示事件树和平铺列表，将焦点留在滚动容器，避免选中的行卸载后无法继续按键导航
  * @param props 快照、命中结果、可见列及窄屏策略
  */
-function Grid({ data, rows, hits, table, selectEvent, searching, search }: {
+function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarget, firstHit }: {
 	/** 快照及其索引 */
 	data: ILoaded;
 
@@ -312,6 +313,12 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search }: {
 
 	/** 关键词搜索时在真实命中周围保留原始上下文 */
 	search?: ISearchContext;
+
+	/** 将可在完整演示中继续阅读的对象交给文档工具栏 */
+	onTarget?: (id: string) => void;
+
+	/** 首个导航目标，同一调用跨请求和回执命中时取回执 */
+	firstHit?: string;
 }) {
 	const at = useApp(s => s.at);
 	const id = useId();
@@ -362,6 +369,12 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search }: {
 	});
 	const current = useMemo(() => items.findIndex(item => !item.gap && item.row.id === at.selected), [items, at.selected]);
 	const virtual = list.getVirtualItems();
+
+	// 使用折叠和省略后的完整可见投影，避免虚拟列表卸载屏外行时丢掉选择
+	const targetId = current >= 0 ? at.selected : firstHit;
+	useLayoutEffect(() => {
+		onTarget?.(searching ? "" : targetId ?? "");
+	}, [onTarget, searching, targetId]);
 
 	// 优先定位视口中首个命中或主动查看的活动，翻阅纯上下文时则跟随可见正文
 	const offset = list.scrollOffset ?? 0;
@@ -585,7 +598,8 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search }: {
 		e.preventDefault();
 		point(null);
 		if (e.key === "Enter") {
-			if (!item) focusItem(items.findIndex(row => !row.gap));
+			if (!item && onTarget && firstHit) select(firstHit, true);
+			else if (!item) focusItem(items.findIndex(row => !row.gap));
 			inspect();
 			return;
 		}
@@ -698,8 +712,11 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search }: {
 export function Browser(props: Omit<IView, "rows"> & {
 	/** 选中活动并按原有缩放定位到对应轨道 */
 	selectEvent: (id: string) => void;
+
+	/** 单独嵌入事件列表时向文档工具栏报告有效目标，空字符串表示只打开会话 */
+	onTarget?: (id: string) => void;
 }) {
-	const { data, axis, extensions } = props;
+	const { data, axis, extensions, onTarget } = props;
 	const at = useApp(s => s.at);
 	const { matches, searching } = useMatches(data.snap.id, at.query);
 	const [previous, setPrevious] = useState("");
@@ -786,7 +803,7 @@ export function Browser(props: Omit<IView, "rows"> & {
 
 	const targets = ["type:tool", "status:failed", "duration:>2s", "agent:", "model:", "file:", ...(extensions?.fields ?? []).filter(f => f.searchable).map(f => f.id + ":")];
 	// 标记主动滚动的输入来源，程序修正行高或揭示命中时产生的 scroll 不参与判断
-	return <section className="browser" ref={browser}
+	return <section className="browser" ref={browser} data-compact={pagesMode && compact || undefined}
 		onWheelCapture={event => {if ((event.target as Element).closest("#events")) browseSearch();}}
 		onTouchMoveCapture={event => {if ((event.target as Element).closest("#events")) browseSearch();}}
 		onPointerDownCapture={event => {if ((event.target as HTMLElement).id === "events") browseSearch();}}
@@ -794,7 +811,7 @@ export function Browser(props: Omit<IView, "rows"> & {
 			if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key) &&
 				(event.target as Element).closest("#events")) browseSearch();
 		}}>
-		<Tabs items={views} label={w("analysisViews")} value={at.view} onChange={switchView} content={<>
+		<Tabs items={onTarget ? ["事件"] : views} label={w("analysisViews")} value={at.view} onChange={switchView} content={<>
 			<div className="bar search">
 				<div className="input">
 					<Search/>
@@ -833,7 +850,8 @@ export function Browser(props: Omit<IView, "rows"> & {
 					<div className="empty">{w("noMainConversationInThisSession")}
 						<button className="view-events" onClick={() => move({ view: "事件", reveal: true }, true)}>{w("showEvents")}</button>
 					</div> :
-				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent} searching={searching} search={search}/>}
+				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent}
+					searching={searching} search={search} onTarget={onTarget} firstHit={navigation[0]?.id}/>}
 		</>}>
 			{outside && <small className="outside" title={w("theSelectedActivityIsOutsideTheFilter")}>{w("outsideFilter")}</small>}
 			{at.view === "对话" && data.chat.messages.length > 0 && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}

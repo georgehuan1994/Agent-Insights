@@ -78,11 +78,12 @@ export interface IResult {
  * 为单次插件调用创建独立进程，在取消、超时或进程崩溃时只结束对应请求
  * @param job 目录发现、快照构建、内容核对或独立分析任务
  * @param signal 启动方的取消信号
+ * @param entry 构建脚本指定的已编译 Worker，随包运行时使用相邻入口
  */
-export function run(job: IJob, signal?: AbortSignal): Promise<IReport> {
+export function run(job: IJob, signal?: AbortSignal, entry = new URL("./worker.mjs", import.meta.url)): Promise<IReport> {
 	signal?.throwIfAborted();
 	return new Promise((resolve, reject) => {
-		const worker = fork(new URL("./worker.mjs", import.meta.url), [], {
+		const worker = fork(entry, [], {
 			serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"],
 			execArgv: ["--max-old-space-size=1024", "--disable-warning=ExperimentalWarning"],
 		});

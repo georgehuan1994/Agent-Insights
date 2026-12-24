@@ -260,6 +260,28 @@
 	gap:4px;
 	font-size:12px;
 }
+
+/* 在线演示和文档示例按活动面板的实际宽度换行，窄屏下查询独占首行 */
+.browser[data-compact] .bar.search {
+	flex-wrap:wrap;
+	height:auto;
+	padding:4px 6px;
+}
+.browser[data-compact] .search .input { flex-basis:100%; height:28px }
+.browser[data-compact] .search .exceptions { margin-left:auto }
+
+/* 英文视图名称较长，给列设置和列表切换留出固定空间，页签可单独横向浏览 */
+.browser[data-compact] .tabs [role=tablist] {
+	min-width:0;
+	overflow:auto hidden;
+	scrollbar-width:none;
+}
+@media(max-width:390px) {
+	:root:lang(en) .browser[data-compact] .tabs [role=tab] {
+		font-size:12px;
+		padding-inline:4px;
+	}
+}
 .outside {
 	color:var(--warm);
 	padding-inline:4px;

@@ -30,15 +30,28 @@
 
 时间轴使用固定修订的 Chrome DevTools Frontend。日常构建从仓库中的归档校验并展开资源。更新时按[离线资源维护说明](apps/workbench/flame/README.md)复核依赖清单、上游接口、许可及浏览器测试。
 
+## 产品主页、指南和在线演示
+
+在仓库根目录运行 `pnpm build:pages`，再运行 `pnpm preview:pages`，按终端打印的地址访问 `/Agent-Insights/`。指南和完整演示分别在 `docs/` 和 `demo/`。修改源码或会话后重新构建。运行 `pnpm test:pages` 会重新构建站点，核对公开数据、SQLite 查询结果和浏览器交互。
+
+- 主页在 `apps/site/home.html`。构建时，`apps/site/trace.mjs` 从公开的 TAA 数据库中提取工具、模型响应和用户指令，`apps/site/timeline.mjs` 按实际时间生成轨道。调整合成案例时同步检查调用摘录和工作台链接。逐项回放按调用发起顺序切换，每项展示 2.5 秒，时间轴上的位置和耗时保持原始记录。
+- 主页和指南首次访问默认使用英文，切换后浏览器会记住选择。可以通过 `?lang=en` 或 `?lang=zh-CN` 指定语言。嵌入示例和完整演示沿用链接中的界面语言，原始会话记录保持不变。
+- 中文指南复用 README 的「快速开始」和 [工作台使用指南](docs/workbench.md)。改动时同步更新 [英文指南](apps/site/guide.en.md)。两种语言按相同顺序共用 `apps/site/build.mjs` 的章节锚点，构建时检查标题数量和层级。命令块复用工作台的语法高亮。独占一段的场景链接在 Markdown 中打开完整演示，构建时替换为可操作的工作台组件。保留文字说明，方便离线阅读。
+- 新增教学场景时，在 `scripts/export-demo.ts` 中按活动内容定位唯一目标。要在指南中嵌入它，还需在 `apps/site/build.mjs` 注册标题，并在 `apps/workbench/host.ts` 和 `example.tsx` 中指定组件及初始状态。用 `demo/?scene=taa-search` 核对完整演示，用 `demo/?embed=taa-search` 单独调试搜索示例。
+- 站点只发布 `apps/site/dist`。生成器在独立临时目录中写入原生合成会话，正式插件解析后导出公开字段。浏览器按需下载单个 SQLite 文件，在独立线程中查询。不要向网站目录放入本机日志或工作区缓存。
+
+首次启用时，在仓库的 Settings → Pages → Build and deployment 中将 Source 设为 GitHub Actions。PR 只验证，推送到 `main` 后由 [Pages 工作流](.github/workflows/pages.yml) 部署通过测试的同一份产物。线上显示提交短标识，更新与 npm 发版相互独立。需要回退时，将站点改动还原到最近验证通过的版本，经 PR 合入 `main` 后重新验证和部署。
+
 ## 测试
 
-提交前执行以下命令。`pnpm test` 和 `pnpm test:web` 都会构建 `dist`，请按顺序运行。浏览器测试使用本机 Chrome、Chromium 或 Edge，也可通过 `CHROME_PATH` 指定可执行文件。
+提交前执行以下命令。各项测试都会构建 `dist`，请按顺序运行。浏览器测试使用本机 Chrome、Chromium 或 Edge，也可通过 `CHROME_PATH` 指定可执行文件。
 
 ```sh
 git diff --check
 pnpm check
 pnpm test
 pnpm test:web
+pnpm test:pages
 ```
 
 更新 README 截图时，将环境变量 `INSIGHTS_SCREENSHOT` 设为 `screenshots/screenshot-001.png`，再运行 `pnpm test:web`。演示测试会用简体中文界面和两倍像素密度截取工作台。日常测试请移除该变量，避免覆盖截图。
