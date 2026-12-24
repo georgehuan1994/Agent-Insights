@@ -45,21 +45,56 @@ function read(path) {
 	return readFileSync(path, "utf8").replaceAll("\r\n", "\n");
 }
 
-/**
- * 校对两种语言的章节层次，并记录既有中文标题链接，兼容原来的外部分享地址
- */
-function readGuide() {
-	const quick = read("README.md").match(/^## 快速开始$[\s\S]*?(?=^## 复盘一次任务$)/m)?.[0];
+/** 从 README 的双语快速开始生成两份单语正文，保留共用的命令和旧书签 */
+function readQuickStart() {
+	// 用固定书签划定范围，允许中英文标题分别改名
+	const quick = read("README.md").match(/^<a name="快速开始"><\/a>[\s\S]*?(?=^<a name="复盘一次任务"><\/a>)/m)?.[0];
 	if (!quick) throw new Error("README 缺少快速开始章节");
-	const chinese = quick + read("docs/workbench.md").replace(/^# 工作台使用指南\s+\[返回首页\]\(\.\.\/README\.md\)\s+/, "## 如何复盘一次任务\n\n");
-	const english = read(join(source, "guide.en.md"));
+	const zh = [];
+	const en = [];
+	const legacy = [];
+	for (const token of new Marked().lexer(quick)) {
+		// 以完整代码块为单位复用命令，避免把命令中的换行当作语言分隔符
+		if (token.type === "space") continue;
+		if (token.type === "code") {
+			zh.push(token.raw);
+			en.push(token.raw);
+			continue;
+		}
+
+		// 标题前的中文书签同时用于两种语言的指南
+		const alias = token.raw.match(/^<a name="([\p{L}\p{N}-]+)"><\/a>$/u);
+		if (alias) {
+			legacy.push(alias[1]);
+			continue;
+		}
+
+		// 标题在同一行并列，正文在段内换行，缺少任一译文时中止构建
+		const heading = token.type === "heading";
+		const pair = token.text?.split(heading ? " · " : "<br>\n");
+		if (pair?.length !== 2 || pair.some(text => !text.trim())) throw new Error("请核对 README 快速开始的双语内容：" + token.raw);
+		const prefix = heading ? "#".repeat(token.depth) + " " : "";
+		zh.push(prefix + pair[0]);
+		en.push(prefix + pair[1]);
+	}
+
+	// 缺少旧书签会让后续章节逐一错位
+	if (legacy.length !== anchors.indexOf("review-a-task")) throw new Error("请核对 README 快速开始的章节书签");
+	return { zh: zh.join("\n\n") + "\n\n", en: en.join("\n\n") + "\n\n", legacy };
+}
+
+/** 校对两种语言的章节层次，并记录既有中文标题链接，兼容原来的外部分享地址 */
+function readGuide() {
+	const quick = readQuickStart();
+	const chinese = quick.zh + read("docs/workbench.md").replace(/^# 工作台使用指南\s+\[返回首页\]\(\.\.\/README\.md\)\s+/, "## 如何复盘一次任务\n\n");
+	const english = quick.en + read(join(source, "guide.en.md"));
 	const headings = markdown => new Marked().lexer(markdown).filter(token => token.type === "heading");
 	const zh = headings(chinese);
 	const en = headings(english);
 	if (zh.length !== anchors.length || en.length !== anchors.length || zh.some((item, i) => item.depth !== en[i].depth)) {
 		throw new Error("请同步更新中英文指南及其章节锚点");
 	}
-	const legacy = zh.map(item => item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-"));
+	const legacy = zh.map((item, i) => quick.legacy[i] ?? item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-"));
 	if (new Set([...anchors, ...legacy]).size !== anchors.length * 2) throw new Error("章节锚点重复");
 	return { en: english, "zh-CN": chinese, legacy };
 }
