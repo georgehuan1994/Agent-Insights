@@ -1,38 +1,3 @@
-## Quick start
-
-[Try Agent Insights in your browser](https://georgehuan1994.github.io/Agent-Insights/demo/) without installing anything or sharing your logs. The online demo previews the `main` branch, so you may see features before they reach the stable npm release.
-
-### Explore the demo sessions
-
-The demo includes **12 game development sessions**, four each from Codex, Claude Code, and GitHub Copilot. All the data is synthetic. The demo never reads your sessions.
-
-The session list on the left shows which client recorded each session. The Claude Code examples come from UED and Claude CLI. The GitHub Copilot examples come from VS Code Chat and Copilot CLI.
-
-The workbench opens “TAA ghosting when the render resolution changes” (动态分辨率切换时的 TAA 拖影). On frame 1842, the render scale drops from 100% to 75%, and a stationary railing appears double. The `Read` result on the right shows that the shader uses the current frame’s `ViewSize` to calculate where to sample the previous frame.
-
-In the first turn, the user only asks for a diagnosis. Follow the timeline to see when the assistant reads the frame capture, delegates to a subagent, and edits the shader. Compare the timing with the permission the user gives in the second turn. You can also switch to “Character position jumps after rollback” or “Crash after closing the level preview window” and [walk through all three cases in the logs](docs/workbench.md#从演示会话看执行顺序).
-
-### Try the stable npm release locally
-
-Agent Insights runs on Windows, macOS, and Linux. Install [Node.js](https://nodejs.org/en/download) 22.23.2 or later and npm, then run the following command. When you finish, press `Ctrl+C` in the terminal to stop the server.
-
-```sh
-npx @agent-insights/cli@latest --bundled --demo
-```
-
-### View your own sessions
-
-The local workbench reads your personal sessions. Install Node.js and npm, then run the following commands.
-
-```sh
-npm install -g @agent-insights/cli
-ainsights
-```
-
-By default, the workbench opens [http://127.0.0.1:4317](http://127.0.0.1:4317/) in your browser. Press `Ctrl+P` to search for a project or session, or `Ctrl+K` to open the command palette. Press `Ctrl+C` in the terminal to stop the server.
-
-If the default port is busy, run `ainsights --port 0` to pick an available port automatically. Add `--no-open` to keep the browser from opening automatically.
-
 ## How to review a task
 
 Start with the user’s request. Identify the goal and any constraints, then compare the assistant’s plan, the actions it took, and its final reply. Check successful operations too. Repeated searches, unexpected reads, and unplanned edits can all succeed.

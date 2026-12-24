@@ -190,6 +190,24 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	assert.equal(await page.locator("html").getAttribute("lang"), "en");
 });
 
+test("快速开始按页面语言展示标题、正文和演示链接，保留原中文书签", async t => {
+	const { page } = await visit(t);
+	for (const lang of ["zh-CN", "en"]) {
+		// 改名前的中文标题仍应定位本地演示，两种语言共用相同的章节标识
+		await page.goto(root + "docs/?lang=" + lang + "#在本机试用-npm-正式版");
+		const quick = page.locator("#quick-start");
+		assert.equal(await quick.locator("h2").innerText(), lang === "en" ? "Quick start" : "快速开始");
+		assert.equal(await quick.locator("#try-locally .alias:target").count(), 1);
+		assert.equal(await quick.locator("#try-locally").innerText(), lang === "en" ? "Run the demo locally" : "本地演示");
+
+		// 同一段的两个链接分别指向对应语言的演示，页面只应渲染其中一个
+		const link = quick.locator('a[href*="demo/"]');
+		assert.equal(await link.innerText(), lang === "en" ? "Open the live demo" : "打开在线演示");
+		assert.equal(await link.getAttribute("href"), "../demo/?lang=" + lang);
+		assert.equal(await quick.locator(".terminal").count(), 2);
+	}
+});
+
 test("指南的命令按词高亮并原样复制，章节标题随滚动交接，短末章在页底正确选中", async t => {
 	const { page } = await visit(t);
 	await page.emulateMedia({ colorScheme: "dark" });
