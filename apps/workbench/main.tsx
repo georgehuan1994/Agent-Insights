@@ -1,4 +1,4 @@
-import { initializeLanguage, setWebLanguagePacks, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
+import { initializeLanguage, languageQuery, setWebLanguagePacks, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
 import { localizedContributions, pluginText, quantity, sessionTitle, w } from "./messages.ts";
 import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -6,7 +6,9 @@ import { createRoot } from "react-dom/client";
 import { Dialog as Sheet, Toolbar, Tooltip } from "radix-ui";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { ArrowLeft, ArrowRight, Alert, Extensions, Info, IconContext, iconDefaults, Sidebar, Refresh, Search, Sessions, Warning, X } from "./icons.ts";
-import { api, boot, load, open, openSettings, select, showSession, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
+import { api, boot, load, open, openSettings, select, showSession, startDemo, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
+import { embedded, pagesMode, previewRevision } from "./host.ts";
+import { Example } from "./example.tsx";
 import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "./display.tsx";
 import { Timeline, axisFor, eventWindow } from "./timeline.tsx";
 import { failuresIn } from "./conversation.ts";
@@ -336,7 +338,8 @@ function App() {
 	const notification = message && <div className="notice row" role="status">
 		{error ? <Alert className="failed"/> : notice ? <Info/> : <Warning className="warn"/>}
 		<span>{message}</span>
-		{(error || (!notice && warning?.reload)) && at.entry && <button disabled={busy} onClick={() => void load(at.entry)}><Refresh/>{w("reload")}</button>}
+		{pagesMode && error && <button disabled={busy} onClick={() => void startDemo()}><Refresh/>{tr("web.demo.retry", "重试", "Retry")}</button>}
+		{!pagesMode && (error || (!notice && warning?.reload)) && at.entry && <button disabled={busy} onClick={() => void load(at.entry)}><Refresh/>{w("reload")}</button>}
 		<IconButton label={w("dismiss")} icon={X} onClick={dismiss}/>
 	</div>;
 	const library = nav === "plugin" ? <Plugins onClose={closeNav}/> : <Library directory={directory} onClose={closeNav}/>;
@@ -354,11 +357,18 @@ function App() {
 	const issues = diagnostics.length - notes;
 	const failures = useMemo(() => failuresIn(data?.rows ?? []), [data?.rows, language]);
 
+	// 在线试用从品牌入口返回项目主页，并标明演示数据对应的主分支版本
+	const brand = <><svg viewBox="0 0 24 24" aria-hidden><path d="M3 14V9m6 11V4m6 13V7m6 6v-2"/></svg><span>Agent Insights</span></>;
+	const preview = previewRevision === "local" ? tr("web.demo.local", "本地预览", "Local preview") :
+		tr("web.demo.preview", "main 预览", "main preview") + " · " + previewRevision;
+	const host = document.documentElement.dataset.server === "true" ? tr("web.serverReadOnly", "服务器只读", "Server · Read-only") : w("readOnly");
+
 	// 提示仅显示图标名称，移向相邻按钮时立即释放上一项的悬停区域
 	return <Tooltip.Provider delayDuration={450} disableHoverableContent>
 		<div className={"shell" + (layout.light ? " light" : "")} style={{ "--row-height": ROW_HEIGHT + "px", "--rail": railWidth + "px" } as CSSProperties}>
 			<header className="bar">
-				<div className="brand"><svg viewBox="0 0 24 24" aria-hidden><path d="M3 14V9m6 11V4m6 13V7m6 6v-2"/></svg><span>Agent Insights</span></div>
+				{pagesMode ? <a className="brand" href={"../" + languageQuery()} aria-label={tr("web.demo.home", "返回 Agent Insights 主页", "Agent Insights home")}>{brand}</a> :
+					<div className="brand">{brand}</div>}
 				<Toolbar.Root className="row navigation" aria-label={w("sessionNavigation")}>
 					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowLeft} label={w("back2")} onClick={() => history.back()}/></Toolbar.Button>
 					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowRight} label={w("forward")} onClick={() => history.forward()}/></Toolbar.Button>
@@ -398,7 +408,7 @@ function App() {
 						}}>
 							<Panel id="central" minSize={narrow ? 0 : 390}>
 								{data ? <Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} extensions={extensions} shortcut={shortcut}/> :
-									<div className="empty landing"><b>{busy ? w("loadingSessions") : w("selectASessionToStart")}</b>
+									<div className="empty landing"><b>{busy ? pagesMode ? w("loading") : w("loadingSessions") : w("selectASessionToStart")}</b>
 										<button onClick={focusLibrary}>{w("sessionBrowser")}</button>
 										<button onClick={focusPlugins}>{w("viewPluginStatus")}</button></div>}
 							</Panel>
@@ -413,7 +423,7 @@ function App() {
 				</Panel>
 			</Group>
 			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer === "inspect" ? inspector : library}{notification}</Drawer>}
-			<footer className="row"><span>{document.documentElement.dataset.server === "true" ? tr("web.serverReadOnly", "服务器只读", "Server · Read-only") : w("readOnly")}</span>
+			<footer className="row"><span>{pagesMode ? preview : host}</span>
 				{data && <><span>{quantity("activities", data.rows.length)}</span><span>{quantity("actors", data.info.actors.length)}</span>
 					{failures.count > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>{failures.label}</span>}
 					<button onClick={() => switchView("统计")}>{issues > 0 && <Warning className="warn"/>}{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}</button>
@@ -431,6 +441,6 @@ function App() {
 initializeLanguage();
 void api<ILanguagePack[]>("languages", {}).then(setWebLanguagePacks).catch(() => undefined);
 createRoot(document.getElementById("root")!).render(
-	<IconContext.Provider value={iconDefaults}><App/></IconContext.Provider>
+	<IconContext.Provider value={iconDefaults}>{embedded ? <Example/> : <App/>}</IconContext.Provider>
 );
 boot();

@@ -1,4 +1,5 @@
 import { number } from "./i18n.ts";
+import { embedded } from "./host.ts";
 import { labelText, w } from "./messages.ts";
 import { useEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { Dialog as Modal, Popover, Tabs as Tab, Tooltip } from "radix-ui";
@@ -69,6 +70,8 @@ export function format(value: unknown): string {
  * @param fallback 偏好的默认值
  */
 export function pref<T>(key: string, fallback: T): T {
+	// 文档中的每个例子都从相同列宽和显示选项开始，避免继承同源完整演示的偏好
+	if (embedded) return fallback;
 	try {
 		return JSON.parse(localStorage.getItem("ai." + key) ?? "null") ?? fallback;
 	} catch {
@@ -82,6 +85,8 @@ export function pref<T>(key: string, fallback: T): T {
  * @param value 仅保存显示选项与不透明的入口标识
  */
 export function save(key: string, value: unknown) {
+	// 嵌入实例只在本组件的 React 状态中保留改动
+	if (embedded) return;
 	try {
 		localStorage.setItem("ai." + key, JSON.stringify(value));
 	} catch {

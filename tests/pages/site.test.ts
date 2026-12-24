@@ -1,0 +1,530 @@
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { after, before, test, type TestContext } from "node:test";
+import { chromium, type Browser } from "playwright-core";
+import { preview, type PreviewServer } from "vite";
+import { executablePath } from "../chromium.js";
+
+let server: PreviewServer;
+let browser: Browser;
+let root: string;
+
+before(async () => {
+	// 只提供静态文件，不用 SPA 回退替不存在的资源返回首页
+	assert.ok(executablePath, "请通过 CHROME_PATH 指定 Chromium 浏览器");
+	server = await preview({
+		configFile: false, root: "apps/site", base: "/Agent-Insights/", appType: "mpa",
+		preview: { host: "127.0.0.1", port: 0, strictPort: true }
+	});
+	const address = server.httpServer.address();
+	assert.ok(address && typeof address === "object");
+	root = "http://127.0.0.1:" + address.port + "/Agent-Insights/";
+	browser = await chromium.launch({ executablePath, headless: true });
+});
+
+after(async () => {
+	await browser?.close();
+	await server?.close();
+});
+
+/**
+ * 监视页面、嵌入实例、弹出标签页和查询线程，捕获静态站点误用本机接口的请求
+ * @param t 为当前测试管理独立浏览上下文
+ */
+async function visit(t: TestContext) {
+	const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1440, height: 960 } });
+	context.setDefaultTimeout(8000);
+	const requests: string[] = [];
+	const errors: string[] = [];
+	context.on("request", request => {
+		const url = request.url();
+		if (!url.startsWith(root) || url.includes("/api/") || request.method() !== "GET") errors.push(url);
+		requests.push(url);
+	});
+	context.on("response", response => {
+		if (response.status() >= 400) errors.push(response.status() + " " + response.url());
+	});
+	context.on("weberror", event => errors.push(event.error().message));
+	t.after(async () => {
+		await context.close();
+		assert.deepEqual(errors, []);
+	});
+	return { page: await context.newPage(), requests };
+}
+
+test("主页时间轴可切换工具并直达真实活动，站内目录和指南锚点可直接访问", async t => {
+	const { page, requests } = await visit(t);
+	const home = root + "?lang=zh-CN";
+	await page.goto(home);
+	const links = await page.evaluate(() => Array.from(document.links, link => link.href));
+	assert.equal(requests.some(url => /\/demo\/|\.sqlite|\.wasm/.test(url)), false);
+	assert.equal(readdirSync("dist/web/assets").some(name => /worker|sqlite|\.wasm/.test(name)), false);
+	assert.deepEqual(readdirSync("apps/site/dist").sort(), ["demo", "docs", "index.html", "mark.svg", "site.css", "site.js"]);
+	assert.deepEqual(readdirSync("apps/site/dist/docs"), ["index.html"]);
+	const version = await page.locator("footer span").innerText();
+	assert.match(version, /本地预览|main 预览 · [a-f0-9]{8}/);
+
+	// 所有工具共用一个证据区，逐项点击时只切换已随主页加载的内容
+	const tools = page.locator("button[data-tool]");
+	const pressed = page.locator('button[data-tool][aria-pressed="true"]');
+	const detail = page.locator("#trace-detail");
+	const target = detail.locator("a");
+	const initial = requests.length;
+	const idsOnTrack = new Set<string>();
+	assert.equal(await tools.count(), 13);
+	assert.equal(await page.locator(".reading").count(), 14);
+	assert.match(await page.locator(".turn").first().innerText(), /先查原因，别改代码/);
+	assert.equal(await pressed.getAttribute("data-scene"), "taa-edit");
+	assert.match(await detail.innerText(), /PrevViewSize/);
+	for (const tool of await tools.all()) {
+		const id = await tool.getAttribute("data-tool");
+		assert.ok(id && !idsOnTrack.has(id));
+		idsOnTrack.add(id);
+		await tool.click();
+		assert.equal(await pressed.getAttribute("data-tool"), id);
+		const scene = await tool.getAttribute("data-scene");
+		const href = await target.getAttribute("href");
+		if (scene) assert.equal(href, "./demo/?scene=" + scene + "&lang=zh-CN");
+		else {
+			assert.ok(href && href.startsWith("./demo/?lang=zh-CN#"));
+			const params = new URLSearchParams(new URL(href, root).hash.slice(1));
+			assert.match(params.get("entry") ?? "", /^[a-f0-9]{32}$/);
+			assert.equal(params.get("entity"), id);
+			assert.equal(params.get("tab"), "events");
+			assert.equal(params.get("inspect"), "details");
+		}
+	}
+	assert.equal(await page.locator('button[data-tool][data-scene]').count(), 4);
+	assert.equal(requests.length, initial);
+
+	// 时间轴展示的是第 21 条工具请求，不能借用活动搜索场景定位到第 22 条结果
+	const python = tools.filter({ hasText: "python3" });
+	await python.click();
+	assert.equal(await python.getAttribute("data-scene"), null);
+	assert.match(await detail.innerText(), /#21\b/);
+	const requestId = await python.getAttribute("data-tool");
+	await target.click();
+	await page.locator("#detail .block").filter({ hasText: "python3" }).first().waitFor();
+	assert.equal(await page.locator("#detail .identity .mono").first().innerText(), "#21");
+	assert.equal(await page.locator('.event[aria-selected="true"]').getAttribute("data-entity"), requestId);
+	await page.locator("a.brand").click();
+	await page.waitForURL(home);
+
+	// 子代理的工具没有独立教学场景，直链须选中该活动而非主助手派发请求
+	const child = page.locator('button[data-tool][data-child="true"]').first();
+	await child.click();
+	const childId = await child.getAttribute("data-tool");
+	await target.click();
+	await page.locator("#detail .block").filter({ hasText: "historyExtent" }).first().waitFor();
+	assert.equal(await page.locator('.event[aria-selected="true"]').getAttribute("data-entity"), childId);
+	await page.locator("a.brand").click();
+	await page.waitForURL(home);
+
+	// 对照读取、失败、修改和复测的实际回执，避免跳转到同名的另一次调用
+	for (const [name, text] of [
+		["read", "return prevUV * ViewSize"], ["failure", "***Failed"],
+		["edit", "return prevUV * PrevViewSize"], ["success", "TAA.HistoryUV ... Passed"]
+	] as const) {
+		await page.locator('button[data-tool][data-scene="taa-' + name + '"]').click();
+		assert.equal(await target.getAttribute("href"), "./demo/?scene=taa-" + name + "&lang=zh-CN");
+		await target.click();
+		await page.locator("#detail .block").filter({ hasText: text }).first().waitFor();
+		await page.locator("a.brand").click();
+		await page.waitForURL(home);
+	}
+
+	// 窄屏下两次测试使用同一条命令，证据和跳转目标都应随选择更新
+	await page.setViewportSize({ width: 360, height: 800 });
+	let previous = "";
+	for (const scene of ["taa-failure", "taa-success"]) {
+		await page.locator('button[data-tool][data-scene="' + scene + '"]').click();
+		assert.equal(await pressed.getAttribute("data-scene"), scene);
+		assert.equal(await target.getAttribute("href"), "./demo/?scene=" + scene + "&lang=zh-CN");
+		const evidence = await detail.innerText();
+		assert.notEqual(evidence, previous);
+		previous = evidence;
+		assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+	}
+	await page.locator("a.doc-link").click();
+	await page.locator("article h1").waitFor();
+	assert.equal(new URL(page.url()).search, "?lang=zh-CN");
+	assert.equal(await page.locator("article iframe").count(), 2);
+	assert.equal(await page.locator("article img").count(), 0);
+	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+	const guide = await page.evaluate(() => Array.from(document.links, link => link.href));
+	const ids = await page.locator("[id]").evaluateAll(nodes => nodes.map(node => node.id));
+	for (const link of [...links, ...guide]) {
+		if (!link.startsWith(root)) continue;
+		const { pathname, hash } = new URL(link);
+		assert.match(pathname, /^\/Agent-Insights\/(docs\/|demo\/)?$/);
+		if (pathname.endsWith("/docs/") && hash) assert.ok(ids.includes(decodeURIComponent(hash.slice(1))), link);
+	}
+});
+
+test("中文浏览器首次访问默认英文，切换语言保留工具选择、章节链接和旧书签", async t => {
+	const { page } = await visit(t);
+	await page.goto(root);
+	assert.equal(await page.locator("html").getAttribute("lang"), "en");
+	assert.match(await page.title(), /Coding agent timelines/);
+	assert.equal(await page.locator(".doc-link").innerText(), "User guide");
+	assert.equal(await page.locator(".terminal .tok-program").innerText(), "npm");
+
+	// 用失败命令区别于默认的修改操作，切换后回执与工作台链接都应指向失败记录
+	await page.locator('button[data-scene="taa-failure"]').click();
+	await page.locator(".language").click();
+	await page.locator('html[lang="zh-CN"]').waitFor({ state: "attached" });
+	assert.match(await page.locator("#trace-detail").innerText(), /#29/);
+	assert.equal(await page.locator("#trace-detail a").getAttribute("href"), "./demo/?scene=taa-failure&lang=zh-CN");
+	await page.locator(".doc-link").click();
+	await page.locator("article h1").waitFor();
+	assert.match(await page.title(), /使用指南/);
+
+	// 旧书签没有语言参数，从偏好恢复中文，切回英文时使用跨语言共用的章节标识
+	await page.goto(root + "docs/#分析一段执行时间");
+	await page.locator('aside a[href="#timing"][aria-current="location"]').waitFor();
+	assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+	await page.locator(".language").click();
+	await page.waitForURL(root + "docs/?lang=en#timing");
+	assert.equal(await page.locator("#timing h2").innerText(), "Analyze a time range");
+	await page.goto(root + "docs/");
+	assert.equal(await page.locator("html").getAttribute("lang"), "en");
+});
+
+test("指南的命令按词高亮并原样复制，章节标题随滚动交接，短末章在页底正确选中", async t => {
+	const { page } = await visit(t);
+	await page.emulateMedia({ colorScheme: "dark" });
+	await page.goto(root + "docs/?lang=zh-CN#try-locally");
+
+	// 只捕获本页复制结果，不访问操作系统的剪贴板
+	await page.evaluate(() => {
+		navigator.clipboard.writeText = async text => sessionStorage.setItem("copy", text);
+	});
+	const blocks = page.locator("article .terminal");
+	assert.equal(await blocks.first().locator(".tok-program").innerText(), "npx");
+	assert.deepEqual(await blocks.first().locator(".tok-flag").allTextContents(), ["--bundled", "--demo"]);
+	const commands = ["npx @agent-insights/cli@latest --bundled --demo", "npm install -g @agent-insights/cli\nainsights"];
+	for (const [index, command] of commands.entries()) {
+		const block = blocks.nth(index);
+		await block.getByRole("button", { name: "复制命令" }).click();
+		await block.getByRole("status").filter({ hasText: "已复制" }).waitFor();
+		assert.equal(await page.evaluate(() => sessionStorage.getItem("copy")), command);
+	}
+
+	// 从子标题跳到章节中段，真实标题应停在导航栏下方，目录跟随章节的自然位置
+	const current = page.locator('aside a[aria-current="location"]');
+	for (const id of ["quick-start", "examples"]) {
+		if (id === "examples") await page.locator('aside a[href="#examples"]').click();
+		await page.evaluate(() => window.scrollBy(0, 150));
+		await page.locator('aside a[href="#' + id + '"][aria-current="location"]').waitFor();
+		const top = await page.locator("#" + id + " h2").evaluate(element => element.getBoundingClientRect().top);
+		const header = await page.locator("body>header").evaluate(element => element.getBoundingClientRect().bottom);
+		assert.ok(Math.abs(top - header) < 1);
+	}
+	await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+	await page.locator('aside a[href="#settings"][aria-current="location"]').waitFor();
+	assert.equal(await current.innerText(), "快捷设置与设置页");
+	await page.locator('aside a[href="#navigation"]').click();
+	await page.locator('aside a[href="#navigation"][aria-current="location"]').waitFor();
+	assert.equal(await current.innerText(), "导航与布局");
+});
+
+test("手机直达示例时正文占满内容区，换行标题不遮挡示例，切换语言后能用折叠目录跳转", async t => {
+	const { page } = await visit(t);
+	await page.setViewportSize({ width: 320, height: 800 });
+	await page.goto(root + "docs/?lang=en#taa-search");
+	const example = page.locator("#taa-search");
+	assert.ok(await example.evaluate(figure => {
+		const heading = figure.closest("section")!.querySelector("h2")!;
+		return figure.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom
+			&& figure.clientWidth > innerWidth * 0.8 && document.documentElement.scrollWidth <= innerWidth;
+	}));
+	await page.locator(".language").click();
+	await page.waitForURL(root + "docs/?lang=zh-CN#taa-search");
+	assert.ok(await example.evaluate(figure => figure.getBoundingClientRect().top < innerHeight / 3));
+	await page.evaluate(() => window.scrollTo(0, 0));
+	await page.locator("aside summary").click();
+	await page.locator('aside a[href="#settings"]').click();
+	await page.locator('aside a[href="#settings"][aria-current="location"]').waitFor({ state: "attached" });
+	assert.equal(await page.locator("aside details").getAttribute("open"), null);
+	assert.ok(await page.locator("#settings h2").evaluate(heading => heading.getBoundingClientRect().top < innerHeight));
+});
+
+test("时间轴按实际发起顺序回放，方向键和手动选中可以暂停并定位相邻工具", async t => {
+	const { page } = await visit(t);
+	// 跨轨道按时间穿插的调用采用虚拟时钟，避免真实等待整段回放
+	await page.clock.install();
+	await page.goto(root + "?lang=zh-CN");
+	const play = page.locator(".play");
+	const pressed = page.locator('button[data-tool][aria-pressed="true"]');
+	const detail = page.locator("#trace-detail");
+	await play.click();
+	assert.match(await detail.innerText(), /Grep/);
+	await page.clock.fastForward(2500);
+	assert.equal(await pressed.getAttribute("data-scene"), "taa-read");
+	await play.click();
+	await page.clock.fastForward(5000);
+	assert.equal(await pressed.getAttribute("data-scene"), "taa-read");
+
+	// 派发子代理之后主助手仍在工作，两个请求紧随其后
+	await play.click();
+	assert.match(await detail.innerText(), /Explore/);
+	await page.clock.fastForward(2500);
+	assert.match(await detail.innerText(), /CaptureProbe/);
+	await pressed.press("ArrowRight");
+	assert.match(await detail.innerText(), /1842\.json/);
+	assert.equal(await play.getAttribute("aria-pressed"), "false");
+	await page.getByRole("button", { name: "下一次工具调用" }).click();
+	assert.equal(await pressed.getAttribute("data-child"), "true");
+	await page.getByRole("button", { name: "上一次工具调用" }).click();
+	assert.match(await detail.innerText(), /1842\.json/);
+});
+
+test("静态工作台按需打开 12 段会话，支持关联往返、刷新、时间轴和文件差异", { timeout: 60_000 }, async t => {
+	const { page, requests } = await visit(t);
+	await page.goto(root + "demo/");
+	const detail = page.locator("#detail");
+	const sessions = page.locator("#catalog [data-entry]");
+	const selected = page.locator('.process-activity[aria-current="true"]');
+	await detail.locator('.inspector-code[data-kind="source"]').filter({ hasText: "HistoryUV" }).waitFor();
+	await page.frameLocator("iframe").locator("canvas").first().waitFor();
+	assert.equal(await sessions.count(), 12);
+	assert.equal(await page.locator("#catalog .folder").count(), 4);
+	assert.equal(requests.filter(url => url.endsWith(".sqlite")).length, 1);
+	assert.ok(requests.some(url => url.endsWith(".wasm")));
+
+	// 停留时间超过原本的轮询周期，只有点击关联才会加载 UED 数据
+	await page.getByRole("tab", { name: "关联", exact: true }).click();
+	const peer = detail.locator(".relation").filter({ hasText: "UED" }).filter({ hasText: "TAAHistory.hlsli" });
+	await peer.waitFor();
+	const origin = page.url();
+	await page.waitForTimeout(5200);
+	assert.equal(requests.filter(url => url.endsWith(".sqlite")).length, 1);
+	await peer.click();
+	await detail.filter({ hasText: "观察" }).filter({ hasText: "TAAHistory.hlsli" }).waitFor();
+	assert.equal(requests.filter(url => url.endsWith(".sqlite")).length, 2);
+	await page.goBack();
+	await peer.waitFor();
+	assert.equal(page.url(), origin);
+	await page.reload();
+	await peer.waitFor();
+	await page.getByRole("tab", { name: "详情", exact: true }).click();
+
+	// 逐项等待正文与选择同步，防止只切换了标题，仍展示上一段的详情
+	const cases = new Map([
+		["回滚后角色位置跳变", "correction=+100 mm"],
+		["关闭关卡预览窗口后崩溃", "PreviewPanel.cpp:104"],
+		["粗糙度贴图导入后偏暗", "0.21586"]
+	]);
+	for (const row of await sessions.all()) {
+		const title = (await row.innerText()).split("\n")[0]!;
+		await row.click();
+		await row.and(page.locator('[aria-current="true"]')).waitFor();
+		await selected.waitFor();
+		await detail.locator(".inspector-code").first().waitFor();
+		const text = cases.get(title);
+		if (text) {
+			await detail.locator(".inspector-code").filter({ hasText: text }).first().waitFor();
+			cases.delete(title);
+		}
+	}
+	assert.equal(cases.size, 0);
+	assert.equal(new Set(requests.filter(url => url.endsWith(".sqlite"))).size, 13);
+
+	// 连续切换工作区时，迟到的查询不可覆盖最后选择的编辑历史
+	await sessions.nth(1).click();
+	await sessions.filter({ hasText: "粗糙度贴图导入后偏暗" }).click();
+	await detail.locator(".inspector-code").filter({ hasText: "0.21586" }).first().waitFor();
+	await page.getByRole("tab", { name: "文件", exact: true }).click();
+	await page.locator("#events").getByText(/Usage::Roughness/).first().waitFor();
+	assert.equal(page.workers().length, 1);
+});
+
+test("两个原生组件独立搜索、展开、跳转和还原，手机上也可临时查看详情", async t => {
+	const { page } = await visit(t);
+	await page.goto(root + "docs/?lang=zh-CN#taa-search");
+	const search = page.frameLocator("#taa-search iframe");
+	const read = page.frameLocator("#taa-read iframe");
+	const query = search.locator("#query");
+	const hits = search.locator(".event[data-search=hit]");
+	const count = search.locator(".match-count");
+	const open = search.getByRole("link", { name: "打开完整演示" });
+	const inspect = search.getByRole("button", { name: "查看详情" });
+	await hits.last().filter({ hasText: "-320" }).waitFor();
+	const history = await page.evaluate(() => window.history.length);
+	const preferences = await page.evaluate(() => Object.entries(localStorage));
+	assert.equal(await query.inputValue(), "command:python3 output:-320");
+	assert.equal(await count.innerText(), "1");
+	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["python3", "-320"]);
+	await query.press("Enter");
+	await hits.last().and(search.locator("[aria-selected=true]")).waitFor();
+	await inspect.click();
+	const dialog = search.getByRole("dialog");
+	await dialog.locator("#detail").filter({ hasText: /-320,\s*-180/ }).waitFor();
+	await page.keyboard.press("Escape");
+	await dialog.waitFor({ state: "hidden" });
+	assert.deepEqual(await page.evaluate(() => Object.entries(localStorage)), preferences);
+
+	// 先进入完整演示，核对组合命中定位到结果，URL 不带自由输入内容
+	const next = page.waitForEvent("popup");
+	await open.click();
+	const full = await next;
+	await full.locator("#detail").filter({ hasText: "tool.result" }).filter({ hasText: "-320" }).waitFor();
+	assert.equal(await full.locator("#detail .identity .mono").first().innerText(), "#22");
+	assert.equal(new URL(full.url()).search, "?lang=zh-CN");
+	assert.doesNotMatch(full.url(), /embed|python3|-320/);
+	await full.close();
+
+	// 快速改词与空结果时，旧查询不能留下可跳转的对象
+	await query.fill("command:ctest");
+	await count.filter({ hasText: /^2$/ }).waitFor();
+	await query.press("Enter");
+	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
+	await query.fill("output:-320");
+	await query.fill("command:ctest output:-320");
+	await count.filter({ hasText: /^0$/ }).waitFor();
+	assert.ok(await inspect.isDisabled());
+	assert.match((await open.getAttribute("href"))!, /#entry=[a-f0-9]+$/);
+
+	await page.locator("#taa-read").scrollIntoViewIfNeeded();
+	await read.locator("#detail").filter({ hasText: "TAAHistory.hlsli" }).filter({ hasText: /"limit":\s*80/ }).waitFor();
+	const readLink = await read.getByRole("link", { name: "打开完整演示" }).getAttribute("href");
+	assert.ok(readLink?.startsWith(root + "demo/?lang=zh-CN#"));
+	await read.getByRole("tab", { name: "关联", exact: true }).click();
+	const related = read.locator("#detail .relation").filter({ hasText: "UED" });
+	await related.waitFor();
+	await search.getByRole("button", { name: "清除筛选" }).click();
+	assert.equal(await query.inputValue(), "");
+	await search.getByRole("button", { name: "恢复示例" }).click();
+	await hits.last().filter({ hasText: "-320" }).waitFor();
+	assert.equal(await query.inputValue(), "command:python3 output:-320");
+	assert.ok(await related.isVisible());
+	assert.equal(await page.evaluate(() => window.history.length), history);
+
+	// 窄屏使用显式入口，关闭后仍留在原有查询和活动
+	await page.setViewportSize({ width: 375, height: 800 });
+	await inspect.click();
+	await dialog.locator("#detail").filter({ hasText: "-320" }).waitFor();
+	await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+	await dialog.waitFor({ state: "hidden" });
+	assert.equal(await query.inputValue(), "command:python3 output:-320");
+	for (const frame of [search, read]) {
+		assert.ok(await frame.locator("html").evaluate(el => el.scrollWidth <= el.clientWidth));
+	}
+});
+
+test("英文指南的搜索和检查器在窄屏可操作，打开工作台或关联记录时保留语言和原始日志", async t => {
+	const { page } = await visit(t);
+	await page.setViewportSize({ width: 360, height: 800 });
+	await page.goto(root + "docs/?lang=en#taa-search");
+
+	// 两个嵌入页都应采用指南指定的英文，打开完整演示时保留活动定位
+	for (const id of ["taa-search", "taa-read"]) {
+		const section = page.locator("#" + id);
+		await section.scrollIntoViewIfNeeded();
+		const frame = section.frameLocator("iframe");
+		const search = id === "taa-search";
+		await frame.locator("html[lang=en]").waitFor();
+		if (search) {
+			await frame.locator(".event[data-search=hit]").last().filter({ hasText: "-320" }).waitFor();
+			assert.ok(await frame.locator("#query").evaluate(input => input.clientWidth >= 180));
+			await frame.getByRole("button", { name: "View details" }).click();
+			await frame.getByRole("dialog").locator("#detail").filter({ hasText: "-320" }).waitFor();
+			await page.keyboard.press("Escape");
+			await frame.getByRole("dialog").waitFor({ state: "hidden" });
+		} else {
+			await frame.locator("#detail").filter({ hasText: "TAAHistory.hlsli" }).waitFor();
+		}
+		assert.ok(await frame.locator("html").evaluate(el => el.scrollWidth <= el.clientWidth));
+		const next = page.waitForEvent("popup");
+		await frame.getByRole("link", { name: "Open full demo" }).click();
+		const full = await next;
+		await full.locator("#detail").filter({ hasText: search ? "tool.result" : "TAAHistory.hlsli" }).waitFor();
+		await full.getByRole("tab", { name: "Details", exact: true, selected: true }).waitFor();
+		assert.equal(new URL(full.url()).search, "?lang=en");
+		assert.match(await full.locator(".crumb").textContent() ?? "", /动态分辨率切换时的 TAA 拖影/);
+		await full.close();
+	}
+
+	// 跨来源关联通过另一个入口打开 UED，原文档中的检查器应留在关联页签
+	const read = page.frameLocator("#taa-read iframe");
+	await read.getByRole("tab", { name: "Relations", exact: true }).click();
+	const next = page.context().waitForEvent("page");
+	await read.locator("#detail .relation").filter({ hasText: "UED" }).click();
+	const peer = await next;
+	await peer.locator("#detail").filter({ hasText: "Observation" }).filter({ hasText: "TAAHistory.hlsli" }).waitFor();
+	assert.equal(new URL(peer.url()).search, "?lang=en");
+	await peer.close();
+	assert.ok(await read.getByRole("tab", { name: "Relations", selected: true }).isVisible());
+});
+
+test("英文场景直达工作台，切换语言保留活动、场景和窄屏搜索输入", async t => {
+	const { page } = await visit(t);
+	await page.goto(root + "?lang=en");
+
+	// 显式语言覆盖原有偏好，仅打开链接不应改写偏好
+	await page.evaluate(() => localStorage.setItem("ai.language", "zh-CN"));
+	await page.locator('button[data-tool][data-scene="taa-edit"]').click();
+	await page.locator("#trace-detail a").click();
+	await page.locator("#detail .block").filter({ hasText: "return prevUV * PrevViewSize" }).first().waitFor();
+	await page.getByRole("tab", { name: "Events", exact: true, selected: true }).waitFor();
+	assert.equal(new URL(page.url()).search, "?scene=taa-edit&lang=en");
+	assert.equal(await page.locator("a.brand").getAttribute("href"), "../?lang=en");
+	assert.equal(await page.evaluate(() => localStorage.getItem("ai.language")), "zh-CN");
+
+	// 仅在当前测试页接管剪贴板，分享链接应按原语言定位活动而不再重放教学场景
+	await page.evaluate(() => {
+		navigator.clipboard.writeText = async text => sessionStorage.setItem("copy", text);
+	});
+	await page.getByRole("button", { name: "Copy link", exact: true }).click();
+	assert.equal(await page.evaluate(() => sessionStorage.getItem("copy")), root + "demo/?lang=en" + new URL(page.url()).hash);
+
+	// 组合命中定位到结果，切换语言前后确认搜索框没有被同一行的操作挤窄
+	await page.setViewportSize({ width: 320, height: 800 });
+	await page.goto(root + "demo/?scene=taa-search&lang=en");
+	const query = page.locator(".browser[data-compact] #query");
+	await page.locator(".event[data-search=hit]").last().filter({ hasText: "-320" }).waitFor();
+	assert.ok(await query.evaluate(input => input.clientWidth >= 180));
+	assert.equal(await query.inputValue(), "command:python3 output:-320");
+	await query.fill("command:ctest");
+	await page.locator(".match-count").filter({ hasText: /^2$/ }).waitFor();
+	await query.press("Enter");
+	await page.locator(".match-count").filter({ hasText: /^1 \/ 2$/ }).waitFor();
+	const hash = new URL(page.url()).hash;
+	assert.match(hash, /entity=/);
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.getByRole("menuitem", { name: "Display language" }).click();
+	await page.getByRole("menuitemradio", { name: "简体中文" }).click();
+	await page.getByRole("tab", { name: "事件", selected: true }).waitFor();
+	assert.equal(new URL(page.url()).search, "?scene=taa-search&lang=zh-CN");
+	assert.equal(new URL(page.url()).hash, hash);
+	assert.equal(await page.locator("a.brand").getAttribute("href"), "../?lang=zh-CN");
+	assert.equal(await query.inputValue(), "command:ctest");
+	await page.setViewportSize({ width: 390, height: 800 });
+	assert.ok(await query.evaluate(input => input.clientWidth >= 230));
+});
+
+test("加载演示目录失败后保留文字说明，用户可在原位重试", async t => {
+	const { page } = await visit(t);
+	await page.route("**/manifest.json", route => route.abort());
+	await page.goto(root + "docs/?lang=zh-CN#taa-search");
+	const search = page.frameLocator("#taa-search iframe");
+	const retry = search.getByRole("button", { name: "重试" });
+	await retry.waitFor();
+	assert.ok(await page.locator("article table").filter({ hasText: "command:python3" }).first().isVisible());
+	await page.unroute("**/manifest.json");
+	await retry.click();
+	await search.locator(".event[data-search=hit]").last().filter({ hasText: "-320" }).waitFor();
+});
+
+test("静态服务误返 HTML 时拒绝打开错误内容，完整工作台可以重试", async t => {
+	const { page } = await visit(t);
+	// 模拟代理对不存在的资源回退到首页，即使 HTTP 成功也不能当作 SQLite 打开
+	await page.context().route("**/*.sqlite", route => route.fulfill({ status: 200, body: "<html>missing database</html>" }));
+	await page.goto(root + "demo/");
+	const retry = page.getByRole("button", { name: "重试" });
+	await retry.waitFor();
+	assert.equal(await page.locator("#detail").count(), 0);
+	await page.context().unroute("**/*.sqlite");
+	await retry.click();
+	await page.locator('#detail .inspector-code[data-kind="source"]').filter({ hasText: "HistoryUV" }).waitFor();
+});

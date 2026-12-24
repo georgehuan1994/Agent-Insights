@@ -342,7 +342,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, locate, tog
 			</button>}
 			renderItem={name => name === "sequence" ? w("sequence") : name === "unix" ? w("timeline") : <span className="truncate" title={name}>{name}</span>}
 			content={<div className="flame-wrap">
-				<iframe title={w("executionTracks")} key={getLocale()} src="/flame/index.html" onLoad={e => {
+				<iframe title={w("executionTracks")} key={getLocale()} src="./flame/index.html" onLoad={e => {
 					const next = (e.currentTarget.contentWindow as TFlameWindow | null)?.flame;
 					setApi(next); setError(!next);
 				}}/>

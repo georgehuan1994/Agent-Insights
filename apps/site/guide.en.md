@@ -1,0 +1,203 @@
+## Quick start
+
+[Try Agent Insights in your browser](https://georgehuan1994.github.io/Agent-Insights/demo/) without installing anything or sharing your logs. The online demo previews the `main` branch, so you may see features before they reach the stable npm release.
+
+### Explore the demo sessions
+
+The demo includes **12 game development sessions**, four each from Codex, Claude Code, and GitHub Copilot. All the data is synthetic. The demo never reads your sessions.
+
+The session list on the left shows which client recorded each session. The Claude Code examples come from UED and Claude CLI. The GitHub Copilot examples come from VS Code Chat and Copilot CLI.
+
+The workbench opens “TAA ghosting when the render resolution changes” (动态分辨率切换时的 TAA 拖影). On frame 1842, the render scale drops from 100% to 75%, and a stationary railing appears double. The `Read` result on the right shows that the shader uses the current frame’s `ViewSize` to calculate where to sample the previous frame.
+
+In the first turn, the user only asks for a diagnosis. Follow the timeline to see when the assistant reads the frame capture, delegates to a subagent, and edits the shader. Compare the timing with the permission the user gives in the second turn. You can also switch to “Character position jumps after rollback” or “Crash after closing the level preview window” and [walk through all three cases in the logs](docs/workbench.md#从演示会话看执行顺序).
+
+### Try the stable npm release locally
+
+Agent Insights runs on Windows, macOS, and Linux. Install [Node.js](https://nodejs.org/en/download) 22.23.2 or later and npm, then run the following command. When you finish, press `Ctrl+C` in the terminal to stop the server.
+
+```sh
+npx @agent-insights/cli@latest --bundled --demo
+```
+
+### View your own sessions
+
+The local workbench reads your personal sessions. Install Node.js and npm, then run the following commands.
+
+```sh
+npm install -g @agent-insights/cli
+ainsights
+```
+
+By default, the workbench opens [http://127.0.0.1:4317](http://127.0.0.1:4317/) in your browser. Press `Ctrl+P` to search for a project or session, or `Ctrl+K` to open the command palette. Press `Ctrl+C` in the terminal to stop the server.
+
+If the default port is busy, run `ainsights --port 0` to pick an available port automatically. Add `--no-open` to keep the browser from opening automatically.
+
+## How to review a task
+
+Start with the user’s request. Identify the goal and any constraints, then compare the assistant’s plan, the actions it took, and its final reply. Check successful operations too. Repeated searches, unexpected reads, and unplanned edits can all succeed.
+
+## Follow the sequence of events in the demo
+
+[Open the online demo](https://georgehuan1994.github.io/Agent-Insights/demo/) or run `ainsights --demo` locally. The sidebar groups sessions into four projects covering rendering, network synchronization, a level editor, and asset tools. Each project includes sessions from Claude Code, Codex, and GitHub Copilot. The projects, frame captures, replays, and performance data are synthetic. The demo never runs the commands in the logs.
+
+You can interact with Tool call details and Activity search directly in the online guide. After changing a query or switching tabs, click “Reset example” to reset just that example. To see the selected activity alongside the timeline or files, click “Open full demo” to continue in a new tab. Use the local workbench for personal logs, plugin installation, and updates.
+
+### Claude Code · TAA ghosting when the render resolution changes
+
+The railing in the dock scene appears double only on frame 1842, even with the camera locked. The user starts this Claude Code session (动态分辨率切换时的 TAA 拖影) through UED and asks the assistant to find the cause without editing the code yet.
+
+1. **Compare the request with the result.** The selected `Read` request asks for up to 80 lines starting at line 1. The inspector on the right shows that the tool returned all 12 lines of `TAAHistory.hlsli`. Notice that `HistoryUV` uses the current frame’s `ViewSize`. Switch to “Relations” to check UED’s record of the same read.
+2. **Check the assistant’s explanation.** A `nested_memory` record follows the read. The assistant mentions a texture allocation rule in the project notes. Expand the next activity group. After delegating to a subagent, the main assistant runs `CaptureProbe` and reads `captures/Dock/1842.json`. The file read starts last and finishes first. Compare the dimensions the main assistant found with the order of constant updates the subagent traced in `TAA.cpp`.
+3. **Recalculate the offset from the capture.** The current viewport is 1920 × 1080 and the previous one was 2560 × 1440. The motion vector at the center is zero. Converting that point to pixel coordinates in each viewport gives `(960, 540)` and `(1280, 720)` respectively. Check the offset `[-320, -180]` in the command output.
+4. **Check what the user approved and what the tests covered.** In “Files”, find the edit that replaces `ViewSize` with `PrevViewSize`. It comes after the user grants permission in the second turn. The rerun checks three sets of sample coordinates. The final reply still lists a visual check on the target machine as an open task.
+
+[Inspect the read and its related UED record](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read)
+
+### Codex · Character position jumps after rollback
+
+Open “回滚后角色位置跳变” in the `Netcode` project. The character moves right at 6 meters per second, and the simulation runs at 60 ticks per second. The server snapshot already includes the input for tick 1840. The client applies that input again during replay, moving the character an extra 10 centimeters.
+
+In “Events”, press `Ctrl+F` and enter `type:command Strafe.rpl --dump`. Compare the input sequences and positions in the two replays. Then search for `status:denied` to see when the assistant tried to search the neighboring server project and how it used the recording to establish the snapshot timing after the denial. In the second turn, use `type:command Wrap.rpl` to check for missed inputs as the counter wraps through zero.
+
+### GitHub Copilot · Crash after closing the level preview window
+
+Open the Copilot CLI session “关闭关卡预览窗口后崩溃” in the `WorldEditor` project. In the `TraceDump` output, find where the application queues a task and destroys the window in frame 812. Then inspect the call stack for frame 813. Task 93 still calls `Refresh()` on the destroyed panel.
+
+Compare the code the assistant read from `PreviewPanel.cpp` with the edit parameters in the second turn to check which object the callback captures. Then inspect the replay that reuses the window ID. The application should skip task 93. Only the new task, 94, should refresh the reopened panel.
+
+To compare this with a VS Code Chat session, open “Roughness maps look too dark after import” (粗糙度贴图导入后偏暗) under `AssetTools`. In “Evidence”, inspect the raw record for the terminal card. Then open the diff for `TextureFormat.cpp` in “Files” to see why roughness maps now use `RGBA8_UNorm` while base color maps still use `RGBA8_sRGB`.
+
+## Find an action in a long session
+
+Press `Ctrl+P` to search by project or session title. Press `Enter` to open the first matching session. Click a product name below the search box to limit results to that source. Click it again to remove that restriction while keeping your other filters.
+
+Personal sessions open in “Conversation” at the first message of the main thread. Demo sessions open with an activity group expanded and a specific action selected. If the main thread has no messages, the workbench opens “Events” directly.
+
+- Search previews of questions and replies in the **Message list**. Select “Include progress” to include the assistant’s progress messages from the conversation. The timeline marks user messages with ◆ and assistant messages with ●. Click overlapping markers to choose a message.
+- Expand an **activity group** between two messages to see commands, tool calls, and subagent records. When you collapse the group, the inspector keeps showing the selected activity.
+- Switch to **Events** to review actions and their targets one by one. When the Name column is wide enough, it also shows the tool name or original protocol name. As you scroll, the current question and the latest assistant message stay below the column headers. Click a message to return to it, or click the arrow beside the activity count to collapse that section.
+
+When you switch between “Conversation” and “Events”, the workbench follows the selected item if it’s visible. If you’ve scrolled past it, the workbench keeps your reading position and the inspector contents. For a section you collapsed manually, it takes you to the group header.
+
+### Trace a tool result back to its call
+
+In Claude Code sessions, a result that maps to a unique request shows the tool name, such as `Bash` or `Read`. Select the result to compare the call parameters and output in “Details”. Click “Related call” to jump to the request. In the result’s “Evidence” tab, check the original type, `tool_result`. If the workbench can’t identify the request, it keeps the `tool_result` label. It never guesses the tool name from nearby records.
+
+In “TAA ghosting when the render resolution changes”, press `Ctrl+F` and try these three queries.
+
+| Filter | What matches |
+| --- | --- |
+| `command:python3` | The `Bash` request that calculates the sampling offset |
+| `output:-320` | The result containing `[-320, -180]` |
+| `command:python3 output:-320` | The request and result for the same call appear together and count as one match. Navigation takes you to the result. |
+
+Press `Enter` to jump to the result, then click “View details” to check the command that calculated the offset. Close the details panel and replace `python3` with `ctest`, keeping `output:-320`. The terms now occur in different calls, so the match count should drop to 0.
+
+[Try activity search](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search)
+
+A keyword found only in the input matches the request. A keyword found only in the output matches the result. If each record matches on its own, as when you search for `Bash` and both records show that name, each counts separately. The workbench counts a pair as one match only when the request and result of the same call must be combined to match all keywords. Both records must also pass the type, status, selected range, and “Issues only” filters.
+
+### Read matches in context
+
+When you search for a keyword in “Conversation” or “Events”, the first line of each matching activity keeps its original summary. The second line shows the matching field and a highlighted excerpt. If you use only filters such as `status:failed`, the list keeps its usual summaries and filtering behavior.
+
+Within the filtered range, the workbench shows two activities before and after each match. Overlapping sections appear once. Click “Expand … in context” to show omitted activities in place, then click again to collapse them. Activities shown for context don’t count as matches.
+
+In the filter box, press `Enter` or `Shift+Enter` to cycle forward or backward through matches. “Clear filter” restores the groups you had expanded or collapsed before searching. If you jumped to a result or scrolled, the workbench keeps your reading position and expands the current group if needed. If you didn’t browse the results or there were no matches, it returns to your previous position. The selected range and “Issues only” setting stay in effect.
+
+## Investigate unexpected activity
+
+### Repeated searches
+
+Turn off “Issues only” and search “Events” for a recurring command or keyword. Select the first call, click “Set as baseline”, and select a later call. Compare the search scope, arguments, and results. Check for file changes or new user instructions between calls to see whether the assistant had a reason to repeat the search.
+
+### How much of a file the assistant read
+
+In “Character position jumps after rollback”, for example, search for `GameServer`. Check the actor, tool parameters, and result in “Details” and “Evidence”.
+
+- A filename in a directory listing confirms only that the tool listed the file.
+- The path and line numbers in a read request show the requested range. Check whether the tool had permission, whether the read succeeded, and what content the tool actually returned.
+- If the log contains only a summary or truncated output, treat anything you can’t verify as unknown.
+
+### Project instructions and saved memories
+
+Suppose the assistant says the renderer allocates history textures at the maximum size. Look back along the timeline for project conventions, earlier conversations, and records of memory loads. Then check whether later frame captures and code independently support that claim.
+
+- In Codex sessions, look in the activity group before the user’s question for project instructions from `AGENTS.md` preserved in the log. See [Check the context available to Codex](#核对-codex-的上下文).
+- Claude Code’s `nested_memory` records appear as “Directory memory”. The workbench shows when the memory loaded and omits its path and contents.
+- In a local VS Code Copilot chat, look for a recorded “Manage memory” call. Check the operation and target path to distinguish “View” from “Insert”.
+
+The load time can tell you whether information was available before an action. Without the memory contents or an explicit reference, timing alone can’t establish that the memory influenced the decision.
+
+## Compare a failed command with a rerun
+
+In the TAA session, search for `command:ctest` to find the same test command before and after the edit. Use `status:failed command:ctest` to locate the failed run or [open the failed command directly](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-failure). Compare it with the [rerun](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-success) to verify the sampling coordinates. You still need to replay the scene on the target machine to check whether the ghosting is gone.
+
+1. Click a failure or denial indicator beside an activity group summary, or use “Next issue” to step through issues. In the inspector’s “Evidence” tab, check the source and raw record, then click “Set as baseline”.
+2. Turn off “Issues only”, press `Ctrl+F`, and enter `status:success command:ctest`. Press `Enter` for the next match or `Shift+Enter` for the previous one. Check the command and arguments, then select the corresponding rerun.
+3. “Details” shows the comparison automatically. In “Evidence”, click “Compare” to review differences in duration, attributes, and output. Use the back button to return to “Evidence” and continue checking the source.
+4. Clear the filter and switch to “Files”. Select the relevant path and version, then inspect “Diff”, “Before”, and “After”. If the content is redacted or a full version is unavailable, check the edit description and file evidence.
+
+The following filters apply to the separate [SDK tutorial](architecture/plugin-development.md#第一次调试), “Fix the picking offset at negative coordinates” (修复负坐标下的拾取偏移). Run `pnpm dev plugin dev ./examples/my-agent` from the source repository to open it. Each grid cell is 32 pixels wide. A point at x = −33 incorrectly selects column −1. Check how the rounding method changed between the two test runs.
+
+Activity filters support multiple conditions. Separate them with spaces to require all of them. Enclose phrases containing spaces in double quotes.
+
+| Goal | Example filter |
+| --- | --- |
+| Find failed activities that took more than two seconds | `status:failed duration:>2s` |
+| Show only the successful grid test run | `type:command status:success "vitest run grid"` |
+| Find tool calls by the review subagent | `agent:review type:tool` |
+| Find edits to the grid picking logic | `file:src/grid.ts` |
+| Locate the failed command recorded on line 5 | `demo.log:5` |
+
+When you see “Source changed”, the page still shows the original snapshot. Click “Reload” to see the latest records.
+
+In local mode, you can open a text source file in VS Code if it hasn’t changed since the workbench read it. Personal server mode disables this option. **The original file may contain credentials or private code that the workbench has redacted.** Check its contents before copying or sharing it.
+
+## Analyze a time range
+
+[Open the full demo](https://georgehuan1994.github.io/Agent-Insights/demo/) and find “Delegate to subagent” on the timeline in the TAA session. During that interval, check when the main assistant runs `CaptureProbe` and reads the frame capture.
+
+Hold `Shift` and drag on the timeline to select a range. Switch to “Statistics” to see the activity breakdown and usage. “Combined intervals” counts overlapping time only once. “Total duration” includes nested and parallel intervals, so it can exceed elapsed time. If timestamps are missing, switch to “Sequence” to locate events by number. This view makes no assumptions about duration.
+
+In both views, scroll to move up and down through tracks. To pan horizontally, hold `Shift` while scrolling, swipe sideways on a trackpad, drag the canvas horizontally, or drag the slider at the bottom. Hold `Ctrl` and scroll to zoom around the pointer.
+
+All four views share the activity filter, the “Issues only” toggle, and the selected range. “Reset view” changes only the viewport. If a rerun falls outside the selection, click “Clear selection” to include results outside that range while keeping the other filters.
+
+## Check the context available to Codex
+
+Expand the activity group before the user’s question. Use the original protocol names and previews to find the model’s base instructions, developer instructions, permission rules, or project conventions. In “Details”, you can read and copy the text preserved in the log.
+
+- `additional_tools` lists tool names and known purposes by namespace. The declaration count covers top-level entries. Look in “Events” to find actual calls.
+- `world_state` shows the state before and after an update within the same thread. Check which command sessions appeared or disappeared, whether they were running, and whether they were busy. If the log lacks a complete snapshot, the previous value appears as unknown.
+
+## Navigation and layout
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+P` | Open the session list and focus the search box |
+| `Ctrl+K` | Open the command palette to search commands, sessions, activities, or files |
+| `Ctrl+F` | Filter activities in Session Analysis or search settings in Settings |
+| `Enter`, `Shift+Enter` | Jump to the next or previous match in the activity filter box |
+| `Alt+1` through `Alt+4` | Switch to Conversation, Events, Files, or Statistics, respectively |
+| `↑`, `↓`, `Home`, `End` | Move through a list one item at a time or jump to the first or last item |
+| `←`, `→` | Collapse or expand activity groups and nested events |
+| `Enter` | Open the inspector for the selected message or event |
+| `Esc` | Restore the query from before the activity filter gained focus, close the current drawer, or exit maximized view |
+
+On macOS, you can also use `⌘+P`, `⌘+K`, and `⌘+F` for the first three actions.
+
+Click “Sessions” or “Plugins” on the left to switch panels. Click the active icon again to collapse the panel. Returning to the session list restores your search, filters, grouping, and scroll position.
+
+On desktop, the sessions sidebar, central analysis area, and inspector take up about 18%, 51%, and 31% of the workspace width by default. The timeline takes up 34% of the central area’s height. Drag a divider to resize a panel. The workbench remembers the new size. Double-click a divider to restore the default proportions. At window widths of 946 pixels or less, the sidebar and inspector open as drawers.
+
+## Quick settings and the Settings tab
+
+Click the gear in the lower left to switch themes, choose a [display language](localization.md), or reset the layout. “Reset layout” restores the default panel sizes and visibility while keeping your theme.
+
+Choose “Open Settings…” to open a separate Settings tab. You can do this before selecting a session. Click “Session Analysis” to continue reading. When you return to “Settings”, the workbench restores your search and scroll position. Click the close button on the tab to close Settings.
+
+Type “theme” or “update” in the search box at the top to find settings by category, name, or description. Clear the search to jump to a category or scroll through all groups. On narrow screens, the categories appear below the search box.
+
+Your browser stores your theme, language, and layout. Outside the demo, the workspace also has an “Updates” group. The workbench and CLI share the same [automatic update policy](deployment.md) for each instance. Open “Plugins → Manage plugins & updates” to install, authorize, or remove plugins and to check for updates manually.

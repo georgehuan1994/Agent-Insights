@@ -1,0 +1,50 @@
+/* 嵌入页仅为示例操作预留一行，剩余空间全部交给原生组件 */
+.shell.example {
+	grid-template-columns:minmax(0,1fr);
+	grid-template-rows:auto minmax(0,1fr);
+
+	/* 为绝对定位的读屏说明提供边界，长详情只在检查器内滚动 */
+	position:relative;
+	overflow:hidden;
+}
+.example-actions {
+	height:auto;
+	min-height:36px;
+	padding-block:4px;
+	flex-wrap:wrap;
+	background:var(--panel);
+}
+.example-actions small { flex:1 1 0 }
+.example-actions button:last-of-type { margin-left:auto }
+.example-actions button,.example-actions a {
+	font-size:12px;
+	gap:4px;
+	height:28px;
+	padding-inline:6px;
+}
+.example-actions a {
+	display:inline-flex;
+	align-items:center;
+	color:var(--accent);
+	text-decoration:none;
+}
+.example-actions a:hover { text-decoration:underline }
+.example-actions svg { width:15px; height:15px }
+.example .dialog {
+	width:min(560px,96vw);
+	top:3vh;
+	max-height:94vh;
+}
+.example .dialog .inspector { height:calc(94vh - 38px) }
+.example .dialog .scroll { max-height:none; padding:0 }
+
+/* 英文操作名较长，优先收紧图标和间距，保留可读的文字按钮 */
+@media(max-width:390px) {
+	:root:lang(en) .example-actions button svg { display:none }
+}
+@media(max-width:340px) {
+	.example-actions { padding-inline:4px; gap:2px }
+	.example-actions button,.example-actions a { padding-inline:3px }
+	.example-actions button svg { display:none }
+	:root:lang(en) .example-actions a svg { display:none }
+}

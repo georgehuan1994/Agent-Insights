@@ -1,10 +1,16 @@
 import { selectPlugin, w } from "./messages.ts";
+import { embedded, pagesMode, scene } from "./host.ts";
+import { languageQuery, tr } from "./i18n.ts";
 import { create } from "zustand";
 import { useEffect, useState } from "react";
 import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
 import { hasSearchText } from "../../packages/engine/search.ts";
 import type { IMeasurement } from "@agent-insights/sdk";
 import { conversation, type IConversation } from "./conversation.ts";
+import type { IScene } from "./static/protocol.ts";
+
+/** 是否将浏览器查询引擎纳入构建，直接替换条件以便本机打包时移除动态导入 */
+declare const __PAGES__: boolean;
 
 /** 分析页面的主视图 */
 export const views = ["对话", "事件", "文件", "统计"] as const;
@@ -237,7 +243,8 @@ export function link(at: ILocation): string {
 
 /** 恢复由地址栏提供的定位 */
 function initial(): ILocation {
-	const params = new URLSearchParams(location.hash.slice(1));
+	// 组件起点由文档的场景名决定，不继承地址中的完整工作台状态
+	const params = new URLSearchParams(embedded ? "" : location.hash.slice(1));
 	return {
 		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions: false,
 		anchor: params.get("anchor") ?? undefined,
@@ -253,6 +260,24 @@ export const useApp = create<IState>(() => ({
 }));
 export const update = useApp.setState;
 const current = useApp.getState;
+
+/**
+ * 为嵌入示例生成完整工作台地址，只传递语言和公开定位，省略嵌入参数与查询词
+ * @param selected 当前可见对象或首个有效命中，空字符串表示只进入该会话
+ * @param entry 当前会话或跨来源关联的入口，默认为当前会话
+ * @param view 目标所在的分析视图，默认为事件列表
+ */
+export function demoLink(selected: string, entry = current().at.entry, view: ILocation["view"] = "事件") {
+	const url = location.origin + location.pathname + languageQuery();
+	if (!entry) return url;
+	if (!selected) return url + "#" + new URLSearchParams({ entry });
+
+	// 跳到其他对象时不沿用旧证据的行号、状态边界或内容标识
+	const { at, data } = current();
+	const same = entry === at.entry && selected === at.selected;
+	return url + link({ ...at, entry, selected, view, anchor: entry === data?.snap.entry ? data.byId.get(selected)?.anchor : undefined,
+		panel: same && view === "事件" ? at.panel : "详情", record: same ? at.record : 0, side: same ? at.side : "after" });
+}
 
 /**
  * 复用设置标签页并移交焦点，保留原会话的地址和浏览历史
@@ -413,6 +438,12 @@ export function switchView(view: ILocation["view"]) {
 export function move(patch: Partial<ILocation>, push = false) {
 	const before = current().at;
 	const at = { ...before, reading: undefined, readingOffset: undefined, ...patch };
+
+	// 局部组件没有文件视图，保留正在阅读的示例，在完整演示中查看文件证据
+	if (embedded && at.view === "文件") {
+		window.open(demoLink(at.selected, at.entry, at.view), "_blank", "noopener");
+		return;
+	}
 	if (at.entry !== before.entry || !at.query) at.search = undefined;
 	if (at.search && (patch.jump !== undefined || patch.reading)) {
 		at.search = { ...at.search, anchor: patch.reading ?? (at.reveal ? at.selected : at.search.anchor),
@@ -429,6 +460,12 @@ export function move(patch: Partial<ILocation>, push = false) {
 		}
 	}
 	else if (before.entry !== at.entry) at.anchor = undefined;
+
+	// 浏览器的后退应返回上一篇文档，不逐条撤销嵌入页中的活动选择
+	if (embedded) {
+		update({ at });
+		return;
+	}
 	const hash = link(at);
 	if (push && (link(before) !== hash || at.version !== before.version)) {
 		if (!activeKey) {
@@ -476,12 +513,18 @@ export function inspect() {
 class ExpiredSnapshot extends Error {}
 
 /**
- * 读取本机 API，取消信号随组件和浏览目标切换
+ * 按构建目标读取本机服务或静态快照，取消信号随组件和浏览目标切换
  * @param endpoint 固定路由
  * @param params 不透明资源标识和查询条件
  * @param signal 取消信号
  */
 export async function api<T>(endpoint: string, params: Record<string, string>, signal?: AbortSignal): Promise<T> {
+	// 站点读取失败时直接报错，不向同源根目录或用户本机发起补偿请求
+	if (typeof __PAGES__ !== "undefined" && __PAGES__) {
+		const { staticApi } = await import("./static/client.ts");
+		return staticApi<T>(endpoint, params, signal);
+	}
+
 	const response = await fetch("/api/" + endpoint + "?" + new URLSearchParams(params), { signal, headers: { "x-agent-insights": "1" } });
 	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot(w("snapshotExpiredReloadToContinue"));
 	if (!response.ok) throw new Error(w("couldNotReadThisItemCheckThe") + response.status + "）");
@@ -561,7 +604,7 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 		const view = at.view === "对话" && !chat.messages.length ? "事件" : at.view;
 		// 演示优先打开有回执的文件读取，其他样本从工具或命令切入，保留链接中的明确定位
 		let selected = at.selected;
-		if (!selected && view === "对话" && document.documentElement.dataset.demo === "true") {
+		if (!selected && view === "对话" && (pagesMode || document.documentElement.dataset.demo === "true")) {
 			const read = info.relations.find(r => r.kind === "reads" && r.confidence === "confirmed" && chat.owner.has(r.from));
 			selected = read?.from ?? rows.find(r => (r.kind === "tool" || r.kind === "command") && chat.owner.has(r.id))?.id ?? "";
 		}
@@ -586,6 +629,11 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
  * @param checked 可选的已确认快照，禁止以更新后的同名对象替代
  */
 export function open(entry: string, selected = "", checked?: ISnapshot) {
+	// 检查器已核对过关联记录的快照，跨来源时在完整演示中继续阅读
+	if (embedded) {
+		window.open(demoLink(selected, entry), "_blank", "noopener");
+		return;
+	}
 	showSession();
 	restore = undefined;
 	const next: ILocation = {
@@ -621,7 +669,7 @@ function pollFailure(field: "checkError" | "summaryError", cause: unknown) {
 export function useSummary(snapshot: string, pending?: boolean) {
 	const paused = useApp(s => s.busy || !!s.checkError?.reload);
 	useEffect(() => {
-		if (!pending || paused) return;
+		if (pagesMode || !pending || paused) return;
 		const c = new AbortController();
 
 		/** 仅更新仍在查看的快照，并在分析未结束时继续轮询 */
@@ -698,8 +746,44 @@ export async function discover(refresh = false) {
 	}
 }
 
-/** 注册浏览器历史及快照更新检查 */
+/** 加载静态目录并打开指定场景，恢复示例时只清空当前嵌入页 */
+export async function startDemo() {
+	const token = ++discovery;
+	if (embedded) {
+		loadController?.abort();
+		update({ at: initial(), data: undefined, base: undefined, drawer: undefined });
+	}
+	update({ busy: true, error: undefined, notice: undefined });
+
+	try {
+		// 先解析轻量目录和教学定位，完整演示的活动直链优先于默认场景
+		const [catalog, scenes] = await Promise.all([
+			api<ICatalog>("catalog", {}), api<Record<string, IScene>>("scenes", {})
+		]);
+		if (token !== discovery) return;
+		const origin = current().at;
+		const preset = scene && Object.hasOwn(scenes, scene) ? scene : undefined;
+		const target = scenes[preset ?? "taa-read"]!;
+		const at: ILocation = origin.entry ? origin : {
+			...origin, entry: target.entry, selected: target.entity, view: preset ? "事件" : "对话"
+		};
+		update({ catalog, at });
+		await load(at.entry, at);
+
+		// 等事件树建立索引后再走正常搜索流程，让清空、展开和组合导航使用同一套状态
+		const loaded = current();
+		if (token !== discovery || loaded.data?.snap.entry !== at.entry || loaded.at.selected !== at.selected) return;
+		const searching = preset === "taa-search" && at.entry === target.entry && at.selected === target.entity && at.view === "事件";
+		if (searching) changeQuery("command:python3 output:-320");
+		else if (!embedded && at.view === "事件" && at.selected) inspect();
+	} catch {
+		if (token === discovery) update({ busy: false, error: tr("web.demo.error", "无法加载演示数据，请重试", "Unable to load the demo. Please retry.") });
+	}
+}
+
+/** 为完整工作台注册浏览器历史，仅本机服务需要检查快照更新 */
 export function boot() {
+	if (embedded) return void startDemo();
 	window.addEventListener("popstate", () => {
 		if (activeKey) savePlace(activeKey, current().at);
 		activeKey = history.state?.key;
@@ -717,6 +801,7 @@ export function boot() {
 		update({ at, drawer: undefined });
 		if (at.entry !== data?.snap.entry) void load(at.entry, at);
 	});
+	if (pagesMode) return void startDemo();
 
 	// 每次打开入口都有独立的取消信号，慢请求不能与下一轮重叠或覆盖重新读取的结果
 	let checking: AbortSignal | undefined;

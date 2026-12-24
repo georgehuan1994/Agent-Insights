@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { embedded, pagesMode, requestedLanguage } from "./host.ts";
 import { getLocale, matchLocale, setLanguagePacks, setLocale, type ILanguagePack } from "../../packages/i18n/index.ts";
 export { getLocale, number, tr, t, type ILanguagePack } from "../../packages/i18n/index.ts";
 
@@ -6,6 +7,21 @@ const listeners = new Set<() => void>();
 let generation = 0;
 let choice = "auto";
 let packs: ILanguagePack[] = [];
+let linkedLanguage = requestedLanguage;
+
+/** 仅传递站点指定的语言参数，保留未指定语言时的原始链接 */
+export function languageQuery() {
+	return linkedLanguage ? "?lang=" + linkedLanguage : "";
+}
+
+/** 让当前和前进后退恢复的页面沿用最新语言，保留场景、活动定位与浏览历史键 */
+function syncLanguageUrl() {
+	const url = new URL(location.href);
+	if ((url.searchParams.get("lang") ?? undefined) === linkedLanguage) return;
+	if (linkedLanguage) url.searchParams.set("lang", linkedLanguage);
+	else url.searchParams.delete("lang");
+	history.replaceState(history.state, "", url);
+}
 
 /**
  * 注册 React 订阅，词典升级但语言不变时也要刷新译文
@@ -53,8 +69,14 @@ function refresh() {
  */
 export function changeLanguage(value: string) {
 	choice = value;
+
+	// 主动切换时同步完整演示的分享地址，跟随浏览器时解除链接中的固定选择
+	if (pagesMode && !embedded) {
+		linkedLanguage = value === "en" || value === "zh-CN" ? value : undefined;
+		syncLanguageUrl();
+	}
 	try {
-		localStorage.setItem("ai.language", choice);
+		if (!embedded) localStorage.setItem("ai.language", choice);
 	} catch {
 		// 禁用浏览器存储时，本页仍可切换语言
 	}
@@ -74,11 +96,14 @@ export function setWebLanguagePacks(installed: ILanguagePack[]) {
 
 /** 初始化浏览器语言，安装目录暂时不可用时仍可离线使用内置文案 */
 export function initializeLanguage() {
+	// 站点指定的初始语言不写入偏好，嵌入示例也不读取其他页面保存的语言
+	choice = requestedLanguage ?? (pagesMode ? "zh-CN" : "auto");
 	try {
-		choice = localStorage.getItem("ai.language") || "auto";
+		if (!embedded && !requestedLanguage) choice = localStorage.getItem("ai.language") || choice;
 	} catch {
 		// 隐私窗口或受限来源可能无法访问存储
 	}
 	refresh();
+	if (pagesMode && !embedded) window.addEventListener("popstate", syncLanguageUrl);
 	window.addEventListener("languagechange", () => { if (choice === "auto") refresh(); });
 }

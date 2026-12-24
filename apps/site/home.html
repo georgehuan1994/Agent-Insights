@@ -1,0 +1,29 @@
+<main class="wrap" id="main">
+	<section class="intro">
+		<div>
+			<h1>{{heading}}</h1>
+			<p>{{description}}</p>
+		</div>
+		<div class="start">
+			<a href="./demo/?lang={{lang}}">{{demo}} <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M5 5h14v14"/></svg></a>
+			<small>{{examples}}</small>
+		</div>
+	</section>
+
+	{{timeline}}
+
+	<div class="more">
+		<section aria-labelledby="exercises">
+			<h2 id="exercises">{{guide}}</h2>
+			<a href="./docs/?lang={{lang}}#taa-search"><span>{{search}}</span>{{findCommand}}<i>→</i></a>
+			<a href="./docs/?lang={{lang}}#taa-read"><span>{{details}}</span>{{readLines}}<i>→</i></a>
+			<a href="./docs/?lang={{lang}}#timing"><span>{{timing}}</span>{{parallel}}<i>→</i></a>
+		</section>
+		<section id="install">
+			<h2>{{local}}</h2>
+			<p>{{installation}}</p>
+			{{command}}
+			<div class="install-links"><a href="./docs/?lang={{lang}}#local-sessions">{{instructions}} ↗</a></div>
+		</section>
+	</div>
+</main>

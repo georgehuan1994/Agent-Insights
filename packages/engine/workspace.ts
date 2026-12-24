@@ -113,6 +113,20 @@ function supports(a: IManifest, b: IManifest, name: string) {
 		|| (a.consumes?.includes(name) && b.provides?.includes(name));
 }
 
+/**
+ * 生成可安全经过目录遮盖规则的会话入口，兼容已保存的工作台链接
+ * @param plugin 数据来源插件标识
+ * @param root 已发现会话的实际数据根目录
+ * @param session 插件给出的逻辑会话标识
+ * @param entry 可打开的分支标识
+ */
+export function entryKey(plugin: string, root: string, session: string, entry: string) {
+	// 仅当摘要偶然符合凭据格式时改用十六进制，避免公开目录和私有入口表使用不同的键
+	const digest = createHash("sha256").update(JSON.stringify([plugin, root, session, entry])).digest();
+	const key = digest.toString("base64url");
+	return safe(key) === key ? key : digest.toString("hex");
+}
+
 /** 管理目录代次、不可变快照及跨来源关联的本机工作区 */
 export class Workspace {
 	/** 仅本次进程使用的索引目录 */
@@ -148,11 +162,20 @@ export class Workspace {
 	/** 可立即读取的目录投影 */
 	private catalog: ICatalog = { plugins: [], sessions: [] };
 
+	/** 上次刷新时启用的插件及数据根 */
+	private configs: IInstallation[];
+
+	/** 源码构建脚本使用的解析入口，缺省时从应用目录加载 */
+	private readonly worker?: URL;
+
 	/**
 	 * 启动并行发现，不让慢插件阻塞其他来源
 	 * @param configs 本机明确启用的插件
+	 * @param worker 构建时使用的 Worker 入口，应用运行时由宿主定位
 	 */
-	constructor(private configs: IInstallation[]) {
+	constructor(configs: IInstallation[], worker?: URL) {
+		this.configs = configs;
+		this.worker = worker;
 		this.refresh();
 	}
 
@@ -199,7 +222,7 @@ export class Workspace {
 			// 各数据根使用独立的只读服务，同一路径只扫描一次
 			const { additionalRoots = [], ...config } = source.config;
 			const roots = new Set([config.root, ...additionalRoots]);
-			const jobs = Array.from(roots, async root => ({ root, report: await run({ ...config, root }, signal) }));
+			const jobs = Array.from(roots, async root => ({ root, report: await run({ ...config, root }, signal, this.worker) }));
 			void Promise.allSettled(jobs).then(results => {
 				if (signal.aborted) return;
 				const available = results.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
@@ -251,7 +274,7 @@ export class Workspace {
 			const verified = new Set(keys?.flatMap(k => source.meta?.provides?.includes(k.namespace) ? [...origins.get(identity(k)) ?? []] : []));
 			if (verified.size === 1) listed.client = [...verified][0];
 			for (const entry of entries) {
-				const key = createHash("sha256").update(JSON.stringify([source.info.id, root, session.id, entry.id])).digest("base64url");
+				const key = entryKey(source.info.id, root, session.id, entry.id);
 				const target = { source, root, session, entry, key };
 				this.targets.set(key, target);
 				listed.entries.push({ id: key, title: entry.title, titleMessage: entry.titleMessage });
@@ -306,7 +329,7 @@ export class Workspace {
 
 		// 只复查所选入口，不发布新索引，失败时保留上次成功的检查基准供重试
 		const { root, entry } = target;
-		cached.checking = run({ ...target.source.config, root, entry }, this.controller.signal).then(({ version, stamps }) => {
+		cached.checking = run({ ...target.source.config, root, entry }, this.controller.signal, this.worker).then(({ version, stamps }) => {
 			if (!version) throw new Error("无法核对会话内容");
 			const result: TChanges = version === cached.version ? { changed: false } : {
 				changed: true, version: createHash("sha256").update(cached.snap.id).update(version).digest("base64url")
@@ -357,7 +380,7 @@ export class Workspace {
 		const start = performance.now();
 		const id = randomUUID();
 		const file = join(this.folder, id + ".sqlite");
-		const { count, stamps, version } = await run({ ...target.source.config, root: target.root, entry: target.entry, file }, signal);
+		const { count, stamps, version } = await run({ ...target.source.config, root: target.root, entry: target.entry, file }, signal, this.worker);
 		signal.throwIfAborted();
 		if (!version) throw new Error("数据根已失效");
 		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size };
@@ -384,7 +407,7 @@ export class Workspace {
 				if (!meta?.analyzer || cached.analyses.has(meta.id)) continue;
 				cached.analyses.set(meta.id, undefined);
 				cached.readers++;
-				void run({ ...config, input: cached.file }, this.controller.signal).then(report => {
+				void run({ ...config, input: cached.file }, this.controller.signal, this.worker).then(report => {
 					if (current()) cached.analyses.set(meta.id, report.analysis ?? {});
 				}).catch(() => {
 					if (current()) cached.analyses.set(meta.id, { diagnostics: [{ message: meta.id + " 分析失败", severity: "warning" }] });

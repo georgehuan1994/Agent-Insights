@@ -1,18 +1,12 @@
 import { strict as assert } from "node:assert";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium, type Route } from "playwright-core";
 import { create } from "tar";
 import { managedServer } from "./managed-server.js";
+import { executablePath } from "./chromium.js";
 
 test("管理中心在真实浏览器中上传、授权、卸载、恢复、切换语言并检查更新", { timeout: 60_000 }, async t => {
-	const executablePath = [
-		process.env.CHROME_PATH, "C:/Program Files/Google/Chrome/Application/chrome.exe",
-		"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium",
-		"/usr/bin/google-chrome", chromium.executablePath(),
-	].find(file => file && existsSync(file));
 	assert.ok(executablePath);
 	const { url, root, cli } = await managedServer(t);
 	const file = join(root, "example.tgz");

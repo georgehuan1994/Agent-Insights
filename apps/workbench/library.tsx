@@ -1,4 +1,5 @@
 import { Management } from "./management.tsx";
+import { pagesMode } from "./host.ts";
 import { getLocale, useLanguageVersion } from "./i18n.ts";
 import { labelText, localizedContributions, sessionNotice, sessionTitle, w } from "./messages.ts";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
@@ -231,7 +232,7 @@ export function Library({ directory, onClose }: {
 	return <nav className="library" aria-label={host ? w("hostDiagnostics") : w("sessions")}>
 		<div className="bar library-head">
 			<b>{host ? w("hostDiagnostics") : w("sessions")}</b><small>{count.toLocaleString(getLocale())}</small><i/>
-			<IconButton label={w("rescanDirectory")} icon={Refresh} onClick={() => void discover(true)}/>
+			{!pagesMode && <IconButton label={w("rescanDirectory")} icon={Refresh} onClick={() => void discover(true)}/>}
 			<IconButton label={w("closeSessionBrowser")} icon={X} onClick={onClose}/>
 		</div>
 		<div className="filter-box">
@@ -394,9 +395,9 @@ export function Plugins({ onClose }: {
 			{!catalog.plugins.length && <p className="empty">{w("noPluginsFound")}</p>}
 		</div>
 		<Management/>
-		<div className="plugin-actions">
+		{!pagesMode && <div className="plugin-actions">
 			<button disabled={scanning} onClick={() => void discover(true)}><Refresh/>{scanning ? w("scanning2") : w("rescan")}</button>
-		</div>
+		</div>}
 	</section>;
 }
 
@@ -455,7 +456,7 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 		[w("toggleTheme"), "", theme], [w("resetLayout"), "", reset], [w("managePlugins"), "", focusPlugins]
 	];
 	if (data) actions.splice(1, 0, [w("filterActivities"), modifier + "F", focusQuery]);
-	if (at.entry) actions.push([w("reloadSnapshot"), "", () => void load(at.entry)]);
+	if (at.entry && !pagesMode) actions.push([w("reloadSnapshot"), "", () => void load(at.entry)]);
 	const tabs = data ? views.map((view, i): TChoice => [w("switchTo") + labelText(view), "Alt + " + (i + 1), () => switchView(view)]) : [];
 
 	// 各类结果独立限量，长会话只遍历到命中上限，不为未显示的候选创建节点

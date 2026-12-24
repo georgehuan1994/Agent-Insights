@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
@@ -9,15 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { chromium, type Locator } from "playwright-core";
 import type { ICatalog, TChanges } from "../packages/engine/protocol.js";
-
-// 支持 CI 显式指定浏览器，也可使用系统安装的 Chrome 或 Edge
-const executablePath = [
-	process.env.CHROME_PATH,
-	"C:/Program Files/Google/Chrome/Application/chrome.exe",
-	"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-	"/usr/bin/chromium", "/usr/bin/google-chrome", chromium.executablePath(),
-].find(file => file && existsSync(file));
+import { executablePath } from "./chromium.js";
 
 /**
  * 启动打包后的工作台，返回本次测试的回环地址
@@ -106,11 +98,35 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	await detail.locator(".relation").filter({ hasText: "UED" }).filter({ hasText: "TAAHistory.hlsli" }).waitFor();
 	await page.getByRole("tab", { name: "详情", exact: true }).click();
 
-	// 主线读取抓帧参数，子代理独立核对渲染线程的常量更新顺序
+	// 对话按派发关系展开子代理，滚过子代理的搜索记录后才能在虚拟列表中看到主线的并行读取
 	await chat.locator(".process-toggle").filter({ hasText: "派发子代理" }).click();
-	await chat.locator('.process-activity[data-child="true"]').filter({ hasText: "prevExtent" }).first().waitFor();
+	await chat.locator('.process-activity[data-child="true"]').filter({ hasText: "prevExtent" }).first()
+		.evaluate(row => row.scrollIntoView({ block: "start" }));
 	await chat.locator('.process-activity[data-child="false"]').filter({ hasText: "captures/Dock/1842.json" }).click();
 	await detail.locator('.inspector-code[data-kind="json"]').filter({ hasText: "prevViewSize" }).waitFor();
+
+	// 文档中的跨字段查询在事件页显示请求和回执，回车只跳到这一对的结果
+	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	const query = page.locator("#query");
+	const count = page.locator(".match-count");
+	await query.fill("command:python3 output:-320");
+	await count.filter({ hasText: /^1$/ }).waitFor();
+	const hits = page.locator(".event[data-search=hit]");
+	await hits.last().filter({ hasText: "-320" }).waitFor();
+	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["python3", "-320"]);
+	await query.press("Enter");
+	await hits.last().and(page.locator("[aria-selected=true]")).waitFor();
+	await detail.locator(".block[open]").filter({ hasText: /\[\s*-320,\s*-180\s*\]/ }).first().waitFor();
+
+	// 两次测试的输入完全相同，依次核对失败输出和修复后的编译结果，避免复测沿用旧回执
+	await query.fill("command:ctest");
+	await count.filter({ hasText: /^2$/ }).waitFor();
+	await query.press("Enter");
+	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
+	await detail.locator(".block[open]").filter({ hasText: "***Failed" }).first().waitFor();
+	await query.press("Enter");
+	await count.filter({ hasText: /^2 \/ 2$/ }).waitFor();
+	await detail.locator(".block[open]").filter({ hasText: "Compiling Resolve.hlsl" }).filter({ hasText: "Passed" }).first().waitFor();
 
 	// 切换来源时检查解析后的回放偏差和崩溃栈，避免只有目录标题或选中后仍显示旧详情
 	for (const [title, evidence] of [

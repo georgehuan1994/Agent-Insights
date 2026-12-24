@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { pagesMode } from "./host.ts";
 import { create } from "zustand";
 import type { TManagement, ManagementService } from "../cli/management.ts";
 import type { IMarketItem } from "../cli/market.ts";
@@ -12,7 +13,7 @@ import { canToggleUpdate, type TUpdateKey } from "./settings-model.ts";
 import "./management.css";
 
 /** 是否提供实例管理服务，演示和插件开发模式不访问个人配置 */
-export const managed = document.documentElement.dataset.managed === "true";
+export const managed = !pagesMode && document.documentElement.dataset.managed === "true";
 let previous: ReturnType<ManagementService["pulse"]> | undefined;
 let checking = false;
 

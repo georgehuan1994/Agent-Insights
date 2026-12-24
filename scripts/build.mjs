@@ -1,5 +1,5 @@
 import { build as esbuild } from "esbuild";
-import { build as vite } from "vite";
+import { buildWorkbench } from "./workbench.mjs";
 import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
@@ -63,31 +63,7 @@ if (result.emitSkipped || result.diagnostics.length) throw new Error("公开接�
 cpSync("packages/testing/dist/sdk/index.d.ts", "packages/sdk/dist/index.d.ts");
 writeFileSync("packages/testing/dist/index.d.ts", 'export * from "./testing/index.js";\n');
 
-await vite({
-	root: resolve("apps/workbench"), configFile: false, esbuild: { jsx: "automatic" },
-	build: {
-		outDir: resolve("dist/web"), emptyOutDir: true, chunkSizeWarningLimit: 700,
-		license: { fileName: "THIRD_PARTY_LICENSES.md" },
-		rollupOptions: {
-			output: {
-				/**
-				 * 将 React 和交互组件分别打包，文件差异模块继续由视图按需加载
-				 * @param id Rollup 解析后的模块标识
-				 */
-				manualChunks(id) {
-					// 拆出 React 使压缩前的入口保持在 esbuild 的临时文件阈值以内，避免 Windows 拒绝删除临时文件
-					if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
-					if (/\/node_modules\/(?:@radix-ui|radix-ui|@tanstack|cmdk|react-resizable-panels)\//.test(id)) return "controls";
-				},
-			},
-			// 工作台仅在浏览器运行，React 服务端组件边界指令在本构建中没有作用
-			onwarn(warning, report) {
-				if (warning.code === "MODULE_LEVEL_DIRECTIVE" && warning.message.includes('"use client"')) return;
-				report(warning);
-			},
-		},
-	},
-});
+await buildWorkbench(resolve("dist/web"));
 
 // 火焰图在单独页面初始化 DevTools 环境，保留上游模块的相对导入
 unpackDevtools("dist/web/flame");

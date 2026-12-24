@@ -1,4 +1,5 @@
-import { getLocale, useLanguageVersion } from "./i18n.ts";
+import { getLocale, languageQuery, tr, useLanguageVersion } from "./i18n.ts";
+import { embedded, pagesMode } from "./host.ts";
 import { labelText, pluginText, w } from "./messages.ts";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff";
@@ -52,7 +53,9 @@ export function useDetail(snapshot: string, entity: string, side = "after", watc
 				const next = await api<IDetail>("inspect", { snapshot, entity, side }, controller.signal);
 				if (controller.signal.aborted) return;
 				set([key, next]);
-				if (next.pending || watching && next.related.length) timer = window.setTimeout(read, next.pending ? 1200 : 4000);
+
+				// 静态演示的关联已在发布前核对，只有用户点击跳转时才再次校验双方版本
+				if (!pagesMode && (next.pending || watching && next.related.length)) timer = window.setTimeout(read, next.pending ? 1200 : 4000);
 			} catch (error) {
 				if (!controller.signal.aborted) set([key, undefined, (error as Error).message]);
 			}
@@ -412,8 +415,8 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 		{call && <button className="stretch" onClick={() => select(call.id, true, { view: "事件", panel: "详情" })}>{w("relatedCall")}{call.sequence} · {activityTitle(call)}<i/><ArrowRight/></button>}
 		{notification && <button className="stretch" onClick={() => select(notification.id, true, { view: "事件", panel: "详情" })}>{w("taskNotification")}{notification.sequence} · {activityTitle(notification)}<i/><ArrowRight/></button>}
 		{delivery && <button className="stretch" onClick={() => select(delivery.id, true, { view: "事件", panel: "详情" })}>{w("messageDelivery")}{delivery.sequence} · {activityTitle(delivery)}<i/><ArrowRight/></button>}
-		{read && <button className="stretch" onClick={() => {select(entity.id, true, { view: "文件" }); update({ drawer: undefined });}}>{fileIcon}{w("viewFileRead")}<i/><ArrowRight/></button>}
-		{versions.length > 0 && <button className="stretch" onClick={() => {move({ view: "文件", reveal: true }, true); update({ drawer: undefined });}}>{fileIcon}{versions.length}{w("fileVersions")}<i/><ArrowRight/></button>}
+		{read && <button className="stretch" onClick={() => {select(entity.id, true, { view: "文件" }); if (!embedded) update({ drawer: undefined });}}>{fileIcon}{w("viewFileRead")}<i/><ArrowRight/></button>}
+		{versions.length > 0 && <button className="stretch" onClick={() => {move({ view: "文件", reveal: true }, true); if (!embedded) update({ drawer: undefined });}}>{fileIcon}{versions.length}{w("fileVersions")}<i/><ArrowRight/></button>}
 		{/* 结构化参数中的命令和其余选项在同一块内预览，复制时保留整份参数 */}
 		{toolRequest?.command !== undefined && <Block name="command" label={w("command")} value={toolRequest.command}/>}
 		{toolRequest?.input !== undefined && <Block name="input" label={w("arguments")} value={toolRequest.input}/>}
@@ -503,7 +506,7 @@ function StateView({ detail, data, base }: IInspector & {
 					const version = typeof item?.版本 === "string" ? data.info.revisions.find(r => r.id === item.版本) : undefined;
 					if (version) return <button className="relation" key={i} onClick={() => {
 						select(version.entity, true, { view: "文件", version: version.id });
-						update({ drawer: undefined });
+						if (!embedded) update({ drawer: undefined });
 					}}>
 						<div className="row">{fileIcon}<span className="truncate" title={item.路径}>{item.路径}</span><i/><ArrowRight/></div>
 						<small>{labelText(item.材料 ?? "")}{item.检查点 && " · " + item.检查点}{item.生效 === false && w("inactive")}</small>
@@ -601,8 +604,8 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 	/** 是否已最大化 */
 	large: boolean;
 
-	/** 切换最大化 */
-	toggle: () => void;
+	/** 切换最大化，嵌入页没有独立布局可调整 */
+	toggle?: () => void;
 
 	/** 关闭桌面检查器或窄屏抽屉 */
 	onClose?: () => void;
@@ -674,7 +677,7 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 				{canCompare && panel !== "详情" && <button className="compare-action" aria-pressed={preview} onClick={() => {
 					if (!preview) previousScroll.current = ref.current?.scrollTop ?? 0;
 					setComparing(!preview);
-				}}>{preview ? w("back") + labelText(panel) : w("compare")}</button>}
+				}}>{preview ? tr("web.backToPanel", "返回{panel}", "Back to {panel}", { panel: labelText(panel) }) : w("compare")}</button>}
 				{base.snapshot === data.snap.id && <IconButton label={w("goToBaseline")} icon={ArrowRight} onClick={() => select(base.detail.entity.id, true, { side: base.side, view: "事件", panel: "详情" })}/>}
 				<IconButton label={w("clearBaseline")} icon={X} onClick={() => update({ base: undefined })}/>
 			</div>}
@@ -691,7 +694,7 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 				{panel === "证据" && detail.request && typeof original === "string" &&
 					<dl><ActivityValue name="sourceType" label={w("originalType")} value={original}/></dl>}
 				{panel === "证据" && (active ? <Evidence refData={active} records={evidence} record={record}
-					openSource={document.documentElement.dataset.server !== "true" && /\.(?:jsonl?|log|txt|ndjson)$/i.test(active.path) ? showSource : undefined}/> :
+					openSource={!pagesMode && document.documentElement.dataset.server !== "true" && /\.(?:jsonl?|log|txt|ndjson)$/i.test(active.path) ? showSource : undefined}/> :
 					<div className="empty">{evidence.length ? <>{w("evidenceLocationExpired")}<button onClick={() => move({ record: 0 }, true)}>{w("showFirstEvidence")}</button></> : w("noEvidenceAttached")}</div>)}
 			</div>
 		</>}
@@ -700,12 +703,12 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 	return <aside className="inspector" aria-label={w("activityInspector")}>
 		<Tabs items={inspectors} value={panel} label={w("inspectorViews")} onChange={p => move({ panel: p }, true)}
 			dot={detail?.related.length ? "关联" : undefined} content={body}>
-			<IconButton className="inspect-resize" label={large ? w("restoreInspector") : w("maximizeInspector")} icon={large ? Restore : Maximize} onClick={toggle}/>
-			<IconButton label={w("closeInspector")} icon={X} onClick={onClose ?? (() => update({ drawer: undefined }))}/>
+			{toggle && <IconButton className="inspect-resize" label={large ? w("restoreInspector") : w("maximizeInspector")} icon={large ? Restore : Maximize} onClick={toggle}/>}
+			{!embedded && <IconButton label={w("closeInspector")} icon={X} onClick={onClose ?? (() => update({ drawer: undefined }))}/>}
 		</Tabs>
 		<div className="bar inspect-foot">
 			<button disabled={!detail || pinned} onClick={() => detail && update({ base: { snapshot: data.snap.id, entry: at.entry, detail, side, measurements: metrics } })}><CompareIcon/>{pinned ? w("currentBaseline") : base ? w("replaceBaseline") : w("setAsBaseline")}</button>
-			<i/><small>{w("link")}</small><CopyButton label={w("copyLink")} text={location.origin + location.pathname + link(at)}/>
+			<i/><small>{w("link")}</small><CopyButton label={w("copyLink")} text={location.origin + location.pathname + languageQuery() + link(at)}/>
 		</div>
 	</aside>;
 }
