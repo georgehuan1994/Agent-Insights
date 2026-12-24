@@ -1,4 +1,4 @@
-import { fork } from "node:child_process";
+import childProcess from "node:child_process";
 import type { IEntryPoint, IPlugin, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
 import type { TStamps } from "./resources.js";
 
@@ -83,7 +83,7 @@ export interface IResult {
 export function run(job: IJob, signal?: AbortSignal, entry = new URL("./worker.mjs", import.meta.url)): Promise<IReport> {
 	signal?.throwIfAborted();
 	return new Promise((resolve, reject) => {
-		const worker = fork(entry, [], {
+		const worker = childProcess.fork(entry, [], {
 			serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"],
 			execArgv: ["--max-old-space-size=1024", "--disable-warning=ExperimentalWarning"],
 		});
@@ -107,7 +107,9 @@ export function run(job: IJob, signal?: AbortSignal, entry = new URL("./worker.m
 		}
 		worker.once("message", finish);
 		worker.once("error", () => finish({ error: "插件进程启动失败" }));
-		worker.once("exit", () => finish({ error: "插件进程异常退出" }));
+
+		// exit 可能先于已发送的 IPC 消息到达，等 close 确认通道关闭后再判定插件没有返回结果
+		worker.once("close", () => finish({ error: "插件进程异常退出" }));
 		worker.send(job, err => { if (err) finish({ error: "任务发送失败" }); });
 	});
 }
