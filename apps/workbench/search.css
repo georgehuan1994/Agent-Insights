@@ -1,0 +1,80 @@
+/* 命中用暖色边线，当前选择继续使用工作台的蓝色选中态 */
+.event-list [data-search=hit]:not([aria-current=true],[aria-selected=true]) {
+	box-shadow:inset 2px 0 var(--warm);
+	background-color:color-mix(in srgb,var(--warm) 6%,var(--panel));
+}
+.event-list [data-search=near]:not(:hover,:focus-within,[aria-current=true],[aria-selected=true]) {
+	--bright:var(--muted);
+	--text:var(--muted);
+	--reading:var(--muted);
+	color:var(--muted);
+}
+.event-list [data-search=hit]:is([aria-current=true],[aria-selected=true]) {
+	background:var(--choose);
+	box-shadow:inset 2px 0 var(--accent);
+}
+.event-list .match-excerpt {
+	display:flex;
+	width:100%;
+	min-width:0;
+	align-items:baseline;
+	line-height:18px;
+	white-space:nowrap;
+	text-align:left;
+	font-weight:400;
+}
+.match-excerpt .match-field {
+	max-width:30%;
+	flex-shrink:0;
+	margin-right:8px;
+	font-size:11px;
+	color:var(--warm);
+}
+.match-excerpt .match-text {
+	display:flex;
+	min-width:0;
+	overflow:hidden;
+	color:var(--reading);
+}
+.match-excerpt .match-prefix {
+	max-width:45%;
+	flex-shrink:0;
+	direction:rtl;
+	overflow:hidden;
+	text-overflow:ellipsis;
+}
+/* 外层从左侧截断，内层保持命令本身的书写方向和命中词前的空格 */
+.match-excerpt .match-prefix bdi {
+	display:inline-block;
+	white-space:pre;
+}
+.match-excerpt mark {
+	background:color-mix(in srgb,var(--warm) 32%,var(--panel));
+	border-bottom:1px solid var(--warm);
+	color:var(--bright);
+}
+.event-list .search-gap {
+	height:24px;
+	width:100%;
+	color:var(--accent);
+	border-radius:0;
+	font-size:11px;
+	padding:0 12px;
+	gap:4px;
+}
+.search-gap::before,.search-gap::after {
+	content:"";
+	flex:1;
+	height:1px;
+	background:var(--line);
+}
+.search-gap svg { width:12px; }
+.search .match-nav {
+	display:flex;
+	align-items:center;
+	border-right:1px solid var(--edge);
+	padding-right:3px;
+}
+.search:has(.match-nav) .match-count {
+	color:var(--bright);
+}

@@ -87,7 +87,7 @@ async function execute(job: IJob): Promise<IReport> {
 		validateTrace(trace);
 		if (!job.file) return report;
 
-		publish(job.file, trace);
+		publish(job.file, trace, plugin.id);
 		report.count = trace.entities.length;
 		report.digest = createHash("sha256").update(JSON.stringify(trace.entities.map(row => row.id))).digest("hex");
 		return report;

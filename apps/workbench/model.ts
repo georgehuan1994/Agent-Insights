@@ -1,7 +1,8 @@
 import { selectPlugin, w } from "./messages.ts";
 import { create } from "zustand";
 import { useEffect, useState } from "react";
-import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
+import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
+import { hasSearchText } from "../../packages/engine/search.ts";
 import type { IMeasurement } from "@agent-insights/sdk";
 import { conversation, type IConversation } from "./conversation.ts";
 
@@ -15,6 +16,25 @@ const panelIds = { 详情: "details", 状态: "state", 关联: "relations", 证�
 
 /** 绝对毫秒、独立时钟毫秒或顺序轴下标的范围 */
 export type TInterval = [number, number];
+
+/** 搜索期间独立保存原列表状态，避免临时展开改写平时的阅读习惯 */
+interface ISearchSession {
+	/** 搜索前两个视图的折叠状态 */
+	before: Pick<ILocation, "expanded" | "folded" | "collapsed">;
+
+	/** 进入搜索前正在阅读的活动及其相对位置 */
+	origin: ReturnType<typeof readingPosition>;
+
+	/** 是否通过点击、滚动或主动定位浏览过结果 */
+	browsed: boolean;
+
+	/** 最近一次切页时需要在目标视图临时保留的上下文活动 */
+	anchor?: string;
+
+	/** 手动打开的省略区段，键包含视图和活动标识 */
+	gaps: ReadonlySet<string>;
+}
+
 /** 一次可回到的定位，除对象标识外均只在浏览器内存中保留 */
 interface ILocation {
 	/** 稳定入口 */
@@ -44,6 +64,9 @@ interface ILocation {
 	/** 结构化查询 */
 	query: string;
 
+	/** 仅关键词搜索期间保留，纯结构化筛选沿用常规折叠状态 */
+	search?: ISearchSession;
+
 	/** 是否在查询和分析区间内仅显示失败、拒绝的活动 */
 	exceptions: boolean;
 
@@ -64,6 +87,9 @@ interface ILocation {
 
 	/** 普通切页时要接着阅读的活动标识，不改变检查器的选中项 */
 	reading?: string;
+
+	/** 退出搜索时活动上边缘相对列表顶部的偏移，单位为像素 */
+	readingOffset?: number;
 
 	/** 对话段的展开状态，未操作的段不登记，以便区分默认折叠和手动收起 */
 	expanded: ReadonlyMap<string, boolean>;
@@ -273,7 +299,7 @@ let activeKey: string | undefined = history.state?.key;
  * @param at 即将离开的定位
  */
 function savePlace(key: string, at: ILocation) {
-	places.set(key, { at: { ...at, reading: undefined, window: useViewport.getState() }, scroll: document.getElementById("events")?.scrollTop, inspector: document.getElementById("detail")?.scrollTop });
+	places.set(key, { at: { ...at, reading: undefined, readingOffset: undefined, window: useViewport.getState() }, scroll: document.getElementById("events")?.scrollTop, inspector: document.getElementById("detail")?.scrollTop });
 	if (places.size > 100) places.delete(places.keys().next().value!);
 }
 
@@ -292,15 +318,77 @@ function readingPosition(selected: string) {
 	let top = bounds.top;
 	for (const item of list.querySelectorAll(".event.sticky")) top = Math.max(top, item.getBoundingClientRect().bottom);
 
-	// 只在切页时检查屏幕附近的行，普通滚动不测量整棵树或改变选择
-	let first: string | undefined;
+	// 切页或改变搜索状态时只检查屏幕附近的行，组头与首项共用标识时优先保留真实活动
+	let first: HTMLElement | undefined;
 	for (const item of list.querySelectorAll<HTMLElement>("[data-reading]")) {
 		const rect = item.getBoundingClientRect();
 		if (rect.bottom <= top || rect.top >= bottom) continue;
-		if (item.dataset.reading === selected) return { reading: selected, reveal: item.hasAttribute("data-revealed") };
-		first ??= item.dataset.reading;
+		if (item.dataset.reading === selected && !item.querySelector('.process-toggle[aria-expanded="true"]')) {
+			first = item;
+			break;
+		}
+		first ??= item;
 	}
-	return { reading: first, reveal: false };
+	if (!first) return;
+	return { reading: first.dataset.reading!, reveal: first.hasAttribute("data-revealed"),
+		offset: first.getBoundingClientRect().top - bounds.top, header: !!first.querySelector(".process-toggle") };
+}
+
+/**
+ * 开始或结束关键词搜索，清空时只为正在阅读的真实活动补开必要的上级
+ * @param query 输入框中的完整查询，空串表示清空
+ */
+export function changeQuery(query: string) {
+	const { at, data } = current();
+	const { expanded, folded, collapsed, search } = at;
+	if (hasSearchText(query)) {
+		// 连续改写关键词沿用第一次搜索前的位置，每次重新推导命中组
+		const state = search ?? { before: { expanded, folded, collapsed }, origin: readingPosition(at.selected), browsed: false };
+		move({ query, reveal: false, expanded: new Map(), folded: new Set(), collapsed: undefined,
+			search: { ...state, anchor: undefined, gaps: new Set() } });
+		return;
+	}
+	if (!search) {
+		move({ query, reveal: false });
+		return;
+	}
+
+	// 零命中时没有可读正文，回到搜索前的位置，不能用列表自动滚动冒充用户浏览
+	const position = search.browsed ? readingPosition(at.selected) : undefined;
+	const target = position ?? search.origin;
+	const before = { ...search.before };
+	if (position && !position.header && data) {
+		const group = data.chat.owner.get(position.reading);
+		if (at.view === "对话" && group) before.expanded = new Map(before.expanded).set(group, true);
+		if (at.view === "事件" && !at.flat) {
+			before.folded = new Set(before.folded);
+			for (let id = data.parent.get(position.reading); id; id = data.parent.get(id)) before.folded.delete(id);
+			if (group && before.collapsed?.has(group)) {
+				const sections = new Set(before.collapsed);
+				sections.delete(group);
+				before.collapsed = sections;
+			}
+		}
+	}
+	move({ ...before, query, search: undefined, reading: target?.reading, readingOffset: target?.offset, reveal: !!target?.reveal });
+}
+
+/** 只记录来自用户的浏览意图，虚拟列表测量和自动定位不会触发 */
+export function browseSearch() {
+	const { at } = current();
+	if (at.search && !at.search.browsed) update({ at: { ...at, search: { ...at.search, browsed: true } } });
+}
+
+/**
+ * 只切换当前搜索中的省略区段，保留已有选择和展开的其他区段
+ * @param key 所在视图与省略区段对应的稳定键
+ */
+export function toggleSearchGap(key: string) {
+	const { search } = current().at;
+	if (!search) return;
+	const gaps = new Set(search.gaps);
+	if (!gaps.delete(key)) gaps.add(key);
+	move({ search: { ...search, browsed: true, gaps } });
 }
 
 /**
@@ -324,14 +412,19 @@ export function switchView(view: ILocation["view"]) {
  */
 export function move(patch: Partial<ILocation>, push = false) {
 	const before = current().at;
-	const at = { ...before, reading: undefined, ...patch };
+	const at = { ...before, reading: undefined, readingOffset: undefined, ...patch };
+	if (at.entry !== before.entry || !at.query) at.search = undefined;
+	if (at.search && (patch.jump !== undefined || patch.reading)) {
+		at.search = { ...at.search, anchor: patch.reading ?? (at.reveal ? at.selected : at.search.anchor),
+			browsed: at.search.browsed || patch.jump !== undefined };
+	}
 	const data = current().data;
 	if (data && at.entry === data.snap.entry) {
 		at.anchor = data.byId.get(at.selected)?.anchor;
 
 		// 明确跳转可打开目标段，普通切页只为屏内选择展开尚未操作过的段
 		const segment = at.view === "对话" && (at.reveal || at.reading === at.selected) && data.chat.owner.get(at.selected);
-		if (segment && !at.expanded.get(segment) && (at.reveal || !at.expanded.has(segment))) {
+		if (segment && at.readingOffset === undefined && !at.expanded.get(segment) && (at.reveal || !at.expanded.has(segment))) {
 			at.expanded = new Map(at.expanded).set(segment, true);
 		}
 	}
@@ -662,7 +755,7 @@ export function boot() {
  * @param query 搜索词
  */
 export function useMatches(snapshot: string, query: string) {
-	const [matches, set] = useState<[string, string, Set<string>]>();
+	const [matches, set] = useState<[string, string, Map<string, IRowMatch>]>();
 	useEffect(() => {
 		if (!query.trim()) {
 			set(undefined);
@@ -671,10 +764,10 @@ export function useMatches(snapshot: string, query: string) {
 		const c = new AbortController();
 		const timer = setTimeout(() => {
 			void pages(snapshot, query.trim(), c.signal).then(rows => {
-				if (!c.signal.aborted) set([snapshot, query, new Set(rows.map(r => r.id))]);
+				if (!c.signal.aborted) set([snapshot, query, new Map(rows.map(r => [r.id, r.match ?? {}]))]);
 			}).catch(() => {
 				if (!c.signal.aborted) {
-					set([snapshot, query, new Set()]);
+					set([snapshot, query, new Map()]);
 					update({ notice: w("filterQueryFailed") });
 				}
 			});

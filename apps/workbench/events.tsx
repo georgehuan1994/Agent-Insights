@@ -9,9 +9,12 @@ import type { IRow } from "../../packages/engine/protocol.ts";
 import { duration, elapsed, group, IconButton, Popup, pref, ROW_HEIGHT, save, Status, Tabs, time } from "./display.tsx";
 import { ActivityCaption, Chat, MessageDirectory } from "./chat.tsx";
 import { activityLabel, activityTitle, failureKey, failuresIn, messageRole, type IReadingContext } from "./conversation.ts";
-import { inspect, move, restored, select, switchView, useApp, useMatches, views, type ILoaded } from "./model.ts";
+import { browseSearch, changeQuery, inspect, move, restored, select, switchView, toggleSearchGap, useApp, useMatches, views, type ILoaded } from "./model.ts";
+import { conversationHits, matchingRows } from "./search-results.ts";
 import { eventSections, ReadingBar, SectionToggle, type IEventSection } from "./reading.tsx";
 import { Files, Stats, type IView } from "./views.tsx";
+import { eventLayout, finishOutline, focusEvents, type IOutlineItem } from "./event-search.ts";
+import { GapButton, MatchExcerpt, type ISearchContext } from "./search.tsx";
 import "./explorer.css";
 import "./events.css";
 
@@ -24,29 +27,8 @@ const defaults = ["start", "duration", "outcome"];
 // 每级给折叠按钮和上级图标轴之间留出 8px，避免三角紧贴竖线
 const indent = 24;
 
-/** 一项活动在当前展开、筛选和排序结果中的位置 */
-interface IOutlineItem {
-	/** 原始活动摘要 */
-	row: IRow;
-
-	/** 实际深度，从根节点的 0 开始，不受名称列宽度限制 */
-	level: number;
-
-	/** 筛选后是否仍有子节点 */
-	children: boolean;
-
-	/** 子节点是否已折叠 */
-	closed: boolean;
-
-	/** 直接父项在可见列表中的下标，从 0 开始，根节点和平铺行省略 */
-	parent?: number;
-
-	/** 最后一个直接可见子项的下标，从 0 开始，叶节点和收起的分支省略 */
-	lastChild?: number;
-
-	/** 当前展开子树之后的第一个下标，可等于列表长度，叶节点和收起的分支省略 */
-	end?: number;
-}
+/** 事件投影中的行号与像素坐标换算 */
+type TLayout = ReturnType<typeof eventLayout>;
 
 /**
  * 读取排序及自定义列使用的标量
@@ -125,12 +107,7 @@ export function outline(data: ILoaded, items: IRow[], folded: Set<string>, flat:
 		}
 	}
 
-	// 最后一个直接子项也可能带有后代，逆序继承其终点，让吸顶范围覆盖完整子树
-	for (let i = result.length - 1; i >= 0; i--) {
-		const item = result[i]!;
-		if (item.lastChild !== undefined) item.end = result[item.lastChild]!.end ?? item.lastChild + 1;
-	}
-	return result;
+	return finishOutline(result);
 }
 
 /**
@@ -156,34 +133,47 @@ function branchCapacity(height: number, scope?: IReadingContext) {
 /**
  * 计算表头下方从外到内的吸顶分支，仅检查顶部几行及其父项
  * @param items 当前筛选和展开后的树形投影
+ * @param layout 行号与像素坐标的换算表
  * @param offset 列表纵向滚动距离，单位为像素
  * @param capacity 视口允许固定的最大行数，平铺或对话视图为 0
  * @param scope 首行所在的对话上下文，已显示的轮次和提问无须再固定一次
  * @returns 从外层到内层的行下标，列表顶部或没有展开的祖先时为空
  */
-function stickyPath(items: IOutlineItem[], offset: number, capacity: number, scope?: IReadingContext) {
+function stickyPath(items: IOutlineItem[], layout: TLayout, offset: number, capacity: number, scope?: IReadingContext) {
 	const path: number[] = [];
 	if (offset <= 0 || !capacity) return path;
 
 	// 只允许已经到达视口顶部的父项吸顶，避免把其他分支提前移到表头
-	const first = Math.floor(offset / ROW_HEIGHT);
+	const first = layout.indexAt(offset);
 	const item = items[first];
 	if (!item) return path;
 	let index = item.end === undefined ? item.parent : first;
-	while (index !== undefined && path.length < capacity) {
-		if (!inReadingBar(items[index]!.row, scope)) path.push(index);
+	let used = 0;
+	const limit = capacity * ROW_HEIGHT;
+	while (index !== undefined && used < limit) {
+		if (!inReadingBar(items[index]!.row, scope)) {
+			if (used + layout.size(index) > limit) break;
+			path.push(index);
+			used += layout.size(index);
+		}
 		index = items[index]!.parent;
 	}
 
-	// 多层分支同时结束时，内层先被顶出，下一行父项到达空余位置后再接替
+	// 按实际高度判断内层分支是否已被顶出，双行父项完整离开后才让出位置
 	path.reverse();
-	while (path.length && items[path.at(-1)!]!.end! < first + path.length) path.pop();
-	while (path.length < capacity) {
-		const next = first + path.length;
+	while (path.length) {
+		const last = path.at(-1)!;
+		if (layout.top(items[last]!.end!) > offset + used - layout.size(last)) break;
+		used -= layout.size(last);
+		path.pop();
+	}
+	while (used < limit) {
+		const next = layout.indexAt(offset + used);
 		const candidate = items[next];
 		if (!candidate?.end || inReadingBar(candidate.row, scope) || path.at(-1) === next) break;
-		if (path.length && candidate.parent !== path.at(-1)) break;
+		if (path.length && candidate.parent !== path.at(-1) || used + layout.size(next) > limit) break;
 		path.push(next);
+		used += layout.size(next);
 	}
 	return path;
 }
@@ -191,10 +181,11 @@ function stickyPath(items: IOutlineItem[], offset: number, capacity: number, sco
 /**
  * 在滚动内容中绘制一条参考线，两端的行移出虚拟渲染区后仍保留正确的位置
  * @param items 当前可见活动
+ * @param layout 行号与像素坐标的换算表
  * @param index 指针所在行或当前选中行的下标
  * @param limit 名称列能完整容纳的缩进层数
  */
-function branchGuide(items: IOutlineItem[], index: number, limit: number) {
+function branchGuide(items: IOutlineItem[], layout: TLayout, index: number, limit: number) {
 	// 展开的父项显示自己的分支，叶节点和已折叠的节点显示所属分支
 	const item = items[index];
 	const owner = item?.lastChild !== undefined ? index : item?.parent;
@@ -205,7 +196,7 @@ function branchGuide(items: IOutlineItem[], index: number, limit: number) {
 	// 线从 16px 图标下缘留出 1px，延伸到最后一个直接子项的行中点
 	const gap = 9;
 	return <span className="tree-guide" aria-hidden="true" style={{
-		marginLeft: level * indent, top: owner * ROW_HEIGHT + ROW_HEIGHT / 2 + gap, height: (lastChild - owner) * ROW_HEIGHT - gap
+		marginLeft: level * indent, top: layout.top(owner) + ROW_HEIGHT / 2 + gap, height: layout.top(lastChild) - layout.top(owner) - gap
 	}}/>;
 }
 
@@ -300,7 +291,7 @@ function ColumnPicker({ table }: {
  * 虚拟化展示事件树和平铺列表，将焦点留在滚动容器，避免选中的行卸载后无法继续按键导航
  * @param props 快照、命中结果、可见列及窄屏策略
  */
-function Grid({ data, rows, hits, table, selectEvent, searching }: {
+function Grid({ data, rows, hits, table, selectEvent, searching, search }: {
 	/** 快照及其索引 */
 	data: ILoaded;
 
@@ -318,6 +309,9 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 
 	/** 是否还在等待当前查询结果 */
 	searching: boolean;
+
+	/** 关键词搜索时在真实命中周围保留原始上下文 */
+	search?: ISearchContext;
 }) {
 	const at = useApp(s => s.at);
 	const id = useId();
@@ -326,47 +320,86 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 	const pointer = useRef<number | null>(null);
 	const [hovered, setHovered] = useState(-1);
 
-	// 常规选择只移动焦点，不重建十万行的树形投影
-	const sections = useMemo(() => eventSections(data.chat, hits), [data.chat, hits]);
-	const show = at.reveal && ((!at.flat && (at.folded.size || at.collapsed?.size)) || !hits.has(at.selected)) ? at.selected : undefined;
-	const forcedGroup = show && data.chat.owner.get(show);
+	// 单纯的结构化条件仍由原筛选结果决定可见范围，关键词检索额外保留邻近活动
+	const scope = search && hits.size ? search.scope : rows;
+	const matches = search?.matches;
+	const gaps = search?.gaps;
+	const sections = useMemo(() => eventSections(data.chat, matches ? new Set(scope.map(row => row.id)) : hits, matches),
+		[data.chat, scope, hits, matches]);
+	const reveal = at.reveal && ((!at.flat && (at.folded.size || at.collapsed?.size)) || !hits.has(at.selected)) ? at.selected : undefined;
+	const show = reveal ?? (hits.size && search?.anchor && !hits.has(search.anchor) ? search.anchor : undefined);
+	const showGroup = show && data.chat.owner.get(show);
+	const forcedGroup = showGroup && (reveal || !at.collapsed?.has(showGroup)) ? showGroup : undefined;
 
-	// 收起执行段只隐藏这一段的活动，真实的父子关系仍交给事件树处理
-	const items = useMemo(() => {
-		const visible = !at.flat && at.collapsed?.size ? rows.filter(row => {
+	// 发言段的开合与真实父子关系相互独立，未命中的整段只保留发言和数量
+	const collapsed = useMemo(() => {
+		if (!gaps || at.flat) return at.collapsed;
+		const hidden = new Set(at.collapsed);
+		for (const section of sections.byGroup.values()) {
+			if (!section.hits && !gaps.has("grid:section:" + section.id)) hidden.add(section.id);
+		}
+		return hidden;
+	}, [gaps, at.flat, at.collapsed, sections]);
+	const tree = useMemo(() => {
+		const visible = !at.flat && collapsed?.size ? scope.filter(row => {
 			const group = data.chat.owner.get(row.id);
-			return !group || group === forcedGroup || !at.collapsed!.has(group) || !sections.byGroup.has(group);
-		}) : rows;
-		return outline(data, visible, at.folded, at.flat, at.sort, show);
-	}, [data, rows, at.folded, at.collapsed, at.flat, at.sort, show, forcedGroup, sections]);
-	const getKey = useMemo(() => (index: number) => items[index]!.row.id, [items]);
+			return !group || group === forcedGroup || !collapsed.has(group) || !sections.byGroup.has(group);
+		}) : scope;
+		return outline(data, visible, at.folded, at.flat, at.sort, reveal);
+	}, [data, scope, at.folded, collapsed, at.flat, at.sort, reveal, forcedGroup, sections]);
+
+	// 按当前树序或列排序取邻行，再计算含按钮与命中摘录的实际行高
+	const items = useMemo(() => gaps ? focusEvents(tree, hits, data.chat.owner, gaps, at.flat, show) : tree,
+		[tree, hits, data.chat, gaps, at.flat, show]);
+	const layout = useMemo(() => eventLayout(items, ROW_HEIGHT, matches), [items, matches]);
+	const getKey = useMemo(() => (index: number) => {
+		const item = items[index]!;
+		return item.gap ? "gap:" + item.gap.key : "activity:" + item.row.id;
+	}, [items]);
 	const list = useVirtualizer({
-		count: items.length, getScrollElement: () => scroller.current, estimateSize: () => ROW_HEIGHT,
+		count: items.length, getScrollElement: () => scroller.current, estimateSize: layout.size,
 		overscan: 12, getItemKey: getKey
 	});
-	const current = useMemo(() => items.findIndex(item => item.row.id === at.selected), [items, at.selected]);
+	const current = useMemo(() => items.findIndex(item => !item.gap && item.row.id === at.selected), [items, at.selected]);
 	const virtual = list.getVirtualItems();
 
-	// 筛选保留的上级不计入命中，顶部用第一条实际匹配的活动确定前文
+	// 优先定位视口中首个命中或主动查看的活动，翻阅纯上下文时则跟随可见正文
 	const offset = list.scrollOffset ?? 0;
-	const top = Math.floor(offset / ROW_HEIGHT);
+	const top = layout.indexAt(offset);
 	const height = list.scrollRect?.height ?? 0;
-	const bottom = Math.min(items.length, Math.ceil((offset + height) / ROW_HEIGHT));
+	const bottom = Math.min(items.length, layout.indexAt(offset + height - 1) + 1);
 	let start = top;
-	while (start < bottom && !hits.has(items[start]!.row.id) && items[start]!.row.id !== show) start++;
+	let nearby = -1;
+	while (start < bottom) {
+		const item = items[start]!;
+		if (!item.gap) {
+			if (hits.has(item.row.id) || item.row.id === show) break;
+			if (search && nearby < 0) nearby = start;
+		}
+		start++;
+	}
+	if (start === bottom && nearby >= 0) start = nearby;
 
 	// 提问与进度替代会话和轮次的固定位置，深层调用优先保留最近的父级
 	const context = data.chat.context.get(items[start]?.row.id ?? "");
 	const capacity = at.flat ? 0 : branchCapacity(height, context);
-	const sticky = stickyPath(items, offset, capacity, context);
-	const firstBody = start < bottom ? items[Math.max(start, top + sticky.length)]?.row : undefined;
+	const sticky = stickyPath(items, layout, offset, capacity, context);
+	let pinned = 0;
+	const positions = sticky.map(index => {
+		const pos = pinned;
+		pinned += layout.size(index);
+		return pos;
+	});
+	let body = Math.max(start, layout.indexAt(offset + pinned));
+	while (body < bottom && items[body]!.gap) body++;
+	const firstBody = body < bottom ? items[body]!.row : undefined;
 	const reading = firstBody && data.chat.context.get(firstBody.id);
 	const sectionId = firstBody && data.chat.owner.get(firstBody.id);
 
 	// 仅补回虚拟范围之外的祖先，范围内的行在原位置吸顶，保留唯一的实体标识和键盘焦点
 	const first = virtual[0]?.index ?? 0;
 	const mounted = sticky.length ? [
-		...sticky.filter(index => index < first).map(index => ({ index, key: getKey(index), start: index * ROW_HEIGHT })),
+		...sticky.filter(index => index < first).map(index => ({ index, key: getKey(index), start: layout.top(index) })),
 		...virtual
 	] : virtual;
 
@@ -380,47 +413,72 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 		const scope = data.chat.context.get(item.row.id);
 
 		// 跨页首帧虚拟列表可能尚未收到尺寸，按真实视口和目标前文预留父项空间
-		const limit = branchCapacity(scroller.current?.clientHeight ?? height, scope);
-		let depth = 0;
-		for (let i = item.parent; i !== undefined && depth < limit; i = items[i]!.parent) {
-			if (!inReadingBar(items[i]!.row, scope)) depth++;
+		const limit = at.flat ? 0 : branchCapacity(scroller.current?.clientHeight ?? height, scope) * ROW_HEIGHT;
+		let reserve = 0;
+		for (let i = item.parent; i !== undefined && reserve < limit; i = items[i]!.parent) {
+			if (inReadingBar(items[i]!.row, scope)) continue;
+			if (reserve + layout.size(i) > limit) break;
+			reserve += layout.size(i);
 		}
-		return Math.max(0, index - depth) * ROW_HEIGHT;
+		return Math.max(0, layout.top(index) - reserve);
 	}
 
 	// 跨页定位使用真实活动标识，目标藏在收起的段或分支中时只滚到最近的可见上级
 	const destination = useMemo(() => {
 		if (!at.reading) return -1;
-		if (at.flat) return items.findIndex(item => item.row.id === at.reading);
+		if (at.flat) return items.findIndex(item => !item.gap && item.row.id === at.reading);
 		const segment = sections.byGroup.get(data.chat.owner.get(at.reading) ?? "");
-		const target = segment && at.collapsed?.has(segment.id) && forcedGroup !== segment.id
+		const target = segment && collapsed?.has(segment.id) && forcedGroup !== segment.id
 			? segment.message.id : at.reading;
 		const parents = new Set<string>();
 		for (let id: string | undefined = target; id; id = data.parent.get(id)) parents.add(id);
-		return items.findLastIndex(item => parents.has(item.row.id));
-	}, [at.reading, at.collapsed, at.flat, forcedGroup, sections, data, items]);
+		return items.findLastIndex(item => !item.gap && parents.has(item.row.id));
+	}, [at.reading, collapsed, at.flat, forcedGroup, sections, data, items]);
 
-	// 前进或后退优先恢复原阅读位置，清除一次性阅读目标不应跳回离屏的旧选择
-	const last = useRef(at);
+	// 前进后退优先于搜索定位，清空时仅为仍在原位置的真实活动恢复像素偏移
+	const last = useRef<typeof at | undefined>(undefined);
 	useLayoutEffect(() => {
 		if (searching) return;
 		const previous = last.current;
 		last.current = at;
 		const pos = restored("scroll");
-		if (pos !== undefined) list.scrollToOffset(pos);
-		else if (destination >= 0) list.scrollToOffset(branchOffset(destination));
-		else if (previous.reading && !at.reading && previous.selected === at.selected && previous.jump === at.jump) return;
-		else if (current < 0) list.scrollToOffset(0);
-		else {
-			// 向上浏览时给目标的祖先预留空间，向下仍由虚拟列表按下边缘定位
-			const top = branchOffset(current);
-			if (capacity && top < (list.scrollOffset ?? 0)) list.scrollToOffset(top);
-			else list.scrollToIndex(current, { align: "auto" });
+		if (pos !== undefined) return list.scrollToOffset(pos);
+		if (destination >= 0) {
+			if (at.readingOffset !== undefined && items[destination]!.row.id === at.reading) {
+				return list.scrollToOffset(Math.max(0, layout.top(destination) - at.readingOffset));
+			}
+			return list.scrollToOffset(branchOffset(destination));
 		}
-	}, [current, at.selected, at.view, at.jump, list, destination, searching]);
+
+		// 省略区段或分支原地开合，不把离屏的旧选择重新滚到视口中
+		const same = previous && previous.selected === at.selected && previous.jump === at.jump;
+		if (same && previous.query === at.query && (previous.reading && !at.reading || search && previous.flat === at.flat &&
+			previous.sort === at.sort && previous.range === at.range && previous.exceptions === at.exceptions)) return;
+
+		// 仅滚动至原阅读位置附近的命中，不替用户改选右侧详情
+		if (search && hits.size && !at.reveal && (!previous || same) && (current < 0 || !hits.has(at.selected))) {
+			const origin = data.byId.get(at.search?.origin?.reading ?? at.selected);
+			let nearest = -1, distance = Infinity;
+			for (const [index, item] of items.entries()) {
+				if (item.gap || !hits.has(item.row.id)) continue;
+				const delta = current >= 0 ? Math.abs(index - current) : Math.abs(item.row.sequence - (origin?.sequence ?? 0));
+				if (delta < distance) {
+					nearest = index;
+					distance = delta;
+				}
+			}
+			if (nearest >= 0) return list.scrollToIndex(nearest, { align: "center" });
+		}
+
+		// 向上浏览时给目标的祖先预留空间，向下仍由虚拟列表按下边缘定位
+		if (current < 0) return list.scrollToOffset(0);
+		const top = branchOffset(current);
+		if (capacity && top < (list.scrollOffset ?? 0)) list.scrollToOffset(top);
+		else list.scrollToIndex(current, { align: "auto" });
+	}, [current, at.selected, at.view, at.jump, at.query, at.readingOffset, list, destination, searching, search && items]);
 
 	/**
-	 * 在固定行高的事件树中定位指针，滚动后按相同视口坐标重新计算
+	 * 按包含命中摘录的行高定位指针，滚动后按相同视口坐标重新计算
 	 * @param y 指针相对视口顶部的位置，单位为像素，移出或使用键盘时传入 null
 	 */
 	function point(y: number | null) {
@@ -433,8 +491,8 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 
 		// 子树末尾会把吸顶行逐步顶出，已露出的下一分支按原始滚动坐标命中
 		const offset = y - el.getBoundingClientRect().top;
-		const natural = Math.floor((offset + el.scrollTop) / ROW_HEIGHT);
-		const owner = sticky[Math.floor(offset / ROW_HEIGHT)];
+		const natural = layout.indexAt(offset + el.scrollTop);
+		const owner = sticky.find((item, slot) => offset < positions[slot]! + layout.size(item));
 		if (offset < 0 || offset >= el.clientHeight) setHovered(-1);
 		else setHovered(owner !== undefined && natural < items[owner]!.end! ? owner : natural);
 	}
@@ -444,7 +502,12 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 	 * @param index 父节点在可见列表中的下标，从 0 开始
 	 */
 	function fold(index: number) {
-		const { row, closed } = items[index]!;
+		const { row, closed, branch } = items[index]!;
+		if (branch && search) {
+			if (!closed && sticky.includes(index)) list.scrollToOffset(branchOffset(index));
+			search.toggleGap(branch);
+			return;
+		}
 		const folded = new Set(at.folded);
 		if (closed) folded.delete(row.id);
 		else {
@@ -463,15 +526,36 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 	 * @param section 当前发言及其执行段
 	 */
 	function toggleSection(section: IEventSection) {
+		scroller.current?.focus({ preventScroll: true });
+		if (section.hits === 0 && search && forcedGroup !== section.id && !at.collapsed?.has(section.id)) {
+			search.toggleGap("grid:section:" + section.id);
+			return;
+		}
 		const collapsed = new Set(at.collapsed);
 		const close = forcedGroup === section.id || !collapsed.has(section.id);
 		if (close) collapsed.add(section.id);
 		else collapsed.delete(section.id);
-		scroller.current?.focus({ preventScroll: true });
 
 		// 只有被收起的选中项需要改选发言，其他情况下保留详情
 		if (close && data.chat.owner.get(at.selected) === section.id) select(section.message.id, false, { collapsed });
 		else move({ collapsed, reveal: false, reading: section.message.id });
+	}
+
+	/**
+	 * 将键盘焦点移至省略按钮或真实活动，省略按钮不参与检查器选择
+	 * @param index 目标在当前列表的下标，从 0 开始
+	 */
+	function focusItem(index: number) {
+		const item = items[index];
+		if (!item) return;
+		if (!item.gap) {
+			scroller.current?.focus({ preventScroll: true });
+			return select(item.row.id);
+		}
+		const top = branchOffset(index);
+		if (top < (list.scrollOffset ?? 0)) list.scrollToOffset(top);
+		else list.scrollToIndex(index, { align: "auto" });
+		requestAnimationFrame(() => scroller.current?.querySelector<HTMLButtonElement>('[data-gap="' + index + '"] button')?.focus({ preventScroll: true }));
 	}
 
 	/**
@@ -481,13 +565,19 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 	function navigate(e: KeyboardEvent<HTMLDivElement>) {
 		if (!items.length || e.altKey || e.ctrlKey || e.metaKey) return;
 		if (e.target !== scroller.current && e.key === "Enter") return;
-		const item = items[current];
+		const index = Number((e.target as HTMLElement).closest<HTMLElement>("[data-gap]")?.dataset.gap ?? current);
+		const item = items[index];
 		if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+			if (item?.gap && search) {
+				e.preventDefault();
+				if (item.gap.open === (e.key === "ArrowLeft")) search.toggleGap(item.gap.key);
+				return;
+			}
 			if (at.flat || !item) return;
 			e.preventDefault();
 			point(null);
 			if (item.children && item.closed === (e.key === "ArrowRight")) fold(current);
-			else if (e.key === "ArrowRight" && item.lastChild !== undefined) select(items[current + 1]!.row.id);
+			else if (e.key === "ArrowRight" && item.lastChild !== undefined) focusItem(current + 1);
 			else if (e.key === "ArrowLeft" && item.parent !== undefined) select(items[item.parent]!.row.id, true);
 			return;
 		}
@@ -495,12 +585,13 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 		e.preventDefault();
 		point(null);
 		if (e.key === "Enter") {
-			if (!item) select(items[0]!.row.id);
+			if (!item) focusItem(items.findIndex(row => !row.gap));
 			inspect();
 			return;
 		}
-		const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : current + (e.key === "ArrowDown" ? 1 : -1);
-		select(items[Math.max(0, Math.min(items.length - 1, next))]!.row.id);
+		const next = e.key === "Home" ? items.findIndex(row => !row.gap) : e.key === "End" ?
+			items.findLastIndex(row => !row.gap) : index + (e.key === "ArrowDown" ? 1 : -1);
+		focusItem(Math.max(0, Math.min(items.length - 1, next)));
 	}
 
 	// 标题列占剩余空间，扩展列在列表内横向滚动，表头同步相同的水平偏移
@@ -513,6 +604,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 	const titleWidth = columns[0]!.getSize() + Math.max(0, (list.scrollRect?.width ?? 0) - minWidth);
 	const limit = Math.max(0, Math.min(6, Math.floor((titleWidth - 158) / indent)));
 	const target = items[hovered] ? hovered : current;
+	const firstSection = !at.flat && sectionId ? sections.byGroup.get(sectionId) : undefined;
 	return <div className="grid-wrap">
 		<div className="event-header" ref={header} onScroll={e => {
 			if (scroller.current) scroller.current.scrollLeft = e.currentTarget.scrollLeft;
@@ -529,7 +621,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 			</div>
 		</div>
 		{firstBody && reading && <ReadingBar context={reading} first={firstBody} flat={at.flat}
-			section={!at.flat && sectionId ? sections.byGroup.get(sectionId) : undefined} toggle={toggleSection}/>}
+			section={firstSection && hits.has(firstSection.message.id) ? firstSection : undefined} toggle={toggleSection}/>}
 		<div id="events" ref={scroller} tabIndex={0} role="tree" aria-label={w("eventList")}
 			aria-activedescendant={mounted.some(v => v.index === current) ? id + current : undefined}
 			className="scroll event-list" onKeyDown={navigate}
@@ -541,21 +633,27 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 			}}>
 			{!items.length && <p className="empty">{data.rows.length ? w("noMatchingActivities") : w("noActivitiesInThisSession")}</p>}
 			<div style={{ height: list.getTotalSize(), position: "relative", minWidth }}>
-				{!at.flat && branchGuide(items, target, limit)}
+				{!at.flat && branchGuide(items, layout, target, limit)}
 				{mounted.map(v => {
-					const { row, level, children, closed } = items[v.index]!;
+					const { row, level, children, closed, gap } = items[v.index]!;
+					const style = { transform: "translateY(" + v.start + "px)" };
+					const marginLeft = Math.min(level, limit) * indent;
+					if (gap && search) return <div className="virtual event-gap" key={v.key} data-gap={v.index} style={{ ...style, paddingLeft: marginLeft }}>
+						<GapButton count={gap.count} open={gap.open} onToggle={() => search.toggleGap(gap.key)}/>
+					</div>;
 					const [title, icon] = groups[group(row)]!;
 					const selected = row.id === at.selected;
-					const style = { transform: "translateY(" + v.start + "px)" };
+					const match = matches?.get(row.id);
 					const label = activityLabel(row, data.chat);
 					const section = at.flat ? undefined : sections.byMessage.get(row.id);
 
 					// 吸顶行沿用普通行的列、选择和折叠操作，只改变定位方式
 					const slot = sticky.indexOf(v.index);
-					const position = slot < 0 ? style : { top: slot * ROW_HEIGHT };
-					const event = <div key={v.key} id={id + v.index} className={"event " + (slot < 0 ? "virtual" : "sticky") + (hits.has(row.id) ? "" : " context")} style={{ ...position, ...template }}
+					const position = slot < 0 ? style : { top: positions[slot] };
+					const event = <div key={v.key} id={id + v.index} className={"event " + (slot < 0 ? "virtual" : "sticky") + (hits.has(row.id) ? "" : " context")} style={{ ...position, ...template, height: layout.size(v.index) }}
 						role="treeitem" aria-selected={selected} aria-level={level + 1} aria-expanded={children ? !closed : undefined} data-entity={row.id}
-						data-reading={slot < 0 && (hits.has(row.id) || row.id === show) ? row.id : undefined}
+						data-reading={slot < 0 && (search || hits.has(row.id) || row.id === show) ? row.id : undefined}
+						data-search={search ? hits.has(row.id) ? "hit" : "near" : undefined}
 						data-revealed={!hits.has(row.id) && row.id === show || undefined}
 						data-speaker={data.chat.delegated.has(row.id) ? undefined : messageRole(row)}
 						onClick={() => {
@@ -564,7 +662,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 							selectEvent(row.id);
 						}}
 						onDoubleClick={() => children ? fold(v.index) : inspect()}>
-						<div className="event-name" data-role={messageRole(row)} title={labelText(title) + " · " + label} style={{ marginLeft: Math.min(level, limit) * indent }}>
+						<div className="event-name" data-role={messageRole(row)} title={labelText(title) + " · " + label} style={{ marginLeft }}>
 							{children ? <button className="fold" tabIndex={-1} aria-label={closed ? w("expand") : w("collapse")} onClick={e => {
 								e.stopPropagation();
 								scroller.current?.focus({ preventScroll: true });
@@ -572,19 +670,20 @@ function Grid({ data, rows, hits, table, selectEvent, searching }: {
 							}}>{closed ? <CaretRight weight="fill"/> : <CaretDown weight="fill"/>}</button> : <span className="fold" aria-hidden="true"/>}
 							<span className="event-icon">{icon}</span>
 							<ActivityCaption row={row} chat={data.chat}/>
-							{section && <SectionToggle section={section} closed={!!at.collapsed?.has(section.id) && forcedGroup !== section.id}
+							{section && <SectionToggle section={section} closed={!!collapsed?.has(section.id) && forcedGroup !== section.id}
 								toggle={() => toggleSection(section)}/>}
 						</div>
 						{fields.map(c => <span key={c.id} data-column={c.id} className={"truncate" + (c.id === "outcome" ? "" : " mono")}>
 							{cell(row, c.id)}
 						</span>)}
+						{match?.text && <div className="event-excerpt" style={{ marginLeft }}><MatchExcerpt match={match}/></div>}
 					</div>;
 					if (slot < 0) return event;
 
 					// 由浏览器在子树范围内逐像素吸顶，外层优先遮住正在退出的内层
 					const end = items[v.index]!.end!;
 					return <div key={v.key} className={slot === sticky.length - 1 ? "event-scope last" : "event-scope"} style={{
-						top: v.start, height: (end - v.index) * ROW_HEIGHT, zIndex: 2 + sticky.length - slot
+						top: v.start, height: layout.top(end) - v.start, zIndex: 2 + sticky.length - slot
 					}}>{event}</div>;
 				})}
 			</div>
@@ -606,22 +705,41 @@ export function Browser(props: Omit<IView, "rows"> & {
 	const [previous, setPrevious] = useState("");
 	const [jump, setJump] = useState<1 | -1>();
 
-	// 先按时钟域和查询取交集，再由同一份异常列表提供计数、过滤和跳转
-	const matching = useMemo(() => {
-		if (!matches && !at.range) return data.rows;
+	// 区间与异常属于显式范围，命中前后的邻行同样不能越过范围边界
+	const range = useMemo(() => {
+		const interval = at.range;
+		if (!interval) return data.rows;
 		return data.rows.filter(row => {
-			if (matches && !matches.has(row.id)) return false;
-			if (!at.range) return true;
 			const point = axis.points.get(row.id);
-			return point && point[0] <= at.range[1] && point[1] >= at.range[0];
+			return point && point[0] <= interval[1] && point[1] >= interval[0];
 		});
-	}, [data.rows, matches, axis, at.range]);
+	}, [data.rows, axis, at.range]);
+	const scope = useMemo(() => at.exceptions ? failuresIn(range).matched : range, [range, at.exceptions]);
+	const rows = useMemo(() => matchingRows(scope, matches), [scope, matches]);
 	const language = useLanguageVersion();
-	const failures = useMemo(() => failuresIn(matching), [matching, language]);
+	const failures = useMemo(() => failuresIn(rows), [rows, language]);
 	const bad = failures.targets;
-	const rows = at.exceptions ? failures.matched : matching;
 	const hits = useMemo(() => new Set(rows.map(row => row.id)), [rows]);
-	const outside = !searching && !!at.selected && !hits.has(at.selected);
+	const search = useMemo<ISearchContext | undefined>(() => {
+		if (!at.search || !matches) return;
+		const visible = rows.length === matches.size ? matches : new Map(rows.map(row => [row.id, matches.get(row.id)!]));
+		return { scope, matches: visible, gaps: at.search.gaps, anchor: at.search.anchor, toggleGap: toggleSearchGap };
+	}, [rows, scope, matches, at.search?.gaps, at.search?.anchor]);
+
+	// 只为关键词导航重排目标，交叠的邻行和组合命中的请求不占第二个跳转位置
+	const navigation = useMemo(() => {
+		if (!search) return rows;
+		const ordered = at.view === "对话" && data.chat.messages.length ? conversationHits(data.chat, hits) :
+			at.view === "事件" ? outline(data, rows, new Set(), at.flat, at.sort).map(item => item.row).filter(row => hits.has(row.id)) : rows;
+		return ordered.filter(row => {
+			const target = search.matches.get(row.id)?.target;
+			return !target || target === row.id;
+		});
+	}, [data, rows, hits, search?.matches, at.view, at.flat, at.sort]);
+	const target = search?.matches.get(at.selected)?.target ?? at.selected;
+	const currentMatch = useMemo(() => navigation.findIndex(row => row.id === target), [navigation, target]);
+	const outside = !searching && !!at.selected && !hits.has(at.selected) && (!search || !rows.length ||
+		scope !== data.rows && !scope.some(row => row.id === at.selected));
 	const browser = useRef<HTMLElement>(null);
 	const [compact, setCompact] = useState(false);
 	useLayoutEffect(() => {
@@ -653,21 +771,29 @@ export function Browser(props: Omit<IView, "rows"> & {
 	 */
 	function query(q: string) {
 		setJump(undefined);
-		move({ query: q, reveal: false });
+		changeQuery(q);
 	}
 
 	// 输入后立即按回车时等本次查询返回，再在命中集合中定位
 	useEffect(() => {
 		if (!jump || searching) return;
 		setJump(undefined);
-		if (!rows.length) return;
-		const index = rows.findIndex(x => x.id === at.selected);
-		const next = index < 0 ? jump === 1 ? 0 : rows.length - 1 : (index + jump + rows.length) % rows.length;
-		select(rows[next]!.id, true);
-	}, [jump, searching, rows, at.selected]);
+		if (!navigation.length) return;
+		const next = currentMatch < 0 ? jump === 1 ? 0 : navigation.length - 1 :
+			(currentMatch + jump + navigation.length) % navigation.length;
+		select(navigation[next]!.id, true);
+	}, [jump, searching, navigation, currentMatch]);
 
 	const targets = ["type:tool", "status:failed", "duration:>2s", "agent:", "model:", "file:", ...(extensions?.fields ?? []).filter(f => f.searchable).map(f => f.id + ":")];
-	return <section className="browser" ref={browser}>
+	// 标记主动滚动的输入来源，程序修正行高或揭示命中时产生的 scroll 不参与判断
+	return <section className="browser" ref={browser}
+		onWheelCapture={event => {if ((event.target as Element).closest("#events")) browseSearch();}}
+		onTouchMoveCapture={event => {if ((event.target as Element).closest("#events")) browseSearch();}}
+		onPointerDownCapture={event => {if ((event.target as HTMLElement).id === "events") browseSearch();}}
+		onKeyDownCapture={event => {
+			if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key) &&
+				(event.target as Element).closest("#events")) browseSearch();
+		}}>
 		<Tabs items={views} label={w("analysisViews")} value={at.view} onChange={switchView} content={<>
 			<div className="bar search">
 				<div className="input">
@@ -687,7 +813,14 @@ export function Browser(props: Omit<IView, "rows"> & {
 					{at.query && <IconButton label={w("clearFilter")} icon={X} onClick={() => {query(""); document.getElementById("query")?.focus();}}/>}
 				</div>
 				<datalist id="syntax">{targets.map(v => <option key={v} value={v}/>)}</datalist>
-				<small className="mono match-count" title={w("matchesInScope")} role="status">{searching ? "…" : rows.length.toLocaleString(getLocale())}</small>
+				<small className="mono match-count" title={w("matchesInScope")} role="status">{searching ? "…" : <>
+					{search && navigation.length > 1 && currentMatch >= 0 && (currentMatch + 1).toLocaleString(getLocale()) + " / "}
+					{navigation.length.toLocaleString(getLocale())}
+				</>}</small>
+				{at.search && (at.view === "对话" || at.view === "事件") && <div className="match-nav">
+					<IconButton label={w("previousMatch")} icon={CaretUp} disabled={searching || !navigation.length} onClick={() => setJump(-1)}/>
+					<IconButton label={w("nextMatch")} icon={CaretDown} disabled={searching || !navigation.length} onClick={() => setJump(1)}/>
+				</div>}
 				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={w("issuesOnlyFailedOrDenied") + failures.label}
 					onClick={() => move({ exceptions: !at.exceptions, reveal: false })}>
 					<Alert className={bad.length && !searching ? "failed" : ""}/>{w("issuesLabel")}{searching ? "…" : bad.length.toLocaleString(getLocale())}
@@ -696,11 +829,11 @@ export function Browser(props: Omit<IView, "rows"> & {
 				<IconButton label={w("nextIssue")} icon={CaretDown} disabled={!bad.length || searching} onClick={() => exception(false)}/>
 			</div>
 			{at.view === "文件" ? <Files rows={rows} {...props}/> : at.view === "统计" ? <Stats rows={rows} {...props}/> :
-				at.view === "对话" ? data.chat.messages.length ? <Chat key={data.snap.id} data={data} hits={hits} searching={searching}/> :
+				at.view === "对话" ? data.chat.messages.length ? <Chat key={data.snap.id} data={data} hits={hits} searching={searching} search={search}/> :
 					<div className="empty">{w("noMainConversationInThisSession")}
 						<button className="view-events" onClick={() => move({ view: "事件", reveal: true }, true)}>{w("showEvents")}</button>
 					</div> :
-				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent} searching={searching}/>}
+				<Grid key={at.view} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent} searching={searching} search={search}/>}
 		</>}>
 			{outside && <small className="outside" title={w("theSelectedActivityIsOutsideTheFilter")}>{w("outsideFilter")}</small>}
 			{at.view === "对话" && data.chat.messages.length > 0 && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}

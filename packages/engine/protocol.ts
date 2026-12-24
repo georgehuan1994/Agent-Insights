@@ -82,10 +82,31 @@ export type TChanges = {
 	/** 当前内容在此快照下的版本标识，供页面区分已关闭的更新 */
 	version: string;
 };
+/** 当前查询下的可见命中信息，不参与活动定位校验 */
+export interface IRowMatch {
+	/** 跨调用和结果才满足全部条件时共用的导航目标，取结果活动 ID */
+	target?: string;
+
+	/** 片段所属的原始字段，如 `command`、`input` 或 `output` */
+	field?: string;
+
+	/** 经过遮盖和单行截取的命中上下文，未找到可展示的内容时省略 */
+	text?: string;
+
+	/** 片段中可高亮的关键词或短语 */
+	terms?: string[];
+}
+
 /** 摘要视图，text 截断，attributes 仅含短标量 */
 export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 	/** 脱敏内容和证据的校验值，防止同一行号后来被其他对象复用 */
 	anchor: string;
+
+	/** 已唯一配对的 Claude 工具回执所对应的工具原名，如 `Bash` */
+	toolName?: string;
+
+	/** 仅当前筛选使用的命中信息，未筛选的列表省略 */
+	match?: IRowMatch;
 }
 
 /** 查询结果 */
@@ -93,7 +114,7 @@ export interface IPage {
 	/** 当前页 */
 	items: IRow[];
 
-	/** 匹配数 */
+	/** 所有分页的活动行数，跨端共同命中的两条记录分开计数 */
 	total: number;
 }
 /** 文件版本索引 */
@@ -144,6 +165,18 @@ export interface IRelated {
 export interface IDetail {
 	/** 含完整正文与证据 */
 	entity: IEntity;
+
+	/** 工具结果在同一快照内唯一配对的调用信息，未确认来源时省略 */
+	request?: {
+		/** 原始工具名称，如 `Bash` 或 `Read` */
+		toolName: string;
+
+		/** 已脱敏的完整调用参数，保留原始数据类型 */
+		input?: unknown;
+
+		/** 独立记录的命令，参数内已有相同命令时省略 */
+		command?: string;
+	};
 
 	/** 执行状态 */
 	state: Record<string, unknown>;

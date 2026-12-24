@@ -97,6 +97,22 @@
 .event-name .activity-caption[data-kind="tool.result"] {
 	color:var(--muted);
 }
+
+/* 摘录与原摘要同属一项，第二行跨过其余数据列，图标和折叠按钮仍对齐第一行 */
+.event[data-search] {
+	grid-auto-rows:var(--row-height);
+}
+.event-excerpt {
+	grid-column:1 / -1;
+	padding:0 8px 2px calc(var(--tree-inset) + var(--fold-width) + 21px);
+	min-width:0;
+}
+.event-gap {
+	height:var(--row-height);
+}
+.event-gap .search-gap:focus-visible {
+	outline-offset:-2px;
+}
 .section-toggle {
 	flex:none;
 	height:22px;
@@ -122,6 +138,11 @@
 @container caption (max-width:410px) {
 	.event .activity-caption .activity-source {
 		display:none;
+	}
+	/* 即使预览已截断，回执仍可通过原名区分具体工具 */
+	.event .activity-caption[data-kind="tool.result"] .activity-source {
+		display:block;
+		max-width:42%;
 	}
 	.event .activity-caption:has(.activity-source):not(:has(.activity-preview)) .activity-title {
 		max-width:100%;

@@ -441,6 +441,11 @@ export class Workspace {
 		const entity = cached.store.entity(id);
 		if (!entity) return;
 		const result: IDetail = { entity, state: cached.store.state(entity, before), related: [], pending: false };
+
+		// 工具返回可能没有跨来源关联键，先从当前快照补充已配对请求的脱敏参数
+		if (entity.kind === "tool.result") result.request = cached.store.request(id);
+
+		// 跨来源核对依赖对方支持的关联键，旧快照仍可查看自身记录
 		const local = this.targets.get(cached.snap.entry);
 		const keys = cached.store.keys(id);
 		if (!keys.length) return result;
