@@ -135,6 +135,21 @@ interface ISnapshotNotice {
 	dismissed?: boolean;
 }
 
+/** 从菜单、搜索快捷键或管理中心进入设置页时要聚焦的控件 */
+type TSettingsTarget = "search" | "language" | "updates";
+
+/** 工作区中独立于会话地址的设置标签页，关闭时移除整项 */
+export interface ISettingsTab {
+	/** 是否正在显示设置，切回会话时保留搜索和阅读位置 */
+	active: boolean;
+
+	/** 本次打开时需要定位的控件，直接切换标签页时由标签栏保留焦点 */
+	target?: {
+		/** 从齿轮进入时聚焦搜索框，从管理中心进入时定位相应设置 */
+		item: TSettingsTarget;
+	};
+}
+
 /** 应用状态 */
 interface IState {
 	/** 页面定位 */
@@ -167,8 +182,17 @@ interface IState {
 	/** 窄屏临时打开的会话、插件或检查器面板 */
 	drawer?: "nav" | "plugin" | "inspect";
 
+	/** 是否在会话页最大化检查器，直接切换标签时保留 */
+	large: boolean;
+
 	/** 当前命令弹窗 */
 	modal?: "command";
+
+	/** 管理中心当前打开的分组，关闭时为空 */
+	management?: "installed" | "market" | "languages" | "updates";
+
+	/** 工作区的设置标签页，未打开时省略 */
+	settings?: ISettingsTab;
 
 	/** 提示消息 */
 	notice?: string;
@@ -199,10 +223,23 @@ function initial(): ILocation {
 }
 
 export const useApp = create<IState>(() => ({
-	at: initial(), catalog: { sessions: [], plugins: [] }, busy: true
+	at: initial(), catalog: { sessions: [], plugins: [] }, busy: true, large: false
 }));
 export const update = useApp.setState;
 const current = useApp.getState;
+
+/**
+ * 复用设置标签页并移交焦点，保留原会话的地址和浏览历史
+ * @param item 要聚焦的设置项，默认聚焦搜索框
+ */
+export function openSettings(item: TSettingsTarget = "search") {
+	update({ settings: { active: true, target: { item } }, management: undefined, drawer: undefined, modal: undefined });
+}
+
+/** 主动定位会话内容时将设置页留在后台，退出会遮住目标的最大化检查器 */
+export function showSession() {
+	if (current().settings?.active) update({ settings: { active: false }, large: false });
+}
 
 // 只在目录或会话切换时绑定插件作用域，避免滚动和筛选时重复遍历会话
 useApp.subscribe((next, previous) => {
@@ -271,6 +308,8 @@ function readingPosition(selected: string) {
  * @param view 标签、快捷键或命令面板指定的目标视图
  */
 export function switchView(view: ILocation["view"]) {
+	// 目标视图可能已在后台选中，仍需把会话切到前台
+	showSession();
 	const at = current().at;
 	if (at.view === view) return;
 	const follow = at.view === "对话" && view === "事件" || at.view === "事件" && view === "对话";
@@ -329,6 +368,7 @@ export function restored(area: "scroll" | "inspector") {
  * @param patch 同时调整检查器或证据
  */
 export function select(id: string, reveal = false, patch: Partial<ILocation> = {}) {
+	showSession();
 	restore = undefined;
 	const jump = (current().at.jump ?? 0) + 1;
 	move({ selected: id, record: 0, version: undefined, reveal, jump, ...patch }, true);
@@ -453,6 +493,7 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
  * @param checked 可选的已确认快照，禁止以更新后的同名对象替代
  */
 export function open(entry: string, selected = "", checked?: ISnapshot) {
+	showSession();
 	restore = undefined;
 	const next: ILocation = {
 		entry, selected, query: "", exceptions: false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true,
@@ -573,6 +614,7 @@ export function boot() {
 		const at = target?.at ?? initial();
 		restore = target && { ...target };
 		if (!at.entry) return;
+		showSession();
 		useViewport.setState(at.window, true);
 		const data = current().data;
 		if (at.entry === data?.snap.entry && at.anchor && data.byId.get(at.selected)?.anchor !== at.anchor) {

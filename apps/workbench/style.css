@@ -174,7 +174,26 @@ footer button { height: 21px; padding-inline: 6px; border-radius: 0; }
 }
 .activity-bar button.square:enabled:hover { background: var(--hover); }
 .workspace { grid-area: 2 / 2; }
-.workspace.maximized .inspector { position: fixed; inset: 36px 0 22px var(--rail); z-index: 6; height: auto; background: var(--panel); }
+.workspace.maximized .inspector { position: fixed; inset: calc(36px + var(--tabs-height, 0px)) 0 22px var(--rail); z-index: 6; height: auto; background: var(--panel); }
+
+/* 工作区标签横跨会话和检查器，切换时保留两个页面的可测量尺寸 */
+.workspace-pages { display: grid; grid-template-rows: var(--tabs-height, 0px) minmax(0, 1fr); height: 100%; }
+.workspace-pages:has(.workspace-tabs) { --tabs-height: 34px; }
+.workspace-page { grid-area: 2 / 1; min-width: 0; min-height: 0; }
+.workspace-page[data-state=inactive] { visibility: hidden; }
+#settings-page { height: 100%; }
+.workspace-tabs {
+	display: flex; height: var(--tabs-height); align-items: center; min-width: 0;
+	background: var(--panel); border-bottom: 1px solid var(--line); user-select: none;
+}
+.workspace.maximized .workspace-tabs { position: fixed; inset: 36px 0 auto var(--rail); z-index: 6; }
+.workspace-tabs [role=tablist] { display: flex; min-width: 0; height: 100%; overflow: auto hidden; scrollbar-width: none; }
+.workspace-tabs [role=tab] {
+	height: 100%; color: var(--muted); border-radius: 0; border-right: 1px solid var(--line); padding-inline: 13px;
+}
+.workspace-tabs [role=tab][aria-selected=true] { color: var(--bright); background: var(--bg); box-shadow: inset 0 2px var(--accent); }
+.workspace-tabs [role=tab]:last-child { border-right: none; padding-right: 34px; }
+.workspace-tabs > .square { margin-left: -28px; margin-right: 4px; }
 
 /* 分栏组件保留原生键盘调整与扩大命中范围 */
 .workspace, main, .landing { min-width: 0; min-height: 0; height: 100%; }
@@ -228,7 +247,16 @@ footer button { height: 21px; padding-inline: 6px; border-radius: 0; }
 .popup label, .menu [role=menuitem] { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; border-radius: 3px; }
 .popup label { min-width: 126px; flex: 1; }
 .menu [role=separator] { border-top: 1px solid var(--line); margin: 4px 0; }
-.menu [role=separator] + div { font-size: 12px; color: var(--muted); padding: 4px 8px; }
+.settings-menu { min-width: min(174px, 46vw); max-width: min(380px, 48vw); overflow-wrap: anywhere; }
+.settings-menu [role=menuitem] { min-height: 30px; }
+.settings-menu [role=menuitem] svg { color: var(--icon); }
+.settings-menu [data-state=open] { background: var(--hover); }
+.settings-languages {
+	min-width: min(140px, var(--radix-popper-available-width));
+	max-width: min(320px, var(--radix-popper-available-width)); overflow-wrap: anywhere;
+}
+.settings-languages [role=menuitemradio] { min-height: 28px; }
+.settings-languages [role=menuitemradio] [data-state=checked] { top: 6px; color: var(--accent); }
 .menu [role=group] { overflow-y: auto; max-height: 35vh; }
 .menu [role=menuitemradio] { padding: 4px 8px 4px 30px; position: relative; border-radius: 3px; cursor: pointer; }
 .menu [role=menuitemradio] [data-state=checked] { position: absolute; left: 8px; }

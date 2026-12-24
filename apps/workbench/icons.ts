@@ -31,6 +31,7 @@ export { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/MagnifyingG
 export { FunnelIcon as Filter } from "@phosphor-icons/react/Funnel";
 export { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/SlidersHorizontal";
 export { GearIcon as Settings } from "@phosphor-icons/react/Gear";
+export { TranslateIcon as Translate } from "@phosphor-icons/react/Translate";
 export { SidebarSimpleIcon as Sidebar } from "@phosphor-icons/react/SidebarSimple";
 export { ArrowClockwiseIcon as Refresh } from "@phosphor-icons/react/ArrowClockwise";
 export { CopyIcon as Copy } from "@phosphor-icons/react/Copy";

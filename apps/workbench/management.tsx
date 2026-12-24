@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import type { TManagement, ManagementService } from "../cli/management.ts";
 import type { IMarketItem } from "../cli/market.ts";
 import type { IPluginInfo } from "../cli/plugin-registry.ts";
 import { Dialog, Summary } from "./display.tsx";
 import { AgentLogo } from "./agent-logos.tsx";
 import { Settings, Refresh } from "./icons.ts";
-import { changeLanguage, getLocale, languagePreference, languages, setWebLanguagePacks, tr, useLocale, type ILanguagePack } from "./i18n.ts";
-import { api, discover } from "./model.ts";
+import { getLocale, languages, setWebLanguagePacks, tr, useLocale, type ILanguagePack } from "./i18n.ts";
+import { api, discover, openSettings, update, useApp } from "./model.ts";
+import { canToggleUpdate, type TUpdateKey } from "./settings-model.ts";
 import "./management.css";
 
-const managed = document.documentElement.dataset.managed === "true";
+/** 是否提供实例管理服务，演示和插件开发模式不访问个人配置 */
+export const managed = document.documentElement.dataset.managed === "true";
 let previous: ReturnType<ManagementService["pulse"]> | undefined;
 let checking = false;
 
@@ -53,6 +56,138 @@ if (managed) {
 	window.setInterval(pulse, 15_000);
 }
 
+/** 管理中心和设置页共享的实例状态，切换入口时继续跟踪已提交的任务 */
+interface IManagement {
+	/** 服务最近确认的配置和安装清单，首次读取前为空 */
+	state?: TManagement;
+
+	/** 是否正在提交本页发起的管理任务 */
+	working: boolean;
+
+	/** 是否正在等候启动器切换应用版本 */
+	restarting: boolean;
+
+	/** 最近一次读取是否失败 */
+	readFailed: boolean;
+
+	/** 更新设置保存失败的原因，后台读取成功后仍保留到用户重试 */
+	saveError: string;
+}
+
+const useManagementState = create<IManagement>(() => ({ working: false, restarting: false, readFailed: false, saveError: "" }));
+const setManagement = useManagementState.setState;
+let reading: AbortController | undefined;
+
+/**
+ * 读取实例状态，避免慢速轮询覆盖后续写入的确认结果
+ * @param force 是否取消正在进行的轮询并立即重试
+ */
+async function refresh(force = false) {
+	const { working, restarting } = useManagementState.getState();
+	if (!managed || working || restarting || (reading && !force)) return;
+
+	// 保存或手动重试时会取消旧读取，已收到响应的请求也需核对是否仍然有效
+	reading?.abort();
+	const current = new AbortController();
+	reading = current;
+	try {
+		const state = await api<TManagement>("management", {}, current.signal);
+		if (reading === current) setManagement({ state, readFailed: false });
+	} catch {
+		if (reading === current) setManagement({ readFailed: true });
+	} finally {
+		if (reading === current) reading = undefined;
+	}
+}
+
+/**
+ * 仅由前台的管理中心或设置页轮询，重新进入时同步 CLI 的修改
+ * @param active 是否需要展示当前实例的状态
+ */
+function useManagement(active: boolean) {
+	const status = useManagementState();
+	useEffect(() => {
+		if (!managed || !active) return;
+		// 重新进入时取最新值，避免沿用上次离开时仍在等待的请求
+		void refresh(true);
+		const timer = window.setInterval(() => {
+			if (!document.hidden) void refresh();
+		}, 5000);
+		return () => window.clearInterval(timer);
+	}, [active]);
+	return status;
+}
+
+/**
+ * 串行提交管理任务，使用服务返回的完整状态同步两个入口
+ * @param route 受控管理接口
+ * @param input 本次变更或上传的插件归档
+ * @param restart 是否需要等候应用重新就绪
+ */
+async function submit(route: string, input: object, restart = false) {
+	const { working, restarting, state } = useManagementState.getState();
+	if (!managed || working || restarting || state?.busy) return;
+
+	// 写入开始后停止旧轮询，直到服务确认操作结果才恢复读取
+	reading?.abort();
+	reading = undefined;
+	setManagement({ working: true });
+	try {
+		const next = await post<TManagement>(route, input);
+		setManagement({ state: next, readFailed: false, restarting: !!(restart && next.app.pending && next.app.managed) });
+
+		// 仅在清单实际变动后同步会话或词典，修改更新开关不重新加载当前会话
+		if (route === "plugin" || route === "upload") void discover();
+		if (route === "language") setWebLanguagePacks(await api<ILanguagePack[]>("languages", {}));
+		void pulse();
+		return next;
+	} finally {
+		setManagement({ working: false });
+	}
+}
+
+/**
+ * 仅提交本次变动的开关，失败时保留提示并重新核对服务端实际值
+ * @param key 更新选项的名称，如 `check`
+ * @param value 是否开启该选项
+ */
+async function save(key: TUpdateKey, value: boolean) {
+	const { state, readFailed } = useManagementState.getState();
+	if (!state || readFailed || !canToggleUpdate(key, state.settings.check)) return;
+	setManagement({ saveError: "" });
+	try {
+		await submit("settings", { action: "save", settings: { [key]: value } });
+	} catch (reason) {
+		// 服务返回的业务错误直接展示，网络中断等浏览器错误使用本地化提示
+		const message = reason instanceof Error && reason.name === "Error" ? reason.message : "";
+		setManagement({ saveError: message || tr("web.manage.saveFailed", "保存失败，请重试", "Unable to save. Try again.") });
+		void refresh();
+	}
+}
+
+/** 重新读取服务确认的值，避免在连接中断后重复提交可能已生效的修改 */
+function retry() {
+	setManagement({ saveError: "" });
+	void refresh(true);
+}
+
+/**
+ * 读取设置页可调整的更新策略，管理中心打开时由弹窗接管轮询
+ * @param active 是否正在显示设置页
+ */
+export function useUpdateSettings(active: boolean) {
+	const dialog = useApp(s => !!s.management);
+	const { state, working, restarting, readFailed, saveError } = useManagement(active && !dialog);
+	return {
+		settings: state?.settings,
+		readFailed,
+		busy: working || restarting || (!readFailed && !!state?.busy),
+		error: saveError || (readFailed ? tr("web.manage.failed", "读取失败，请稍后重试", "Unable to load. Try again.") : ""),
+		remote: state?.remote ?? document.documentElement.dataset.server === "true",
+		retry, save,
+	};
+}
+
 /**
  * 安全提示只读宿主内置文案，语言包不能改变确认含义
  * @param zh 内置中文文案
@@ -77,37 +212,23 @@ function approve(item: IPluginInfo, pending: boolean) {
 
 /** 在状态侧栏打开管理中心，演示和开发工作区不读取个人清单 */
 export function Management() {
-	const [open, setOpen] = useState(false);
 	useLocale();
 	if (!managed) return null;
-	return <>
-		<button className="manage-open" onClick={() => setOpen(true)}><Settings/>{tr("web.manage.open", "管理插件与更新", "Manage plugins & updates")}</button>
-		{open && <Center close={() => setOpen(false)}/>}
-	</>;
+	return <button className="manage-open" onClick={() => update({ management: "installed" })}>
+		<Settings/>{tr("web.manage.open", "管理插件与更新", "Manage plugins & updates")}
+	</button>;
 }
 
-/** 关闭管理中心并将焦点还给侧栏 */
-interface ICenter {
-	/** 关闭浮层的回调 */
-	close: () => void;
-}
-
-/**
- * 展示可从 CLI 同步修改的安装状态，操作进行中继续允许查询任务
- * @param props 关闭管理中心的操作
- */
-function Center({ close }: ICenter) {
+/** 在工作区保留管理中心的市场搜索和未提交包名，允许设置页直接打开指定页签 */
+export function ManagementDialog() {
 	const locale = useLocale();
-	const [tab, setTab] = useState("installed");
-	const [state, setState] = useState<TManagement>();
+	const tab = useApp(s => s.management);
+	const { state, working, restarting, readFailed } = useManagement(!!tab);
 	const [items, setItems] = useState<IMarketItem[]>();
 	const [spec, setSpec] = useState("");
 	const [query, setQuery] = useState("");
 	const [error, setError] = useState("");
-	const [working, setWorking] = useState(false);
-	const [restarting, setRestarting] = useState(false);
 	const upload = useRef<HTMLInputElement>(null);
-	const generation = useRef(0);
 	const app = state?.app;
 	const busy = working || state?.busy;
 	const names = {
@@ -123,34 +244,19 @@ function Center({ close }: ICenter) {
 	const failed = tr("web.manage.failed", "读取失败，请稍后重试", "Unable to load. Try again.");
 	const restore = tr("web.manage.restore", "恢复预装版", "Restore bundled version");
 
-	/** 后台刷新保留表单输入，较早发出的请求不能覆盖操作结果 */
-	async function refresh() {
-		const current = ++generation.current;
-		try {
-			const result = await api<TManagement>("management", {});
-			if (current === generation.current) setState(result);
-		} catch {
-			if (current === generation.current && !restarting) setError(failed);
-		}
-	}
-
-	useEffect(() => {
-		void refresh();
-		const timer = window.setInterval(() => {
-			if (!working && !document.hidden) void refresh();
-			if (restarting) void pulse();
-		}, restarting ? 1000 : 5000);
-		return () => window.clearInterval(timer);
-	}, [working, restarting]);
-
 	useEffect(() => {
 		if (!restarting) return;
+
 		// 切换前若创建恢复点失败，旧实例会继续运行，允许用户检查失败原因并重试
+		const timer = window.setInterval(pulse, 1000);
 		const timeout = window.setTimeout(() => {
-			setRestarting(false);
+			setManagement({ restarting: false });
 			setError(tr("web.manage.timeout", "重连超时，请检查运行版本后重试", "Reconnect timed out. Check the running version and retry."));
 		}, 60_000);
-		return () => window.clearTimeout(timeout);
+		return () => {
+			window.clearInterval(timer);
+			window.clearTimeout(timeout);
+		};
 	}, [restarting]);
 
 	/** 仅在用户打开市场时联网，离线时由服务返回随附的基线目录 */
@@ -166,30 +272,25 @@ function Center({ close }: ICenter) {
 	}
 
 	/**
-	 * 提交单个管理任务，成功后同步目录或语言资源
+	 * 执行管理操作并将安装结果展示在仍然打开的管理中心
 	 * @param route 受控的管理路径
 	 * @param input 操作参数或上传包
 	 * @param restart 是否等候应用重新就绪
+	 * @returns 服务是否确认完成操作，未提交或失败时保留表单输入
 	 */
 	async function run(route: string, input: object, restart = false) {
 		setError("");
-		setWorking(true);
-		generation.current++;
 		try {
-			const next = await post<TManagement>(route, input);
-			setState(next);
-			if (route === "plugin" || route === "upload") {
-				setSpec("");
-				setTab("installed");
-				void discover();
+			const next = await submit(route, input, restart);
+
+			// 任务结束前用户可能已关闭管理中心，避免重新弹出窗口
+			if (next && useApp.getState().management && (route === "plugin" || route === "upload")) {
+				update({ management: "installed" });
 			}
-			if (route === "language") setWebLanguagePacks(await api<ILanguagePack[]>("languages", {}));
-			if (restart && next.app.pending && next.app.managed) setRestarting(true);
-			void pulse();
+			return !!next;
 		} catch (reason) {
 			setError(reason instanceof Error ? reason.message : failed);
-		} finally {
-			setWorking(false);
+			return false;
 		}
 	}
 
@@ -214,20 +315,27 @@ function Center({ close }: ICenter) {
 		void run("update", { action, target: action === "install" ? app?.available : undefined }, true);
 	}
 
-	return <Dialog title={tr("web.manage.title", "管理中心", "Management")} onClose={close}>
+	if (!managed || !tab) return null;
+	return <Dialog title={tr("web.manage.title", "管理中心", "Management")} onClose={() => {
+		setError("");
+		update({ management: undefined });
+	}}>
 		<div className="manage">
-			<nav>{Object.entries(names).map(([id, name]) => <button key={id} aria-pressed={tab === id} onClick={() => {
-				setTab(id);
+			<nav>{(Object.keys(names) as (keyof typeof names)[]).map(id => <button key={id} aria-pressed={tab === id} onClick={() => {
+				update({ management: id });
 				setError("");
 				if (id === "market" && !items) void browse();
-			}}>{name}</button>)}</nav>
-			{error && <p role="alert" className="failed">{error}</p>}
+			}}>{names[id]}</button>)}</nav>
+			{(error || readFailed) && <p role="alert" className="failed">{error || failed}</p>}
 			{(busy || restarting) && <p role="status">{restarting ? tr("web.manage.restarting", "正在重连工作台…", "Reconnecting…")
 				: tr("web.manage.working", "正在处理…", "Working…")}</p>}
 			<div className="scroll" key={tab}>
 				{!state || !app ? <p>{loading}</p> : <fieldset disabled={busy || restarting}>
 					{tab === "installed" && <>
-						<form onSubmit={event => { event.preventDefault(); if (spec.trim()) void run("plugin", { action: "install", target: spec.trim() }); }}>
+						<form onSubmit={async event => {
+							event.preventDefault();
+							if (spec.trim() && await run("plugin", { action: "install", target: spec.trim() })) setSpec("");
+						}}>
 							<input aria-label={tr("web.manage.npm", "npm 包名", "npm package")} placeholder="@scope/plugin@1.0.0" value={spec} onChange={event => setSpec(event.target.value)}/>
 							<button type="submit" disabled={!spec.trim()}>{tr("web.manage.npmInstall", "从 npm 安装", "Install from npm")}</button>
 							<button type="button" onClick={() => upload.current?.click()}>{tr("web.manage.upload", "上传 .tgz", "Upload .tgz")}</button>
@@ -305,28 +413,21 @@ function Center({ close }: ICenter) {
 						{state.errors.filter(e => e !== app.error).map((e, i) => <p key={i} className="failed">{e}</p>)}
 						{state.plugins.filter(item => item.update).map(item => <article key={item.id}><div>{item.name}</div><button onClick={() => plugin(item, "update")}>{upgrade} {item.update}</button></article>)}
 						{state.dictionaries.map(item => <article key={item.id}><div>{item.name}</div><button onClick={() => void run("language", { action: "update", target: item.locale })}>{upgrade} {item.version}</button></article>)}
-						{(Object.entries({
-							check: tr("web.manage.background", "自动检查更新", "Automatically check for updates"),
-							app: tr("web.manage.app", "自动更新应用", "Automatically update the application"),
-							plugins: tr("web.manage.autoPlugins", "自动更新官方插件", "Automatically update official plugins"),
-							languages: tr("web.manage.autoLanguages", "自动更新语言包", "Automatically update language packs"),
-						})).map(([key, label]) => <label key={key}><input type="checkbox" checked={state.settings[key as "check" | "app" | "plugins" | "languages"]}
-							disabled={key !== "check" && !state.settings.check} onChange={event => void run("settings", { action: "save", settings: { [key]: event.target.checked } })}/>{label}</label>)}
-						<p>{state.remote ? tr("web.manage.idle", "服务器在所有页面隐藏或关闭、任务结束且空闲两分钟后自动重启。", "Automatic updates restart the server after all tabs are hidden or closed and tasks have been idle for two minutes.")
-							: tr("web.manage.local", "应用自动更新在下次启动时生效。", "Automatic application updates take effect on the next launch.")}</p>
+						<button className="manage-settings" onClick={() => openSettings("updates")}>
+							<Settings/>{tr("web.manage.configureUpdates", "配置自动更新", "Configure automatic updates")}
+						</button>
 					</>}
 					{tab === "languages" && <>
-						<label>{tr("web.language", "显示语言", "Display language")}<select value={languagePreference()} onChange={event => changeLanguage(event.target.value)}>
-							<option value="auto">{tr("web.manage.auto", "跟随浏览器", "Follow browser")}</option>
-							{languages().map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-						</select></label>
+						<button className="manage-settings" onClick={() => openSettings("language")}>
+							<Settings/>{tr("web.manage.configureLanguage", "设置显示语言", "Set display language")}
+						</button>
 						{[...languages(), ...state.packs.filter(pack => !languages().some(([id]) => id === pack.locale)).map(pack => [pack.locale, pack.name])].map(([id, name]) => {
 							const pack = state.packs.find(item => item.locale === id);
 							return <article key={id}><div><strong>{name}</strong> <code>{id}</code>
 								<small>{pack ? pack.version : tr("web.manage.bundled", "内置", "Built-in")}</small></div>
 								{pack && <button className="remove" onClick={() => void run("language", { action: "remove", target: id })}>{remove}</button>}</article>;
 						})}
-						<button onClick={() => { setTab("market"); void browse(); }}>{tr("web.manage.more", "获取更多语言包", "Get more languages")}</button>
+						<button onClick={() => { update({ management: "market" }); void browse(); }}>{tr("web.manage.more", "获取更多语言包", "Get more languages")}</button>
 					</>}
 				</fieldset>}
 			</div>

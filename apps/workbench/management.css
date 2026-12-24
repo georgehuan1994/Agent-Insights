@@ -20,7 +20,7 @@ html[data-updates] #show-plugin::after { position: absolute; top: 4px; right: 3p
 	top: 9vh;
 	background: var(--bg);
 }
-.manage nav, .manage form, .manage article, .manage label, .manage aside, .manage-buttons {
+.manage nav, .manage form, .manage article, .manage aside, .manage-buttons {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
@@ -68,11 +68,11 @@ html[data-updates] #show-plugin::after { position: absolute; top: 4px; right: 3p
 .manage > p { margin: 0; padding: 8px 18px; background: var(--panel); color: var(--accent); }
 .manage .failed { color: var(--danger); }
 .manage aside { width: 100%; color: var(--warm); }
-.manage label { padding: 9px 0; }
-.manage .scroll button, .manage form input, .manage input[type=search], .manage select { height: 29px; }
+.manage .scroll button, .manage form input, .manage input[type=search] { height: 29px; }
 .manage .scroll button { border: 1px solid var(--edge); padding: 0 10px; }
 .manage form input { min-width: 158px; }
-.manage form button[type=submit] { color: var(--accent); }
+.manage form button[type=submit], .manage .manage-settings { color: var(--accent); }
+.manage .manage-settings:not(:first-child) { margin-top: 12px; }
 .manage button.remove:hover { color: var(--danger); }
 .manage .manage-buttons:not(:empty), .manage article + button { margin: 12px 0; }
 @media (max-width: 520px) {
