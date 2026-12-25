@@ -189,16 +189,22 @@ yield {
 | `ctx.files.resolve(entry)` | 核验单文件入口并返回相对路径 |
 | `ctx.files.text(path, maxBytes?)` | UTF-8 文本，支持 `.zst` 自动解压和字节前缀采样 |
 | `ctx.files.bytes(path, maxBytes?)` | 文件原始字节，结果为 `Uint8Array` |
+| `ctx.files.chunks(path, maxBytes?)` | 按需交付 `Uint8Array` 块，自动解压 `.zst`，可限制解压后字节数。块可以落在字符或记录中间 |
 | `ctx.json(path)` | 解析完整 JSON 文档 |
 | `ctx.jsonl(path)` | 按物理行提供 `value`、`ref` 和 `endOffset` |
 | `ctx.sqlite.openReadonly(path, sql, params?)` | 以只读方式执行 `SELECT` 或以 `WITH` 开始的查询，参数数组只含字符串或数字，返回行对象数组 |
 | `ctx.signal` | 取消信号，长循环可定期调用 `throwIfAborted()` |
+| `ctx.stage?.(entity)` | API 1 在 `open` 中可提前暂存仍需配对的可变活动。后续可继续补写字段，最终仍要通过 `yield` 提交 |
 | `ctx.session.fromFile(file)` | 使用资源键生成一个单入口的会话 |
 | `ctx.events.message(message)` | 生成包含一条消息的追踪批次 |
 
 路径采用相对数据根的正斜线格式。直接使用枚举得到的 `file.key` 可以减少路径拼接错误。SQLite 索引中的绝对路径应与已枚举的文件核对。查询值通过参数传递，例如 `await ctx.sqlite.openReadonly("index.sqlite", "SELECT title FROM sessions WHERE id = ?", [entry.id])`。
 
-当前文件服务单次读取上限为 256 MiB，压缩文本的解压结果也受限制。`jsonl` 以异步迭代方式交出行，当前实现会先读取整份文本。目录发现阶段适合采样标题和客户端，完整解析留给用户选定的入口。处理无效 JSON 时要区分数据错误和可选索引缺失，避免把损坏的日志描述成空会话。
+文件服务单次读取上限为 256 MiB，压缩文本的解压结果也受限制。`jsonl` 逐块读取并按行交付，支持跨块 UTF-8、串接的 Zstd 帧和提前结束。`chunks` 适用于自定义分段格式。解析 UTF-8 文本时请使用 `TextDecoder` 的流式模式。`bytes`、`text` 和 `json` 会在返回前组装指定范围的完整内容，适合小文件和前缀采样。
+
+目录发现阶段适合采样标题和客户端，完整解析留给用户选定的入口。处理无效 JSON 时要区分数据错误和可选索引缺失，避免把损坏的日志描述成空会话。宿主可将未换行的残缺末行记录为诊断，其他行格式错误或无效的压缩帧会中断本次读取。大循环可检查 `ctx.signal.throwIfAborted()`，退出 `for await` 会释放本次迭代的读取资源。
+
+API 2 通过批次提交，宿主在校验副本后自行处理长字段。建议按解析进度交付小批次，只为未解决的引用保留必要状态。一次性把完整日志组装成一个大批次会同时占用插件对象和宿主副本的内存。资源边界、进度与故障语义见 [M3 大入口资源控制](m3-resources.md)。
 
 ### 证据定位
 

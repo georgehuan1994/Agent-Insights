@@ -64,6 +64,9 @@ export interface ICatalog {
 
 /** 已发布的不可变分析结果 */
 export interface ISnapshot {
+	/** 本地构建的阶段计量，不含原始路径和记录内容 */
+	metrics?: IBuildMetrics;
+
 	/** 快照 ID */
 	id: string;
 
@@ -146,16 +149,68 @@ export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 
 /** 查询结果 */
 export interface IPage {
+	/** 当前页实际起点，按实体定位时可能与请求的偏移不同 */
+	offset?: number;
+
+	/** 当前范围按已确认调用去重的失败和拒绝次数 */
+	issues?: number;
+
+	/** 落在本页的异常代表 ID，调用及回执跨页时只保留一处 */
+	issueTargets?: string[];
+
+	/** 向前循环时最近的页外异常代表 ID */
+	issueBefore?: string;
+
+	/** 向后循环时最近的页外异常代表 ID */
+	issueAfter?: string;
+
+	/** 当前窗口实体涉及的关系，包含与其他窗口的直接连接 */
+	relations?: IRelation[];
+
 	/** 当前页 */
 	items: IRow[];
 
 	/** 所有分页的活动行数，跨端共同命中的两条记录分开计数 */
 	total: number;
 }
+
+/** 单一时钟的可见轨道及全局坐标，序号轴使用来源的 sequence */
+export interface ITimelinePage {
+	/** 有界的可见行，聚集区域保留代表项 */
+	items: IRow[];
+
+	/** 代表行的指标读数，仅用于绘制轨道 */
+	measurements: IMeasurement[];
+
+	/** 两端都在本层中的直接关系 */
+	relations: IRelation[];
+
+	/** 当前时钟域 */
+	clock: string;
+
+	/** 整个时钟域的左边界 */
+	start: number;
+
+	/** 整个时钟域的右边界 */
+	end: number;
+
+	/** 可切换的时钟域 */
+	clocks: string[];
+}
+
 /** 文件版本索引 */
 export type TVersion = Omit<IRevision, "before" | "after" | "patch" | "evidence">;
 /** 分析概览 */
 export interface IOverview {
+	/** 紧凑概览中的全入口异常次数，按调用归属去重 */
+	issues?: number;
+
+	/** 未截短的诊断总数，包含信息级记录 */
+	diagnosticCount?: number;
+
+	/** 未截短的信息级诊断数 */
+	noteCount?: number;
+
 	/** 是否还有未完成的独立分析 */
 	pending?: boolean;
 
@@ -198,6 +253,12 @@ export interface IRelated {
 
 /** 检查器数据 */
 export interface IDetail {
+	/** 是否只取摘要，需要查看原文时按同一快照和实体再次请求 */
+	truncated?: boolean;
+
+	/** 分页入口展开详情时补读的局部概览，含状态区引用的版本索引，不含文件正文 */
+	materials?: Pick<IOverview, "measurements" | "revisions" | "relations" | "artifacts">;
+
 	/** 含完整正文与证据 */
 	entity: IEntity;
 
@@ -227,4 +288,55 @@ export interface IDetail {
 
 	/** 关联说明 */
 	notice?: string;
+}
+
+/** 从装载到发布的阶段；解压与读取在同一个流中交错发生 */
+export type TBuildStage = "load" | "read" | "parse" | "validate" | "associate" | "publish" | "ready";
+
+/** 单次 Worker 的资源使用量，阶段时间按墙钟计算，读取细分为阶段内观测 */
+export interface IBuildMetrics {
+	/** 各阶段用时，毫秒 */
+	elapsed: Partial<Record<TBuildStage, number>>;
+
+	/** 实际读取、解压输出与解析的累计字节数，包含重复遍历 */
+	bytes: Record<"read" | "decompress" | "parse", number>;
+
+	/** 读取服务在各步骤花费的毫秒数，与外层阶段时间有重叠 */
+	ioMs: Record<"read" | "decompress" | "parse", number>;
+
+	/** 已暂存的活动数 */
+	entities: number;
+
+	/** 已暂存的事实数，旧版插件没有事实 */
+	facts: number;
+
+	/** 原始关系数 */
+	relations: number;
+
+	/** 写入临时文件的长文本字节数 */
+	spilled: number;
+
+	/** V8 实际用堆的采样峰值，字节 */
+	heap: number;
+
+	/** 操作系统记录的进程常驻集峰值，字节 */
+	rss: number;
+}
+
+/** 进度或失败原因，参数只允许经过宿主核对的非敏感值 */
+export interface IBuildStatus {
+	/** 最新执行阶段 */
+	stage: TBuildStage;
+
+	/** 稳定的状态或错误代码 */
+	code: string;
+
+	/** 可供本地化的安全参数 */
+	args: Record<string, string | number>;
+
+	/** 是否可以在条件变化后重试当前入口 */
+	retryable: boolean;
+
+	/** 当前任务的资源计量 */
+	metrics?: IBuildMetrics;
 }

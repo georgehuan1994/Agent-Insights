@@ -73,7 +73,8 @@ export async function withDemo<T>(consume: (workspace: Workspace, sources: ISour
 			const cached = workspace.get(snap.id)!;
 			const entry = key(row.plugin, row.id);
 			const session = { ...row, entries: [{ ...item, id: entry }], preferred: entry };
-			const snapshot = { ...snap, entry, id: key(entry, cached.version), digest: "" };
+			// 构建机器上的资源采样不属于公开样本
+			const snapshot = { ...snap, entry, id: key(entry, cached.version), digest: "", metrics: undefined };
 			sources.push({ session, snapshot, cached });
 		}
 

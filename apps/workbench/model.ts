@@ -2,11 +2,11 @@ import { selectPlugin, w } from "./messages.ts";
 import { embedded, pagesMode, scene } from "./host.ts";
 import { languageQuery, tr } from "./i18n.ts";
 import { create } from "zustand";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
 import { hasSearchText } from "../../packages/engine/search.ts";
 import type { IMeasurement } from "@agent-insights/sdk";
-import { conversation, type IConversation } from "./conversation.ts";
+import { conversation, messageRole, type IConversation } from "./conversation.ts";
 import type { IScene } from "./static/protocol.ts";
 
 /** 是否将浏览器查询引擎纳入构建，直接替换条件以便本机打包时移除动态导入 */
@@ -116,6 +116,30 @@ interface ILocation {
 	reveal?: boolean;
 }
 
+/** 大入口只保留当前页及其局部关系，全局计数来自服务端完整快照 */
+interface IVisiblePage {
+	/** 当前结果中第一行的下标，从 0 起 */
+	offset: number;
+
+	/** 完整查询命中数 */
+	total: number;
+
+	/** 当前筛选下按调用去重的异常数，包含分页范围外的活动 */
+	issues?: number;
+
+	/** 当前页中可独立跳转的异常代表，跨页重复回执不占用第二个目标 */
+	issueTargets?: string[];
+
+	/** 向前循环越过本页时的异常代表 */
+	issueBefore?: string;
+
+	/** 向后循环越过本页时的异常代表 */
+	issueAfter?: string;
+
+	/** 生成这页的查询表达式 */
+	query: string;
+}
+
 /** 只读快照中的索引 */
 export interface ILoaded {
 	/** 快照版本 */
@@ -123,6 +147,9 @@ export interface ILoaded {
 
 	/** 轻量活动摘要 */
 	rows: IRow[];
+
+	/** 仅分页入口使用，省略时 rows 为完整列表 */
+	page?: IVisiblePage;
 
 	/** 关系、文件及计量 */
 	info: IOverview;
@@ -193,8 +220,14 @@ interface IState {
 	/** 会话与插件 */
 	catalog: ICatalog;
 
-	/** 正在展示的完整索引 */
+	/** 当前快照及可见页 */
 	data?: ILoaded;
+
+	/** 是否正在加载另一个活动页或新的筛选结果 */
+	paging?: boolean;
+
+	/** 打开入口时宿主上报的工作阶段 */
+	stage?: string;
 
 	/** 与查询和快照共同绑定的命中端点，同一实体可携带多个不同角色 */
 	endpointHits?: {
@@ -467,7 +500,7 @@ export function move(patch: Partial<ILocation>, push = false) {
 	}
 	const data = current().data;
 	if (data && at.entry === data.snap.entry) {
-		at.anchor = data.byId.get(at.selected)?.anchor;
+		at.anchor = data.byId.get(at.selected)?.anchor ?? (data.page && at.selected === before.selected ? before.anchor : undefined);
 
 		// 明确跳转可打开目标段，普通切页只为屏内选择展开尚未操作过的段
 		const segment = at.view === "对话" && (at.reveal || at.reading === at.selected) && data.chat.owner.get(at.selected);
@@ -494,6 +527,15 @@ export function move(patch: Partial<ILocation>, push = false) {
 	} else if (at.entry && hash !== location.hash) history.replaceState(history.state, "", hash);
 	if (Object.hasOwn(patch, "window")) useViewport.setState(patch.window, true);
 	update({ at });
+	if (data?.page && at.entry === data.snap.entry && !current().busy) {
+		// 关键词和范围变化后重新从服务端统计，普通选择命中当前页时只读取检查器
+		const query = at.query !== before.query;
+		if (query || at.exceptions !== before.exceptions || at.range !== before.range) {
+			void changePage(0, !at.query && !at.range && !at.exceptions ? at.reading ?? at.selected : undefined, query);
+		} else if (at.selected && at.reveal && !data.byId.has(at.selected) && (at.selected !== before.selected || at.jump !== before.jump)) {
+			void changePage(0, at.selected);
+		}
+	}
 }
 
 /**
@@ -539,6 +581,40 @@ export function inspect() {
 class ExpiredSnapshot extends Error {}
 
 /**
+ * 只显示本地已登记的阶段文本，拒绝直接呈现宿主日志和文件路径
+ * @param stage 服务端提供的阶段码
+ */
+export function progressLabel(stage: string) {
+	switch (stage) {
+		case "read": return w("resourceReading");
+		case "parse": return w("resourceParsing");
+		case "validate": return w("resourceValidating");
+		case "associate": return w("resourceAssociating");
+		case "publish": return w("resourcePublishing");
+		case "ready": return w("resourceReady");
+		default: return w("resourceLoading");
+	}
+}
+
+/**
+ * 对外只展示已知分类，不将普通退出、无响应或任意异常判断成内存耗尽
+ * @param code 宿主稳定错误码
+ */
+function sourceError(code: string) {
+	switch (code) {
+		case "resource.memory": return w("resourceMemory");
+		case "resource.timeout": return w("resourceTimeout");
+		case "resource.limit": return w("resourceLimit");
+		case "source.changed": return w("resourceChanged");
+		case "source.format": return w("resourceFormat");
+		case "worker.cancelled": return w("resourceCancelled");
+		case "worker.unknown": return w("resourceUnknown");
+		default: return /^(plugin|stage|root|serialization|contract|message|source|analysis)\./.test(code) ?
+			w("resourceContract") : w("resourceUnknown");
+	}
+}
+
+/**
  * 按构建目标读取本机服务或静态快照，取消信号随组件和浏览目标切换
  * @param endpoint 固定路由
  * @param params 不透明资源标识和查询条件
@@ -552,6 +628,10 @@ export async function api<T>(endpoint: string, params: Record<string, string>, s
 	}
 
 	const response = await fetch("/api/" + endpoint + "?" + new URLSearchParams(params), { signal, headers: { "x-agent-insights": "1" } });
+	if (!response.ok && endpoint === "open") {
+		const failure = await response.json().catch(() => undefined);
+		if (typeof failure?.code === "string") throw new Error(sourceError(failure.code));
+	}
 	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot(w("snapshotExpiredReloadToContinue"));
 	if (!response.ok) throw new Error(w("couldNotReadThisItemCheckThe") + response.status + "）");
 	return response.json();
@@ -573,7 +653,211 @@ async function pages(snapshot: string, q: string, signal: AbortSignal) {
 	return rows;
 }
 
+/**
+ * 仅在展开消息目录时按消息类型读取跨页预览，跳过执行记录和已知的派发输入
+ * @param snapshot 被查看的快照版本
+ * @param signal 关闭目录、切换快照时取消
+ */
+export async function directoryMessages(snapshot: string, signal: AbortSignal) {
+	const [user, assistant] = await Promise.all(["user", "assistant"].map(role => pages(snapshot, "type:message." + role, signal)));
+	return [...user!, ...assistant!].filter(messageRole).sort((a, b) => a.sequence - b.sequence);
+}
+
 let loadController: AbortController | undefined;
+
+/**
+ * 仅在可见数据内建立浏览索引，跨页归属与检索的核验始终留给完整快照
+ * @param snap 服务端已发布的快照版本
+ * @param rows 当前页或时间轴采样返回的轻量行
+ * @param info 该范围的关系、参与者、诊断和计量
+ */
+export function indexRows(snap: ISnapshot, rows: IRow[], info: IOverview): ILoaded {
+	// 同一活动有多个确定归属时保留在根层级，关系面板列出全部依据
+	const byId = new Map(rows.map(item => [item.id, item]));
+	const parent = new Map<string, string>();
+	const ambiguous = new Set<string>();
+	for (const r of info.relations) {
+		if (r.kind !== "contains" || r.confidence !== "confirmed" || !byId.has(r.from) || !byId.has(r.to)) continue;
+		if (parent.has(r.to) && parent.get(r.to) !== r.from) ambiguous.add(r.to);
+		parent.set(r.to, r.from);
+	}
+	for (const key of ambiguous) parent.delete(key);
+
+	// 遇到互相包含的脏数据，保留全部关系依据，不让环上的对象消失在事件树里
+	const visited = new Set<string>();
+	for (const start of parent.keys()) {
+		if (visited.has(start)) continue;
+		const path = new Set<string>();
+		let step: string | undefined = start;
+		while (step && !visited.has(step)) {
+			if (path.has(step)) {
+				for (const key of path) parent.delete(key);
+				break;
+			}
+			path.add(step);
+			step = parent.get(step);
+		}
+		for (const key of path) visited.add(key);
+	}
+	return { snap, rows, info, byId, parent, chat: conversation(rows, byId, parent) };
+}
+
+let pageController: AbortController | undefined;
+let pageTimer: number | undefined;
+
+/** 大入口每次请求一段摘要，不在空闲时后台读完整份快照 */
+export const visibleLimit = 200;
+
+/** 停止仍在防抖、传输或等待返回的查找 */
+function cancelPage() {
+	clearTimeout(pageTimer);
+	pageController?.abort();
+	pageController = undefined;
+}
+
+/** 保留重读前的快照，取消本次打开及关联的进度读取 */
+export function cancelLoad() {
+	loadController?.abort();
+	if (current().data) loadController = new AbortController();
+	cancelPage();
+	update({ busy: false, paging: false, stage: undefined, error: w("resourceCancelled") });
+}
+
+/**
+ * 读取当前入口的阶段码，打开请求负责报告最终成功或错误
+ * @param entry 当前会话入口
+ * @param signal 打开结束或用户切换时中止
+ */
+async function progress(entry: string, signal: AbortSignal) {
+	if (signal.aborted) return;
+	try {
+		const result = await api<{
+			/** 当前进行的处理阶段 */
+			stage: string;
+		}>("progress", { entry }, signal);
+		if (!signal.aborted && current().at.entry === entry && current().stage !== result.stage) update({ stage: result.stage });
+	} catch {
+		// 查询进度的临时故障不影响原打开任务
+	}
+	if (!signal.aborted) window.setTimeout(() => void progress(entry, signal), 550);
+}
+
+/**
+ * 返回服务端需要的全量筛选范围，完整计数和当前页共享相同条件
+ * @param at 会话、时间范围及查询条件
+ */
+export function scopeParams(at: ILocation) {
+	const params: Record<string, string> = { q: at.query.trim() };
+	if (at.exceptions) params.issues = "1";
+	if (at.range) {
+		params.clock = at.clock ?? "unix";
+		params.start = String(at.range[0]);
+		params.end = String(at.range[1]);
+	}
+	return params;
+}
+
+/**
+ * 按已发布快照取单页，反向定位时由宿主计算实体在结果内的偏移
+ * @param snapshot 不可变快照版本
+ * @param at 本次查询的完整筛选条件
+ * @param offset 请求的零基结果偏移
+ * @param signal 新查询或切入口时取消
+ * @param entity 需要跨页揭示的原始端点
+ */
+function readPage(snapshot: string, at: ILocation, offset: number, signal: AbortSignal, entity?: string) {
+	return api<IPage>("events", { snapshot, ...scopeParams(at), offset: String(offset), limit: String(visibleLimit),
+		...(entity && { entity }) }, signal);
+}
+
+/**
+ * 只保留当前页的行和跨页邻边，不在浏览器合并已读过的历史页
+ * @param snap 已发布的快照身份
+ * @param info 与页面共用的精简概览
+ * @param result 真实页及其全局命中数
+ * @param query 触发本次请求的原始输入
+ * @param offset 未返回定位偏移时使用的请求位置
+ */
+function pageData(snap: ISnapshot, info: IOverview, result: IPage, query: string, offset: number): ILoaded {
+	const data = indexRows(snap, result.items, { ...info, relations: result.relations ?? [] });
+	// 跨页浏览和搜索可能只返回执行行，在对话中保留这一段，不捏造分页外的消息
+	const head = data.rows[0];
+	if (head && !data.chat.stream.length) {
+		data.chat.stream.push({ id: head.id, activities: data.rows });
+		for (const row of data.rows) data.chat.owner.set(row.id, head.id);
+	}
+	const { total, issues, issueTargets, issueBefore, issueAfter } = result;
+	data.page = { query, total, offset: result.offset ?? offset, issues, issueTargets, issueBefore, issueAfter };
+	return data;
+}
+
+/**
+ * 为当前页保存查询实际命中的端点，不把临近回执误标为输入命中
+ * @param data 当前页及其快照
+ */
+function pageHits(data: ILoaded): IState["endpointHits"] {
+	if (!data.page?.query) return;
+	const rows = new Map<string, NonNullable<IRow["hits"]>>();
+	for (const row of data.rows) if (row.hits?.length) rows.set(row.id, row.hits);
+	if (rows.size) return { snapshot: data.snap.id, query: data.page.query, rows };
+}
+
+/**
+ * 按需翻页或跨页反查，查询防抖和响应都绑定发起时的版本
+ * @param offset 目标页零基偏移
+ * @param entity 可选的原始定位对象
+ * @param defer 是否等待输入稳定后再查询
+ * @param jump 是否在换页后直接跳转至页首或页尾命中
+ */
+export function changePage(offset: number, entity?: string, defer = false, jump?: 1 | -1) {
+	const { data, at } = current();
+	if (!data?.page || data.snap.entry !== at.entry) return;
+	cancelPage();
+	const controller = pageController = new AbortController();
+	const { signal } = controller;
+	const same = () => !signal.aborted && data.snap.id === current().data?.snap.id && current().at.entry === at.entry;
+	update({ paging: true, endpointHits: undefined });
+
+	/** 仅将尚未失效的这一页呈现给工作台，避免迟到的命中改变选择 */
+	async function next() {
+		try {
+			const result = await readPage(data!.snap.id, at, offset, signal, entity);
+			if (!same()) return;
+			const loaded = pageData(data!.snap, current().data!.info, result, at.query, offset);
+			// 搜索保留已知活动的真实前文，不用命中列表里的上一条消息推断上下文
+			if (at.query) for (const row of loaded.rows) {
+				const context = data!.chat.context.get(row.id);
+				if (context) loaded.chat.context.set(row.id, context);
+			}
+
+			// 目录可主动揭示筛选外的发言，仅补取该对象，不计入匹配总数
+			if (entity && at.reveal && at.selected === entity && !loaded.byId.has(entity) && (at.query || at.range || at.exceptions)) {
+				const extra = await api<IPage>("events", { snapshot: data!.snap.id, entity, limit: "1" }, signal);
+				if (!same()) return;
+				const row = extra.items.find(item => item.id === entity);
+				if (row) {
+					loaded.byId.set(row.id, row);
+					if (messageRole(row)) loaded.chat.stream.push(row);
+				}
+			}
+			update({ data: loaded, paging: false, endpointHits: pageHits(loaded), notice: undefined });
+			const now = current().at;
+			if (jump && result.items.length && now.selected === at.selected && now.jump === at.jump) {
+				select(result.items.at(jump === 1 ? 0 : -1)!.id, true);
+			} else if (entity && now.selected === entity && loaded.byId.has(entity)) {
+				if (at.anchor && loaded.byId.get(entity)?.anchor !== at.anchor) {
+					move({ selected: "", record: 0, version: undefined, anchor: undefined });
+					update({ notice: w("thisLinkHasExpiredTheOriginalObject") });
+				} else move({ selected: entity, reveal: true });
+			}
+		} catch (error) {
+			if (!same()) return;
+			update({ paging: false, notice: error instanceof ExpiredSnapshot ? error.message : w("filterQueryFailed") });
+		}
+	}
+	if (defer) pageTimer = window.setTimeout(() => void next(), 180);
+	else void next();
+}
 
 /**
  * 打开会话并原子切换分析数据，取消过期请求
@@ -583,50 +867,30 @@ let loadController: AbortController | undefined;
  */
 export async function load(entry: string, location?: ILocation, checked?: ISnapshot) {
 	loadController?.abort();
+	cancelPage();
 	const controller = loadController = new AbortController();
 	const { signal } = controller;
+	const monitor = new AbortController();
+	const timer = !pagesMode && !checked ? window.setTimeout(() => void progress(entry, AbortSignal.any([signal, monitor.signal])), 500) : undefined;
 	const origin = current().drawer;
 	const preserve = current().data?.snap.entry === entry;
 
 	// 同一入口重读失败后仍保留原快照和已关闭的更新
 	if (!preserve) update({ data: undefined, change: undefined });
-	update({ busy: true, error: undefined, checkError: undefined, summaryError: undefined });
+	update({ busy: true, paging: false, stage: pagesMode ? undefined : "load", error: undefined, checkError: undefined, summaryError: undefined });
 	try {
 		const snap = checked ?? await api<ISnapshot>("open", { entry }, signal);
-		const [rows, info] = await Promise.all([pages(snap.id, "", signal), api<IOverview>("summary", { snapshot: snap.id }, signal)]);
+		const at = location ?? current().at;
+		const paged = !pagesMode && snap.count > 2000;
+		const [result, info] = await Promise.all([
+			paged ? readPage(snap.id, at, 0, signal, at.selected) : pages(snap.id, "", signal),
+			api<IOverview>("summary", { snapshot: snap.id, ...(paged && { compact: "1" }) }, signal),
+		]);
 		if (signal.aborted || entry !== current().at.entry) return;
 
-		// 同一活动有多个确定归属时保留在根层级，关系面板列出全部依据
-		const byId = new Map(rows.map(item => [item.id, item]));
-		const parent = new Map<string, string>();
-		const ambiguous = new Set<string>();
-		for (const r of info.relations) {
-			if (r.kind !== "contains" || r.confidence !== "confirmed" || !byId.has(r.from) || !byId.has(r.to)) continue;
-			if (parent.has(r.to) && parent.get(r.to) !== r.from) ambiguous.add(r.to);
-			parent.set(r.to, r.from);
-		}
-		for (const key of ambiguous) parent.delete(key);
-
-		// 遇到互相包含的脏数据，保留全部关系依据，不让环上的对象消失在事件树里
-		const visited = new Set<string>();
-		for (const start of parent.keys()) {
-			if (visited.has(start)) continue;
-			const path = new Set<string>();
-			let step: string | undefined = start;
-			while (step && !visited.has(step)) {
-				if (path.has(step)) {
-					for (const key of path) parent.delete(key);
-					break;
-				}
-				path.add(step);
-				step = parent.get(step);
-			}
-			for (const key of path) visited.add(key);
-		}
-
 		// 默认打开时略过会话元数据，避免首条提问前的过程因选中首行而自动展开
-		const chat = conversation(rows, byId, parent);
-		const at = location ?? current().at;
+		const data = Array.isArray(result) ? indexRows(snap, result, info) : pageData(snap, info, result, at.query, 0);
+		const { byId, chat, rows } = data;
 		const view = at.view === "对话" && !chat.messages.length ? "事件" : at.view;
 		// 演示优先打开有回执的文件读取，其他样本从工具或命令切入，保留链接中的明确定位
 		let selected = at.selected;
@@ -639,12 +903,16 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 
 		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
 		const drawer = current().drawer;
-		update({ busy: false, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data: { snap, rows, info, parent, byId, chat }, change: undefined,
+		update({ busy: false, stage: undefined, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data, change: undefined,
+			endpointHits: pageHits(data),
 			notice: lost ? w("thisLinkHasExpiredTheOriginalObject") : undefined });
 		move({ ...at, view, window: location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
 			record: lost ? 0 : at.record, version: lost ? undefined : at.version });
 	} catch (e) {
-		if (!signal.aborted) update({ busy: false, error: String((e as Error).message) });
+		if (!signal.aborted) update({ busy: false, stage: undefined, error: String((e as Error).message) });
+	} finally {
+		clearTimeout(timer);
+		monitor.abort();
 	}
 }
 
@@ -691,8 +959,9 @@ function pollFailure(field: "checkError" | "summaryError", cause: unknown) {
  * 独立分析器发布读数时只更新对应快照的概览，保持原有选择、折叠和阅读位置
  * @param snapshot 正在查看的快照
  * @param pending 是否还有分析器未完成
+ * @param onFull 统计或文件视图仅更新完整概览，保留紧凑行与首屏概览各自的范围
  */
-export function useSummary(snapshot: string, pending?: boolean) {
+export function useSummary(snapshot: string, pending?: boolean, onFull?: (info: IOverview) => void) {
 	const paused = useApp(s => s.busy || !!s.checkError?.reload);
 	useEffect(() => {
 		if (pagesMode || !pending || paused) return;
@@ -701,10 +970,16 @@ export function useSummary(snapshot: string, pending?: boolean) {
 		/** 仅更新仍在查看的快照，并在分析未结束时继续轮询 */
 		const tick = async() => {
 			try {
-				const info = await api<IOverview>("summary", { snapshot }, c.signal);
+				const info = await api<IOverview>("summary", { snapshot, ...(!onFull && current().data?.page && { compact: "1" }) }, c.signal);
 				const data = current().data;
 				if (c.signal.aborted || snapshot !== data?.snap.id) return;
-				update({ data: { ...data, info }, summaryError: undefined });
+				if (onFull) {
+					onFull(info);
+					if (current().summaryError) update({ summaryError: undefined });
+				} else {
+					if (data.page) info.relations = data.info.relations;
+					update({ data: { ...data, info }, summaryError: undefined });
+				}
 				if (info.pending) timer = window.setTimeout(tick, 1000);
 			} catch (cause) {
 				if (c.signal.aborted || current().data?.snap.id !== snapshot) return;
@@ -714,7 +989,7 @@ export function useSummary(snapshot: string, pending?: boolean) {
 		};
 		let timer = window.setTimeout(tick, 1000);
 		return () => {clearTimeout(timer); c.abort();};
-	}, [snapshot, pending, paused]);
+	}, [snapshot, pending, paused, onFull]);
 }
 
 /**
@@ -820,12 +1095,13 @@ export function boot() {
 		showSession();
 		useViewport.setState(at.window, true);
 		const data = current().data;
-		if (at.entry === data?.snap.entry && at.anchor && data.byId.get(at.selected)?.anchor !== at.anchor) {
+		if (at.entry === data?.snap.entry && at.anchor && (!data.page || data.byId.has(at.selected)) && data.byId.get(at.selected)?.anchor !== at.anchor) {
 			update({ at: { ...at, selected: "", record: 0, version: undefined, anchor: undefined }, drawer: undefined, notice: w("thisLinkHasExpiredTheOriginalObject") });
 			return;
 		}
 		update({ at, drawer: undefined });
 		if (at.entry !== data?.snap.entry) void load(at.entry, at);
+		else if (data?.page) changePage(0, at.selected);
 	});
 	if (pagesMode) return void startDemo();
 
@@ -866,8 +1142,13 @@ export function boot() {
  * @param query 搜索词
  */
 export function useMatches(snapshot: string, query: string) {
+	const page = useApp(s => s.data?.page && s.data.snap.id === snapshot ? s.data : undefined);
+	const paging = useApp(s => s.paging);
+	const hits = useMemo(() => page && query.trim() && page.page?.query === query ?
+		new Map(page.rows.map(row => [row.id, row.match ?? {}])) : undefined, [page, query]);
 	const [matches, set] = useState<[string, string, Map<string, IRowMatch>]>();
 	useEffect(() => {
+		if (page) return;
 		if (!query.trim()) {
 			set(undefined);
 			if (current().endpointHits) update({ endpointHits: undefined });
@@ -889,9 +1170,10 @@ export function useMatches(snapshot: string, query: string) {
 			});
 		}, 180);
 		return () => { c.abort(); clearTimeout(timer); };
-	}, [snapshot, query]);
+	}, [snapshot, query, page]);
 
 	// 同名查询在新快照内也要重新定位，避免沿用上一会话的命中标识
+	if (page) return { matches: hits, searching: !!paging };
 	const active = matches?.[0] === snapshot ? matches : undefined;
 	return { matches: query.trim() ? active?.[2] : undefined, searching: !!query.trim() && active?.[1] !== query };
 }

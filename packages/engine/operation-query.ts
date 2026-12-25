@@ -204,7 +204,7 @@ function match(row: IEndpoint, fact: TFact, entity: IEntityV2, term: ISearchTerm
  * 按直接请求划分联合条件的可达范围，每个候选集合最多含一个执行身份
  * @param operation 已确认的直接成员及相关边
  */
-function groups(operation: IOperation) {
+export function groups(operation: IOperation) {
 	const groups: string[][] = [];
 	const executions = new Map<string, string[]>();
 	const effects = new Map<string, string[]>();
@@ -250,6 +250,47 @@ function groups(operation: IOperation) {
 }
 
 /**
+ * 在一个操作内核对所有联合条件，内存查询和分段索引共用同一命中规则
+ * @param candidates 仅由已确认关系组成的候选组
+ * @param rows 当前范围内的证据端点
+ * @param local 端点对应的可检索事实
+ * @param entities 端点所属的原始载体
+ * @param terms 当前查询的全部条件
+ * @param files 文件标识与路径的映射
+ * @param executions 平铺尝试时保留各自的命中组
+ */
+export function matchGroups(candidates: string[][], rows: IEndpoint[], local: Map<string, TFact>,
+	entities: Map<string, IEntityV2>, terms: ISearchTerm[], files: Map<string, string>, executions?: Set<string>) {
+	const found = new Map<string, Set<number>>();
+	for (const row of rows) {
+		const fact = local.get(row.fact)!;
+		for (const [index, term] of terms.entries()) {
+			const value = match(row, fact, entities.get(row.fact)!, term, files);
+			if (value === undefined) continue;
+			const basis = term.field === "reportedduration" ? row.reported.find(report => report.ms === value)?.source
+				: term.field === "file" ? fact.role === "effect" ? "observed" : fact.action?.targets?.find(target =>
+					target.value.toLowerCase().includes(term.value) || target.artifact && files.get(target.artifact)?.toLowerCase().includes(term.value))?.basis
+				: undefined;
+			row.matches.push({ field: term.field ?? "text", value, basis });
+			const hits = found.get(row.canonical) ?? new Set<number>();
+			hits.add(index);
+			found.set(row.canonical, hits);
+		}
+	}
+	const matched = new Set<string>();
+	const attempts = new Map<string, Set<string>>();
+	for (const group of candidates) {
+		const hits = new Set(group.flatMap(id => [...found.get(id) ?? []]));
+		if (hits.size !== terms.length) continue;
+		for (const id of group) {
+			matched.add(id);
+			if (executions?.has(id)) attempts.set(id, new Set(group));
+		}
+	}
+	return { matched, attempts };
+}
+
+/**
  * 在已确定的范围内筛选并按操作、执行或逐条实体分页，统计不受翻页影响
  * @param projection 同一份不可变规范图
  * @param options 作用域、时间窗、字段、排序和分页单位
@@ -284,32 +325,8 @@ export function operationPage(projection: IProjection, options: IOperationQuery 
 		if (unit === "operation" && !inWindow(factTime(projection, operation.anchor), options)) continue;
 		const rows = endpoints(projection, operation, options).filter(row => eligible(projection.entities.get(row.fact)!));
 		if (!rows.length || unit === "operation" && !rows.some(row => row.canonical === operation.anchor)) continue;
-		const found = new Map<string, Set<number>>();
-		for (const row of rows) {
-			const fact = local.get(row.fact)!;
-			for (const [index, term] of terms.entries()) {
-				const value = match(row, fact, projection.entities.get(row.fact)!, term, files);
-				if (value === undefined) continue;
-				const basis = term.field === "reportedduration" ? row.reported.find(report => report.ms === value)?.source
-					: term.field === "file" ? fact.role === "effect" ? "observed" : fact.action?.targets?.find(target =>
-						target.value.toLowerCase().includes(term.value) || target.artifact && files.get(target.artifact)?.toLowerCase().includes(term.value))?.basis
-					: undefined;
-				row.matches.push({ field: term.field ?? "text", value, basis });
-				const hits = found.get(row.canonical) ?? new Set<number>();
-				hits.add(index);
-				found.set(row.canonical, hits);
-			}
-		}
-		const matched = new Set<string>();
-		const attempts = new Map<string, Set<string>>();
-		for (const group of groups(operation)) {
-			const hits = new Set(group.flatMap(id => [...found.get(id) ?? []]));
-			if (hits.size !== terms.length) continue;
-			for (const id of group) {
-				matched.add(id);
-				if (unit === "execution" && projection.graph.facts.get(id)?.[0]?.role === "execution") attempts.set(id, new Set(group));
-			}
-		}
+		const { matched, attempts } = matchGroups(groups(operation), rows, local, projection.entities, terms, files,
+			unit === "execution" ? new Set(operation.members.execution) : undefined);
 		if (unit === "execution") {
 			for (const [id, group] of attempts) {
 				const execution = rows.filter(row => row.canonical === id && !row.context);

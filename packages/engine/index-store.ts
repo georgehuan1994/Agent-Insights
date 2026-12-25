@@ -102,30 +102,38 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * @param file 由宿主创建的快照数据库
  * @param trace 已校验的完整事实
  * @param extra 在同一事务内写入扩展协议表，失败时整个候选快照不可用
+ * @param sample 当前进程的资源采样和取消检查
  */
-export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void): void {
+export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void): void {
 	const db = new DatabaseSync(file);
 	try {
-		db.exec(`PRAGMA journal_mode=MEMORY;
+		db.exec(`PRAGMA journal_mode=DELETE;
+			PRAGMA cache_size=-16384;
+			PRAGMA temp_store=FILE;
 			BEGIN;
 			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL,peer INTEGER);
 			CREATE TABLE lookup(key TEXT,id TEXT,PRIMARY KEY(key,id));
 			CREATE TABLE revision(id TEXT PRIMARY KEY,body TEXT);
 			CREATE TABLE file_state(artifact TEXT,n INTEGER,summary TEXT,PRIMARY KEY(artifact,n));
 			CREATE TABLE usage(n INTEGER,summary TEXT);
+			CREATE TABLE points(n INTEGER PRIMARY KEY,seq INTEGER,clock TEXT,start REAL,end REAL,issue TEXT,failed TEXT);
+			CREATE TABLE edges(n INTEGER PRIMARY KEY,src TEXT,dst TEXT,body TEXT);
+			CREATE TABLE compact(body TEXT);
 			CREATE TABLE overview(body TEXT);`);
 		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+		const point = db.prepare("INSERT INTO points VALUES(?,?,?,?,?,?,?)");
 		const link = db.prepare("INSERT OR IGNORE INTO lookup VALUES(?,?)");
 		const names = new Map(trace.actors.map(a => [a.id, a.name]));
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
 		const peers = toolPeers(trace.entities, trace.relations);
 		for (const [n, item] of trace.entities.entries()) {
+			if (n % 256 === 0) sample?.();
 			const { keys, evidence, ...values } = item;
 			const row = visibleRecord(values);
 			const refs = evidence.map(protect);
 
 			// 若宿主进一步遮盖了正文，不能沿用插件提前截取的片段，尤其是被截断的凭据
-			if (row.text !== item.text) {
+			if (row.text !== values.text) {
 				if (row.attributes) delete row.attributes.preview;
 				delete row.previewMessages;
 			}
@@ -155,11 +163,28 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			const fields = peer === undefined ? [row.title, row.text, row.kind, actor, JSON.stringify(row.attributes), ...refs.map(searchable)]
 				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];
 			const search = fields.join("\n").toLowerCase();
-			put.run(n, row.id, JSON.stringify(brief), full, search,
-				row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
-				row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : null), peer ?? null);
+			const end = row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : row.start);
+			put.run(n, row.id, JSON.stringify(brief), full, search, row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
+				row.end ?? (row.duration !== undefined ? end ?? null : null), peer ?? null);
+			// 失败调用与回执共享跳转目标，原始两行仍可分别筛选和回查
+			const owner = attributes.callEntity;
+			const issue = row.outcome === "failed" || row.outcome === "denied";
+			point.run(n, row.sequence, row.clock ?? "unix", row.start ?? null, end ?? null,
+				issue ? typeof owner === "string" && owner ? owner : row.id : null, issue ? row.id : null);
 			for (const key of keys ?? []) if (key.value) link.run(identity(key), row.id);
 		}
+		// 时间窗、异常计数和按页获取关系只读独立的轻量索引
+		const edge = db.prepare("INSERT INTO edges VALUES(?,?,?,?)");
+		for (const [i, relation] of trace.relations.entries()) {
+			if (i % 512 === 0) sample?.();
+			edge.run(i, relation.from, relation.to, JSON.stringify(visibleRecord({ ...relation, evidence: undefined })));
+		}
+		db.exec(`CREATE INDEX outgoing ON edges(src);
+			CREATE INDEX incoming ON edges(dst);
+			CREATE INDEX by_time ON points(clock,start,end);
+			CREATE INDEX by_seq ON points(seq);
+			CREATE INDEX issues ON points(n,issue,failed) WHERE issue IS NOT NULL;`);
+
 		// 最近状态及并发区间单独建索引，检查器不必在每次点击时反序列化所有活动
 		db.exec(`CREATE INDEX by_object ON lookup(id);
 			CREATE INDEX intervals ON activity(clock,end,start) WHERE end IS NOT NULL;
@@ -186,6 +211,21 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 		};
 		const visible = visibleRecord(overview);
 		visible.actors = trace.actors.map(safeActor);
+
+		// 展开单个实体时仅查其版本和文件索引，状态中的历史版本也可按标识回查
+		db.exec(`CREATE TABLE version_index(id TEXT PRIMARY KEY,entity TEXT,summary TEXT);
+			CREATE INDEX version_owner ON version_index(entity);
+			CREATE TABLE artifact_index(id TEXT PRIMARY KEY,summary TEXT);`);
+		const version = db.prepare("INSERT INTO version_index VALUES(?,?,?)");
+		for (const row of visible.revisions) version.run(row.id, row.entity, JSON.stringify(row));
+		const artifact = db.prepare("INSERT INTO artifact_index VALUES(?,?)");
+		for (const row of visible.artifacts) artifact.run(row.id, JSON.stringify(row));
+
+		const compact: IOverview = { actors: visible.actors, artifacts: [], revisions: [], measurements: [], relations: [],
+			issues: Number(db.prepare("SELECT count(DISTINCT issue) AS count FROM points WHERE issue IS NOT NULL").get()!.count),
+			diagnosticCount: visible.diagnostics.length, noteCount: visible.diagnostics.filter(row => row.severity === "info").length,
+			diagnostics: visible.diagnostics.slice(0, 20).map(({ message, severity, entity }) => ({ message: message.slice(0, 240), severity, entity })) };
+		db.prepare("INSERT INTO compact VALUES(?)").run(JSON.stringify(compact));
 		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(visible));
 		extra?.(db);
 		db.exec("COMMIT");

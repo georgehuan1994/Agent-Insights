@@ -1,16 +1,71 @@
 import { getLocale, useLanguageVersion } from "./i18n.ts";
 import { quantity, tokenCount, w } from "./messages.ts";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Maximize, Minus, Plus, Restore, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
 import type { IContributions } from "@agent-insights/sdk";
 import { ActivityCaption } from "./chat.tsx";
-import { timelineLabel, tracks, type IAxis } from "./timeline-data.ts";
+import { axisFor, timelineLabel, tracks, type IAxis } from "./timeline-data.ts";
 import { Dialog, duration, IconButton, Popup, pref, save, Status, Tabs } from "./display.tsx";
-import { move, select, useApp, useViewport, type TInterval, type ILoaded } from "./model.ts";
+import { api, indexRows, move, select, update, useApp, useViewport, type TInterval, type ILoaded } from "./model.ts";
+import type { ITimelinePage } from "../../packages/engine/protocol.ts";
 import { isTokenMetric, type IFlameApi, type IFlameData, type IFlameEntry, type IFlameTrack, type TFlameWindow, type TTokenMetric } from "./flame/contract.ts";
 
 export { axisFor, type IAxis } from "./timeline-data.ts";
+
+/**
+ * 全局坐标与列表分页解耦，连续平移期间使用当前层绘图，停下后只补读可见范围
+ * @param data 当前活动页，覆盖同一对象的时间轴摘要以保留已选行的精确坐标
+ * @param clock 选定的时钟域，省略时由完整快照决定
+ * @param collapsed 是否已折叠概览，折叠后不再补读新层
+ */
+export function useTimelinePage(data: ILoaded, clock: string | undefined, collapsed: boolean) {
+	const [layer, setLayer] = useState<ITimelinePage>();
+	const snapshot = data.snap.id;
+	const paged = !!data.page;
+	useEffect(() => {
+		if (!paged || collapsed) return;
+		let pending: AbortController | undefined;
+		let timer: number | undefined;
+
+		/**
+		 * 主动切换时钟与缩放时立即撤销原请求，服务端仍在处理也不能改变当前层
+		 * @param viewport 当前可见时钟范围，缺省时回到全局
+		 * @param delay 是否合并滚轮连续动作
+		 */
+		function request(viewport?: TInterval, delay = false) {
+			clearTimeout(timer);
+			pending?.abort();
+			const { signal } = pending = new AbortController();
+			timer = window.setTimeout(() => {
+				const params: Record<string, string> = { snapshot, limit: "1000" };
+				if (clock) params.clock = clock;
+				if (viewport) {
+					params.start = String(viewport[0]);
+					params.end = String(viewport[1]);
+				}
+				void api<ITimelinePage>("timeline", params, signal).then(next => {
+					if (!signal.aborted) setLayer(next);
+				}).catch(() => {
+					if (!signal.aborted) update({ notice: w("timelineUnavailableReloadTheWorkbench") });
+				});
+			}, delay ? 120 : 0);
+		}
+		request(useViewport.getState());
+		const unsubscribe = useViewport.subscribe(next => request(next, true));
+		return () => { unsubscribe(); clearTimeout(timer); pending?.abort(); };
+	}, [snapshot, clock, paged, collapsed]);
+
+	return useMemo(() => {
+		if (!layer || !paged || clock && layer.clock !== clock) return { data, axis: axisFor(data, clock) };
+		const visible = new Map(layer.items.map(row => [row.id, row]));
+		for (const row of data.rows) visible.set(row.id, row);
+		const rows = [...visible.values()].sort((a, b) => a.sequence - b.sequence);
+		const chart = indexRows(data.snap, rows, { ...data.info,
+			measurements: layer.measurements, relations: [...data.info.relations, ...layer.relations] });
+		return { data: chart, axis: axisFor(chart, clock, layer) };
+	}, [data, clock, paged, layer]);
+}
 
 /**
  * 从时间轴定位真实活动，阅读对话时就地展开目标所在段，其他视图沿用事件表定位
@@ -202,11 +257,11 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 				setCluster(errors.concat(others));
 			},
 			window: value => useViewport.setState(value, true),
-			range: value => move({ range: value && sequence ? [Math.round(value[0]), Math.round(value[1])] : value, reveal: false }),
+			range: value => move({ range: value && sequence ? [Math.round(value[0]), Math.round(value[1])] : value, clock: axis.name, reveal: false }),
 			key: key => actions.current.shortcut(key),
 			hover: setHovered,
 		});
-	}, [api, source, sequence, data, tokens, hide, input, output]);
+	}, [api, source, sequence, axis.name, data, tokens, hide, input, output]);
 
 	useLayoutEffect(() => {
 		if(!api) return;

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { IPluginV2 } from "@agent-insights/sdk";
-import { changed, editorLocation } from "./resources.js";
+import { changed, editorLocation, withReadMetrics } from "./resources.js";
 import { createContextV2 } from "./roots.js";
 import { discoverV2, ingestV2 } from "./ingest.js";
 
@@ -258,4 +258,129 @@ test("M1 错误的迭代协议和未授权入口在调用来源前后具有确�
 	const bad = { ...plugin, source: { ...plugin.source, discover: () => [] } } as unknown as IPluginV2;
 	await assert.rejects(discoverV2(bad, options), { code: "plugin.stream", args: { capability: "discover" } });
 	await assert.rejects(ingestV2(plugin, { id: "unavailable", root: "archive" }, options), { code: "root.unavailable" });
+});
+
+test("M3 JSONL 跨块 UTF-8、CRLF、空白行和未换行末条按解压后物理字节定位", async t => {
+	const { primary, ctx, validateEvidence } = sample(t);
+	const size = 128 * 1024;
+	// 第一个多字节字符落在块边界上，第二个边界位于 CR 和 LF 之间
+	const prefix = '{"a":"' + "x".repeat(size - 7);
+	const suffix = '中"}';
+	const first = prefix + suffix + " ".repeat(2 * size - Buffer.byteLength(prefix + suffix) - 1) + "\r\n";
+	const two = '{"n":2}';
+	const text = first + "\n" + two;
+	for (const key of ["stream.jsonl", "stream.jsonl.zst"]) {
+		const input = key.endsWith(".zst") ? zstdCompressSync(Buffer.from(text)) : Buffer.from(text);
+		writeFileSync(join(primary, key), input);
+		const counts = { read: 0, decompress: 0, parse: 0 };
+		const lines = await withReadMetrics((phase, bytes, ms) => {
+			counts[phase] += bytes;
+			assert.ok(ms >= 0);
+		}, () => collect(ctx.jsonl(key)));
+		assert.deepEqual(counts, { read: input.length, decompress: key.endsWith(".zst") ? Buffer.byteLength(text) : 0, parse: Buffer.byteLength(text) });
+		assert.deepEqual(lines.map(({ ref, endOffset }) => [ref.line, ref.offset, endOffset]), [
+			[1, 0, 2 * size + 1], [3, 2 * size + 2, Buffer.byteLength(text)],
+		]);
+		assert.equal(lines[0]?.ref.raw, first.slice(0, -2));
+		assert.equal(lines[1]?.ref.raw, two);
+
+		// 回查已经离开当前块的原文，不能借用插件提交的伪造字段
+		validateEvidence({ ...lines[0]!.ref, pointer: "/a", raw: "{}" });
+		assert.throws(() => validateEvidence({ ...lines[0]!.ref, pointer: "/n", raw: two }), { code: "evidence.pointer" });
+		validateEvidence({ ...lines[1]!.ref, pointer: "/n" });
+		assert.equal(await ctx.files.text(key, size), prefix);
+		assert.equal(await ctx.files.text(key), text);
+		assert.deepEqual(Buffer.concat(await collect(ctx.files.chunks(key))), Buffer.from(text));
+	}
+});
+
+test("M3 Zstd 连续帧和可跳过帧可在一行内衔接，残缺帧与格式错误不发布为部分记录", async t => {
+	const { primary, ctx, partial } = sample(t);
+	const key = "joined.jsonl.zst";
+	const a = zstdCompressSync(Buffer.from('{"n":'));
+	const b = zstdCompressSync(Buffer.from("1}\n"));
+	const skip = Buffer.from([0x52, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1, 2, 3]);
+	writeFileSync(join(primary, key), Buffer.concat([a, skip, b]));
+	assert.deepEqual((await collect(ctx.jsonl(key))).map(row => row.value), [{ n: 1 }]);
+
+	// 即使截断前已经交付过完整记录，截断的压缩帧也不能降级为普通日志末行
+	const damaged = Buffer.from(a);
+	damaged[4]! |= 8;
+	for (const [index, bytes] of [Buffer.alloc(0), Buffer.from("private-payload"), b.subarray(0, -1),
+		Buffer.concat([a, b, a.subarray(0, -1)]), skip.subarray(0, -1), damaged].entries()) {
+		const path = "broken-" + index + ".jsonl.zst";
+		writeFileSync(join(primary, path), bytes);
+		await assert.rejects(collect(ctx.jsonl(path)), { code: "source.format", args: { format: "zstd" } });
+	}
+	assert.deepEqual(partial, []);
+});
+
+test("M3 前缀采样只交付实际读取范围，API 2 提前退出或修改字节不得变更原始证据", async t => {
+	const { primary, ctx, validateEvidence, coherent } = sample(t);
+	const key = "active.jsonl";
+	const first = '{"one":"ok"}\n';
+	const body = first + '{"two":"large-' + "z".repeat(512 * 1024) + '"}\n';
+	writeFileSync(join(primary, key), body);
+	let read = 0;
+	await withReadMetrics((phase, size) => { if (phase === "read") read += size; }, async () => {
+		for await (const row of ctx.jsonl(key)) {
+			assert.equal(row.ref.raw, first.trimEnd());
+			break;
+		}
+	});
+	assert.ok(read > 0 && read < Buffer.byteLength(body));
+	const ref = ctx.evidence(key);
+	assert.throws(() => validateEvidence({ ...ref, line: 2 }), { code: "evidence.line" });
+	assert.throws(() => validateEvidence({ ...ref, offset: first.length }), { code: "evidence.offset" });
+	for await (const chunk of ctx.files.chunks(key, first.length)) {
+		assert.equal(chunk.length, first.length);
+		chunk.fill(0);
+	}
+	validateEvidence({ ...ref, line: 1, pointer: "/one" });
+
+	// 后续读取固定在本次首次观察到的长度，追加的第三行留待下次快照
+	appendFileSync(join(primary, key), '{"three":true}\n');
+	assert.equal((await collect(ctx.jsonl(key))).length, 2);
+	assert.equal(coherent(), true);
+	validateEvidence({ ...ref, line: 2, pointer: "/two" });
+	assert.throws(() => validateEvidence({ ...ref, line: 3 }), { code: "evidence.line" });
+});
+
+test("M3 更长的后续扫描不能冲掉被覆盖的早期前缀依据", async t => {
+	const { primary, ctx, coherent } = sample(t);
+	const key = "changed.jsonl";
+	const text = '{"value":"before"}\n';
+	writeFileSync(join(primary, key), text);
+	assert.equal(await ctx.files.text(key, 11), text.slice(0, 11));
+	writeFileSync(join(primary, key), text.replace("before", "change") + "{}\n");
+	await collect(ctx.jsonl(key));
+	assert.equal(coherent(), false);
+});
+
+test("M3 读取中途取消与截短不会产生成功的尾页，文本损坏按格式报错", async t => {
+	const { primary, ctx, abort } = sample(t);
+	const key = "chunks.jsonl";
+	writeFileSync(join(primary, key), "a".repeat(300_000));
+	const chunks = ctx.files.chunks(key)[Symbol.asyncIterator]();
+	assert.equal((await chunks.next()).done, false);
+	truncateSync(join(primary, key), 12);
+	await assert.rejects(chunks.next(), { code: "source.changed" });
+
+	const invalid = Buffer.from([123, 34, 120, 34, 58, 34, 0xc0, 0x80, 34, 125, 10]);
+	writeFileSync(join(primary, "invalid.jsonl"), invalid);
+	await assert.rejects(collect(ctx.jsonl("invalid.jsonl")), { code: "source.format", args: { format: "utf8", line: 1 } });
+	writeFileSync(join(primary, "bad.json"), "{invalid}");
+	await assert.rejects(ctx.json("bad.json"), { code: "source.format", args: { format: "json" } });
+	await assert.rejects(collect(ctx.files.chunks(key, -1)), { code: "resource.limit" });
+
+	// 首块之后立即取消，后续压缩帧不再读取
+	const large = "cancel.jsonl.zst";
+	const frame = zstdCompressSync(Buffer.from('{"value":1}\n'));
+	const tail = zstdCompressSync(Buffer.from('{"value":2}\n'));
+	writeFileSync(join(primary, large), Buffer.concat([frame, tail]));
+	await withReadMetrics((phase, n) => {
+		if (phase === "decompress" && n) abort.abort();
+	}, async () => {
+		await assert.rejects(collect(ctx.jsonl(large)), { name: "AbortError" });
+	});
 });

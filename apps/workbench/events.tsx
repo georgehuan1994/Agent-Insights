@@ -1,20 +1,22 @@
 import { getLocale, tr, useLanguageVersion } from "./i18n.ts";
 import { pagesMode } from "./host.ts";
 import { labelText, quantity, w } from "./messages.ts";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCoreRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Checkbox } from "radix-ui";
-import { Check, CaretDown, CaretRight, CaretUp, Alert, Columns, FlatList, Hierarchy, Search, X, groups } from "./icons.ts";
-import type { IRow } from "../../packages/engine/protocol.ts";
+import { Check, CaretDown, CaretLeft, CaretRight, CaretUp, Alert, Columns, FlatList, Hierarchy, Search, X, groups } from "./icons.ts";
+import type { IOverview, IPage, IRow } from "../../packages/engine/protocol.ts";
 import { duration, elapsed, group, IconButton, Popup, pref, ROW_HEIGHT, save, Status, Tabs, time } from "./display.tsx";
 import { ActivityCaption, Chat, MessageDirectory } from "./chat.tsx";
 import { ActivityBody, activityHeading } from "./activity-summary.tsx";
 import { activityLabel, activityTitle, failureKey, failuresIn, messageRole, type IReadingContext } from "./conversation.ts";
-import { browseSearch, changeQuery, inspect, move, restored, select, switchView, toggleSearchGap, useApp, useMatches, views, type ILoaded } from "./model.ts";
+import { api, browseSearch, changePage, changeQuery, inspect, move, restored, scopeParams, select, switchView, toggleSearchGap,
+	useApp, useMatches, useSummary, views, visibleLimit, type ILoaded } from "./model.ts";
+import { axisFor } from "./timeline-data.ts";
 import { conversationHits, matchingRows } from "./search-results.ts";
 import { eventSections, ReadingBar, SectionToggle, type IEventSection } from "./reading.tsx";
-import { Files, Stats, type IView } from "./views.tsx";
+import { Files, Stats, type IView, type TScopeData } from "./views.tsx";
 import { containsEvent, eventExcerpt, eventHeight, eventHit, eventLayout, finishOutline, focusEvents, hasEventBody, operationAnchor, operationOutline, type IOutlineItem } from "./event-search.ts";
 import { EventOperation } from "./event-operation.tsx";
 import { GapButton, MatchExcerpt, type ISearchContext } from "./search.tsx";
@@ -666,6 +668,18 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 		}
 		const next = e.key === "Home" ? items.findIndex(row => !row.gap) : e.key === "End" ?
 			items.findLastIndex(row => !row.gap) : index + (e.key === "ArrowDown" ? 1 : -1);
+		if (data.page) {
+			const { offset, total } = data.page;
+			if (e.key === "Home" && offset) return changePage(0, undefined, false, 1);
+			if (e.key === "End" && offset + visibleLimit < total) {
+				return changePage(Math.floor((total - 1) / visibleLimit) * visibleLimit, undefined, false, -1);
+			}
+		}
+		if (data.page && index >= 0) {
+			const { offset, total } = data.page;
+			if (next < 0 && offset > 0) return changePage(Math.max(0, offset - visibleLimit), undefined, false, -1);
+			if (next >= items.length && offset + visibleLimit < total) return changePage(offset + visibleLimit, undefined, false, 1);
+		}
 		focusItem(Math.max(0, Math.min(items.length - 1, next)));
 	}
 
@@ -710,7 +724,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 				if (header.current) header.current.scrollLeft = e.currentTarget.scrollLeft;
 				if (pointer.current !== null) point(pointer.current);
 			}}>
-			{!items.length && <p className="empty">{data.rows.length ? w("noMatchingActivities") : w("noActivitiesInThisSession")}</p>}
+			{!items.length && <p className="empty">{data.snap.count ? w("noMatchingActivities") : w("noActivitiesInThisSession")}</p>}
 			<div style={{ height: list.getTotalSize(), position: "relative", minWidth }}>
 				{!flat && branchGuide(items, layout, target, limit)}
 				{mounted.map(v => {
@@ -817,6 +831,98 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 }
 
 /**
+ * 在大入口的逐条列表和对话间共用位置，页码基于全局命中计数
+ * @param props 已确认的结果起点、总数和翻页状态
+ */
+function Pager({ page, pending }: {
+	/** 当前页的全局位置 */
+	page: NonNullable<ILoaded["page"]>;
+
+	/** 是否仍在切换页面 */
+	pending: boolean;
+}) {
+	const sort = useApp(s => s.at.sort);
+	const index = Math.floor(page.offset / visibleLimit) + 1;
+	const count = Math.ceil(page.total / visibleLimit);
+	if (count <= 1) return null;
+	return <nav className="bar page-nav" aria-label={w("pageNavigation")} aria-busy={pending}>
+		<small className="truncate" title={w("pageCompact")}>
+			{(page.offset + 1).toLocaleString(getLocale())}–{Math.min(page.offset + visibleLimit, page.total).toLocaleString(getLocale())}
+			{sort && " · " + w("pageOrder")}
+		</small>
+		<i/>
+		<button data-page-previous disabled={pending || index <= 1} aria-label={w("pageBefore")} title={w("pageBefore")}
+			onClick={() => changePage((index - 2) * visibleLimit)}><CaretLeft/></button>
+		<input key={index} disabled={pending} type="number" min={1} max={count} defaultValue={index} aria-label={w("pageIndex")}
+			onKeyDown={e => {
+				if (e.key === "Enter") e.currentTarget.blur();
+				if (e.key === "Escape") e.currentTarget.value = String(index);
+			}}
+			onBlur={event => {
+				const target = event.currentTarget.valueAsNumber;
+				if (target !== index && target >= 1 && target <= count && Number.isInteger(target)) changePage((target - 1) * visibleLimit);
+				else event.currentTarget.value = String(index);
+			}}/>
+		<small className="mono">/ {count.toLocaleString(getLocale())}</small>
+		<button data-page-next disabled={pending || index >= count} aria-label={w("pageAfter")} title={w("pageAfter")}
+			onClick={() => changePage(index * visibleLimit)}><CaretRight/></button>
+	</nav>;
+}
+
+/**
+ * 用户明确进入统计或文件时才汇集整个查询的紧凑行，禁止用可见页替代全局统计
+ * @param props 当前来源、活动页与时钟
+ */
+function FullScope(props: IView) {
+	const { data, axis } = props;
+	const at = useApp(s => s.at);
+	const snapshot = data.snap.id;
+	const query = new URLSearchParams(scopeParams(at)).toString();
+	const [ready, setReady] = useState<[string, TScopeData | string]>();
+	const key = JSON.stringify([snapshot, query]);
+	useEffect(() => {
+		const controller = new AbortController();
+		const { signal } = controller;
+		const params = Object.fromEntries(new URLSearchParams(query));
+
+		/** 只读分组和定位必需的字段，长输出及文件版本正文继续按选择加载 */
+		async function collect() {
+			const rows: IRow[] = [];
+			while (!signal.aborted) {
+				const batch = await api<IPage>("events", { ...params, snapshot, compact: "1", offset: String(rows.length), limit: "2000" }, signal);
+				rows.push(...batch.items);
+				if (rows.length >= batch.total || !batch.items.length) break;
+			}
+			return rows;
+		}
+		const timer = window.setTimeout(() => {
+			void Promise.all([collect(), api<IOverview>("summary", { snapshot }, signal)]).then(([rows, info]) => {
+				// 统计和文件仅按实体查找摘要，避免为整个快照重建对话与执行树
+				if (!signal.aborted) setReady([key, { snap: data.snap, rows, info, byId: new Map(rows.map(row => [row.id, row])) }]);
+			}).catch(() => {
+				if (!signal.aborted) setReady([key, w("filterQueryFailed")]);
+			});
+		}, 180);
+		return () => { clearTimeout(timer); controller.abort(); };
+	}, [key, snapshot, query, data.snap]);
+	const full = ready?.[0] === key ? ready[1] : undefined;
+
+	// 独立分析器可晚于首批统计完成，仅轮询完整概览，不再翻取所有命中页
+	const refresh = useCallback((info: IOverview) => {
+		setReady(previous => previous?.[0] === key && typeof previous[1] !== "string"
+			? [key, { ...previous[1], info }] : previous);
+	}, [key, at.view]);
+	useSummary(snapshot, typeof full === "object" && full.info.pending, refresh);
+	const fullAxis = useMemo(() => full && typeof full !== "string" ? axisFor(full, axis.name, {
+		clock: axis.name, start: axis.full[0], end: axis.full[1], clocks: axis.clocks,
+	}) : undefined, [full, axis.name, axis.full[0], axis.full[1]]);
+	if (!full || typeof full === "string" || !fullAxis) return <p className="empty" role="status">
+		{typeof full === "string" ? full : w("pageLoadingScope")}</p>;
+	const View = at.view === "文件" ? Files : Stats;
+	return <View {...props} rows={full.rows} data={full} axis={fullAxis}/>;
+}
+
+/**
  * 在活动查询和区间的交集上独立切换异常筛选，四个视图共用同一组命中
  * @param props 工作台索引、当前时钟及来源扩展
  */
@@ -836,20 +942,24 @@ export function Browser(props: Omit<IView, "rows"> & {
 	// 区间与异常属于显式范围，命中前后的邻行同样不能越过范围边界
 	const range = useMemo(() => {
 		const interval = at.range;
-		if (!interval) return data.rows;
+		if (!interval || data.page) return data.rows;
 		return data.rows.filter(row => {
 			const point = axis.points.get(row.id);
 			return point && point[0] <= interval[1] && point[1] >= interval[0];
 		});
-	}, [data.rows, axis, at.range]);
-	const scope = useMemo(() => at.exceptions ? failuresIn(range).matched : range, [range, at.exceptions]);
-	const rows = useMemo(() => matchingRows(scope, matches), [scope, matches]);
+	}, [data.rows, data.page, axis, at.range]);
+	const scope = useMemo(() => at.exceptions && !data.page ? failuresIn(range).matched : range, [range, data.page, at.exceptions]);
+	// 宿主已在完整结果上核验组合查询，不能要求调用与回执同时位于可见页
+	const rows = useMemo(() => data.page ? scope : matchingRows(scope, matches), [data.page, scope, matches]);
 	const language = useLanguageVersion();
 	const failures = useMemo(() => failuresIn(rows), [rows, language]);
-	const bad = failures.targets;
+	const bad = useMemo(() => data.page?.issueTargets?.map(id => data.byId.get(id)).filter(row => !!row)
+		?? failures.targets, [data, failures]);
+	const issueCount = data.page?.issues ?? bad.length;
+	const issueLabel = data.page ? quantity("issues", issueCount) : failures.label;
 	const hits = useMemo(() => new Set(rows.map(row => row.id)), [rows]);
 	// 日常浏览只统计发起的工具、命令和文件操作，查询时沿用原始命中数及导航位置
-	const countOperations = at.view === "事件" && at.eventMode === "operations" && !at.query.trim();
+	const countOperations = !data.page && at.view === "事件" && at.eventMode === "operations" && !at.query.trim();
 	const operations = useMemo(() => {
 		if (!countOperations) return 0;
 		let count = 0;
@@ -870,10 +980,11 @@ export function Browser(props: Omit<IView, "rows"> & {
 				.map(item => item.row).filter(row => hits.has(row.id)) : rows;
 		return ordered.filter(row => {
 			const target = search.matches.get(row.id)?.target;
-			return !target || target === row.id;
+			return !target || target === row.id || !!data.page && !hits.has(target);
 		});
 	}, [data, rows, hits, search?.matches, at.view, at.eventMode, at.sort, language]);
-	const target = search?.matches.get(at.selected)?.target ?? at.selected;
+	const paired = search?.matches.get(at.selected)?.target;
+	const target = paired && hits.has(paired) ? paired : at.selected;
 	const currentMatch = useMemo(() => navigation.findIndex(row => row.id === target), [navigation, target]);
 	const outside = !searching && !!at.selected && !hits.has(at.selected) && (!search || !rows.length ||
 		scope !== data.rows && !scope.some(row => row.id === at.selected));
@@ -905,10 +1016,14 @@ export function Browser(props: Omit<IView, "rows"> & {
 	function exception(back: boolean) {
 		const current = data.byId.get(at.selected);
 		const index = current ? bad.findIndex(r => failureKey(r) === failureKey(current)) : -1;
-		const sequence = data.byId.get(at.selected)?.sequence ?? -Infinity;
-		const next = index >= 0 ? bad[(index + (back ? -1 : 1) + bad.length) % bad.length] :
-			back ? bad.findLast(r => r.sequence < sequence) ?? bad.at(-1) : bad.find(r => r.sequence > sequence) ?? bad[0];
-		if (next) select(next.id, true, { view: at.view === "对话" ? "对话" : "事件" });
+		const edge = back ? bad.at(-1) : bad[0];
+		const local = index >= 0 ? bad[index + (back ? -1 : 1)] : !current ? edge :
+			back ? bad.findLast(r => r.sequence < current.sequence) : bad.find(r => r.sequence > current.sequence);
+
+		// 本页越界时优先跳到全局的相邻代表，只有单页结果才在本地循环
+		const remote = back ? data.page?.issueBefore : data.page?.issueAfter;
+		const id = local?.id ?? remote ?? edge?.id;
+		if (id) select(id, true, { view: at.view === "对话" ? "对话" : "事件" });
 	}
 
 	/**
@@ -925,10 +1040,16 @@ export function Browser(props: Omit<IView, "rows"> & {
 		if (!jump || searching) return;
 		setJump(undefined);
 		if (!navigation.length) return;
+		if (data.page && data.page.total > visibleLimit && (jump === 1 ? currentMatch === navigation.length - 1 : currentMatch <= 0)) {
+			const { offset, total } = data.page;
+			const next = jump === 1 ? offset + visibleLimit < total ? offset + visibleLimit : 0 :
+				offset ? Math.max(0, offset - visibleLimit) : Math.floor((total - 1) / visibleLimit) * visibleLimit;
+			return changePage(next, undefined, false, jump);
+		}
 		const next = currentMatch < 0 ? jump === 1 ? 0 : navigation.length - 1 :
 			(currentMatch + jump + navigation.length) % navigation.length;
 		select(navigation[next]!.id, true);
-	}, [jump, searching, navigation, currentMatch]);
+	}, [jump, searching, navigation, currentMatch, data.page]);
 
 	const targets = ["type:tool", "status:failed", "duration:>2s", "agent:", "model:", "file:", ...(extensions?.fields ?? []).filter(f => f.searchable).map(f => f.id + ":")];
 	// 标记主动滚动的输入来源，程序修正行高或揭示命中时产生的 scroll 不参与判断
@@ -961,31 +1082,33 @@ export function Browser(props: Omit<IView, "rows"> & {
 				<datalist id="syntax">{targets.map(v => <option key={v} value={v}/>)}</datalist>
 				<small className="mono match-count" title={operations ? quantity("records", rows.length) : w("matchesInScope")} role="status">
 					{searching ? "…" : operations ? quantity("operations", operations) : <>
-					{search && navigation.length > 1 && currentMatch >= 0 && (currentMatch + 1).toLocaleString(getLocale()) + " / "}
-					{navigation.length.toLocaleString(getLocale())}
+					{search && navigation.length > 1 && currentMatch >= 0 && ((data.page?.offset ?? 0) + currentMatch + 1).toLocaleString(getLocale()) + " / "}
+					{(data.page?.total ?? navigation.length).toLocaleString(getLocale())}
 					</>}
 				</small>
 				{at.search && (at.view === "对话" || at.view === "事件") && <div className="match-nav">
 					<IconButton label={w("previousMatch")} icon={CaretUp} disabled={searching || !navigation.length} onClick={() => setJump(-1)}/>
 					<IconButton label={w("nextMatch")} icon={CaretDown} disabled={searching || !navigation.length} onClick={() => setJump(1)}/>
 				</div>}
-				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={w("issuesOnlyFailedOrDenied") + failures.label}
+				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={w("issuesOnlyFailedOrDenied") + issueLabel}
 					onClick={() => move({ exceptions: !at.exceptions, reveal: false })}>
-					<Alert className={bad.length && !searching ? "failed" : ""}/>{w("issuesLabel")}{searching ? "…" : bad.length.toLocaleString(getLocale())}
+					<Alert className={issueCount && !searching ? "failed" : ""}/>{w("issuesLabel")}{searching ? "…" : issueCount.toLocaleString(getLocale())}
 				</button>
-				<IconButton label={w("previousIssue")} icon={CaretUp} disabled={!bad.length || searching} onClick={() => exception(true)}/>
-				<IconButton label={w("nextIssue")} icon={CaretDown} disabled={!bad.length || searching} onClick={() => exception(false)}/>
+				<IconButton label={w("previousIssue")} icon={CaretUp} disabled={!issueCount || searching} onClick={() => exception(true)}/>
+				<IconButton label={w("nextIssue")} icon={CaretDown} disabled={!issueCount || searching} onClick={() => exception(false)}/>
 			</div>
-			{at.view === "文件" ? <Files rows={rows} {...props}/> : at.view === "统计" ? <Stats rows={rows} {...props}/> :
-				at.view === "对话" ? data.chat.messages.length ? <Chat key={data.snap.id} data={data} hits={hits} searching={searching} search={search}/> :
+			{data.page && (at.view === "对话" || at.view === "事件") && <Pager page={data.page} pending={searching}/>}
+			{data.page && (at.view === "文件" || at.view === "统计") ? <FullScope rows={rows} {...props}/> :
+				at.view === "文件" ? <Files rows={rows} {...props}/> : at.view === "统计" ? <Stats rows={rows} {...props}/> :
+				at.view === "对话" ? data.page || data.chat.messages.length ? <Chat key={data.snap.id + "/" + (data.page?.offset ?? 0)} data={data} hits={hits} searching={searching} search={search}/> :
 					<div className="empty">{w("noMainConversationInThisSession")}
 						<button className="view-events" onClick={() => move({ view: "事件", reveal: true }, true)}>{w("showEvents")}</button>
 					</div> :
-				<Grid key={data.snap.id} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent}
+				<Grid key={data.snap.id + "/" + (data.page?.offset ?? 0)} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent}
 					searching={searching} search={search} onTarget={onTarget} firstHit={navigation[0]?.id}/>}
 		</>}>
 			{outside && <small className="outside" title={w("theSelectedActivityIsOutsideTheFilter")}>{w("outsideFilter")}</small>}
-			{at.view === "对话" && data.chat.messages.length > 0 && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}
+			{at.view === "对话" && (data.page || data.chat.messages.length > 0) && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}
 			{at.view === "事件" && <div className="event-mode" role="group" aria-label={w("eventMode")}>
 				<button aria-pressed={at.eventMode === "operations"} onClick={() => changeMode("operations")}>{w("operationList")}</button>
 				<button aria-pressed={at.eventMode === "sequence"} onClick={() => changeMode("sequence")}>{w("eventSequence")}</button>

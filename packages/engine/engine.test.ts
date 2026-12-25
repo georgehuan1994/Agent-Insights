@@ -44,7 +44,7 @@ test("目录入口摘要偶然匹配凭据格式时仍按原值定位，与普�
 test("允许跨批次前向引用，发布前拒绝重复键、断开的边以及越界证据", () => {
 	const t = emptyTrace();
 	merge(t, { relations: [{ from: "id1", to: "id2", kind: "contains", confidence: "confirmed" }] });
-	assert.throws(() => validateTrace(t), /未知/);
+	assert.throws(() => validateTrace(t), { name: "ContractError", code: "contract.relationTarget" });
 	merge(t, { entities: [event(2), event(1)] });
 	validateTrace(t);
 	t.relations.push({ from: "id2", to: "id1", kind: "contains", confidence: "confirmed" });

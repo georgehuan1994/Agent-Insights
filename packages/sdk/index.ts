@@ -495,6 +495,13 @@ export interface IFiles {
 	bytes(path: string, maxBytes?: number): Promise<Uint8Array>;
 
 	/**
+	 * 从头分段读取，自动解压 `.zst`，块边界与 UTF-8 字符或物理行无关
+	 * @param path 文件相对路径
+	 * @param maxBytes 解压后最多交付的字节数，省略时读至文件结束
+	 */
+	chunks(path: string, maxBytes?: number): AsyncIterable<Uint8Array>;
+
+	/**
 	 * 核验单文件入口的资源路径
 	 * @param entry 目录中选定的文件入口
 	 * @returns 文件相对于数据根目录的路径，如 `sessions/demo01.jsonl`
@@ -515,6 +522,12 @@ export interface ISQLite {
 
 /** 数据源发现会话和还原活动时的执行上下文 */
 export interface IPluginContext {
+	/**
+	 * 将仍需补充关联的可变活动交给宿主暂存，长正文可延迟读取，后续赋值仍有效
+	 * @param entity 当前任务内正在构造的活动，调用本方法不会向引擎提交批次
+	 */
+	stage?: (entity: IEntity) => void;
+
 	/** 源文件的只读访问服务 */
 	files: IFiles;
 

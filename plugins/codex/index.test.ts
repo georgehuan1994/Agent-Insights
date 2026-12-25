@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
+import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
 import { readPlugin } from "@agent-insights/testing";
 import plugin from "./index.js";
 
@@ -423,4 +424,128 @@ test("附件不一致、标记残缺或来源不明时不按相同正文合并�
 	assert.equal(users.length, samples.length * 2);
 	assert.ok(users.every(row => row.text === "继续" && row.evidence.length === 1));
 	assert.doesNotMatch(JSON.stringify(trace), /hidden-|<\/?image|data:image|Image #1/);
+});
+
+/**
+ * 通过公开契约观察批次与资源流，不读取插件内部候选索引
+ * @param hooks 由测试提供的读取、暂存与取消检查
+ */
+function observed(hooks: {
+	/** 单个活动交付给宿主的时点 */
+	stage?: IPluginContext["stage"];
+
+	/** 每次实际打开物理日志时收到相对路径 */
+	read: (path: string) => void;
+
+	/** 每个批次交付前报告活动数量 */
+	batch: (size: number) => void;
+
+	/** 外部测试控制的取消信号 */
+	signal?: AbortSignal;
+}) {
+	return { ...plugin, source: {
+		...plugin.source!,
+		/**
+		 * 在每次资源访问和批次交付处调用相应的测试钩子
+		 * @param ctx 合成数据根的只读服务
+		 * @param entry 合成主线程入口
+		 */
+		async *open(ctx: IPluginContext, entry: IEntryPoint) {
+			for await (const batch of plugin.source!.open({
+				...ctx, stage: hooks.stage, signal: hooks.signal ?? ctx.signal,
+				/**
+				 * 跟踪物理文件的读取顺序
+				 * @param path 正在打开的相对路径
+				 */
+				async *jsonl(path) {
+					hooks.read(path);
+					yield* ctx.jsonl(path);
+				},
+			}, entry)) {
+				hooks.batch(batch.entities?.length ?? 0);
+				assert.ok(Object.values(batch).every(rows => rows.length <= 512));
+				yield batch;
+			}
+		},
+	} };
+}
+
+test("M3 跨批次核对迟到的重复键，父级交付后读取子代理并保留长输出及原始定位", async t => {
+	const { root, write } = fixture(t);
+	const call = { type: "response_item", payload: { type: "function_call", name: "exec_command", arguments: "{}", call_id: "call" } };
+	const result = { type: "response_item", payload: { type: "function_call_output", call_id: "call", output: "库存\n".repeat(8192) + "done" } };
+	const child = event("item_completed", { item: { type: "SubAgentActivity", id: "spawn", kind: "started", agent_thread_id: subagent } });
+	const same = { ...call, payload: { ...call.payload, call_id: "shared" } };
+	write(thread, [header, event("task_started"), call, same, { ...result, payload: { ...result.payload, call_id: "shared" } }, child,
+		...Array.from({ length: 1200 }, () => event("progress")), result, same, event("task_complete")], 0, true);
+	write(subagent, [{ type: "session_meta", payload: { id: subagent, parent_thread_id: thread } }, event("task_started"), call, result, event("task_complete")]);
+
+	// 捕获首次子日志打开时的父级交付总数，检查各自线程相同调用键互不干扰
+	let count = 0;
+	let parentRows: number | undefined;
+	const staged: string[] = [];
+	const source = observed({
+		batch: size => { count += size; },
+		read: path => { if (path.includes(subagent)) parentRows ??= count; },
+		stage: entity => { if (entity.attributes?.output === result.payload.output) staged.push(entity.id); },
+	});
+	const { trace } = await readPlugin(source, root, thread);
+	assert.equal(parentRows, 1208);
+	assert.equal(trace.entities.length, 1212);
+	assert.deepEqual(trace.entities.map(row => row.sequence), trace.entities.map((_, index) => index));
+	const replies = trace.relations.filter(edge => edge.kind === "respondsTo");
+	assert.deepEqual(replies.map(row => [row.from, row.to]), [[thread + "/1206", thread + "/2"], [subagent + "/3", subagent + "/2"]]);
+	assert.ok(staged.includes(thread + "/1206") && staged.includes(thread + "/2"));
+	const request = trace.entities[2]!;
+	assert.equal(request.attributes?.output, result.payload.output);
+	assert.deepEqual(request.evidence.map(ref => ref.line), [3, 1207]);
+	assert.equal(JSON.parse(request.evidence[1]!.raw!).payload.output, result.payload.output);
+	assert.equal(trace.diagnostics.find(issue => issue.entity === thread + "/4")?.candidates?.length, 2);
+});
+
+test("M3 取消批次交付后不再打开已派发的子线程", async t => {
+	const { root, write } = fixture(t);
+	const child = event("item_completed", { item: { type: "SubAgentActivity", id: "spawn", kind: "started", agent_thread_id: subagent } });
+	write(thread, [header, child, ...Array.from({ length: 900 }, () => event("progress"))]);
+	write(subagent, [{ type: "session_meta", payload: { id: subagent, parent_thread_id: thread } }]);
+	const controller = new AbortController();
+	let opened = false;
+	let received = 0;
+	const source = observed({
+		signal: controller.signal,
+		batch: () => { received++; controller.abort(); },
+		read: path => { if (path.includes(subagent)) opened = true; },
+	});
+	await assert.rejects(readPlugin(source, root, thread), { name: "AbortError" });
+	assert.equal(received, 1);
+	assert.equal(opened, false);
+});
+
+test("M3 可选子线程的序号缺口只产生派发诊断，解码或暂存故障终止构建", async t => {
+	const { root, write } = fixture(t);
+	const child = event("item_completed", { item: { type: "SubAgentActivity", id: "spawn", kind: "started", agent_thread_id: subagent } });
+	const meta = { type: "session_meta", payload: { id: subagent, parent_thread_id: thread } };
+	write(thread, [header, child]);
+	write(subagent, [meta, { ...event("progress"), ordinal: 2 }]);
+
+	// 同一份残缺历史不能独立发布，也不能把子线程内已读的前半段混入父级
+	await assert.rejects(readPlugin(plugin, root, subagent), SyntaxError);
+	const { trace } = await readPlugin(plugin, root, thread);
+	assert.equal(trace.entities.length, 2);
+	assert.equal(trace.actors.length, 1);
+	assert.ok(trace.diagnostics.some(issue => issue.entity === thread + "/1" && issue.message.includes("子代理")));
+
+	// 普通 SyntaxError 可能来自原始 JSON 解码，只能处理插件主动标明的历史边界冲突
+	write(subagent, [meta, event("progress")]);
+	const source = observed({
+		batch: () => {},
+		read: path => { if (path.includes(subagent)) throw new SyntaxError("子线程解码失败"); },
+	});
+	await assert.rejects(readPlugin(source, root, thread), /子线程解码失败/);
+	const spill = observed({
+		batch: () => {},
+		read: () => {},
+		stage: entity => { if (entity.actor === subagent) throw new Error("子线程暂存失败"); },
+	});
+	await assert.rejects(readPlugin(spill, root, thread), /子线程暂存失败/);
 });

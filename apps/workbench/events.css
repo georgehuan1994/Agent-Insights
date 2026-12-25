@@ -2,6 +2,23 @@
 .grid-wrap {
 	container:event-table / inline-size;
 }
+.page-nav {
+	flex:none;
+	gap:5px;
+	padding-inline:10px;
+	background:var(--panel);
+	border-bottom:1px solid var(--line);
+}
+.page-nav input {
+	width:7ch;
+	min-width:0;
+	height:23px;
+	padding-inline:4px;
+	font-variant-numeric:tabular-nums;
+	text-align:center;
+}
+.page-nav button { padding-inline:4px }
+.page-nav[aria-busy=true] small { color:var(--muted) }
 .reading-context {
 	flex:none;
 	display:flex;

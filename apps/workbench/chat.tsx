@@ -1,6 +1,6 @@
 import { tr, useLanguageVersion } from "./i18n.ts";
 import { quantity, tokenCount, w } from "./messages.ts";
-import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { GapButton, MatchExcerpt, type ISearchContext } from "./search.tsx";
@@ -13,7 +13,7 @@ import { Dialog, duration, elapsed, group, Markdown, ROW_HEIGHT, Status, time } 
 import { ReadingBar } from "./reading.tsx";
 import { Alert, CaretDown, CaretRight, FlatList, groups, Robot, Search, User } from "./icons.ts";
 import { useDetail } from "./inspector.tsx";
-import { inspect, move, restored, select, useApp, type ILoaded } from "./model.ts";
+import { directoryMessages, inspect, move, restored, select, update, useApp, type ILoaded } from "./model.ts";
 import "./chat.css";
 
 /**
@@ -75,7 +75,11 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 }) {
 	useLanguageVersion();
 	const long = row.text?.length === 240;
-	const [, full, error] = useDetail(snapshot, current && long ? row.id : "");
+	// 大入口首条提问可能包含长正文，自动选中不应启动整段原文传输
+	const paged = useApp(s => !!s.data?.page);
+	const [requested, setRequested] = useState<string>();
+	const reading = current && long && (!paged || requested === row.id);
+	const [, full, error] = useDetail(snapshot, reading ? row.id : "");
 	const body = full?.entity.text ?? row.text;
 	const user = messageRole(row) === "user";
 	const phase = row.attributes?.phase;
@@ -86,7 +90,7 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 	].filter(Boolean).join("、");
 	const tone = user ? "user" : phase === "final_answer" ? "final" : phase === "commentary" ? "commentary" : "assistant";
 	return <article className={"message " + tone} aria-current={current} data-entity={row.id} data-search={match ? "hit" : nearby ? "near" : undefined}
-		aria-busy={long && current && !full && !error || undefined} onClick={e => {
+		aria-busy={reading && !full && !error || undefined} onClick={e => {
 		// 复制正文时不移动焦点，也不切换右侧详情
 		if (!window.getSelection()?.isCollapsed) return;
 		e.currentTarget.closest<HTMLElement>("#events")?.focus({ preventScroll: true });
@@ -100,7 +104,7 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 		</div>
 		{body && <Markdown text={body}/>}
 		<MatchExcerpt match={match}/>
-		{long && !full && !current && <button className="more-message">{w("showFullMessage")}<CaretRight/></button>}
+		{long && !full && !reading && <button className="more-message" onClick={() => setRequested(row.id)}>{w("showFullMessage")}<CaretRight/></button>}
 		{current && error && <p className="note">{error}</p>}
 	</article>;
 });
@@ -551,12 +555,25 @@ export function MessageDirectory({ messages }: {
 	const [query, setQuery] = useState("");
 	const [limit, setLimit] = useState(80);
 	const selected = useApp(s => s.at.selected);
+	const snapshot = useApp(s => s.data?.page ? s.data.snap.id : undefined);
+	const [directory, setDirectory] = useState<IRow[]>();
+	useEffect(() => {
+		if (!open || !snapshot) return;
+		const controller = new AbortController();
+		const { signal } = controller;
+		void directoryMessages(snapshot, signal).then(rows => {
+			if (!signal.aborted) setDirectory(rows);
+		}).catch(() => {
+			if (!signal.aborted) update({ notice: w("filterQueryFailed") });
+		});
+		return () => controller.abort();
+	}, [open, snapshot]);
 	const matched = useMemo(() => {
 		if (!open) return [];
 		const term = query.trim().toLowerCase();
-		return messages.filter(row => (progress || row.attributes?.phase !== "commentary") &&
+		return (directory ?? messages).filter(row => (progress || row.attributes?.phase !== "commentary") &&
 			(!term || activityLabel(row).toLowerCase().includes(term)));
-	}, [open, messages, query, progress]);
+	}, [open, messages, directory, query, progress]);
 	return <>
 		<button className="directory-open" aria-label={w("messageList")} title={w("messageList")} aria-haspopup="dialog"
 			onClick={() => setOpen(true)}><FlatList/><span>{w("messageList")}</span><CaretDown/></button>

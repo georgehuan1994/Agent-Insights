@@ -2,9 +2,11 @@ import type { IEntity, IMeasurement, IRevision } from "@agent-insights/sdk";
 import type { IDetail, IOverview, IPage, IRow } from "./protocol.js";
 import { searchMatch, searchTerms, type ISearchTerm } from "./search.js";
 import { readProjection } from "./projection-reader.js";
-import { endpoints, operationPage, type IOperationQuery } from "./operation-query.js";
+import { operationPage, type IEndpoint, type IOperationQuery } from "./operation-query.js";
+import { searchDocuments } from "./fact-search.js";
 import { statistics, type IStatsOptions } from "./statistics.js";
 import type { IProjection } from "./projection.js";
+import { decorate, timelinePage, windowRows, type IWindow } from "./window.js";
 
 /** 快照查询所需的 SQLite 绑定值 */
 export type TBinding = string | number | null;
@@ -126,6 +128,21 @@ export class SnapshotReader {
 	/** 当前版本的规范图，空值表示旧版来源没有提供类型化事实 */
 	private projected?: IProjection | null;
 
+	/** 是否已有按实体和操作定位的端点表 */
+	private indexed?: boolean;
+
+	/** 仅保留最近一次扫描的匹配端点及行号，翻页无需重新读取正文 */
+	private factHits?: {
+		/** 当前查询表达式 */
+		q: string;
+
+		/** 由各事实实际命中的证据坐标 */
+		hits: Map<number, IEndpoint[]>;
+
+		/** 按原始顺序排列的命中活动行号 */
+		rows: number[];
+	};
+
 	/** 已打开的只读数据库 */
 	protected readonly db: IQueryDatabase;
 
@@ -160,6 +177,8 @@ export class SnapshotReader {
 	/** 释放查询连接 */
 	close() {
 		this.projected = null;
+		this.factHits = undefined;
+		this.last = undefined;
 		this.db.close();
 	}
 
@@ -174,11 +193,10 @@ export class SnapshotReader {
 	 * @param id 当前版本的实体 ID
 	 */
 	endpoints(id: string) {
-		const projection = this.projection();
-		if (!projection) return;
-		const row = projection.trace.entities.find(item => item.id === id);
-		const ids = new Set(row?.facts?.map(fact => projection.owners.get(fact.id)));
-		return projection.operations.filter(op => ids.has(op.id)).flatMap(op => endpoints(projection, op));
+		this.indexed ??= !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints_v2'").get();
+		if (!this.indexed) return;
+		return this.db.prepare("SELECT body FROM endpoints_v2 WHERE op IN (SELECT op FROM endpoints_v2 WHERE entity=?) ORDER BY n")
+			.all(id).map(row => JSON.parse(String(row.body)) as IEndpoint);
 	}
 
 	/**
@@ -199,9 +217,21 @@ export class SnapshotReader {
 		if (projection) return statistics(projection, options);
 	}
 
-	/** 提供渲染所需的轻量级关联和统计资料 */
-	summary(): IOverview {
-		return JSON.parse(String(this.db.prepare("SELECT body FROM overview").get()?.body));
+	/**
+	 * 提供指定范围的关联和统计资料
+	 * @param compact 首屏只取参与者和有界诊断
+	 */
+	summary(compact = false): IOverview {
+		return JSON.parse(String(this.db.prepare(compact ? "SELECT body FROM compact" : "SELECT body FROM overview").get()?.body));
+	}
+
+	/**
+	 * 读取一个时间轴窗口
+	 * @param options 视口坐标和定位实体
+	 * @param limit 当前宽度允许展示的最大代表行数
+	 */
+	timeline(options: IWindow, limit: number) {
+		return timelinePage(this.db, options, limit);
 	}
 
 	/**
@@ -210,10 +240,17 @@ export class SnapshotReader {
 	 * @param offset 当前页首行在结果中的下标，从 0 开始
 	 * @param limit 当前页最多返回的活动行数
 	 * @param signal 翻页、筛选切换或离开任务时的取消信号
+	 * @param options 大入口的坐标、异常筛选和可见页定位
 	 * @returns 按执行顺序排列的活动页，组合命中的请求和结果分别占一行
 	 */
-	async page(q: string, offset: number, limit: number, signal?: AbortSignal): Promise<IPage> {
+	async page(q: string, offset: number, limit: number, signal?: AbortSignal, options?: IWindow): Promise<IPage> {
 		signal?.throwIfAborted();
+		if (!q && options) {
+			const { rows, ...page } = windowRows(this.db, options, offset, limit);
+			const items = this.db.prepare("SELECT brief FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n")
+				.all(JSON.stringify(rows)).map(r => JSON.parse(String(r.brief)));
+			return decorate(this.db, { ...page, items }, options);
+		}
 		if (!q) return {
 			total: Number(this.db.prepare("SELECT count(*) AS n FROM activity").get()?.n),
 			items: this.db.prepare("SELECT brief FROM activity WHERE n>=? ORDER BY n LIMIT ?").all(offset, limit).map(r => JSON.parse(String(r.brief))),
@@ -223,19 +260,27 @@ export class SnapshotReader {
 		// 类型化条件从事实命中反查实体，禁止回退到旧版单一配对或用实体跨度替代响应时间
 		const fields = ["input", "output", "duration", "executionduration", "reportedduration", "command", "script", "role",
 			"file", "intent", "effect", "action", "status", "requeststatus", "executionstatus", "tool"];
-		if (searchTerms(q).some(term => term.field && fields.includes(term.field))) {
-			const page = this.operations({ q, offset, limit, unit: "entity" });
-			if (page) {
-				const lookup = this.db.prepare("SELECT brief FROM activity WHERE id=?");
-				const items = page.items.map(hit => {
-					const row: IRow = JSON.parse(String(lookup.get(hit.id)!.brief));
-					const first = hit.endpoints[0]?.matches[0];
-					row.hits = hit.endpoints;
-					if (first) row.match = { field: first.field, text: String(first.value) };
-					return row;
-				});
-				return { total: page.total, items };
+		const terms = searchTerms(q);
+		this.indexed ??= !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints_v2'").get();
+		if (this.indexed && terms.some(term => term.field && fields.includes(term.field))) {
+			if (this.factHits?.q !== q) {
+				const hits = await searchDocuments(this.db, terms, this.pause, signal);
+				signal?.throwIfAborted();
+				this.factHits = { q, hits, rows: [...hits.keys()].sort((a, b) => a - b) };
 			}
+			const { rows, hits } = this.factHits;
+			const window = options && windowRows(this.db, options, offset, limit, rows);
+			const lookup = this.db.prepare("SELECT brief FROM activity WHERE n=?");
+			const items = (window?.rows ?? rows.slice(offset, offset + limit)).map(n => {
+				const row: IRow = JSON.parse(String(lookup.get(n)!.brief));
+				row.hits = hits.get(n)!;
+				const first = row.hits[0]?.matches[0];
+				if (first) row.match = { field: first.field, text: String(first.value) };
+				return row;
+			});
+			if (!window || !options) return { total: rows.length, items };
+			const { rows: _, ...page } = window;
+			return decorate(this.db, { ...page, items }, options);
 		}
 		if (this.last?.q !== q) {
 			const { sql, params, content, all } = conditions(q);
@@ -272,14 +317,15 @@ export class SnapshotReader {
 			this.last = { q, rows, targets, content };
 		}
 		const { rows, targets, content } = this.last;
+		const window = options && windowRows(this.db, options, offset, limit, rows, targets);
 
 		// 命中工具名或短属性时直接使用摘要，缺少正文才逐条读取本页的完整活动
 		const items: IRow[] = [];
 		const full = this.db.prepare("SELECT full FROM activity WHERE n=?");
 		const page = this.db.prepare("SELECT n,brief,peer FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n");
-		for (const item of page.iterate(JSON.stringify(rows.slice(offset, offset + limit)))) {
+		for (const item of page.iterate(JSON.stringify(window?.rows ?? rows.slice(offset, offset + limit)))) {
 			const row: IRow = JSON.parse(String(item.brief));
-			if (content.length) {
+			if (content.length && !options?.compact) {
 				const n = Number(item.n);
 				const target = targets.get(n);
 				const paired = item.peer !== null;
@@ -289,7 +335,9 @@ export class SnapshotReader {
 			}
 			items.push(row);
 		}
-		return { total: rows.length, items };
+		if (!window || !options) return { total: rows.length, items };
+		const { rows: _, ...metadata } = window;
+		return decorate(this.db, { ...metadata, items }, options);
 	}
 
 	/**
@@ -322,15 +370,40 @@ export class SnapshotReader {
 	 * 为本机服务和浏览器只读演示生成一致的单入口详情，跨来源关联另由调用方核验
 	 * @param id 当前快照内的活动 ID
 	 * @param before 是否只查看活动发生前的状态
+	 * @param compact 仅返回已遮盖摘要，不读取正文、回放证据或请求参数
+	 * @param supplement 是否补齐分页入口在首屏省略的单项计量和版本资料
 	 */
-	detail(id: string, before: boolean): IDetail | undefined {
-		const entity = this.entity(id);
+	detail(id: string, before: boolean, compact = false, supplement = false): IDetail | undefined {
+		const brief = compact && this.db.prepare("SELECT brief FROM activity WHERE id=?").get(id);
+		const entity: IEntity | undefined = compact ? brief ? { ...JSON.parse(String(brief.brief)), evidence: [] } : undefined : this.entity(id);
 		if (!entity) return;
-		const detail: IDetail = { entity, state: this.state(entity, before), related: [], pending: false };
+		const state = this.state(entity, before);
+		const detail: IDetail = { entity, state, related: [], pending: false };
+		if (supplement && !compact) detail.materials = this.materials(id, state["最近文件版本"].map(row => row.版本));
 		const points = this.endpoints(id);
 		if (points?.length) detail.endpoints = points;
-		if (entity.kind === "tool.result") detail.request = this.request(id);
+		if (compact) detail.truncated = true;
+		else if (entity.kind === "tool.result") detail.request = this.request(id);
 		return detail;
+	}
+
+	/**
+	 * 从轻量索引提取当前检查器所需的局部概览，独立于列表的筛选和分页位置
+	 * @param id 本次查看的活动
+	 * @param recent 状态边界可见的最近版本标识
+	 */
+	private materials(id: string, recent: string[]): NonNullable<IDetail["materials"]> {
+		const measurements = this.db.prepare("SELECT summary FROM usage WHERE n=(SELECT n FROM activity WHERE id=?) ORDER BY rowid")
+			.all(id).map(row => JSON.parse(String(row.summary)));
+		const revisions = this.db.prepare("SELECT summary FROM version_index WHERE entity=? OR id IN (SELECT value FROM json_each(?)) ORDER BY rowid")
+			.all(id, JSON.stringify(recent)).map(row => JSON.parse(String(row.summary)));
+		const relations = this.db.prepare("SELECT body FROM edges WHERE src=? OR dst=? ORDER BY n")
+			.all(id, id).map(row => JSON.parse(String(row.body)));
+		// 文件版本本身已引用文件，来源不必再提供一条重复的直接关系
+		const artifacts = this.db.prepare("SELECT summary FROM artifact_index WHERE id IN " +
+			"(SELECT dst FROM edges WHERE src=? UNION SELECT value FROM json_each(?))")
+			.all(id, JSON.stringify(revisions.map(row => row.artifact))).map(row => JSON.parse(String(row.summary)));
+		return { measurements, revisions, relations, artifacts };
 	}
 
 	/**

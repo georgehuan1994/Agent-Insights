@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { ContractError, type IAnalysisBatch, type IDiagnosticV2, type IEvidenceRefV2, type IMessageRef, type IPluginV2,
+import { ContractError, type IAnalysisBatch, type IDiagnosticV2, type IEntityV2, type IEvidenceRefV2, type IMessageRef, type IPluginV2,
 	type IReadonlySnapshot, type ISessionDescriptor, type ISessionDescriptorV2, type ISnapshotTables, type TDisplayText } from "@agent-insights/sdk";
 import type { IManifest } from "./process.js";
 import type { TStagedTrace } from "./staging.js";
@@ -8,6 +8,8 @@ import { protect, publish } from "./index-store.js";
 import { safeActor, visibleRecord } from "./redact.js";
 import { project } from "./projection.js";
 import { measurements } from "./measurements.js";
+import { endpoints } from "./operation-query.js";
+import { searchDocument } from "./fact-search.js";
 
 /** 已提交快照的只读表名，原始关系与规范关系可独立回查 */
 const tables: (keyof ISnapshotTables)[] = [
@@ -111,18 +113,28 @@ export function analysisV2(plugin: IPluginV2, batch: IAnalysisBatch, source = fa
  * @param plugin 入口对应的来源声明
  * @param staged 收尾校验完成的原始批次
  * @param partial 未写完的来源尾行，保留局部提示
+ * @param projection 已在独立关联阶段完成的投影
+ * @param sample 发布期间的资源采样与取消检查
  */
-export function publishV2(file: string, id: string, plugin: IPluginV2, staged: TStagedTrace, partial: IEvidenceRefV2[]) {
+export function publishV2(file: string, id: string, plugin: IPluginV2, staged: TStagedTrace, partial: IEvidenceRefV2[],
+	projection = project(staged), sample?: () => void) {
 	// 在生成展示文本和遮盖原文前完成关联，存入同一事务的两种投影共享同一个版本
-	const { graph, owners, operations, requests, entities: carriers } = project(staged);
+	const { graph, owners, operations, requests, entities: carriers } = projection;
 	const trace = emptyTrace();
 	trace.actors = staged.actors;
 	trace.artifacts = staged.artifacts;
-	trace.entities = staged.entities.map(({ label, facts, evidence: refs, ...row }) => {
+	trace.entities = staged.entities.map(entity => {
+		const { label, facts, id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliary, attributes, keys } = entity;
 		const invoked = facts?.filter(f => f.role === "invocation") ?? [];
 		const response = invoked.length === 1 ? requests.get(graph.canonical.get(invoked[0]!.id)!) : undefined;
 		const outcome = response?.outcome;
-		return { ...row, title: label ? display(plugin, label) : row.kind, evidence: evidence(plugin, refs),
+		// 保持来源的暂存引用，发布当前行时才取出正文和证据，不把全量原文重新装回堆中
+		return { id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliary, attributes, keys,
+			title: label ? display(plugin, label) : kind,
+			/** 仅在写入当前活动时读取暂存正文 */
+			get text() { return entity.text; },
+			/** 仅在写入当前活动时生成展示证据 */
+			get evidence() { return evidence(plugin, entity.evidence); },
 			...(response && { duration: response.durationMs, outcome: outcome === "conflict" ? "unknown" as const : outcome }) };
 	});
 	const current = new Set(staged.entities.filter(row => row.scope.history === "current").map(row => row.id));
@@ -154,7 +166,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 	publish(file, trace, db => {
 		db.exec("CREATE TABLE snapshot_v2(id TEXT PRIMARY KEY, schema INTEGER, source TEXT);" +
 			"CREATE TABLE records_v2(collection TEXT, n INTEGER, body TEXT, PRIMARY KEY(collection,n)) WITHOUT ROWID;");
-		db.prepare("INSERT INTO snapshot_v2 VALUES(?, 2, ?)").run(id, plugin.id);
+		db.prepare("INSERT INTO snapshot_v2 VALUES(?, 3, ?)").run(id, plugin.id);
 		const add = db.prepare("INSERT INTO records_v2 VALUES(?, ?, ?)");
 		for (const [index, actor] of staged.actors.entries()) add.run("actors", index, JSON.stringify(safeActor(actor)));
 
@@ -165,9 +177,27 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 			if (table === "operations" || table === "facts" || table === "actors" || table === "identities" || table === "issues") continue;
 			const rows = normalized[table];
 			for (const [index, item] of rows.entries()) {
+				if (index % 256 === 0) sample?.();
 				const refs = "evidence" in item && item.evidence;
 				const body = refs ? { ...item, evidence: refs.map(protect) } : item;
-				add.run(table, index, JSON.stringify(visibleRecord(body)));
+				const record = visibleRecord(body);
+				add.run(table, index, JSON.stringify(record));
+
+				// 全图统计保留身份、时序、事实和坐标，工具输入输出仅按事实从原表读取
+				if (table === "entities") {
+					const { label, text, attributes, evidence, facts, ...carrier } = record as IEntityV2;
+					add.run("carriers", index, JSON.stringify({ ...carrier,
+						evidence: evidence.map(({ raw, ...ref }) => ref),
+						facts: facts?.map(fact => ({
+							...fact,
+							action: fact.action && { ...fact.action, input: undefined },
+							result: "result" in fact && fact.result ? { ...fact.result, output: undefined } : undefined,
+						})),
+					}));
+				} else if (table === "revisions" || table === "measurements" || table === "diagnostics") {
+					add.run("graph." + table, index, JSON.stringify({ ...record, before: undefined, after: undefined,
+						patch: undefined, evidence: refs ? refs.map(({ raw, ...ref }) => visibleRecord(ref)) : undefined }));
+				}
 			}
 		}
 		let index = 0;
@@ -184,11 +214,24 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 		}
 		for (const [entity, canonical] of graph.messages) add.run("identities", index++, JSON.stringify({ type: "entity", id: entity, canonical }));
 		for (const [n, issue] of graph.diagnostics.entries()) add.run("issues", n, JSON.stringify(issue));
+		db.exec("CREATE TABLE endpoints_v2(n INTEGER PRIMARY KEY,entity TEXT,op INTEGER,body TEXT);" +
+			"CREATE TABLE search_v2(n INTEGER PRIMARY KEY,body TEXT)");
+		const addEndpoint = db.prepare("INSERT INTO endpoints_v2(entity,op,body) VALUES(?,?,?)");
+		const addDocument = db.prepare("INSERT INTO search_v2 VALUES(?,?)");
+		const positions = new Map(entities.map((entity, i) => [entity.id, i]));
+		const local = new Map(entities.flatMap(row => row.facts?.map(fact => [fact.id, fact] as const) ?? []));
 		for (const [n, operation] of operations.entries()) {
+			if (n % 256 === 0) sample?.();
+			const points = endpoints(projection, operation);
+			for (const point of points) addEndpoint.run(point.entity, n, JSON.stringify(point));
+			const document = searchDocument(projection, operation, points, positions, local);
+			addDocument.run(n, JSON.stringify({ groups: document.groups, rows: document.rows.map(item =>
+				({ ...item, entity: visibleRecord(item.entity), fact: visibleRecord(item.fact) })) }));
 			const related = operation.related.map(edge => ({ ...edge, evidence: edge.evidence?.map(protect) }));
 			add.run("operations", n, JSON.stringify({ ...operation, related }));
 		}
-	});
+		db.exec("CREATE INDEX by_entity ON endpoints_v2(entity,op); CREATE INDEX by_op ON endpoints_v2(op)");
+	}, sample);
 }
 
 /**
@@ -201,7 +244,7 @@ export function openSnapshotV2(file: string, expected: string | undefined, signa
 	signal.throwIfAborted();
 	const db = new DatabaseSync(file, { readOnly: true });
 	try {
-		const id = db.prepare("SELECT id FROM snapshot_v2 WHERE schema=2").get()?.id;
+		const id = db.prepare("SELECT id FROM snapshot_v2 WHERE schema=3").get()?.id;
 		if (typeof id !== "string" || expected !== undefined && expected !== id) throw new ContractError("snapshot.version");
 		const query = db.prepare("SELECT body FROM records_v2 WHERE collection=? AND n>=? ORDER BY n LIMIT ?");
 		const view: IReadonlySnapshot = {

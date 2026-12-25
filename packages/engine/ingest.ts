@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 import { ContractError, validatePluginV2, validateSerializable, type IAnalysisBatch, type IEntryPointV2, type IEvidenceRefV2, type IPluginV2,
-	type IReadonlySnapshot, type ISessionDescriptorV2 } from "@agent-insights/sdk";
+	type IReadonlySnapshot, type ISessionDescriptorV2, type ITraceBatchV2 } from "@agent-insights/sdk";
 import { createContextV2 } from "./roots.js";
 import type { TStamps } from "./resources.js";
 import { TraceStage, validateAnalysis, validateEntryV2, validateSessionsV2 } from "./staging.js";
 
 /** 宿主绑定的本次只读资源与任务生命周期 */
 export interface IIngestOptions {
+	/** 将校验后的私有批次交给宿主暂存 */
+	retain?: (batch: ITraceBatchV2) => void;
+
+	/** 在批次之间检查取消并从控制通道接收新请求 */
+	checkpoint?: (stage: "read" | "parse" | "validate") => Promise<void>;
+
 	/** 默认根目录 */
 	root: string;
 
@@ -69,6 +75,7 @@ export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options:
 
 	// 每次重试重新建立读取边界及暂存区，不复用前一个版本的实体或候选键
 	for (let attempt = 0; attempt < 2; attempt++) {
+		await options.checkpoint?.("read");
 		signal.throwIfAborted();
 		stamps?.clear();
 		const context = createContextV2(plugin, root, roots ?? {}, signal, stamps);
@@ -77,12 +84,14 @@ export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options:
 			if (entry.root && !context.ctx.root(entry.root)) throw new ContractError("root.unavailable", { root: entry.root });
 			for await (const batch of stream(plugin.source.open(context.ctx, structuredClone(entry)), "open")) {
 				signal.throwIfAborted();
-				stage.append(batch);
+				stage.append(batch, options.retain);
+				await options.checkpoint?.("parse");
 			}
 
 			// 收齐批次后才允许解析前向引用，核查期间变化的源文件重新读取一次
 			signal.throwIfAborted();
 			if (!context.coherent()) continue;
+			await options.checkpoint?.("validate");
 			const trace = stage.finish();
 			signal.throwIfAborted();
 			if (!context.coherent()) continue;

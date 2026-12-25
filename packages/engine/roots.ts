@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { ContractError, type IEvidenceRefV2, type IMessageV2, type IPluginContextV2, type IPluginRoot, type IPluginV2,
 	type ITraceBatchV2 } from "@agent-insights/sdk";
 import { context, ReadBoundary, type TStamps } from "./resources.js";
@@ -10,46 +11,101 @@ interface IReadResource {
 	/** 宿主绑定的版本，不能由来源自行指定 */
 	version: string;
 
-	/** 已交付的原始或解压后字节，数据库和未解压的压缩流只可定位文件 */
-	body?: Buffer;
+	/** 当前读取任务中唯一的资源序号 */
+	slot: number;
 
-	/** 按需建立的物理行首偏移，包含空白行，单位为字节 */
-	lines?: number[];
+	/** 已经存入临时证据库的字节数，可能包含预读内容 */
+	buffered: number;
+
+	/** 已交付的原始或解压后字节数，未解压的压缩流与数据库仅能定位文件 */
+	delivered?: number;
+
+	/** 所有物理行首的零基字节偏移，包含空白行 */
+	lines: number[];
+}
+
+/** 用独立临时数据库留存跨批次的原始材料，关闭时由 SQLite 清除 */
+function evidenceStore() {
+	const db = new DatabaseSync("");
+	db.exec("PRAGMA journal_mode=OFF; PRAGMA cache_size=-2048; BEGIN;" +
+		"CREATE TABLE parts(file INTEGER, start INTEGER, body BLOB, PRIMARY KEY(file, start)) WITHOUT ROWID");
+	const insert = db.prepare("INSERT INTO parts VALUES(?,?,?)");
+	const range = db.prepare("SELECT start, body FROM parts WHERE file=? AND start >= " +
+		"(SELECT max(start) FROM parts WHERE file=? AND start<=?) AND start<? ORDER BY start");
+	let recent: {
+		/** 块所属的资源序号 */
+		slot: number;
+
+		/** 原始内容中本块的字节起点 */
+		start: number;
+
+		/** 独立于插件可变缓冲区的只读副本 */
+		body: Buffer;
+	} | undefined;
+	return {
+		/**
+		 * 同一物理日志可以多次采样或从头扫描，仅读入前缀之外的新字节
+		 * @param source 已经保留的材料范围
+		 * @param offset 当前逻辑块的字节起点
+		 * @param body 本次解压后交付的内容块
+		 */
+		append(source: IReadResource, offset: number, body: Buffer) {
+			if (offset + body.length <= source.buffered) return;
+			const chunk = body.subarray(source.buffered - offset);
+			insert.run(source.slot, source.buffered, chunk);
+			recent = { slot: source.slot, start: source.buffered, body: Buffer.from(chunk) };
+			for (let p = chunk.indexOf(10); p >= 0; p = chunk.indexOf(10, p + 1)) {
+				source.lines.push(source.buffered + p + 1);
+			}
+			source.buffered += chunk.length;
+		},
+		/**
+		 * 只在需要核对 JSON Pointer 时按字节取回目标记录
+		 * @param source 必须来自本次打开的授权根
+		 * @param start 起点，单位为字节
+		 * @param end 排他结束位置，单位为字节
+		 */
+		read(source: IReadResource, start: number, end: number) {
+			// 同一批内相邻记录通常都在当前块内，避免每个指针重复从 SQLite 复制整块
+			if (recent && recent.slot === source.slot && recent.start <= start && recent.start + recent.body.length >= end) {
+				return recent.body.toString("utf8", start - recent.start, end - recent.start);
+			}
+			const result = Buffer.alloc(end - start);
+			for (const row of range.iterate(source.slot, source.slot, start, end)) {
+				const pos = Number(row.start);
+				const chunk = row.body as Uint8Array;
+				recent = { slot: source.slot, start: pos, body: Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength) };
+				result.set(chunk.subarray(Math.max(0, start - pos), end - pos), Math.max(0, pos - start));
+			}
+			return result.toString("utf8");
+		},
+		close: () => db.close(),
+	};
 }
 
 /**
  * 校验证据坐标落在实际读入的字节范围，防止用当前记录之外的内容充当证据
  * @param source 本次读取保留的原始材料
  * @param ref 插件提交的证据
+ * @param store 任务私有的已读内容，未读取文本时不创建
  */
-function checkLocation(source: IReadResource, ref: IEvidenceRefV2) {
+function checkLocation(source: IReadResource, ref: IEvidenceRefV2, store?: ReturnType<typeof evidenceStore>) {
 	const { line, offset, pointer } = ref;
 	if (line === undefined && offset === undefined && pointer === undefined) return;
-	const { body } = source;
-	if (!body) throw new ContractError("evidence.location");
-	if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0 || offset >= body.length)) {
+	const { delivered } = source;
+	if (delivered === undefined) throw new ContractError("evidence.location");
+	if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0 || offset >= delivered)) {
 		throw new ContractError("evidence.offset");
 	}
 
 	// 只依据原文计算边界，不信任可能经过插件裁剪、遮盖或重新编码的 raw
 	let start = offset ?? 0;
-	let end = body.length;
+	let end = delivered;
 	if (line !== undefined) {
-		if (!source.lines) {
-			const lines: number[] = [];
-			let pos = 0;
-			while (pos < body.length) {
-				lines.push(pos);
-				const next = body.indexOf(10, pos);
-				if (next < 0) break;
-				pos = next + 1;
-			}
-			source.lines = lines;
-		}
 		const begin = source.lines[line - 1];
-		if (begin === undefined) throw new ContractError("evidence.line");
+		if (begin === undefined || begin >= delivered) throw new ContractError("evidence.line");
 		start = begin;
-		end = source.lines[line] ?? body.length;
+		end = Math.min(source.lines[line] ?? delivered, delivered);
 		if (offset !== undefined && offset !== start) throw new ContractError("evidence.offset");
 	}
 
@@ -57,7 +113,7 @@ function checkLocation(source: IReadResource, ref: IEvidenceRefV2) {
 	if (pointer !== undefined) {
 		let value: unknown;
 		try {
-			value = JSON.parse(body.toString("utf8", start, end));
+			value = JSON.parse(store?.read(source, start, end) ?? "");
 		} catch {
 			throw new ContractError("evidence.pointer");
 		}
@@ -115,6 +171,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 	const controls = new AbortController();
 	const active = AbortSignal.any([signal, controls.signal]);
 	const resources = new Map<string, IReadResource>();
+	let store: ReturnType<typeof evidenceStore> | undefined;
 	let sequence = 0;
 
 	/**
@@ -127,7 +184,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 		const resource = resources.get(ref.root + ":" + ref.path);
 		if (!resource) throw new ContractError("evidence.unread");
 		if (resource.version !== ref.resourceVersion) throw new ContractError("evidence.version");
-		checkLocation(resource, ref);
+		checkLocation(resource, ref, store);
 	}
 
 	/**
@@ -156,15 +213,16 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 		/**
 		 * 为当前根已读资源生成不含本机路径的版本标记
 		 * @param key 根内相对路径
-		 * @param body 允许细分定位的字节，未解压的压缩流和数据库可省略
 		 */
-		function record(key: string, body?: Buffer) {
-			const file = resolve(path, key);
+		function record(key: string): IReadResource {
 			const name = id + ":" + key;
 			const previous = resources.get(name);
-			if (previous && (previous.body?.length ?? 0) >= (body?.length ?? 0)) return;
+			if (previous) return previous;
+			const file = resolve(path, key);
 			const version = createHash("sha256").update(JSON.stringify([id, key, stamps.get(file), stamps.get(file + "-wal")])).digest("hex");
-			resources.set(name, { version, body });
+			const source = { version, slot: resources.size, buffered: 0, lines: [0] };
+			resources.set(name, source);
+			return source;
 		}
 
 		/**
@@ -181,7 +239,14 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 		// 同一根内的日志可能被预读、回放多次，每个资源只保留一个未完成末行诊断
 		const incomplete = new Set<string>();
 		const local = context(path, stamps, active, boundary, {
-			text: record,
+			chunk: (key, offset, body) => {
+				store ??= evidenceStore();
+				store.append(record(key), offset, body);
+			},
+			expose: (key, end) => {
+				const source = record(key);
+				source.delivered = Math.max(source.delivered ?? 0, end);
+			},
 			partial: (key, line) => {
 				if (incomplete.has(key)) return;
 				incomplete.add(key);
@@ -211,8 +276,9 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 				const result = await read();
 				active.throwIfAborted();
 				return result;
-			} catch {
+			} catch (error) {
 				active.throwIfAborted();
+				if (error instanceof ContractError) throw error;
 				throw new ContractError("resource.read", { root: id });
 			}
 		}
@@ -253,8 +319,17 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 				bytes: async (key, limit) => {
 					check(key, limit);
 					const bytes = await access(() => local.files.bytes(key, limit));
-					record(key, key.endsWith(".zst") ? undefined : Buffer.from(bytes));
+					record(key);
 					return bytes;
+				},
+				/**
+				 * 按需读取当前根内的内容块，提前退出时同步关闭底层读取器
+				 * @param key 当前根中的文件相对路径
+				 * @param limit 解压后允许交付的最大字节数
+				 */
+				async *chunks(key, limit) {
+					check(key, limit);
+					yield* iterate(local.files.chunks(key, limit));
 				},
 				resolve: async entry => {
 					check(entry.resource ?? "");
@@ -316,6 +391,8 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 		close: () => {
 			controls.abort();
 			boundary.close();
+			store?.close();
+			store = undefined;
 			resources.clear();
 		},
 	};

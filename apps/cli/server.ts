@@ -6,6 +6,7 @@ import { ContractError } from "@agent-insights/sdk";
 import { type ManagementService, message } from "./management.js";
 import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
+import { BuildError } from "../../packages/engine/process.js";
 import { operationPage, type IOperationQuery } from "../../packages/engine/operation-query.js";
 import { statistics } from "../../packages/engine/statistics.js";
 
@@ -85,6 +86,7 @@ function operationOptions(params: URLSearchParams): IOperationQuery {
 async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 	const params = url.searchParams;
 	const route = url.pathname.slice(5);
+	if (route === "progress") return workspace.status(params.get("entry") ?? "");
 	if (route === "catalog") {
 		if (params.get("refresh") === "1") workspace.refresh();
 		return workspace.list();
@@ -100,9 +102,16 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 		return { error: tr("cli.server.stale", "快照已失效", "Snapshot expired.") };
 	}
 	const { store } = cached;
+	const compact = params.get("compact") === "1";
+	const window = {
+		compact, issues: params.get("issues") === "1", entity: params.get("entity") ?? undefined,
+		clock: params.get("clock") ?? undefined, start: params.has("start") ? Number(params.get("start")) : undefined,
+		end: params.has("end") ? Number(params.get("end")) : undefined,
+	};
 	switch (route) {
 		case "changes": return workspace.changes(cached);
-		case "summary": return workspace.summary(cached);
+		case "summary": return workspace.summary(cached, compact);
+		case "timeline": return store.timeline(window, size(params.get("limit"), 1000, 2000));
 		case "statistics": case "operations": {
 			const peer = params.get("peer");
 			const projection = peer === null ? store.projection() : workspace.union(cached, peer);
@@ -111,18 +120,19 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 			if (route === "operations") return operationPage(projection, options);
 			const { history, actors, sources, streams, window, subtree } = options;
 			return statistics(projection, { history, actors, sources, streams, window, subtree });
-	}
+		}
 		case "events": {
 			const request = new AbortController();
 			response.once("close", () => request.abort());
 			cached.readers++;
 			try {
-				return await store.page(params.get("q") ?? "", size(params.get("offset"), 0, 1e9), size(params.get("limit"), 500, 2000), request.signal);
+				return await store.page(params.get("q") ?? "", size(params.get("offset"), 0, 1e9), size(params.get("limit"), 500, 2000),
+					request.signal, cached.snap.count > 2000 || compact || window.issues || window.clock || window.entity ? window : undefined);
 			} finally {
 				cached.readers--;
 			}
 		}
-		case "inspect": return workspace.inspect(cached, params.get("entity") ?? "", params.get("side") === "before");
+		case "inspect": return workspace.inspect(cached, params.get("entity") ?? "", params.get("side") === "before", compact);
 		case "revision": return store.revision(params.get("id") ?? "");
 		case "editor": {
 			const uri = workspace.editor(cached, params.get("entity") ?? "", Number(params.get("index")));
@@ -238,8 +248,13 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 			if (data === undefined) res.statusCode = 404;
 			res.end(JSON.stringify(data ?? { error: tr("cli.server.unknown", "未知对象", "Unknown object.") }));
 		} catch (error) {
-			if (!res.headersSent) res.writeHead(400);
-			const diagnostic = error instanceof ContractError ? { code: error.code, args: error.args } : undefined;
+			if (res.destroyed) return;
+			const diagnostic = error instanceof BuildError ? error.status : error instanceof ContractError ? { code: error.code, args: error.args } : undefined;
+			const code = diagnostic?.code;
+			const status = code === "resource.timeout" ? 504 : code === "resource.memory" || code === "resource.limit" ? 507
+				: code === "source.changed" ? 409 : code === "worker.unknown" ? 500 : code === "source.format" ? 422
+				: code === "worker.cancelled" ? 499 : 400;
+			if (!res.headersSent) res.writeHead(status);
 			res.end(JSON.stringify({ ...diagnostic,
 				error: write ? message(error) : tr("cli.server.read", "无法完成读取，请检查入口或刷新目录", "Read failed. Check the entry or refresh the catalog.") }));
 		}

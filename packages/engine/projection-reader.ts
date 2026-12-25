@@ -10,16 +10,21 @@ import type { IQueryDatabase } from "./snapshot-reader.js";
  */
 export function readProjection(db: IQueryDatabase): IProjection | undefined {
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_v2'").get()) return;
-	const header = db.prepare("SELECT source FROM snapshot_v2 WHERE schema=2").get();
+	const header = db.prepare("SELECT source FROM snapshot_v2 WHERE schema=3").get();
 	if (!header) return;
 	const query = db.prepare("SELECT body FROM records_v2 WHERE collection=? ORDER BY n");
+	const detail = db.prepare("SELECT body FROM records_v2 WHERE collection='facts' AND n=?");
 
 	/**
 	 * 按发布顺序恢复一个集合，保留事实规范组内的代表次序
 	 * @param name 由宿主指定的协议表
 	 */
 	function rows<K extends keyof ISnapshotTables>(name: K): ISnapshotTables[K][] {
-		return query.all(name).map(row => JSON.parse(String(row.body)));
+		const items: ISnapshotTables[K][] = [];
+		const table = name === "entities" ? "carriers" :
+			["revisions", "measurements", "diagnostics"].includes(name) ? "graph." + name : name;
+		for (const row of query.iterate(table)) items.push(JSON.parse(String(row.body)));
+		return items;
 	}
 	const trace = { entities: rows("entities"), actors: rows("actors"), artifacts: rows("artifacts"), revisions: rows("revisions"),
 		measurements: rows("measurements"), diagnostics: rows("diagnostics"), references: rows("references"), relations: rows("relations") };
@@ -28,7 +33,24 @@ export function readProjection(db: IQueryDatabase): IProjection | undefined {
 	const entities = new Map<string, IEntityV2>();
 	const local = new Map<string, TFact>();
 	const owners = new Map<string, string>();
+
+	// 发布端按相同的载体和事实顺序写入 facts，统计无需触碰长输出和原文证据
+	let ordinal = 0;
 	for (const row of trace.entities) for (const fact of row.facts ?? []) {
+		const n = ordinal++;
+		if (fact.action) Object.defineProperty(fact.action, "input", {
+			enumerable: true,
+
+			/** 仅在带输入条件的操作查询中读取已遮盖的参数 */
+			get() { return JSON.parse(String(detail.get(n)!.body)).action.input; },
+		});
+		if ("result" in fact && fact.result) Object.defineProperty(fact.result, "output", {
+			enumerable: true,
+
+			/** 仅在带输出条件的操作查询中读取已遮盖的结果 */
+			get() { return JSON.parse(String(detail.get(n)!.body)).result.output; },
+		});
+
 		entities.set(fact.id, row);
 		local.set(fact.id, fact);
 	}

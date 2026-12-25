@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
+import { setImmediate } from "node:timers/promises";
 import { ContractError, type IPlugin, type IPluginV2 } from "@agent-insights/sdk";
 import type { IInstallation, IJob, IReport, IResult } from "../../packages/engine/process.js";
-import { ReadBoundary, context } from "../../packages/engine/resources.js";
+import { ReadBoundary, context, withReadMetrics } from "../../packages/engine/resources.js";
+import { BuildBudget } from "../../packages/engine/budget.js";
+import { project } from "../../packages/engine/projection.js";
 import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace, type TTrace } from "../../packages/engine/contract.js";
 import { IndexStore, publish, safe } from "../../packages/engine/index-store.js";
 import { visibleRecord } from "../../packages/engine/redact.js";
@@ -32,13 +35,18 @@ async function load(config: IInstallation): Promise<IPlugin | IPluginV2> {
 /**
  * 计算插件为当前入口还原的完整内容摘要，分条编码以避免复制整份追踪
  * @param trace 经过分支和会话筛选的来源记录，不含独立分析结果
+ * @param plugin 解码器声明，缓存不能跨插件版本或投影规则复用
+ * @param budget 当前构建的资源观测
  */
-function contentVersion(trace: TTrace | TStagedTrace): string {
-	const hash = createHash("sha256");
+function contentVersion(trace: TTrace | TStagedTrace, plugin: IPlugin | IPluginV2, budget: BuildBudget): string {
+	const hash = createHash("sha256").update(JSON.stringify([plugin.id, plugin.version, plugin.apiVersion, "schema-3", "projection-2"]));
 	for (const [key, rows] of Object.entries(trace)) {
 		// 集合名和记录各占一行，JSON 字符串中的换行会被转义
 		hash.update(key).update("\n");
-		for (const row of rows) hash.update(JSON.stringify(row)).update("\n");
+		for (const [n, row] of rows.entries()) {
+			if (n % 256 === 0) budget.sample();
+			hash.update(JSON.stringify(row)).update("\n");
+		}
 	}
 	return hash.digest("hex");
 }
@@ -48,8 +56,9 @@ function contentVersion(trace: TTrace | TStagedTrace): string {
  * @param plugin 已核对安装包身份的插件
  * @param job 本次任务的授权范围和私有入口
  * @param signal 来自父进程的取消请求
+ * @param budget 当前任务的资源预算和暂存文件
  */
-async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal): Promise<IReport> {
+async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budget: BuildBudget): Promise<IReport> {
 	const report: IReport = {
 		meta: manifestV2(plugin), sessions: [], stamps: new Map(), count: 0,
 		missing: !!plugin.source && !job.input && !existsSync(job.root),
@@ -66,7 +75,22 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal): Pro
 		}
 	}
 
-	const options = { root: job.root, roots: job.roots, signal, stamps: report.stamps };
+	let checkpoint = 0;
+	const options = { root: job.root, roots: job.roots, signal, stamps: report.stamps,
+		retain: budget.append.bind(budget),
+		/**
+		 * 在小批次间合并让出事件循环的请求，避免每条记录触发一次 IPC
+		 * @param stage 当前读取阶段
+		 */
+		async checkpoint(stage: "read" | "parse" | "validate") {
+			if (stage !== budget.stage) await budget.enter(stage);
+			else if (performance.now() >= checkpoint) {
+				checkpoint = performance.now() + 25;
+				await setImmediate();
+				signal.throwIfAborted();
+			}
+		},
+	};
 	if (!job.entry) {
 		const { sessions, missing } = await discoverV2(plugin, options);
 		report.sessions = sessions.map(session => sessionV2(plugin, session));
@@ -82,11 +106,13 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal): Pro
 	report.unavailable = missing;
 
 	// 资源可用性和残行状态也影响覆盖范围，单独纳入版本，避免只比较实体正文
-	report.version = createHash("sha256").update(JSON.stringify([plugin.id, plugin.version, contentVersion(trace), missing, partial])).digest("hex");
+	report.version = createHash("sha256").update(JSON.stringify([contentVersion(trace, plugin, budget), missing, partial])).digest("hex");
 	if (!job.file) return report;
 
-	signal.throwIfAborted();
-	publishV2(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial);
+	await budget.enter("associate");
+	const projection = project(trace);
+	await budget.enter("publish");
+	publishV2(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial, projection, () => budget.sample());
 	report.count = trace.entities.length;
 	report.digest = createHash("sha256").update(JSON.stringify(trace.entities.map(row => [row.id, row.facts?.map(f => f.id)]))).digest("hex");
 	return report;
@@ -96,13 +122,14 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal): Pro
  * 按需执行目录发现、入口内容核对或构建快照，校验完成后才通知主进程
  * @param job 由本地宿主发起的工作
  * @param signal 来自父进程的取消请求
+ * @param budget 当前任务的资源采样器和暂存文件
  */
-async function execute(job: IJob, signal: AbortSignal): Promise<IReport> {
+async function execute(job: IJob, signal: AbortSignal, budget: BuildBudget): Promise<IReport> {
 	const plugin = await load(job);
 	signal.throwIfAborted();
 	if (plugin.apiVersion === 2) {
 		job.apiVersion = 2;
-		return executeV2(plugin, job, signal);
+		return executeV2(plugin, job, signal, budget);
 	}
 	const { source, analyze, ...declaration } = plugin;
 	const report: IReport = {
@@ -137,8 +164,18 @@ async function execute(job: IJob, signal: AbortSignal): Promise<IReport> {
 		if (source) {
 			const boundary = new ReadBoundary();
 			try {
-				const ctx = context(job.root, report.stamps, signal, boundary);
-				for await (const batch of source.open(ctx, job.entry)) merge(trace, batch);
+				await budget.enter("read");
+				const ctx = { ...context(job.root, report.stamps, signal, boundary), stage: budget.stageEntity.bind(budget) };
+				let next = performance.now() + 25;
+				for await (const batch of source.open(ctx, job.entry)) {
+					budget.append(batch);
+					merge(trace, batch);
+					if (performance.now() >= next) {
+						await setImmediate();
+						signal.throwIfAborted();
+						next = performance.now() + 25;
+					}
+				}
 				if (!boundary.coherent(report.stamps)) continue;
 				for (const [path, line] of boundary.partial) trace.diagnostics.push({
 					severity: "warning", message: "日志末行尚不完整，已保留此前完整记录", evidence: [{ path, line }],
@@ -148,17 +185,19 @@ async function execute(job: IJob, signal: AbortSignal): Promise<IReport> {
 			}
 		}
 		// 目录和共享索引只用于定位分支，版本只反映选中入口实际还原的内容
-		report.version = contentVersion(trace);
+		await budget.enter("validate");
+		report.version = contentVersion(trace, plugin, budget);
 		if (job.file && analyze) merge(trace, await analyze(structuredClone(trace)));
 		validateTrace(trace);
 		if (!job.file) return report;
 
-		publish(job.file, trace);
+		await budget.enter("publish");
+		publish(job.file, trace, undefined, () => budget.sample());
 		report.count = trace.entities.length;
 		report.digest = createHash("sha256").update(JSON.stringify(trace.entities.map(row => row.id))).digest("hex");
 		return report;
 	}
-	throw new Error("分析期间来源持续发生变化");
+	throw new ContractError("source.changed");
 }
 
 /**
@@ -174,13 +213,20 @@ process.once("message", (job: IJob) => {
 	process.on("message", value => {
 		if (value && typeof value === "object" && "cancel" in value && value.cancel === true) controller.abort();
 	});
-	void execute(job, controller.signal).then(report => respond({ report }), error => {
+	const budget = new BuildBudget(job.spool!, controller.signal);
+	budget.sample(true);
+	void withReadMetrics(budget.io.bind(budget), () => execute(job, controller.signal, budget)).then(async report => {
+		// 事务写完仍属候选版本，只有父进程能在确认没有取消后切换最终路径
+		await budget.enter("ready");
+		report.metrics = budget.metrics;
+		return report;
+	}).finally(() => budget.close()).then(report => respond({ report }), error => {
 		// 插件可以打包自己的 SDK，跨模块边界不能依赖同一个类实例
 		if (error?.name === "ContractError" && typeof error.code === "string" && /^[a-z][\w.-]{0,95}$/.test(error.code)) {
 			// 只转发宿主生成的参数，插件异常文本可能带有本机路径
 			const args = error instanceof ContractError ? error.args : {};
-			respond({ code: error.code, args: safe(args) });
-		} else if (job.apiVersion === 2) respond({ code: "plugin.execution" });
-		else respond({ error: safe(String(error)) });
+			respond({ stage: budget.stage, code: error.code, args: safe(args) });
+		} else if (error instanceof SyntaxError && budget.stage !== "load") respond({ stage: budget.stage, code: "source.format" });
+		else respond({ stage: budget.stage, code: budget.stage === "validate" ? "contract.invalid" : "worker.unknown" });
 	});
 });

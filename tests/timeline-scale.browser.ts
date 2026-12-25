@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { IOverview, IPage } from "../packages/engine/protocol.js";
+import type { IOverview, IPage, ITimelinePage } from "../packages/engine/protocol.js";
 import { launchBrowser } from "./browser.js";
 import { startCliServer } from "./cli-server.js";
 
@@ -50,15 +50,22 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
 
-	// 通过插件入口加载全量分页和计量，确认异常、主线和子代理都已进入工作台
-	const [first, summary] = await Promise.all([
+	// 首屏仅加载一页与有界的轨道坐标，单独核对完整索引，防止把采样量当作指标总数
+	const [first, summary, timeline] = await Promise.all([
 		page.waitForResponse(response => response.url().includes("/api/events?")),
 		page.waitForResponse(response => response.url().includes("/api/summary?")),
+		page.waitForResponse(response => response.url().includes("/api/timeline?")),
 		page.goto(url),
 	]);
 	const batch: IPage = await first.json();
-	const overview: IOverview = await summary.json();
+	const layer: ITimelinePage = await timeline.json();
+	assert.ok(layer.items.length <= 1000 && layer.measurements.length > 0 && layer.measurements.length < 29_997);
+	assert.equal((await summary.json()).measurements.length, 0);
+	const full = new URL(summary.url());
+	full.searchParams.delete("compact");
+	const overview: IOverview = await (await page.request.get(full.href, { headers: { "x-agent-insights": "1" } })).json();
 	assert.equal(batch.total, 100_000);
+	assert.equal(batch.items.length, 200);
 	assert.equal(overview.measurements.length, 29_997);
 	assert.equal(overview.relations.length, 39_996);
 	await page.getByRole("tab", { name: "事件", exact: true }).click();

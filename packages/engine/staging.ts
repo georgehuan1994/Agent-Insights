@@ -606,8 +606,9 @@ export class TraceStage {
 	/**
 	 * 逐批拒绝非法结构并复制数据，允许引用尚未到达的活动、参与者和修订
 	 * @param batch 插件本次交出的追踪数据，返回后允许插件复用输入对象
+	 * @param retain 仅由宿主在校验后迁出副本中的长字段，不改动插件的对象
 	 */
-	append(batch: ITraceBatchV2) {
+	append(batch: ITraceBatchV2, retain?: (batch: ITraceBatchV2) => void) {
 		try {
 			this.signal.throwIfAborted();
 			check(this.trace, "closed");
@@ -643,6 +644,8 @@ export class TraceStage {
 			for (const key of ["relations", "references"] as const) {
 				inspect<ILink | IKeyReference>(key, snapshot[key], row => evidence(this.plugin, row.evidence, this.verify));
 			}
+
+			retain?.(snapshot);
 
 			// 逐项转移，避免大量记录以展开参数传入时超过调用栈限制
 			for (const name of collections) {

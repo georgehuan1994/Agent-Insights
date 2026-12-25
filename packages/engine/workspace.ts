@@ -9,8 +9,8 @@ import { jointProjection } from "./joint.js";
 import type { IProjection } from "./projection.js";
 import { visibleRecord } from "./redact.js";
 import { changed, editorLocation, type TStamps } from "./resources.js";
-import { run, type IInstallation, type IManifest, type IReport } from "./process.js";
-import type { ICatalog, TChanges, IDetail, IOverview, IPluginInfo, ISessionRow, ISnapshot } from "./protocol.js";
+import { BuildError, run, type IInstallation, type IManifest, type IReport } from "./process.js";
+import type { IBuildStatus, ICatalog, TChanges, IDetail, IOverview, IPluginInfo, ISessionRow, ISnapshot } from "./protocol.js";
 
 /** 已启用插件的本次发现结果 */
 interface ISource {
@@ -150,6 +150,9 @@ export class Workspace {
 	/** 正在构建的快照 */
 	private readonly builds = new Map<string, ITask>();
 
+	/** 仅保留本次目录中每个入口最后一次构建的状态 */
+	private readonly progress = new Map<string, IBuildStatus>();
+
 	/** 本轮无法打开的关联方，防止不断重试 */
 	private readonly failures = new Set<string>();
 
@@ -194,6 +197,7 @@ export class Workspace {
 		this.controller.abort();
 		for (const task of this.builds.values()) task.controller.abort();
 		this.builds.clear();
+		this.progress.clear();
 		this.latest.clear();
 		this.joint = undefined;
 		this.failures.clear();
@@ -314,6 +318,14 @@ export class Workspace {
 	list(): ICatalog { return this.catalog; }
 
 	/**
+	 * 查询入口进度，未开始时返回装载状态
+	 * @param key 宿主签发的入口键
+	 */
+	status(key: string) {
+		if (this.targets.has(key)) return this.progress.get(key) ?? { stage: "load", code: "build.load", args: {}, retryable: false };
+	}
+
+	/**
 	 * 获取一个已发布版本，已淘汰版本由 HTTP 层报告为失效
 	 * @param id 快照标识
 	 */
@@ -431,15 +443,28 @@ export class Workspace {
 		const start = performance.now();
 		const id = randomUUID();
 		const file = join(this.folder, id + ".sqlite");
-		const { count, stamps, version } = await run({ ...target.source.config, root: target.root, entry: target.entry, file, snapshotId: id }, signal, this.worker);
-		signal.throwIfAborted();
-		if (!version) throw new Error("数据根已失效");
-		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size };
+		this.progress.delete(target.key);
+		const report = await run({ ...target.source.config, root: target.root, entry: target.entry, file, snapshotId: id }, signal, this.worker, {
+			progress: status => {
+				if (!signal.aborted && status.stage !== "ready") this.progress.set(target.key, status);
+			},
+		}).catch(error => {
+			if (error instanceof BuildError && this.builds.get(target.key)?.controller.signal === signal) this.progress.set(target.key, error.status);
+			throw error;
+		});
+		const { count, stamps, version, metrics } = report;
+		if (signal.aborted || !version) {
+			rmSync(file, { force: true });
+			signal.throwIfAborted();
+			throw new BuildError("read", "source.changed");
+		}
+		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size, metrics };
 		const cached: ICached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
 			version, checked: { entry: target.entry, stamps, result: { changed: false } },
 			generation: this.generation, readers: 0, analyses: new Map() };
 		this.joint = undefined;
 		this.latest.set(target.key, cached);
+		this.progress.set(target.key, { stage: "ready", code: "build.ready", args: {}, retryable: false, metrics });
 		this.cache.set(id, cached);
 		this.failures.delete(target.key);
 		this.prune(cached);
@@ -449,12 +474,27 @@ export class Workspace {
 	/**
 	 * 首次查询时按快照派发独立分析，故障作为局部诊断返回
 	 * @param cached 读取中的版本
+	 * @param compact 是否只读取首屏摘要
 	 */
-	summary(cached: ICached): IOverview {
-		const result = cached.store.summary();
+	summary(cached: ICached, compact = false): IOverview {
+		const result = cached.store.summary(compact);
+		if (compact) return result;
+		result.pending = this.startAnalysis(cached);
+		for (const analysis of cached.analyses.values()) {
+			if (analysis?.measurements) result.measurements = result.measurements.concat(analysis.measurements);
+			if (analysis?.diagnostics) result.diagnostics = result.diagnostics.concat(analysis.diagnostics);
+		}
+		return result;
+	}
+
+	/**
+	 * 完整概览和单项详情共用同一批分析任务，任务结束后集中确定读数口径
+	 * @param cached 分析器持有的快照及已完成的报告
+	 * @returns 是否需要等待本版分析，已过期的版本不再调度
+	 */
+	private startAnalysis(cached: ICached) {
 		const current = () => this.latest.get(cached.snap.entry) === cached && cached.generation === this.generation;
 		if (current()) {
-			result.pending = this.sources.some(s => s.info.status === "loading");
 			const owner = this.targets.get(cached.snap.entry)?.source;
 			for (const source of this.sources) {
 				const { config, meta } = source;
@@ -464,18 +504,16 @@ export class Workspace {
 				cached.analyses.set(meta.id, undefined);
 				cached.readers++;
 				void run({ ...config, input: cached.file, snapshotId: cached.snap.id }, this.controller.signal, this.worker).then(report => {
-					if (current()) cached.analyses.set(meta.id, report.analysis ?? {});
+					if (!current()) return;
+					const analysis = report.analysis ?? {};
+					if (analysis.measurements) analysis.measurements = readings(analysis.measurements);
+					cached.analyses.set(meta.id, analysis);
 				}).catch(() => {
 					if (current()) cached.analyses.set(meta.id, { diagnostics: [{ message: meta.id + " 分析失败", severity: "warning" }] });
 				}).finally(() => { cached.readers--; });
 			}
+			return this.sources.some(s => s.info.status === "loading") || [...cached.analyses.values()].some(item => !item);
 		}
-		for (const analysis of cached.analyses.values()) {
-			if (!analysis && current()) result.pending = true;
-			if (analysis?.measurements) result.measurements = result.measurements.concat(readings(analysis.measurements));
-			if (analysis?.diagnostics) result.diagnostics = result.diagnostics.concat(analysis.diagnostics);
-		}
-		return result;
 	}
 
 	/**
@@ -520,18 +558,27 @@ export class Workspace {
 	 * @param cached 选中对象所在的版本
 	 * @param id 对象标识
 	 * @param before 是否检查执行前的状态
+	 * @param compact 是否推迟读取完整材料和跨来源关联
 	 */
-	inspect(cached: ICached, id: string, before: boolean): IDetail | undefined {
-		const result = cached.store.detail(id, before);
-		if (!result) return;
+	inspect(cached: ICached, id: string, before: boolean, compact = false): IDetail | undefined {
+		const result = cached.store.detail(id, before, compact, cached.snap.count > 2000);
+		if (!result || compact) return result;
 		const { entity } = result;
+
+		// 已展开的分页详情补齐分析器的读数，不把整个概览传给检查器
+		if (result.materials) {
+			result.pending = !!this.startAnalysis(cached);
+			for (const analysis of cached.analyses.values()) {
+				for (const row of analysis?.measurements ?? []) if (row.subject === id) result.materials.measurements.push(row);
+			}
+		}
 
 		// 跨来源核对依赖对方支持的关联键，旧快照仍可查看自身记录
 		const local = this.targets.get(cached.snap.entry);
 		const keys = cached.store.keys(id);
 		if (!keys.length) return result;
 		if (!local || this.stale(cached)) return { ...result, notice: "已保留原快照，请刷新后核对关联" };
-		result.pending = this.sources.some(s => s.info.status === "loading");
+		result.pending ||= this.sources.some(s => s.info.status === "loading");
 		const candidates = new Set((local.session.keys ?? []).flatMap(k => this.peers.get(identity(k)) ?? []));
 		let executions = 0;
 		for (const peer of candidates) {

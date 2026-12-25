@@ -1,5 +1,5 @@
 import type { IContributions, IMeasurement } from "@agent-insights/sdk";
-import type { IRow } from "../../packages/engine/protocol.ts";
+import type { IRow, ITimelinePage } from "../../packages/engine/protocol.ts";
 import { activityLabel, activityParts, messageLabel, messageRole, oneLine } from "./conversation.ts";
 import { group } from "./display.tsx";
 import type { IFlameEntry, IFlameTrack, TTokenMetric } from "./flame/contract.ts";
@@ -39,8 +39,10 @@ export interface IAxis {
  * 独立时钟禁止按时间拼接，未计时活动总能在顺序轴中访问
  * @param data 分析快照
  * @param clock 用户选择的时钟域
+ * @param layer 大入口当前可见的时间层，保留全域坐标，不按采样后的位置重新编号
  */
-export function axisFor(data: Pick<ILoaded, "rows" | "byId">, clock?: string): IAxis {
+export function axisFor(data: Pick<ILoaded, "rows" | "byId">, clock?: string,
+	layer?: Pick<ITimelinePage, "clock" | "start" | "end" | "clocks">): IAxis {
 	const domains = new Map<string, number>();
 	let candidates = 0;
 	for (const row of data.rows) {
@@ -54,13 +56,13 @@ export function axisFor(data: Pick<ILoaded, "rows" | "byId">, clock?: string): I
 	const primary = clocks[0] ?? "";
 	const preferred = (domains.get(primary) ?? 0) >= candidates * 0.5 && primary ? primary : "sequence";
 	clocks.push("sequence");
-	const name = clock && clocks.includes(clock) ? clock : preferred;
+	const name = layer?.clock ?? (clock && clocks.includes(clock) ? clock : preferred);
 	const points = new Map<string, TInterval>();
 	const timingSources = new Map<string, string>();
 	let lo = Infinity, hi = -Infinity;
 	for (const [i, row] of data.rows.entries()) {
 		if (name !== "sequence" && (row.start === undefined || (row.clock ?? "unix") !== name)) continue;
-		const start = name === "sequence" ? i + 1 : row.start!;
+		const start = name === "sequence" ? layer ? row.sequence : i + 1 : row.start!;
 		const end = name === "sequence" ? start : Math.max(start, row.end ?? start + (row.duration ?? 0));
 		lo = Math.min(lo, start);
 		hi = Math.max(hi, end);
@@ -73,7 +75,8 @@ export function axisFor(data: Pick<ILoaded, "rows" | "byId">, clock?: string): I
 			if (owner && owner.start === row.start && owner.end === row.end && owner.clock === row.clock) timingSources.set(row.id, source);
 		}
 	}
-	return { name, clocks, points, timingSources, full: points.size ? [lo, Math.max(hi, lo + 1)] : [0, 1] };
+	return { name, clocks: layer?.clocks ?? clocks, points, timingSources,
+		full: layer ? [layer.start, Math.max(layer.end, layer.start + 1)] : points.size ? [lo, Math.max(hi, lo + 1)] : [0, 1] };
 }
 
 /**

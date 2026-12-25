@@ -39,10 +39,11 @@ const metadata = new Map([
  * @param side 状态边界
  * @param watching 是否正在阅读关联关系
  * @param generation 主动重新核对的代次
+ * @param compact 是否只取当前行摘要，省略原文和长输出
  */
-export function useDetail(snapshot: string, entity: string, side = "after", watching = false, generation = 0) {
+export function useDetail(snapshot: string, entity: string, side = "after", watching = false, generation = 0, compact = false) {
 	const [result, set] = useState<[string, IDetail?, string?]>();
-	const key = JSON.stringify([snapshot, entity, side, generation]);
+	const key = JSON.stringify([snapshot, entity, side, generation, compact]);
 	useEffect(() => {
 		if (!entity) return;
 		const controller = new AbortController();
@@ -51,7 +52,7 @@ export function useDetail(snapshot: string, entity: string, side = "after", watc
 		/** 查询当前活动，关联核对尚未结束或当前正在阅读关联时定期更新 */
 		const read = async () => {
 			try {
-				const next = await api<IDetail>("inspect", { snapshot, entity, side }, controller.signal);
+				const next = await api<IDetail>("inspect", { snapshot, entity, side, ...(compact && { compact: "1" }) }, controller.signal);
 				if (controller.signal.aborted) return;
 				set([key, next]);
 
@@ -63,7 +64,7 @@ export function useDetail(snapshot: string, entity: string, side = "after", watc
 		};
 		void read();
 		return () => { controller.abort(); clearTimeout(timer); };
-	}, [snapshot, entity, side, key, watching]);
+	}, [snapshot, entity, side, key, watching, compact]);
 	return result?.[0] === key ? result : [];
 }
 
@@ -568,17 +569,18 @@ function Relationships({ data, detail, recheck }: IInspector & {
 	return <>
 		<h3>{w("relationships")}{relatives.length}</h3>
 		{relatives.map((r, i) => {
-			const target = data.byId.get(r.from === id ? r.to : r.from);
+			const other = r.from === id ? r.to : r.from;
+			const target = data.byId.get(other);
 			// 已核实的读取关系指向文件，文件标识不属于活动表
 			if (r.kind === "reads" && r.from === id && r.confidence === "confirmed") {
 				const file = data.info.artifacts.find(f => f.id === r.to);
-				if (file) return <button key={i} className="relation" onClick={() => select(id, true, { view: "文件", panel: "详情" })}>
-					<small>{w("fileReadConfirmed")}</small><div className="row"><span className="truncate">{file.path}</span><i/><ArrowRight/></div>
+				if (file || data.page) return <button key={i} className="relation" onClick={() => select(id, true, { view: "文件", panel: "详情" })}>
+					<small>{w("fileReadConfirmed")}</small><div className="row"><span className="truncate">{file?.path ?? w("fileHistory")}</span><i/><ArrowRight/></div>
 				</button>;
 			}
-			return <button className="relation" key={i} disabled={!target} onClick={() => target && select(target.id, true, { view: "事件" })}>
+			return <button className="relation" key={i} disabled={!target && !data.page} onClick={() => select(other, true, { view: "事件" })}>
 				<small>{r.from === id ? w("downstream") : w("upstream")} · {r.kind} · {r.confidence === "confirmed" ? w("confirmed") : w("inferred")}</small>
-				<div className="row"><span className="truncate">{target ? activityTitle(target) : w("missingTarget")}</span><i/><ArrowRight/></div>
+				<div className="row"><span className="truncate">{target ? activityTitle(target) : data.page ? w("showEvents") : w("missingTarget")}</span><i/><ArrowRight/></div>
 			</button>;
 		})}
 		<h3>{w("otherSources")}{detail.related.length}</h3>
@@ -637,7 +639,7 @@ function OperationEvidence({ points }: {
  * 检查器跟随选择，比较基准保留其原有快照身份
  * @param props 数据来源与布局动作
  */
-export function Inspector({ data, extensions, large, toggle, onClose }: IInspector & {
+export function Inspector({ data: loaded, extensions, large, toggle, onClose }: IInspector & {
 	/** 是否已最大化 */
 	large: boolean;
 
@@ -650,7 +652,14 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 	const { at, base } = useApp();
 	const { selected, panel, record, side } = at;
 	const [generation, setGeneration] = useState(0);
-	const [, detail, error] = useDetail(data.snap.id, selected, side, panel === "关联", generation);
+	const [expanded, setExpanded] = useState<string>();
+	const key = JSON.stringify([loaded.snap.id, selected]);
+	const compact = !!loaded.page && expanded !== key && panel === "详情" && !base;
+	const [, detail, error] = useDetail(loaded.snap.id, selected, side, panel === "关联", generation, compact);
+
+	// 局部读数、版本和关系只用于本次检查与比较，不能反写当前列表或其他活动
+	const data = useMemo(() => detail?.materials ? { ...loaded, info: { ...loaded.info, ...detail.materials } } : loaded,
+		[loaded, detail?.materials]);
 	const ref = useRef<HTMLDivElement>(null);
 	const [comparing, setComparing] = useState(false);
 	const previousScroll = useRef<number | undefined>(undefined);
@@ -695,7 +704,7 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 		if (!preview) previousScroll.current = undefined;
 	}, [preview]);
 
-	const body = <div id="detail" ref={ref} className="scroll">
+	const body = <div id="detail" ref={ref} className="scroll" data-ready-entity={detail?.entity.id} data-compact={compact && !!detail || undefined}>
 		<div className="inspector-head">
 			{identity && <div className="identity">
 				<div className="row"><span>{labelText(groups[group(identity)]![0])} <span className="mono">#{identity.sequence}</span></span>
@@ -725,6 +734,9 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 				{!!detail.endpoints?.length && (panel === "详情" || panel === "证据") && <OperationEvidence points={detail.endpoints}/>}
 				{panel === "详情" && <>
 					{pinned && <p className="note">{w("baselineSetSelectAnotherActivityToCompare")}</p>}
+					{compact && detail.truncated && <button className="load-full" data-load-full onClick={() => setExpanded(key)}>
+						<TextOutput/>{w("loadFullDetail")}
+					</button>}
 					<Properties detail={detail} data={data} extensions={extensions} metrics={metrics}/>
 				</>}
 				{panel === "状态" && <StateView data={data} detail={detail} base={pinned ? undefined : base}/>}
@@ -745,7 +757,7 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 			{!embedded && <IconButton label={w("closeInspector")} icon={X} onClick={onClose ?? (() => update({ drawer: undefined }))}/>}
 		</Tabs>
 		<div className="bar inspect-foot">
-			<button disabled={!detail || pinned} onClick={() => detail && update({ base: { snapshot: data.snap.id, entry: at.entry, detail, side, measurements: metrics } })}><CompareIcon/>{pinned ? w("currentBaseline") : base ? w("replaceBaseline") : w("setAsBaseline")}</button>
+			<button disabled={!detail || pinned || !!detail.truncated} onClick={() => detail && update({ base: { snapshot: data.snap.id, entry: at.entry, detail, side, measurements: metrics } })}><CompareIcon/>{pinned ? w("currentBaseline") : base ? w("replaceBaseline") : w("setAsBaseline")}</button>
 			<i/><small>{w("link")}</small><CopyButton label={w("copyLink")} text={location.origin + location.pathname + languageQuery() + link(at)}/>
 		</div>
 	</aside>;

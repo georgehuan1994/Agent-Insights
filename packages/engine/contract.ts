@@ -119,7 +119,7 @@ export function validateTrace(trace: TTrace): void {
 	const children = new Map<string, string[]>();
 	const degree = new Map<string, number>();
 	for (const r of trace.relations) {
-		if (![r.from, r.to].every(id => objects.has(id) || files.has(id))) throw new Error("关系引用了未知对象");
+		if (![r.from, r.to].every(id => objects.has(id) || files.has(id))) throw new ContractError("contract.relationTarget");
 		if (!r.kind || !["confirmed", "inferred"].includes(r.confidence)) throw new Error("关系缺少判定");
 		if (r.kind !== "contains" || r.confidence !== "confirmed") continue;
 		const group = children.get(r.from) ?? [];

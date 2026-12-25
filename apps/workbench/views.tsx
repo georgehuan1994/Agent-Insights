@@ -15,10 +15,13 @@ import type { IAxis } from "./timeline.tsx";
 
 export { summarize };
 
+/** 统计与文件所需的最小数据集，省略对话分段和父子索引 */
+export type TScopeData = Pick<ILoaded, "snap" | "rows" | "info" | "byId">;
+
 /** 共享分析视图所需的只读信息 */
-export interface IView {
-	/** 整体索引 */
-	data: ILoaded;
+export interface IView<T = ILoaded> {
+	/** 当前视图需要的快照和索引 */
+	data: T;
 
 	/** 当前过滤结果 */
 	rows: IRow[];
@@ -56,7 +59,7 @@ function useRevision(snapshot: string, id?: string) {
  * 以文件身份分组，按保存版本展示历史，避免补入本机目录的现状
  * @param props 已选分析范围和文件清单
  */
-export function Files({ data, rows }: IView) {
+export function Files({ data, rows }: IView<TScopeData>) {
 	const at = useApp(s => s.at);
 	const [baseline, setBaseline] = useState("");
 	const [mode, setMode] = useState("差异");
@@ -89,8 +92,9 @@ export function Files({ data, rows }: IView) {
 	}, [data, subjects, at.selected, at.reveal]);
 
 	// 路径筛选同时约束文件列表、版本历史和正文，输入时不改写事件选择
-	const files = useMemo(() => artifacts.filter(f => versions.has(f.id) || reads.has(f.id) || rows.length === data.rows.length),
-		[artifacts, versions, reads, rows.length, data.rows.length]);
+	// 大入口按查询装入匹配行，仅无筛选的完整范围可以补入没有版本与读取关系的文件
+	const files = useMemo(() => artifacts.filter(f => versions.has(f.id) || reads.has(f.id) || rows.length === data.snap.count),
+		[artifacts, versions, reads, rows.length, data.snap.count]);
 	const filter = query.trim().toLowerCase();
 	const matches = useMemo(() => filter ? files.filter(f => f.path.toLowerCase().includes(filter)) : files, [files, filter]);
 	const selected = revisions.find(v => v.entity === at.selected && (!at.version || v.id === at.version) && versions.get(v.artifact)?.includes(v));
@@ -266,7 +270,7 @@ export function measure(rows: IRow[], axis: IAxis, range?: TInterval, subjects?:
  * 呈现活动组成、计量和可反查的数据质量诊断
  * @param props 当前搜索结果与概览
  */
-export function Stats({ rows, data, axis, extensions }: IView) {
+export function Stats({ rows, data, axis, extensions }: IView<TScopeData>) {
 	const range = useApp(s => s.at.range);
 	const [field, setField] = useState("kind");
 	const [limit, setLimit] = useState(100);

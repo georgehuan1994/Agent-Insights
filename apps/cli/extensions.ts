@@ -65,7 +65,7 @@ async function check(config: IInstallation, dir: string) {
 	const controller = new AbortController();
 	const pending = run(config, controller.signal);
 	controller.abort();
-	const cancelled = await pending.then(() => false, error => error.message === "已取消");
+	const cancelled = await pending.then(() => false, error => error.code === "worker.cancelled");
 	if (!cancelled) throw new Error(tr("cli.plugin.cancelCheck", "插件取消校验失败", "Cancellation check failed."));
 	console.log(tr("cli.plugin.passed", "检查通过 {id} · {entries} 个入口 · {count} 个活动 · {ms} ms",
 		"Passed {id} · {entries} entries · {count} events · {ms} ms", { id: config.id!, entries: entries.length, count, ms: Math.round(performance.now() - start) }));
