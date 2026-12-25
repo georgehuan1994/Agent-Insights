@@ -337,11 +337,11 @@ function readingPosition(selected: string) {
 	const list = document.getElementById("events");
 	if (!list) return;
 
-	// 固定祖先会遮住正文，虚拟列表在视口两端还会预先挂载若干行
+	// 固定祖先和对话摘要会遮住正文，虚拟列表在视口两端还会预先挂载若干行
 	const bounds = list.getBoundingClientRect();
 	const bottom = bounds.top + list.clientHeight;
 	let top = bounds.top;
-	for (const item of list.querySelectorAll(".event.sticky")) top = Math.max(top, item.getBoundingClientRect().bottom);
+	for (const item of list.querySelectorAll(".event.sticky,.chat-reading .reading-context")) top = Math.max(top, item.getBoundingClientRect().bottom);
 
 	// 切页或改变搜索状态时只检查屏幕附近的行，组头与首项共用标识时优先保留真实活动
 	let first: HTMLElement | undefined;

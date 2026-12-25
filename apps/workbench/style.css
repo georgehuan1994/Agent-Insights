@@ -112,6 +112,12 @@ small { white-space: nowrap; }
 .stretch { width: 100%; height: auto; min-height: 26px; white-space: normal; justify-content: flex-start; text-align: left; border-radius: 0; padding: 4px 10px; overflow-wrap: anywhere; }
 .scroll { min-height: 0; min-width: 0; flex: 1; overflow: auto; scrollbar-width: thin; }
 .virtual { position: absolute; top: 0; left: 0; width: 100%; }
+/* 对话摘要覆盖已经滚走的内容，固定层本身不改变虚拟行或滚动条的位置 */
+.conversation { container: event-table / inline-size; }
+.conversation .virtual :is(button,.message) { scroll-margin-top: calc(2 * var(--row-height)); }
+.chat-reading { position: sticky; top: 0; height: 0; z-index: 1; }
+.chat-reading .reading-context { border: 0; box-shadow: 0 1px var(--edge); }
+.chat-reading .reading-line { height: var(--row-height); }
 .empty { color: var(--muted); text-align: center; padding: 24px 12px; }
 .tag, .badge, kbd { border-radius: 3px; padding: 0 4px; background: var(--hover); color: var(--muted); font-size: 12px; height: auto; }
 .outcome { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; font-size: 12px; vertical-align: middle; }

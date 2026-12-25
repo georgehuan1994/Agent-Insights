@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { IRow } from "../packages/engine/protocol.ts";
-import { activityLabel, conversation, failuresIn, messageLabel, messageRole, processSummary, visibleLines } from "../apps/workbench/conversation.ts";
+import { activityLabel, conversation, failuresIn, messageLabel, messageRole, pinnedMessages, processSummary, readingRows, visibleLines } from "../apps/workbench/conversation.ts";
 
 /**
  * 生成独立的活动摘要，允许使用相同正文和时刻来验证标识定位
@@ -134,6 +134,30 @@ test("Copilot 同一提问下各轮次只继承提问，用户补充保留本轮
 	assert.deepEqual(chat.context.get("progress"), { turn: first, question, assistant });
 	assert.deepEqual(chat.context.get("tool"), { turn: first, question, assistant, supplement });
 	assert.deepEqual(chat.context.get("second"), { turn: second, question });
+});
+
+test("对话按原始标题底边切换摘要，补充与提问共用一行，下一条发言不会被旧摘要盖住", () => {
+	const question = activity("q", "message.user");
+	const assistant = activity("a", "message.assistant");
+	const supplement = activity("s", "message.user", { attributes: { delivery: "steering" } });
+	const update = activity("b", "message.assistant");
+	const rows = [question, assistant, supplement, activity("run", "tool"), update, activity("next", "message.user")];
+	const chat = group([activity("t", "turn"), ...rows], rows.map(row => [row.id, "t"]));
+
+	// 标题仍露出一个像素时保留原文，滚出或反向滚回同一位置时判断一致
+	const title = { id: "a", top: -4, titleBottom: 25 };
+	assert.equal(pinnedMessages(chat, [title], 24).assistant, undefined);
+	assert.equal(pinnedMessages(chat, [{ ...title, top: -5, titleBottom: 24 }], 24).assistant, assistant);
+	assert.equal(pinnedMessages(chat, [title], 24).question, question);
+
+	// 点击提问、助手、补充和执行记录时按目标去重，避免多留一行空白
+	assert.deepEqual(["q", "a", "s", "run"].map(id => readingRows(chat.context.get(id), id)), [0, 1, 2, 2]);
+	const run = { id: "run", top: -5 };
+	assert.deepEqual(pinnedMessages(chat, [run], 24), { question, supplement, assistant });
+	assert.equal(pinnedMessages(chat, [run, { id: "b", top: 30 }], 24).assistant, undefined);
+	assert.equal(pinnedMessages(chat, [{ id: "b", top: -70, titleBottom: -44 }], 24).assistant, update);
+	assert.equal(pinnedMessages(chat, [{ id: "b", top: -70 }, { id: "next", top: 10 }], 24).question, undefined);
+	assert.equal(pinnedMessages(chat, [{ id: "next", top: 0, titleBottom: 24 }], 24).assistant, undefined);
 });
 
 test("Claude Code 保留图文提问和排队补充，模型内嵌的发言更新同轮工具前文", () => {

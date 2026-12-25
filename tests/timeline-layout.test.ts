@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IFlameEntry, IFlameTrack, TFlameInterval } from "../apps/workbench/flame/contract.ts";
+import { formatTokens } from "../apps/workbench/flame/draw.ts";
 import { candidates, hitTest, type IRegion } from "../apps/workbench/flame/hit-test.ts";
 import { buckets, failed, firstVisible, layout, step } from "../apps/workbench/flame/layout.ts";
+import { quantity } from "../apps/workbench/messages.ts";
+import { getLocale, setLocale } from "../packages/i18n/index.ts";
 
 /**
  * 构造以毫秒或活动序号为坐标的合成活动
@@ -25,6 +28,26 @@ function entry(id: string, start: number, end = start): IFlameEntry {
 function region(track: IFlameTrack, item: IFlameEntry, left: number, right: number, parent?: string): IRegion {
 	return { track, entry: item, left, right, top: 0, bottom: 20, parent };
 }
+
+test("用量标签保留小额读数，按千、百万和十亿截断，不在单位边界提前进位", () => {
+	// 千位保留一位小数，达到一万后只留整数，避免相邻柱顶数字挤在一起
+	assert.deepEqual([0, 999, 1_000, 6_340, 9_999, 10_000, 22_578].map(formatTokens),
+		["0", "999", "1k", "6.3k", "9.9k", "10k", "22k"]);
+	assert.deepEqual([999_999, 1_000_000, 1_299_999, 999_999_999, 1_000_000_000].map(formatTokens),
+		["999k", "1M", "1.2M", "999M", "1B"]);
+});
+
+test("用量缩写和完整数值固定用英文格式，单位文案跟随界面语言", t => {
+	const previous = getLocale();
+	t.after(() => setLocale(previous));
+
+	// 德语通常使用点号分隔千位，可识别完整数值误用当前区域格式的情况
+	for (const locale of ["zh-CN", "en-US", "de-DE"]) {
+		setLocale(locale);
+		assert.equal(formatTokens(22_578), "22k");
+		assert.equal(quantity("tokens", 22_578), locale === "zh-CN" ? "22,578 Token" : "22,578 tokens");
+	}
+});
 
 test("输出分桶以全局起点对齐，保留真实零值、同刻读数和恰好落在会话末端的增量", () => {
 	const entries = [

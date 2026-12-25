@@ -1,6 +1,6 @@
 import { tr } from "../../../packages/i18n/index.ts";
-import { w } from "../messages.ts";
-import type { IFlameEntry, IFlameTrack, TFlameInterval } from "./contract.ts";
+import { tokenCount, w } from "../messages.ts";
+import { isTokenMetric, type IFlameEntry, type IFlameTrack, type TFlameInterval } from "./contract.ts";
 import { buckets, failed, firstVisible, step, type IRowLayout, type ISpan } from "./layout.ts";
 import type { IRegion } from "./hit-test.ts";
 
@@ -27,6 +27,9 @@ export interface IStrip {
 
 	/** 可见层数，折叠时为一层 */
 	count: number;
+
+	/** 用量行显示当前分桶刻度的标签，其他轨道省略 */
+	scale?: HTMLElement;
 }
 
 /** 当前帧的绘图参数 */
@@ -58,7 +61,19 @@ export interface IScene {
 
 const mono = '12px Consolas,"SFMono-Regular",monospace';
 const small = '11px Consolas,"SFMono-Regular",monospace';
+const tokenFont = '10px Consolas,"SFMono-Regular",monospace';
 const sans = '12px "Segoe UI","Microsoft YaHei UI",sans-serif';
+
+// 所有用量柱复用英文紧凑格式，截断到当前精度，避免在单位边界提前进位
+const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", roundingMode: "trunc" });
+
+/**
+ * 缩写柱顶和刻度上的 Token 数，悬停明细仍显示完整读数
+ * @param value 单次用量或区间合计，如 `22578` 显示为 `22k`
+ */
+export function formatTokens(value: number) {
+	return compactTokens.format(value).replace("K", "k");
+}
 
 /**
  * 格式化相对时刻或从一开始的顺序编号
@@ -78,7 +93,7 @@ export function formatTime(value: number, sequence: boolean) {
  */
 export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequence: boolean) {
 	const ctx = canvas.getContext("2d")!;
-	const cache = new Map<number, ReturnType<typeof buckets>>();
+	const cache = new WeakMap<IFlameTrack, Map<number, ReturnType<typeof buckets>>>();
 	const widths = new Map<string, number>();
 	let colors = dark;
 
@@ -203,22 +218,34 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 		}
 
 		/**
-		 * 画逐次输出或按固定区间汇总的堆叠柱，柱顶读数按高度优先避让
-		 * @param track 当前模型输出轨道
+		 * 画逐次输入或输出用量，按固定区间汇总时区分主助手和子代理
+		 * @param strip 当前用量轨道及刻度标签
 		 * @param top 轨道顶端
-		 * @param h 轨道高度
 		 */
-		function output(track: IFlameTrack, top: number, h: number) {
+		function tokens(strip: IStrip, top: number) {
+			const { row: { track }, height: h, scale } = strip;
 			const entries = track.entries;
 			const size = step(unit * 9, sequence);
-			let groups = cache.get(size);
+
+			// 相同区间的输入和输出各有独立总量与刻度，不能共享分桶结果
+			let bins = cache.get(track);
+			if (!bins) cache.set(track, bins = new Map());
+			let groups = bins.get(size);
 			if (!groups) {
 				// 连续缩放通常在相邻档位来回切换，限制每份投影保留的聚合档位
-				if (cache.size === 4) cache.delete(cache.keys().next().value!);
+				if (bins.size === 4) bins.delete(bins.keys().next().value!);
 				groups = buckets(entries, full, size, sequence);
-				cache.set(size, groups);
+				bins.set(size, groups);
 			}
 			const { result, peak } = groups;
+
+			// 相邻缩放档位的峰值可能缩写相同，按完整数值更新刻度和悬停提示
+			const rangeLabel = "0–" + tokenCount.format(peak);
+			if (scale && scale.title !== rangeLabel) {
+				scale.title = rangeLabel;
+				scale.textContent = "0–" + formatTokens(peak);
+			}
+
 			const bottom = top + h - 2;
 			const drawn: Array<[number, number, string, boolean]> = [];
 			let left = 0, right = result.length;
@@ -265,21 +292,21 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					ctx.strokeStyle = colors.active;
 					ctx.strokeRect(a - 1.5, bottom - amount - 1.5, bw + 3, amount + 2);
 				}
-				const value = String(total);
-				drawn.push([a + bw / 2, amount, value, chosen]);
+				const value = tokenCount.format(total);
+				drawn.push([a + bw / 2, amount, formatTokens(total), chosen]);
 				const range = sequence ? "#" + bin.start + "–" + Math.min(full[1], bin.start + size - 1) :
 					formatTime(bin.start - full[0], false) + "–" + formatTime(bin.end - full[0], false);
 				targets.push({
 					left: a - 2, right: a + bw + 2, top, bottom: top + h, entry, track,
 					candidates: multiple ? () => entries.slice(bin.first, bin.first + bin.count).map(e => e.id) : undefined,
-					detail: multiple ? range + (sequence ? "" : " (" + formatTime(bin.end - bin.start, false) + ")") +
-						" · " + total + " Tokens · " + w("mainAssistant") + " " + bin.main + " · " + w("subagent") + " " + bin.child :
-						(entry.child ? w("subagent") : w("mainAssistant")) + " · " + value + " Tokens"
+					detail: track.title + " · " + (multiple ? range + (sequence ? "" : " (" + formatTime(bin.end - bin.start, false) + ")") +
+						" · " + value + " Tokens · " + w("mainAssistant") + " " + tokenCount.format(bin.main) + " · " + w("subagent") + " " + tokenCount.format(bin.child) :
+						(entry.child ? w("subagent") : w("mainAssistant")) + " · " + value + " Tokens")
 				});
 			}
 
 			// 标注优先于次要刻度，密集时仍可通过悬停和键盘查看精确读数
-			ctx.font = small;
+			ctx.font = tokenFont;
 			const used = new Uint8Array(width);
 			drawn.sort((a, b) => Number(b[3]) - Number(a[3]) || b[1] - a[1]);
 			for (const [pos, amount, text, chosen] of drawn) {
@@ -508,7 +535,7 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 			const { row, height: h, count } = strip;
 			const y = strip.top + ruler - scroll;
 			if (y >= height || y + count * h <= ruler) continue;
-			if (row.track.visual === "output") output(row.track, y, h);
+			if (isTokenMetric(row.track.visual)) tokens(strip, y);
 			else {
 				const compact = row.track.visual === "agent" && count === 1;
 				for (let n = Math.max(0, Math.floor((ruler - y) / h)); n < count && y + h * n < height; n++) {

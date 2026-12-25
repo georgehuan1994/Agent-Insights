@@ -5,8 +5,9 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { GapButton, MatchExcerpt, type ISearchContext } from "./search.tsx";
 import { searchLines, type TChatLine } from "./search-results.ts";
-import { activityLabel, activityParts, failureKey, failuresIn, messageLabel, messageRole, oneLine, processSummary, visibleLines, type IConversation, type IProcessGroup } from "./conversation.ts";
-import { Dialog, duration, elapsed, group, Markdown, Status, time } from "./display.tsx";
+import { activityLabel, activityParts, failureKey, failuresIn, messageLabel, messageRole, oneLine, pinnedMessages, processSummary, readingRows, visibleLines, type IConversation, type IProcessGroup, type IReadingContext } from "./conversation.ts";
+import { Dialog, duration, elapsed, group, Markdown, ROW_HEIGHT, Status, time } from "./display.tsx";
+import { ReadingBar } from "./reading.tsx";
 import { Alert, CaretDown, CaretRight, FlatList, groups, Robot, Search, User } from "./icons.ts";
 import { useDetail } from "./inspector.tsx";
 import { inspect, move, restored, select, useApp, type ILoaded } from "./model.ts";
@@ -68,7 +69,8 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 		typeof documentCount === "number" && documentCount > 0 && quantity("documents", documentCount)
 	].filter(Boolean).join("、");
 	const tone = user ? "user" : phase === "final_answer" ? "final" : phase === "commentary" ? "commentary" : "assistant";
-	return <article className={"message " + tone} aria-current={current} data-entity={row.id} data-search={match ? "hit" : nearby ? "near" : undefined} onClick={e => {
+	return <article className={"message " + tone} aria-current={current} data-entity={row.id} data-search={match ? "hit" : nearby ? "near" : undefined}
+		aria-busy={long && current && !full && !error || undefined} onClick={e => {
 		// 复制正文时不移动焦点，也不切换右侧详情
 		if (!window.getSelection()?.isCollapsed) return;
 		e.currentTarget.closest<HTMLElement>("#events")?.focus({ preventScroll: true });
@@ -188,8 +190,32 @@ export function Chat({ data, hits, searching, search }: {
 	const currentGroup = at.reveal || hits.has(selected) || search && at.search?.browsed ? chat.owner.get(selected) : undefined;
 	const current = useMemo(() => items.findIndex(item => "activities" in item ?
 		item.id === currentGroup && !isOpen(item.id) : item.id === selected), [items, selected, currentGroup, at.expanded, opened]);
+
+	// 普通切页优先找真实活动，目标所在段仍收起时只滚到摘要
+	const reading = at.reading;
+	const destination = useMemo(() => {
+		if (!reading) return -1;
+		const group = chat.owner.get(reading);
+		return items.findIndex(item => "activities" in item ?
+			item.id === group && !isOpen(item.id) : item.id === reading);
+	}, [items, reading, chat, at.expanded, opened]);
+
+	/**
+	 * 为目标行保留已滚出视口或被筛选隐藏的主线发言
+	 * @param index 可见序列中的行号，从 0 开始
+	 * @returns 目标上方的摘要高度，单位为像素
+	 */
+	function inset(index: number) {
+		const item = items[index];
+		if (!item || "count" in item) return 0;
+		const id = "activities" in item ? index === current ? selected : item.activities[0]!.id : item.id;
+		return ROW_HEIGHT * readingRows(chat.context.get(id), id);
+	}
+
+	// 仅当筛选后的第一项已有前文时才给列表增加顶部留白，滚动过程中摘要不改变正文坐标
 	const list = useVirtualizer({
 		count: items.length, getScrollElement: () => scroller.current, overscan: 10,
+		paddingStart: inset(0), scrollPaddingStart: destination >= 0 ? inset(destination) : at.reveal ? inset(current) : ROW_HEIGHT * 2,
 		estimateSize: i => {
 			const item = items[i]!;
 			if ("count" in item) return 24;
@@ -203,22 +229,42 @@ export function Chat({ data, hits, searching, search }: {
 		}, [items, search?.matches])
 	});
 
-	// 普通切页优先找真实活动，目标所在段仍收起时只滚到摘要
-	const reading = at.reading;
-	const destination = useMemo(() => {
-		if (!reading) return -1;
-		const group = chat.owner.get(reading);
-		return items.findIndex(item => "activities" in item ?
-			item.id === group && !isOpen(item.id) : item.id === reading);
-	}, [items, reading, chat, at.expanded, opened]);
+	const [pinned, setPinned] = useState<IReadingContext>({});
+
+	/** 用顶部实际挂载的正文校正摘要，长消息在同一虚拟行内滚动时也检查标题边界 */
+	function updateReading() {
+		const node = scroller.current;
+		if (!node) return;
+		const top = node.getBoundingClientRect().top;
+		const lines = [];
+		for (const row of node.querySelectorAll<HTMLElement>("[data-reading]")) {
+			const box = row.getBoundingClientRect();
+			if (box.bottom <= top) continue;
+			if (box.top >= top + 2 * ROW_HEIGHT && lines.length) break;
+			const title = row.querySelector(".message-title");
+			lines.push({ id: row.dataset.reading!, top: box.top - top, titleBottom: title ? title.getBoundingClientRect().bottom - top : undefined });
+		}
+
+		// 滚过同一执行段时复用已显示的摘要，避免每个像素都重绘虚拟列表
+		const next = pinnedMessages(chat, lines, ROW_HEIGHT);
+		if (next.question !== pinned.question || next.supplement !== pinned.supplement || next.assistant !== pinned.assistant) setPinned(next);
+	}
 
 	// 后退使用各自的滚动位置，筛选尚未稳定时不抢先定位到旧选择
 	const last = useRef<typeof at | undefined>(undefined);
+	const pendingScroll = useRef<number | undefined>(undefined);
 	useLayoutEffect(() => {
 		if (searching) return;
 		const pos = restored("scroll");
-		if (pos !== undefined) list.scrollToOffset(pos);
-		else if (destination >= 0) {
+		pendingScroll.current = undefined;
+		if (pos !== undefined) {
+			// 长消息可能只剩预览，先挂载原消息，待正文重新测高后再恢复历史中的像素位置
+			if (current >= 0 && !chat.owner.has(selected) && data.byId.get(selected)?.text?.length === 240 &&
+				pos > (list.measurementsCache[current]?.start ?? 0)) {
+				pendingScroll.current = pos;
+				list.scrollToIndex(current, { align: "start" });
+			} else list.scrollToOffset(pos);
+		} else if (destination >= 0) {
 			// 恢复同一活动在视口中的偏移，前面的摘录和省略行已随清空一起消失
 			if (at.readingOffset !== undefined) {
 				const top = list.measurementsCache[destination]?.start ?? 0;
@@ -230,11 +276,26 @@ export function Chat({ data, hits, searching, search }: {
 				items.findIndex(item => !("activities" in item) && !("count" in item) && hits.has(item.id));
 			if (first >= 0) list.scrollToIndex(first, { align: "auto" });
 		} else if (last.current?.selected !== selected || last.current.jump !== at.jump) {
-			if (current >= 0) list.scrollToIndex(current, { align: "auto" });
+			// 长消息可能已占满视口，主动跳转时仍需回到消息标题
+			if (current >= 0) list.scrollToIndex(current, { align: at.reveal && !chat.owner.has(selected) ? "start" : "auto" });
 			else list.scrollToOffset(0);
 		}
 		last.current = at;
 	}, [selected, current, at.jump, at.query, at.readingOffset, list, destination, reading, searching, search, hits, items]);
+
+	useLayoutEffect(() => {
+		// 虚拟列表收到正文实测高度后再定位，避免滚动距离被预览阶段的最大值截断
+		if (pendingScroll.current !== undefined) {
+			const message = scroller.current?.querySelector<HTMLElement>('.message[aria-current="true"]:not([aria-busy])');
+			if (message && list.measurementsCache[current]?.size === message.offsetHeight) {
+				list.scrollToOffset(pendingScroll.current);
+				pendingScroll.current = undefined;
+			}
+		}
+
+		// 初次挂载、筛选、消息补读及窗口缩放都可能在没有滚动事件时改变标题位置
+		updateReading();
+	});
 
 	/**
 	 * 切换对话执行段，保留事件树的独立折叠状态
@@ -278,8 +339,14 @@ export function Chat({ data, hits, searching, search }: {
 	}
 
 	return <div id="events" ref={scroller} role="list" aria-label={w("conversationMessages")} tabIndex={0}
-		className="scroll event-list conversation" onKeyDown={navigate}>
+		className="scroll event-list conversation" onKeyDown={navigate} onScroll={updateReading}>
 		{!items.length && <p className="empty">{w("noMatchingActivities")}</p>}
+		<div className="chat-reading">
+			<ReadingBar context={pinned} onMessage={id => {
+				scroller.current?.focus({ preventScroll: true });
+				select(id, true);
+			}}/>
+		</div>
 		<div style={{ height: list.getTotalSize(), position: "relative" }}>
 			{list.getVirtualItems().map(v => {
 				const item = items[v.index]!;

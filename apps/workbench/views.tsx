@@ -4,13 +4,16 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ToggleGroup } from "radix-ui";
 import { ArrowRight, fileIcon, Search, X } from "./icons.ts";
-import type { IContributions, IDiagnostic, IMeasurement, IRevision } from "@agent-insights/sdk";
+import type { IContributions, IDiagnostic, IRevision } from "@agent-insights/sdk";
 import type { IRow } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, IconButton, ROW_HEIGHT, time, Summary } from "./display.tsx";
 import { activityLabel, activityTitle, failuresIn } from "./conversation.ts";
 import { diff, Evidence, Patch } from "./inspector.tsx";
+import { summarize } from "./measurements.ts";
 import { api, move, select, useApp, type TInterval, type ILoaded } from "./model.ts";
 import type { IAxis } from "./timeline.tsx";
+
+export { summarize };
 
 /** 共享分析视图所需的只读信息 */
 export interface IView {
@@ -260,34 +263,6 @@ export function measure(rows: IRow[], axis: IAxis, range?: TInterval, subjects?:
 }
 
 /**
- * 保留指标口径、单位和覆盖范围边界，同一去重键采用最后一条更新
- * @param metrics 当前范围的读数
- * @param extensions 插件指标定义
- */
-export function summarize(metrics: IMeasurement[], extensions?: IContributions) {
-	const groups = new Map<string, Map<string, IMeasurement>>();
-	for (const [i, m] of metrics.entries()) {
-		const key = JSON.stringify([m.scope, m.metric, m.mode, m.unit]);
-		if (!groups.has(key)) groups.set(key, new Map());
-		const values = groups.get(key)!;
-		const id = m.deduplicationKey === undefined ? "#" + i : "k" + m.deduplicationKey;
-		values.delete(id);
-		values.set(id, m);
-	}
-	return [...groups].map(([key, group]) => {
-		const values = [...group.values()];
-		const item = values.at(-1)!;
-		// 同一指标在本地会话和 SDK 可能采用不同计量方式，名称可共用，聚合方式必须逐项匹配
-		const definitions = extensions?.metrics?.filter(m => m.id === item.metric && m.unit === item.unit);
-		const metric = definitions?.find(m => m.mode === item.mode);
-		const rule = metric?.aggregation ?? (item.mode === "delta" ? "sum" : item.mode === "cumulative" ? "last" : "none");
-		const value = rule === "sum" && item.mode === "delta" ? values.reduce((s, m) => s + m.value, 0) :
-			rule === "last" ? item.value : rule === "max" ? values.reduce((s, m) => Math.max(s, m.value), -Infinity) : values.length === 1 ? item.value : undefined;
-		return { key, values, item, title: metric?.title ?? definitions?.[0]?.title ?? item.metric, rule, value };
-	});
-}
-
-/**
  * 呈现活动组成、计量和可反查的数据质量诊断
  * @param props 当前搜索结果与概览
  */
@@ -310,7 +285,8 @@ export function Stats({ rows, data, axis, extensions }: IView) {
 			abnormal: items.filter(r => failed.has(r.id)).length, success: items.filter(r => r.outcome === "success").length
 		})).sort((a, b) => (b.total ?? 0) - (a.total ?? 0) || b.items.length - a.items.length);
 	}, [rows, axis, range, field, subjects]);
-	const metrics = useMemo(() => summarize(data.info.measurements.filter(m => subjects.has(m.subject)), extensions), [data, subjects, extensions]);
+	const metrics = useMemo(() => summarize(data.info.measurements, extensions, subjects), [data, subjects, extensions]);
+
 	// 同一响应可多次更新用量，普通信息按内容折叠，避免淹没需要核对的诊断
 	const { diagnostics, notices } = useMemo(() => {
 		const diagnostics: IDiagnostic[] = [];

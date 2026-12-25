@@ -89,27 +89,30 @@ export function SectionToggle({ section, closed, toggle }: {
 }
 
 /**
- * 将已滚出视口的提问和助手发言固定在事件表头下，点击时按标识核对原消息
- * @param props 首条可读事件的前文、当前正文及其执行段
+ * 在对话和事件顶部显示可返回原消息的主线前文
+ * @param props 当前前文及事件页可选的排序和折叠操作
  */
-export function ReadingBar({ context, first, flat, section, toggle }: {
+export function ReadingBar({ context, first, flat, section, toggle, onMessage }: {
 	/** 当前来源与轮次中已出现的主线发言 */
 	context: IReadingContext;
 
-	/** 首条可读事件，用于避免与正文重复 */
-	first: IRow;
+	/** 首条可读事件，对话页已按标题位置去重时省略 */
+	first?: IRow;
 
 	/** 是否按列平铺排序，平铺时前文只适用于首条活动 */
-	flat: boolean;
+	flat?: boolean;
 
 	/** 当前活动紧随的主线发言对应的执行段 */
 	section?: IEventSection;
 
 	/** 收起当前执行段并回到原发言 */
-	toggle: (section: IEventSection) => void;
+	toggle?: (section: IEventSection) => void;
+
+	/** 按活动标识定位对话消息开头，事件页沿用原有的选择操作 */
+	onMessage?: (id: string) => void;
 }) {
 	const { question, assistant, supplement, turn } = context;
-	const messages = [question, supplement, assistant].filter((row): row is IRow => !!row && row.id !== first.id);
+	const messages = [question, supplement, assistant].filter((row): row is IRow => !!row && row.id !== first?.id);
 	if (!messages.length) return null;
 
 	// 有补充时提问和补充共用一行，限制固定区域占用的垂直空间
@@ -121,11 +124,11 @@ export function ReadingBar({ context, first, flat, section, toggle }: {
 				{!index && flat && <small>{w("firstLine")}</small>}
 				{!index && turn && !text.startsWith(turn.title) &&
 					<button className="reading-turn truncate" title={activityLabel(turn)} onClick={() => select(turn.id, true)}>{pluginText(turn.title, turn.titleMessage)}</button>}
-				<button className="reading-message" title={messageLabel(row) + " · " + text} onClick={() => select(row.id, true)}>
+				<button className="reading-message" title={messageLabel(row) + " · " + text} onClick={() => onMessage ? onMessage(row.id) : select(row.id, true)}>
 					{user ? <User weight="fill"/> : <Robot weight="fill"/>}
 					<b>{messageLabel(row)}</b><span className="truncate">{text}</span>
 				</button>
-				{section?.message === row && <SectionToggle section={section} closed={false} toggle={() => toggle(section)}/>}
+				{section?.message === row && toggle && <SectionToggle section={section} closed={false} toggle={() => toggle(section)}/>}
 			</div>;
 		})}
 	</div>;

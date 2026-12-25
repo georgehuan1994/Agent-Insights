@@ -1,6 +1,6 @@
 import { getLocale, setLocale, tr } from "../../../packages/i18n/index.ts";
-import { w } from "../messages.ts";
-import type { IFlameApi, IFlameCallbacks, IFlameData, TFlameInterval, IFlameState } from "./contract.ts";
+import { tokenCount, w } from "../messages.ts";
+import { isTokenMetric, type IFlameApi, type IFlameCallbacks, type IFlameData, type TFlameInterval, type IFlameState } from "./contract.ts";
 import { formatTime, painter, type IStrip } from "./draw.ts";
 import { candidates, hitTest, type IRegion } from "./hit-test.ts";
 import { layout } from "./layout.ts";
@@ -98,22 +98,39 @@ function attachScrollbar(full: TFlameInterval, change: (start: number, end: numb
 	};
 }
 
+/** 原位切换用量指标时需要保留的图表局部状态 */
+interface IMetricView {
+	/** 已收起的多层轨道键 */
+	folded: Set<string>;
+
+	/** 轨道纵向滚动量，单位为像素 */
+	scroll: number;
+
+	/** 是否恢复指标选择框的键盘焦点 */
+	focus: boolean;
+
+	/** 切换前的布局与定位状态，避免重复执行上一次定位 */
+	state: IFlameState;
+}
+
 /**
  * 在独立页面绘制一个时钟的执行记录，宿主保存视窗和筛选，图表保存像素布局
  * @param data 已完成时钟和轨道筛选的活动摘要
  * @param callbacks 工作台事件入口
+ * @param previous 仅在切换输入和输出时保留的局部状态
  */
-function mount(data: IFlameData, callbacks: IFlameCallbacks) {
+function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricView) {
 	const { full, sequence } = data;
 	const { rows, order, locations } = layout(data);
 	const paint = painter(canvas, full, sequence);
 	const events = new AbortController();
 	const { signal } = events;
-	const folded = new Set<string>();
+	const folded = previous?.folded ?? new Set<string>();
 	const strips: IStrip[] = [];
-	let state: IFlameState = { light: false, expanded: false, selected: "", marks: [] };
+	let state: IFlameState = { light: false, expanded: previous?.state.expanded ?? false, locate: previous?.state.locate, selected: "", marks: [] };
 	let view = full;
-	let frame = 0, ruler = 0, scroll = 0, extent = 0;
+	let frame = 0, ruler = 0, scroll = previous?.scroll ?? 0, extent = 0;
+	let switching = false;
 	let dragging: TFlameInterval | undefined;
 	let regions: IRegion[] = [];
 	let hover: IRegion | undefined;
@@ -205,12 +222,12 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks) {
 		const tight = !large && height < 169;
 		ruler = large ? 31 : tight ? 20 : 24;
 		document.documentElement.style.setProperty("--ruler-height", ruler + "px");
-		const heights = large ? { prompt: 38, output: 82, file: 36, command: 36, agent: 40 } :
-			tight ? { prompt: 19, output: 32, file: 17, command: 17, agent: 20 } :
-				{ prompt: 25, output: 46, file: 23, command: 23, agent: 28 };
+		const heights = large ? { prompt: 38, tokens: 82, file: 36, command: 36, agent: 40 } :
+			tight ? { prompt: 19, tokens: 32, file: 17, command: 17, agent: 20 } :
+				{ prompt: 25, tokens: 46, file: 23, command: 23, agent: 28 };
 		// 五条主轨正好占满首屏时把不足一行的余量留给读数，避免底部露出半行标题
 		const extra = height - (tight ? 125 : 169);
-		if (!large && extra > 0 && extra < 17 && strips.length >= 5 && strips.slice(0, 5).every(s => s.row.track.visual)) heights.output += extra;
+		if (!large && extra > 0 && extra < 17 && strips.length >= 5 && strips.slice(0, 5).every(s => s.row.track.visual)) heights.tokens += extra;
 		extent = 0;
 		for (const [index, strip] of strips.entries()) {
 			const { track, lanes } = strip.row;
@@ -218,7 +235,8 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks) {
 			const hidden = track.visual === "agent" ? !large : folded.has(track.key);
 			strip.count = hidden ? 1 : lanes.length;
 			strip.top = extent;
-			strip.height = track.visual ? heights[track.visual] : large ? 24 : 17;
+			const visual = isTokenMetric(track.visual) ? "tokens" : track.visual;
+			strip.height = visual ? heights[visual] : large ? 24 : 17;
 			label.style.setProperty("--offset", extent + "px");
 			label.style.setProperty("--row-height", strip.height + "px");
 			label.style.height = strip.count * strip.height + "px";
@@ -239,11 +257,24 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks) {
 	// 标题栏保持真实 DOM，折叠多层轨道后键盘焦点留在原按钮
 	for (const row of rows) {
 		const { track } = row;
+		const strip: IStrip = { row, top: 0, height: 0, count: 0 };
 		const label = document.createElement("div");
 		label.dataset.track = track.key;
 		if (track.visual) label.dataset.visual = track.visual;
 		if (row.error) label.className = "error";
-		if (row.lanes.length > 1) {
+		if (isTokenMetric(track.visual) && data.tokenTitles && callbacks.metric) {
+			// 只在两种增量均可用时提供切换，其他会话沿用普通轨道名
+			const select = document.createElement("select");
+			select.setAttribute("aria-label", w("tokenMetric"));
+			select.title = track.title;
+			for (const key of ["input", "output"] as const) select.add(new Option(data.tokenTitles[key], key));
+			select.value = track.visual;
+			select.onchange = () => {
+				switching = true;
+				callbacks.metric?.(select.value === "input" ? "input" : "output");
+			};
+			label.append(select);
+		} else if (row.lanes.length > 1) {
 			const button = document.createElement("button");
 			button.textContent = track.title;
 			button.onclick = () => {
@@ -260,9 +291,15 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks) {
 			title.textContent = title.title = track.title;
 			label.append(title);
 		}
+		if (isTokenMetric(track.visual)) {
+			label.classList.add("tokens");
+			strip.scale = document.createElement("small");
+			label.append(strip.scale);
+		}
 		labels.append(label);
-		strips.push({ row, top: 0, height: 0, count: 0 });
+		strips.push(strip);
 	}
+	if (previous?.focus) labels.querySelector("select")?.focus({ preventScroll: true });
 
 	/**
 	 * 同步本地手势产生的视窗，宿主回传同一区间时避免递归
@@ -337,12 +374,15 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks) {
 		canvas.style.cursor = "pointer";
 
 		// 堆叠柱没有单一的活动、结果或响应时刻，避免把第一条的状态标成整个区间的结果
-		const aggregate = target.track.visual === "output" && !!target.candidates;
+		const aggregate = isTokenMetric(target.track.visual) && !!target.candidates;
 		callbacks.hover(aggregate || target.expand ? undefined : entry.id);
 		const outcome = entry.outcome === "denied" ? w("denied3") : entry.outcome === "failed" ? w("failed") : entry.outcome === "success" ? w("success") : "";
 		const duration = sequence || entry.start === entry.end ? "" : formatTime(entry.end - entry.start, false);
 		const time = formatTime(sequence ? entry.start : entry.start - full[0], sequence);
-		const parts = aggregate ? [target.detail] : [target.detail, entry.title, time, duration, outcome, target.detail ? undefined : entry.value];
+		const parts = aggregate ? [target.detail] : [target.detail,
+			entry.cached === undefined ? undefined : w("cacheReadTokens") + " " + tokenCount.format(entry.cached),
+			entry.created === undefined ? undefined : w("cacheCreatedTokens") + " " + tokenCount.format(entry.created),
+			entry.title, time, duration, outcome, target.detail ? undefined : entry.value];
 		tooltip.textContent = target.expand ? w("enlargeTimeline") : parts.filter(item => item !== undefined && item !== "").join(" · ");
 		tooltip.hidden = false;
 		tooltip.style.left = Math.max(2, Math.min(innerWidth - tooltip.offsetWidth - 3, event.clientX + 10)) + "px";
@@ -466,6 +506,13 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks) {
 	resizeRows();
 
 	return {
+		/**
+		 * 仅将同一时钟内的手动指标切换视为原位更新
+		 * @param fullRange 新轨道投影使用的完整时钟区间
+		 */
+		metricView: (fullRange: TFlameInterval) => switching && fullRange === full ?
+			{ folded, scroll, state, focus: document.activeElement?.tagName === "SELECT" } : undefined,
+
 		setState: (next: IFlameState) => {
 			const locate = !!next.locate && next.locate !== state.locate;
 			const selected = locations.get(next.selected);
@@ -502,8 +549,9 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks) {
 let active: ReturnType<typeof mount> | undefined;
 const api: IFlameApi = {
 	mount: (data, callbacks) => {
+		const previous = active?.metricView(data.full);
 		api.dispose();
-		active = mount(data, callbacks);
+		active = mount(data, callbacks, previous);
 	},
 	setState: state => active?.setState(state),
 	dispose: () => {

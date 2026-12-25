@@ -6,8 +6,8 @@
 
 - [timeline-data.ts](../timeline-data.ts) 计算时钟坐标，划分轨道，确认派发与调用的归属。只有同一时钟、已确认归属且位于派发区间内的子调用才能嵌入父条带。
 - [timeline.tsx](../timeline.tsx) 管理轨道顺序、显示偏好、候选选择和工具栏。通过 [contract.ts](contract.ts) 分开传递轨道数据和交互状态，平移、缩放与选择复用同一份活动索引。
-- [layout.ts](layout.ts) 计算重叠层、并行派发和输出分桶。只汇总 `tokens.output` 的 `delta` 读数，单位为 `token`。区间锚定时钟起点，左闭右开，最后一区间包含末端。主助手和子代理分别计数。
-- [draw.ts](draw.ts) 绘制标尺、活动、输出和选中标记。每帧只登记可见图形的命中区域，[hit-test.ts](hit-test.ts) 据此识别嵌套调用和密集候选。
+- [layout.ts](layout.ts) 计算重叠层、并行派发和用量分桶。柱图只展示一个指标，优先使用 `tokens.input`，只有输出增量时使用 `tokens.output`。只汇总按 [measurements.ts](../measurements.ts) 去重后可求和的 `delta` 读数，单位为 `token`。区间锚定时钟起点，左闭右开，最后一区间包含末端。主助手和子代理分别计数。
+- [draw.ts](draw.ts) 绘制标尺、活动、用量和选中标记。输入和输出按各自的分桶峰值确定刻度。每帧只登记可见图形的命中区域，[hit-test.ts](hit-test.ts) 据此识别嵌套调用和密集候选。
 - [frame.ts](frame.ts) 管理子页面生命周期、鼠标与键盘交互、滚动条和重绘。面板放大与时间缩放分别控制可见行数和时间范围，保持已框选的分析区间。
 
 ## 离线分发与验证
