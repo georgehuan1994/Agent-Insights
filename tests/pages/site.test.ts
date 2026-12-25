@@ -194,15 +194,27 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	assert.equal(await page.locator("html").getAttribute("lang"), "en");
 });
 
-test("快速开始按页面语言展示标题、正文和演示链接，保留原中文书签", async t => {
+test("快速开始按页面语言展示在线演示、本地安装和本地开发，旧书签仍定位到安装说明", async t => {
 	const { page } = await visit(t);
 	for (const lang of ["zh-CN", "en"]) {
-		// 改名前的中文标题仍应定位本地演示，两种语言共用相同的章节标识
-		await page.goto(root + "docs/?lang=" + lang + "#在本机试用-npm-正式版");
+		// 原本地演示和会话说明的链接都应定位安装步骤，开发命令使用独立书签
+		const url = root + "docs/?lang=" + lang + "#";
 		const quick = page.locator("#quick-start");
+		for (const name of ["try-locally", "在本机试用-npm-正式版", "查看自己的会话", "本地安装"]) {
+			await page.goto(url + name);
+			assert.equal(await quick.locator("#local-sessions .alias:target").count(), 1);
+		}
+		await page.goto(url + "本地开发");
+		assert.equal(await quick.locator("#local-development .alias:target").count(), 1);
 		assert.equal(await quick.locator("h2").innerText(), lang === "en" ? "Quick start" : "快速开始");
-		assert.equal(await quick.locator("#try-locally .alias:target").count(), 1);
-		assert.equal(await quick.locator("#try-locally").innerText(), lang === "en" ? "Run the demo locally" : "本地演示");
+		assert.deepEqual(await quick.locator("h3").allInnerTexts(), lang === "en"
+			? ["Live demo", "Local installation", "Local development"]
+			: ["在线演示", "本地安装", "本地开发"]);
+
+		// 安装依赖后可选择调试或从终端启动，复制安装命令不会提前启动服务
+		const development = quick.locator("#local-development ~ p");
+		assert.equal(await development.getByText("F5", { exact: true }).count(), 1);
+		assert.equal(await development.getByText("pnpm dev", { exact: true }).count(), 1);
 
 		// 同一段的两个链接分别指向对应语言的演示，页面只应渲染其中一个
 		const link = quick.locator('a[href*="demo/"]');
@@ -215,16 +227,19 @@ test("快速开始按页面语言展示标题、正文和演示链接，保留�
 test("指南的命令按词高亮并原样复制，章节标题随滚动交接，短末章在页底正确选中", async t => {
 	const { page } = await visit(t);
 	await page.emulateMedia({ colorScheme: "dark" });
-	await page.goto(root + "docs/?lang=zh-CN#try-locally");
+	await page.goto(root + "docs/?lang=zh-CN#local-sessions");
 
 	// 只捕获本页复制结果，不访问操作系统的剪贴板
 	await page.evaluate(() => {
 		navigator.clipboard.writeText = async text => sessionStorage.setItem("copy", text);
 	});
-	const blocks = page.locator("article .terminal");
-	assert.equal(await blocks.first().locator(".tok-program").innerText(), "npx");
-	assert.deepEqual(await blocks.first().locator(".tok-flag").allTextContents(), ["--bundled", "--demo"]);
-	const commands = ["npx @agent-insights/cli@latest --bundled --demo", "npm install -g @agent-insights/cli\nainsights"];
+	const blocks = page.locator("#quick-start .terminal");
+	assert.deepEqual(await blocks.first().locator(".tok-program").allTextContents(), ["npm", "ainsights"]);
+	assert.deepEqual(await blocks.last().locator(".tok-flag").allTextContents(), ["--frozen-lockfile"]);
+	const commands = [
+		"npm install -g @agent-insights/cli\nainsights",
+		"git clone https://github.com/georgehuan1994/Agent-Insights.git\ncd Agent-Insights\npnpm install --frozen-lockfile"
+	];
 	for (const [index, command] of commands.entries()) {
 		const block = blocks.nth(index);
 		await block.getByRole("button", { name: "复制命令" }).click();

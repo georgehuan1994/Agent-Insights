@@ -13,10 +13,10 @@
 </p>
 
 <p align="center">
-  <a href="https://georgehuan1994.github.io/Agent-Insights/?lang=en">产品主页 Home</a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/?lang=en">官方网站 Official website</a> ·
   <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en">在线演示 Demo</a> ·
   <a href="#快速开始">快速开始 Quick start</a> ·
-  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/?lang=en">交互指南 Interactive guide</a>
+  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/?lang=en">用户指南 User guide</a>
 </p>
 
 Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe Editor** 的会话日志整理成可搜索的时间轴，串联对话、工具调用、子代理活动和文件改动。<br>
@@ -41,20 +41,15 @@ Why did the agent search the entire project for a two-line change? Did it read f
 在默认的 TAA 拖影案例中，打开「文件」，对照时间轴确认助手是否等到用户授权后才修改着色器。<br>
 In the TAA ghosting example that opens first, go to **Files** and check the timeline. Did the assistant wait for approval before editing the shader?
 
+<a name="try-locally"></a>
 <a name="在本机试用-npm-正式版"></a>
+<a name="查看自己的会话"></a>
+<a name="本地安装"></a>
 
-### 本地演示 · Run the demo locally
+### 本地安装 · Local installation
 
 本地运行需要 [Node.js](https://nodejs.org/zh-cn/download) 22.23.2 或更高版本及 npm，支持 Windows、macOS 和 Linux。<br>
 To run locally on Windows, macOS, or Linux, you’ll need [Node.js](https://nodejs.org/en/download) 22.23.2 or later and npm.
-
-```powershell
-npx @agent-insights/cli@latest --bundled --demo
-```
-
-<a name="查看自己的会话"></a>
-
-### 查看自己的会话 · Explore your own sessions
 
 安装 CLI 并启动工作台，浏览器默认打开 [http://127.0.0.1:4317](http://127.0.0.1:4317/)。<br>
 Install the CLI and start the workbench. It opens [http://127.0.0.1:4317](http://127.0.0.1:4317/) in your browser by default.
@@ -64,11 +59,27 @@ npm install -g @agent-insights/cli
 ainsights
 ```
 
-按 `Ctrl+P` 搜索项目或会话，按 `Ctrl+K` 打开命令面板。在终端按 `Ctrl+C` 停止服务。<br>
-Press `Ctrl+P` to find a project or session and `Ctrl+K` to open the command palette. Press `Ctrl+C` in the terminal to stop the server.
-
 端口被占用时，运行 `ainsights --port 0` 自动选择可用端口。加上 `--no-open` 可避免自动打开浏览器。<br>
 If the port is busy, run `ainsights --port 0` to pick a free one. Add `--no-open` to keep the browser from opening automatically.
+
+<a name="本地开发"></a>
+
+### 本地开发 · Local development
+
+准备好 Git、Node.js 22.23.2 或更高版本和 [pnpm](https://pnpm.io/zh/installation)，然后克隆仓库并安装依赖。<br>
+With Git, Node.js 22.23.2 or later, and [pnpm](https://pnpm.io/installation) installed, clone the repository and install dependencies.
+
+```sh
+git clone https://github.com/georgehuan1994/Agent-Insights.git
+cd Agent-Insights
+pnpm install --frozen-lockfile
+```
+
+**VS Code 调试**　安装依赖后，用 VS Code 打开仓库根目录，按 `F5` 即可启动调试。VS Code 会自动构建项目、启动服务，并在浏览器中打开工作台。<br>
+**Debug in VS Code**　After installing dependencies, open the repository root in VS Code and press `F5` to start debugging. VS Code builds the project, starts the server, and opens the workbench in your browser.
+
+**终端运行**　在仓库根目录运行 `pnpm dev` 构建并启动工作台。修改源码后，按 `Ctrl+C` 停止服务，再次运行该命令。要用合成数据调试，可运行 `pnpm dev --demo`。<br>
+**Run in a terminal**　Run `pnpm dev` from the repository root to build and start the workbench. After editing the source, press `Ctrl+C` to stop the server and rerun the command. To debug with sample data, run `pnpm dev --demo`.
 
 <a name="复盘一次任务"></a>
 
@@ -128,15 +139,10 @@ Run `ainsights serve` to start a personal server. By default, it listens only on
 
 ## 开发与贡献 · Development and contributing
 
-在仓库根目录用 pnpm 安装依赖并启动演示工作台。<br>
-From the repository root, use pnpm to install dependencies and start the workbench with demo data.
+欢迎提交 PR 修复问题、改进功能或完善文档。提交前请阅读[贡献指南](CONTRIBUTING.md)。<br>
+We welcome pull requests for bug fixes, feature improvements, and documentation updates. Please read the [contributing guide](CONTRIBUTING.md) before opening a PR.
 
-```sh
-pnpm install --frozen-lockfile
-pnpm dev --demo
-```
-
-- [贡献指南 Contributing](CONTRIBUTING.md) · [架构与产品设计 Architecture and product design](docs/architecture/design-v2.md) · [发布流程 Release process](docs/release.md)
+- [架构与产品设计 Architecture and product design](docs/architecture/design-v2.md) · [发布流程 Release process](docs/release.md)
 - [插件开发指南 Plugin development guide](docs/architecture/plugin-development.md) · [Plugin SDK](https://www.npmjs.com/package/@agent-insights/sdk) · [测试工具 Testing tools](https://www.npmjs.com/package/@agent-insights/testing)
 
 <a name="许可证"></a>
