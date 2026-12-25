@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { activeLanguages, languageProjection, languages, manageLanguage } from "../apps/cli/settings.ts";
 import { pluginText, selectPlugin, w } from "../apps/workbench/messages.ts";
 import { getLocale, setLanguagePacks, setLocale } from "../packages/i18n/index.ts";
-import { decoder as claude } from "../plugins/claude-code/index.ts";
+import claude from "../plugins/claude-code/index.ts";
 
 test("M4 G19 同地区离线补译保留原包，错误占位符逐键回退且不能改写原文件确认", async t => {
 	const root = mkdtempSync(join(tmpdir(), "ainsights-m0-lang-"));
@@ -18,7 +18,7 @@ test("M4 G19 同地区离线补译保留原包，错误占位符逐键回退且�
 	t.after(() => {
 		if (original === undefined) delete process.env.AGENT_INSIGHTS_MARKET;
 		else process.env.AGENT_INSIGHTS_MARKET = original;
-		selectPlugin("");
+		selectPlugin();
 		setLanguagePacks([]);
 		setLocale(locale);
 		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
@@ -27,7 +27,7 @@ test("M4 G19 同地区离线补译保留原包，错误占位符逐键回退且�
 	// 只从临时市场读包，使用未装包时的内置提示核对受保护文案
 	process.env.AGENT_INSIGHTS_MARKET = catalog;
 	setLocale("ja");
-	selectPlugin(claude.id, claude.translations);
+	selectPlugin(claude);
 	const prompt = w("openOriginalFileInVsCode");
 	const warning = w("theOriginalFileMayContainInformationRedacted");
 

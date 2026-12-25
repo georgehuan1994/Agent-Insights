@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
-import { readPlugin } from "@agent-insights/testing";
+import { readDecoder } from "@agent-insights/testing";
 import { decoder as plugin } from "./index.js";
 
 const thread = "019b6000-1111-7000-8000-000000000001";
@@ -68,7 +68,7 @@ test("历史分支用解压字节和排他序号同时截断，507 + 169 行还�
 	db.exec("CREATE TABLE threads(id TEXT, rollout_path TEXT)");
 	db.prepare("INSERT INTO threads VALUES(?,?)").run(thread, next.path);
 	db.close();
-	const { trace, sessions } = await readPlugin(plugin, root, branch);
+	const { trace, sessions } = await readDecoder(plugin, root, branch);
 	assert.equal(sessions.length, 1);
 	assert.equal(sessions[0]?.entries.length, 2);
 	assert.equal(sessions[0]?.preferred, branch);
@@ -82,7 +82,7 @@ test("历史分支用解压字节和排他序号同时截断，507 + 169 行还�
 	// 相同的序号无法掩盖一个字节的偏差
 	base.end_byte_offset--;
 	write(thread + "_" + branch, [meta], 500);
-	await assert.rejects(readPlugin(plugin, root, branch), /字节/);
+	await assert.rejects(readDecoder(plugin, root, branch), /字节/);
 });
 
 test("并行命令独立计时，执行条目不依照文本或时间猜测调用方", async t => {
@@ -96,7 +96,7 @@ test("并行命令独立计时，执行条目不依照文本或时间猜测调�
 	}));
 	const results = [2, 0, 1].map(i => ({ type: "response_item", payload: { type: "function_call_output", call_id: "call_" + i, output: i } }));
 	write(thread, [header, event("task_started"), ...calls, ...commands, ...results, event("task_complete")]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const runs = trace.entities.filter(e => e.kind === "command");
 	assert.equal(Math.max(...runs.map(e => e.end!)) - Math.min(...runs.map(e => e.start!)), 1710);
 	assert.equal(runs.reduce((sum, run) => sum + run.duration!, 0), 4787);
@@ -118,7 +118,7 @@ test("区分继承片段、同一响应的重复明细、压缩读数和独立�
 		event("token_count", { info: { last_token_usage: { total_tokens: 21 } } }), event("task_complete")]);
 	write(subagent, [{ type: "session_meta", payload: { id: subagent, parent_thread_id: thread, subagent_history_start_ordinal: 3 } },
 		header, usage, event("task_started"), event("task_complete")]);
-	const { trace } = await readPlugin(plugin, root, thread);
+	const { trace } = await readDecoder(plugin, root, thread);
 	assert.equal(trace.actors.length, 2);
 	assert.deepEqual(trace.entities.find(e => e.attributes?.activity === "started")?.titleMessage,
 		{ key: "subagentActivity", args: { kind: "started" } });
@@ -152,7 +152,7 @@ test("逐块识别项目说明、环境和真实提问，保留原消息及上�
 	write(thread, [header, event("task_started"), response, completed, event("task_complete")]);
 
 	// 混合消息的两条上下文使用块位置，原有用户消息的行号标识不变
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const rows = trace.entities.filter(row => row.kind === "context" || row.kind === "message.user");
 	assert.deepEqual(rows.map(row => row.title), ["AGENTS.md 项目指令", "环境说明", "用户", "用户"]);
 	assert.deepEqual(rows.map(row => row.id), [thread + "/2/context/0", thread + "/2/context/1", thread + "/2", thread + "/3"]);
@@ -179,7 +179,7 @@ test("线程快照与配置更新仅提取模型、工作目录和允许展示�
 		model: "demo", cwd: "D:\\库存", approval_policy: "on-request", env: { HOME: "hidden-home" },
 		permission_profile: { details: "hidden-permissions" }
 	} }), { type: "response_item", payload: { type: "configuration_update", reasoning: { effort: "high", content: "hidden-content" } } }]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	assert.equal(trace.entities[1]?.attributes?.model, "demo");
 	assert.equal(trace.entities[1]?.attributes?.approval, "on-request");
 	assert.equal(trace.entities[2]?.attributes?.effort, "high");
@@ -205,7 +205,7 @@ test("权限、开发者和系统指令各自保留正文和证据，不混入�
 		] }
 	];
 	write(thread, [header, ...messages.map(data => ({ type: "response_item", payload: { type: "message", ...data } }))]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	assert.deepEqual(trace.entities.slice(1, 7).map(row => row.title),
 		["用户项目约定", "权限说明", "开发者指令", "系统指令", "非文本上下文", "未识别的上下文"]);
 	assert.match(trace.entities[1]!.text!, /使用制表符/);
@@ -244,7 +244,7 @@ test("工具声明按清单统计，缺失与零项分开，状态更新只使�
 		...states.map(payload => ({ type: "world_state", payload })),
 		{ type: "response_item", payload: { type: "function_call", name: "exec", call_id: "call_1", arguments: "{}" } }
 	]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const tools = trace.entities.filter(row => row.attributes?.sourceType === "additional_tools");
 	assert.deepEqual(tools.map(row => row.attributes?.toolCount), [2, 0, undefined, undefined]);
 	assert.deepEqual(tools[0]?.attributes?.tools, ["exec"]);
@@ -276,7 +276,7 @@ test("双写顺序不影响已确认的阶段，重复标识与无标识短句�
 	const ambiguous = event("item_completed", { item: { type: "AgentMessage", id: "duplicate", content: text, phase: "final_answer" } });
 	const anonymous = { type: "response_item", payload: { type: "message", role: "assistant", content: text } };
 	write(thread, [header, event("task_started"), ...messages, repeated, ambiguous, repeated, anonymous, anonymous, event("turn_aborted")]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const replies = trace.entities.filter(row => row.kind === "message.assistant");
 	assert.deepEqual(replies.map(row => row.attributes?.phase), [...phases, undefined, "final_answer", undefined, undefined, undefined]);
 	assert.deepEqual(replies.map(row => row.evidence.length), [2, 2, 2, 1, 1, 1, 1, 1]);
@@ -309,7 +309,7 @@ test("相邻用户双写按两种标识配对，正序和逆序都保留首行�
 	write(thread, [header, event("task_started"), first.response, first.completed, second.completed, second.response, event("task_complete")]);
 
 	// 两次实际提交的文字相同，各保留一次，不能以正文为键合并整轮
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const users = trace.entities.filter(row => row.kind === "message.user");
 	assert.deepEqual(users.map(row => row.id), [thread + "/2", thread + "/4"]);
 	assert.deepEqual(users.map(row => row.evidence.map(ref => ref.line)), [[3, 4], [5, 6]]);
@@ -351,7 +351,7 @@ test("不同标识的用户短句在上下文、轮次、来源、时间或相�
 		ambiguous.response, ambiguous.completed, alternate.response, duplicate.response, duplicate.completed, event("other"),
 		duplicate.response, uncertain.response, uncertain.completed, other.response, other.completed, text.response, text.completed,
 		event("task_complete")]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const users = trace.entities.filter(row => row.kind === "message.user");
 	assert.ok(users.every(row => row.evidence.length === 1));
 	assert.equal(users.length, 20);
@@ -368,7 +368,7 @@ test("同 ID 的完成记录优先匹配，助手另一个 ID 的相邻回复不
 	write(thread, [header, event("task_started"), response, completed, event("other"), late, reply, final, event("task_complete")]);
 
 	// 即使被其他行隔开，唯一同 ID 的对应关系也优先于先出现的相邻候选
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const users = trace.entities.filter(row => row.kind === "message.user");
 	assert.deepEqual(users.map(row => row.evidence.map(ref => ref.line)), [[3], [4, 6]]);
 	const replies = trace.entities.filter(row => row.kind === "message.assistant");
@@ -400,7 +400,7 @@ test("带图输入按相同附件核对双写，消息和证据只保留正文�
 	const { root, write } = fixture(t);
 	const first = imagePair(1, 4), second = imagePair(2, -2);
 	write(thread, [header, event("task_started"), first.response, first.completed, second.completed, second.response, event("task_complete")]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const users = trace.entities.filter(row => row.kind === "message.user");
 	assert.deepEqual(users.map(row => row.id), [thread + "/2", thread + "/4"]);
 	assert.deepEqual(users.map(row => row.text), ["继续", "继续"]);
@@ -426,7 +426,7 @@ test("附件不一致、标记残缺或来源不明时不按相同正文合并�
 	missing.completed.payload.item.content.pop();
 	const samples = [different, incomplete, unmarked, legacy, shared, missing];
 	write(thread, [header, event("task_started"), ...samples.flatMap(pair => [pair.response, pair.completed]), event("task_complete")]);
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	const users = trace.entities.filter(row => row.kind === "message.user");
 	assert.equal(users.length, samples.length * 2);
 	assert.ok(users.every(row => row.text === "继续" && row.evidence.length === 1));
@@ -496,7 +496,7 @@ test("M3 跨批次核对迟到的重复键，父级交付后读取子代理并�
 		read: path => { if (path.includes(subagent)) parentRows ??= count; },
 		stage: entity => { if (entity.attributes?.output === result.payload.output) staged.push(entity.id); },
 	});
-	const { trace } = await readPlugin(source, root, thread);
+	const { trace } = await readDecoder(source, root, thread);
 	assert.equal(parentRows, 1208);
 	assert.equal(trace.entities.length, 1212);
 	assert.deepEqual(trace.entities.map(row => row.sequence), trace.entities.map((_, index) => index));
@@ -523,7 +523,7 @@ test("M3 取消批次交付后不再打开已派发的子线程", async t => {
 		batch: () => { received++; controller.abort(); },
 		read: path => { if (path.includes(subagent)) opened = true; },
 	});
-	await assert.rejects(readPlugin(source, root, thread), { name: "AbortError" });
+	await assert.rejects(readDecoder(source, root, thread), { name: "AbortError" });
 	assert.equal(received, 1);
 	assert.equal(opened, false);
 });
@@ -536,8 +536,8 @@ test("M3 可选子线程的序号缺口只产生派发诊断，解码或暂存�
 	write(subagent, [meta, { ...event("progress"), ordinal: 2 }]);
 
 	// 同一份残缺历史不能独立发布，也不能把子线程内已读的前半段混入父级
-	await assert.rejects(readPlugin(plugin, root, subagent), SyntaxError);
-	const { trace } = await readPlugin(plugin, root, thread);
+	await assert.rejects(readDecoder(plugin, root, subagent), SyntaxError);
+	const { trace } = await readDecoder(plugin, root, thread);
 	assert.equal(trace.entities.length, 2);
 	assert.equal(trace.actors.length, 1);
 	assert.ok(trace.diagnostics.some(issue => issue.entity === thread + "/1" && issue.message.includes("子代理")));
@@ -548,11 +548,11 @@ test("M3 可选子线程的序号缺口只产生派发诊断，解码或暂存�
 		batch: () => {},
 		read: path => { if (path.includes(subagent)) throw new SyntaxError("子线程解码失败"); },
 	});
-	await assert.rejects(readPlugin(source, root, thread), /子线程解码失败/);
+	await assert.rejects(readDecoder(source, root, thread), /子线程解码失败/);
 	const spill = observed({
 		batch: () => {},
 		read: () => {},
 		stage: entity => { if (entity.actor === subagent) throw new Error("子线程暂存失败"); },
 	});
-	await assert.rejects(readPlugin(spill, root, thread), /子线程暂存失败/);
+	await assert.rejects(readDecoder(spill, root, thread), /子线程暂存失败/);
 });

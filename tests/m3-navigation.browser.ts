@@ -117,12 +117,13 @@ test("M3 首屏只读一页，远端命中可跨页定位，检查器按需展�
 	assert.equal(events.length, 1);
 	assert.equal(events[0]?.searchParams.get("limit"), "200");
 
-	// 切换分页单位可按需取一页，不能预取第二页或整份快照
+	// 合成入口的每个操作都只有一个实体，单位对齐时切换时序应直接复用首屏
+	assert.equal(events[0]?.searchParams.get("unit"), "operation");
+	assert.equal(events[0]?.searchParams.get("offset"), "0");
 	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
+	await page.locator('#events [role="treeitem"][data-entity="large-1"]').waitFor();
 	const sequence = requests.filter(item => item.pathname === "/api/events");
-	assert.ok(sequence.length <= events.length + 1);
-	assert.ok(sequence.every(item => item.searchParams.get("limit") === "200" && item.searchParams.get("offset") === "0"));
-	assert.equal(sequence.at(-1)?.searchParams.get("unit"), "entity");
+	assert.equal(sequence.length, 1);
 	assert.ok(requests.some(item => item.pathname === "/api/summary" && item.searchParams.has("compact")));
 	assert.equal(requests.some(item => item.pathname === "/api/inspect" && !item.searchParams.has("compact")), false);
 	assert.doesNotMatch(await page.locator("#detail").innerText(), /long-trailer/);
@@ -178,7 +179,7 @@ test("M3 切换入口取消迟到的筛选，旧结果不能改变新选择", { 
 	assert.deepEqual(errors, []);
 });
 
-test("M3 异常按全局代表循环跨页，跨页联合命中的两个端点都可见", { timeout: 40_000 }, async t => {
+test("M3 异常按全局代表循环跨页，分页边界的前后命中都可见", { timeout: 40_000 }, async t => {
 	const { page, url, errors } = await fixture(t);
 	await page.goto(url);
 	await page.locator('#detail[data-ready-entity="large-1"]').waitFor();
@@ -194,15 +195,7 @@ test("M3 异常按全局代表循环跨页，跨页联合命中的两个端点�
 		await page.locator('#detail[data-ready-entity="large-' + id + '"]').waitFor();
 	}
 
-	// 在真实分页响应中加入已由宿主核验的跨页匹配，模拟第 200 条发起、第 201 条回执
-	await page.route("**/api/events?*", async route => {
-		const response = await route.fetch();
-		const body = await response.json();
-		for (const row of body.items) {
-			if (row.id === "large-200" || row.id === "large-201") row.match = { target: "large-201" };
-		}
-		await route.fulfill({ response, json: body });
-	});
+	// 使用真实的服务端分页，前后两页的相邻事件都可以阅读
 	await page.locator("#query").fill("input:common-");
 	await page.locator(".match-count").filter({ hasText: /2,?400/ }).waitFor();
 	await page.locator("#events").evaluate(node => { node.scrollTop = node.scrollHeight; });

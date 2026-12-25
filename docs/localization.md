@@ -81,28 +81,45 @@ API 2 以 `messages` 声明组件局部键。下面是一份可直接交给 `--p
 
 `raw` 原样插值。`integer`、`number`、`durationMs`、`bytes`、`instantMs` 和 `list` 分别交给区域格式器，类型化绝对时间默认使用 UTC。`message` 允许同组件内的嵌套短语，循环、未声明或不合法的参数会得到通用提示。不要把用户给的路径、代码、品牌名和协议 ID 当成本地化键。
 
-### API 1 插件
+### 从声明引用动态文案
 
-`@agent-insights/sdk` 的 `IPlugin.translations` 按消息标识和语言标签组织。静态展示项可通过 `titleMessage` 指明消息。活动标题、字段、列、轨道、指标和检查器分组都支持这一形式，诊断使用 `messageRef`。已有的 `title` 或 `message` 仍是默认可读文本。
+`IEntityV2.label` 可以是 `{ raw: text }`（原文）或 `{ message: { key, args } }`（可翻译短语）。`IDiagnosticV2.code` 作为稳定的原因码，`message` 引用局部词典。业务逻辑按事实、结果及原因码判断，不能用译文判定状态。模板只读取命名参数，插入值不会再次作为模板执行。
+
+例如，插件 `example.v2` 的检索回执可引用上面的 `matches` 键。下面的 `output` 来自原始工具，切换语言只改变摘要。
 
 ```ts
-import type { IDiagnostic, TTranslations } from "@agent-insights/sdk";
+import type { IResult } from "@agent-insights/sdk";
 
-const translations: TTranslations = {
-    missingFile: { en: "Missing file {name}", zh: "缺少文件 {name}" }
-};
-
-const issue: IDiagnostic = {
-    message: "Missing file demo.log",
-    messageRef: {
-        key: "missingFile",
-        defaultMessage: "Missing file {name}",
-        args: { name: "demo.log" }
-    }
+const result: IResult = {
+    outcome: "success",
+    output: "3 matches",
+    summaries: [
+        { message: { key: "matches", args: { count: 3 } }, primary: true }
+    ]
 };
 ```
 
-将 `translations` 放入插件声明，将 `issue` 放入相应批次的 `diagnostics`。插件 `my-agent` 的此条市场译文使用 `plugin.my-agent.missingFile`。翻译模板只读命名参数，插入值不作为新模板执行。缺少译文时使用 `defaultMessage`，省略该字段时直接显示原有字符串。动态内容应保留模板中的参数名，避免依赖已拼接的文案。
+把 `result` 放在对应的执行、观察或交付事实上。`IEntityV2.annotations` 用于进度、归档等没有操作结果的记录附注。两处共用消息引用结构，展示短语不改变证据、关联或统计。
+
+### 验证独立日语包
+
+用支持 API 2 的 CLI 在空目录创建示例。在测试用的 `AGENT_INSIGHTS_HOME` 下执行，避免改变日常配置。安装和启用前先检查生成的源码及 CLI 列出的制品摘要。
+
+```sh
+ainsights plugin create map-agent
+ainsights plugin install ./map-agent
+ainsights plugin list
+ainsights plugin enable map-agent --trust --bind archive=./map-agent/archive
+ainsights language check ./map-agent/ja.json --installed --preview
+ainsights language install ./map-agent/ja.json
+ainsights language priority ja:map-agent-ja 10
+ainsights language use ja
+ainsights
+```
+
+检查结果应显示 `plugin.map-agent` 的 7 个键已全部覆盖，`missingCount` 为 0。启动普通工作台后，在浏览器中单独选择日语，检查「工程」「開発アシスタント」等插件文案及原始记录。示例日语包只面向该插件，其他组件仍按各自的回退规则显示。演示和 `plugin dev` 隔离日常配置，验证本地安装的词典请使用普通工作台。
+
+只想提供离线声明时，可对可信插件运行 `ainsights plugin check ./map-agent --manifest`，取输出中的 `id`、`version` 和 `messages` 保存为 `declaration.json`。`--plugin` 只接受这三个字段。完整清单还包含能力和其他声明，不能直接传给 `language check`。获取清单会执行插件模块，翻译者只需接收纯 JSON 声明。
 
 ## 命令语义
 
@@ -161,9 +178,9 @@ const issue: IDiagnostic = {
 
 其他界面键可查阅[工作台词典](../apps/workbench/catalog.ts)。工具的消息键和参数以各插件的词典为准，例如 [Claude Code](../plugins/claude-code/translations.ts) 和 [Copilot](../plugins/copilot/translations.ts)。同一键用于操作清单、逐条时序、对话和详情。未翻译的键单独回退，原始输出和错误文本保留原文。
 
-插件作者可在 `IEntity.previewMessages` 中声明一组 `IPreviewMessage`，按顺序放在 `attributes.preview` 的原文之后。每条短语用 `key` 和 `args` 引用词典，必要时提供 `defaultMessage`。展示用的消息引用不参与证据定位校验。
+每份 `IResult.summaries` 最多给一个短语标记 `primary: true`。例如 Claude Code 的搜索回执中同时记录匹配数和文件数时，插件可将 `plugin.claude.matchedItems` 设为主摘要，保留 `plugin.claude.matchedFiles` 作为补充信息。详见[插件开发教材](architecture/plugin-development.md)。
 
-在[插件的回执声明](architecture/plugin-development.md#操作摘要与回执)中，每条回执最多可给一个短语标记 `primary: true`。例如 Claude Code 的搜索回执中有完整的匹配数和文件数时，操作清单只显示 `plugin.claude.matchedItems`。展开回执或切换到逐条时序后，还能看到 `plugin.claude.matchedFiles`。没有主结果时显示执行状态。各视图共用同一组消息键，译者无需修改插件或 Engine。
+翻译执行列表及统计时，分别核对 `web.flatAttempts`、`web.statRequestSuccess`、`web.statParticipants` 和 `web.readingScope`。成功率的分子、分母由 `web.statNumerator` 和 `web.statDenominator` 命名，数值来自同一份统计结果。端点定位使用 `web.endpointPosition`，保留 `{current}` 与 `{total}` 两个参数。
 
 ## 投稿纯翻译资源
 

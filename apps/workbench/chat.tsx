@@ -134,7 +134,7 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
 	/** 本段中的选中活动标识，选中项不在本段可见范围时省略 */
 	selected?: string;
 
-	/** 搜索期间同一组合命中的两端共用导航目标 */
+	/** 当前关键词命中，范围外的临时选择不增加实体计数 */
 	matches?: ISearchContext["matches"];
 }) {
 	// 筛选外的定位目标可以出现在组内，但不计入活动数和异常数
@@ -142,7 +142,7 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
 	const { count, summary, errors } = useMemo(() => {
 		const rows = block.activities.filter(row => hits.has(row.id));
 		return {
-			count: matches ? new Set(rows.map(row => matches.get(row.id)?.target ?? row.id)).size : rows.length,
+			count: rows.length,
 			summary: processSummary(matches || !rows.length ? block.activities : rows),
 			errors: failuresIn(rows)
 		};

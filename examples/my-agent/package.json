@@ -5,7 +5,9 @@
   "private": true,
   "main": "index.ts",
   "agentInsights": {
-    "entry": "index.ts"
+    "id": "my-agent",
+    "entry": "index.ts",
+    "apiVersion": 2
   },
   "dependencies": {
     "@agent-insights/sdk": "workspace:*"

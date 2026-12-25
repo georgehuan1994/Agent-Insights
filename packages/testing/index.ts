@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-	ContractError, type IAnalysisBatch, type IEvidenceRefV2, type ISourceDecoder, type IPlugin, type IPluginV2, type IReadonlySnapshot,
+	ContractError, type IAnalysisBatch, type IEvidenceRefV2, type ISourceDecoder, type IPluginV2, type IReadonlySnapshot,
 	type ISessionDescriptor, type ISessionDescriptorV2, type ITraceBatchV2, type IOperation, type IIdentityIssue, type IKeyReference,
 } from "@agent-insights/sdk";
 import { context } from "../engine/resources.js";
-import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } from "../engine/contract.js";
+import { emptyTrace, merge, validateSessions, validateTrace } from "../engine/contract.js";
 import { analyzeV2, discoverV2, ingestV2 } from "../engine/ingest.js";
 import { project } from "../engine/projection.js";
 
@@ -91,13 +91,12 @@ export function readAnalysisV2(plugin: IPluginV2, view: IReadonlySnapshot, signa
 }
 
 /**
- * 在临时数据根验证插件的发现、选择、解析与发布契约
- * @param plugin 仅依赖 SDK 的插件
+ * 隔离验证产品解码器的目录与原始记录，正式插件验收使用 readPluginV2
+ * @param plugin 正式语义映射前的产品解码器
  * @param root 合成测试材料的目录
  * @param entryId 指定入口键，省略时取第一个可用入口
  */
-export async function readPlugin(plugin: IPlugin | ISourceDecoder, root: string, entryId?: string) {
-	validatePlugin("apiVersion" in plugin ? plugin : { ...plugin, apiVersion: 1 });
+export async function readDecoder(plugin: ISourceDecoder, root: string, entryId?: string) {
 	const sessions: ISessionDescriptor[] = [];
 	const trace = emptyTrace();
 	if (plugin.source) {
@@ -107,18 +106,17 @@ export async function readPlugin(plugin: IPlugin | ISourceDecoder, root: string,
 		if (!entry && entryId) throw new Error("未找到入口");
 		if (entry) for await (const batch of plugin.source.open(context(root), entry)) merge(trace, batch);
 	}
-	if ("analyze" in plugin && plugin.analyze) merge(trace, await plugin.analyze(trace));
 	validateTrace(trace);
 	return { sessions, trace };
 }
 
 /**
  * 用独立临时根重放一组内存中的合成文件，解析失败时也释放原始材料
- * @param plugin 待验证的可信插件
+ * @param plugin 待验证的产品解码器
  * @param files 以正斜线相对路径为键的 UTF-8 文本，如 `sessions/demo.jsonl`
  * @param entryId 合成材料中要打开的入口，省略时取首个可用入口
  */
-export async function readPluginFiles(plugin: IPlugin | ISourceDecoder, files: Readonly<Record<string, string>>, entryId?: string) {
+export async function readDecoderFiles(plugin: ISourceDecoder, files: Readonly<Record<string, string>>, entryId?: string) {
 	const root = mkdtempSync(join(tmpdir(), "ainsights-fixture-"));
 	try {
 		// 只接受根内的普通相对路径，禁止绝对路径、父目录、驱动器和同名文件覆盖
@@ -132,10 +130,10 @@ export async function readPluginFiles(plugin: IPlugin | ISourceDecoder, files: R
 		}
 
 		// 保持真实的目录发现和证据定位，禁止用预制 trace 绕开来源解析
-		return await readPlugin(plugin, root, entryId);
+		return await readDecoder(plugin, root, entryId);
 	} finally {
 		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 	}
 }
 
-export { validatePlugin, validateTrace, validateSessions, emptyTrace, merge, context };
+export { validateTrace, validateSessions, emptyTrace, merge, context };

@@ -1,3 +1,4 @@
+import { snapshotSchema } from "../../../packages/engine/protocol.ts";
 import { w } from "../messages.ts";
 import type { IDemoManifest, IPublicSnapshot, IQueryReply, IQueryRequest } from "./protocol.js";
 
@@ -14,7 +15,7 @@ async function directory(): Promise<IDemoManifest> {
 	const response = await fetch(new URL("manifest.json", root), { cache: "no-cache" });
 	if (!response.ok) throw new Error(w("demoDirectoryFailed"));
 	const data: IDemoManifest = await response.json();
-	if (!data.catalog || !data.scenes || !Array.isArray(data.snapshots) ||
+	if (data.schema !== snapshotSchema || !data.catalog || !data.scenes || !Array.isArray(data.snapshots) ||
 		!data.snapshots.every(row => /^[a-f0-9]{32}$/.test(row.id) && /^[a-f0-9]{64}$/.test(row.digest))) {
 		throw new Error(w("demoDirectoryInvalid"));
 	}
@@ -63,7 +64,7 @@ function query<T>(snapshot: IPublicSnapshot, endpoint: string, params: Record<st
 
 	// 同一会话的宿主关联或索引结构变化也会改变文件摘要，活动引用仍使用快照标识
 	const url = new URL(snapshot.digest + ".sqlite", root).href;
-	const request: IQueryRequest = { id, endpoint, params, url, digest: snapshot.digest };
+	const request: IQueryRequest = { id, endpoint, params, url, count: snapshot.count, digest: snapshot.digest };
 	return new Promise<T>((resolve, reject) => {
 		const abort = () => {
 			pending.delete(id);
@@ -104,6 +105,6 @@ export async function staticApi<T>(endpoint: string, params: Record<string, stri
 	if (!snapshot) throw new Error(w("demoEntryExpired"));
 	if (endpoint === "open") return snapshot as T;
 	if (endpoint === "changes") return { changed: false } as T;
-	if (!["summary", "events", "inspect", "revision"].includes(endpoint)) throw new Error(w("demoUnsupported"));
+	if (!["summary", "events", "inspect", "revision", "statistics", "timeline"].includes(endpoint)) throw new Error(w("demoUnsupported"));
 	return query<T>(snapshot, endpoint, params, signal);
 }

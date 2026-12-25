@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
-import { ContractError, type ITraceBatch, type ITraceBatchV2 } from "@agent-insights/sdk";
+import { ContractError, type ITraceBatchV2 } from "@agent-insights/sdk";
 import type { IBuildMetrics, IBuildStatus, TBuildStage } from "./protocol.js";
 
 /** 每个进程持有独立的进度、采样器和仅在大文本出现时打开的暂存文件 */
@@ -99,12 +99,12 @@ export class BuildBudget {
 
 	/**
 	 * 从已校验的批次中迁出长字符串，原始端点和关系仍在内存中供全量消歧
-	 * @param input 宿主接收的 API 1 或 API 2 批次
+	 * @param input 宿主接收的 API 2 批次
 	 */
-	append(input: ITraceBatch | ITraceBatchV2) {
+	append(input: ITraceBatchV2) {
 		for (const row of input.entities ?? []) {
 			this.stageEntity(row);
-			if ("facts" in row) this.metrics.facts += row.facts?.length ?? 0;
+			this.metrics.facts += row.facts?.length ?? 0;
 		}
 		for (const group of [input.revisions, input.relations, input.diagnostics, input.measurements]) {
 			for (const item of group ?? []) this.spill(item);

@@ -14,7 +14,7 @@ export function receiptText(row: Pick<IEntity, "previewMessages" | "attributes">
 	if (!Array.isArray(refs) || !refs.length) return mode === "full" && row.attributes?.previewKey ? preview : undefined;
 
 	// 只解析插件显式声明的模板，缺失或格式异常的部分不影响剩余可读记录
-	const valid = refs.filter(ref => typeof ref?.key === "string" && (ref.defaultMessage === undefined || typeof ref.defaultMessage === "string"));
+	const valid = refs.filter(ref => typeof ref?.key === "string");
 	if (mode === "primary") {
 		const primary = valid.find(ref => ref.primary === true);
 		return primary ? pluginText("", primary) || undefined : undefined;

@@ -24,7 +24,8 @@ test("M3 暂存按码元往返，已暂存的可变字段可补写，重试时�
 	const budget = new BuildBudget(join(directory(t), "buffer"), new AbortController().signal);
 	try {
 		const text = "示例".repeat(1024) + "\ud800";
-		const row = { id: "e0", type: "event" as const, kind: "test", title: "test", sequence: 0, text, evidence: [] };
+		const row = { id: "e0", type: "event" as const, kind: "test", label: { raw: "test" }, sequence: 0, text,
+			scope: { stream: "sample", segment: "first", history: "current" as const }, evidence: [] };
 		budget.stageEntity(row);
 		assert.equal(row.text, text);
 		row.text += "追加";
@@ -78,8 +79,8 @@ test("M3 跨页组合命中按完整窗口过滤，失败调用与回执只产�
 		const next = await store.page(q, 1, 1, undefined, {});
 		assert.equal(first.total, 2);
 		assert.equal(first.issues, 1);
-		assert.equal(first.items[0]!.match?.target, "result");
-		assert.equal(next.items[0]!.match?.target, "result");
+		assert.equal(first.items[0]!.id, "call");
+		assert.equal(next.items[0]!.id, "result");
 		assert.deepEqual(first.issueTargets, ["call"]);
 		assert.deepEqual(next.issueTargets, []);
 		assert.equal(next.issueBefore, "call");

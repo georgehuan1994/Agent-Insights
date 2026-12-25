@@ -134,8 +134,8 @@ export function windowRows(db: IQueryDatabase, options: IWindow, offset: number,
  */
 export function decorate(db: IQueryDatabase, page: IPage, options: IWindow) {
 	if (options.compact) {
-		page.items = page.items.map(({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, companions, endpoints, delegatedBy, scope, attributes }) =>
-			({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, companions, endpoints, delegatedBy, scope, attributes: {
+		page.items = page.items.map(({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, endpoints, delegatedBy, scope, attributes }) =>
+			({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, endpoints, delegatedBy, scope, attributes: {
 				model: attributes?.model, timingEntity: attributes?.timingEntity, timingSource: attributes?.timingSource, callEntity: attributes?.callEntity,
 			} }));
 	} else {

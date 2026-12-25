@@ -28,7 +28,7 @@ function plugin(slug: string, version = "10.0.0") {
 		dist: { tarball, integrity: "sha512-" + createHash("sha512").update(archive).digest("base64") },
 	};
 	const item = {
-		kind: "official", id, name: slug, package: name, version: "2.0.0", apiVersion: 1,
+		kind: "official", id, name: slug, package: name, version: "2.0.0", apiVersion: 2,
 		sha256: "0".repeat(64), url: "https://example.org/old.tgz", description: "保留原说明",
 	};
 	return { item, archive, receipt, url, metadata, tarball };
@@ -86,6 +86,24 @@ test("发布四个官方插件后同步协议版本和下载信息，重跑不�
 	assert.deepEqual(calls, releases.flatMap(release => [release.url, release.tarball]));
 	assert.equal(await run(receipts), 0);
 	assert.equal(calls.length, 8);
+});
+
+test("预装基线仅凭经核验的 API 2 回执补齐同版归档，不接受旧协议清单", async t => {
+	const { releases, run, calls, market } = fixture(t);
+	const { receipt, item, tarball } = releases[0]!;
+	const pending: Partial<typeof item> = { ...item, version: receipt.version };
+	delete pending.url;
+	delete pending.sha256;
+
+	// 禁止直接重标旧协议条目，正式迁移后的预装条目才允许核对远端制品
+	writeFileSync(market, JSON.stringify([{ ...pending, apiVersion: 1 }]));
+	await assert.rejects(run([receipt]), /协议不匹配/);
+	assert.deepEqual(calls, []);
+	writeFileSync(market, JSON.stringify([pending]));
+	assert.equal(await run([receipt]), 1);
+	assert.deepEqual(JSON.parse(readFileSync(market, "utf8")), [{ ...pending, url: tarball, sha256: receipt.sha256 }]);
+	assert.equal(await run([receipt]), 0);
+	assert.equal(calls.length, 2);
 });
 
 test("当前主分支已更高时跳过旧回执，未纳入本轮的条目保持原样", async t => {

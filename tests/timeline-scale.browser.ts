@@ -9,15 +9,25 @@ import { startCliServer } from "./cli-server.js";
 
 test("十万条混合活动的时间轴点击、连续缩放和平移", { timeout: 90_000 }, async t => {
 	const root = mkdtempSync(join(tmpdir(), "insights-timeline-"));
-	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "mixed-trace", main: "index.ts" }));
+	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "mixed-trace", version: "1.0.0",
+		agentInsights: { id: "mixed-trace", apiVersion: 2, entry: "index.ts" } }));
 
 	// 前 200 秒留给独立命令，便于按真实坐标点选，后 800 秒每十条含两个并行派发、各自的输出和调用以及主线活动
 	writeFileSync(join(root, "index.ts"), `export default {
-		id: "mixed-trace", name: "混合轨道样本", apiVersion: 1, version: "1.0.0",
-		contributes: { metrics: [{ id: "tokens.output", title: "输出", mode: "delta", unit: "token", aggregation: "sum" }] },
+		id: "mixed-trace", name: "混合轨道样本", apiVersion: 2, version: "1.0.0",
+		messages: { input: { args: {}, defaultMessage: "Input", context: "Input tokens", translations: { zh: "输入" } },
+			output: { args: {}, defaultMessage: "Output", context: "Output tokens", translations: { zh: "输出" } } },
+		contributes: { metrics: [{ id: "tokens.output", label: { key: "output" }, mode: "delta", unit: "token", aggregation: "sum" }] },
 		source: {
-			async *discover() { yield { id: "scale", title: "混合记录", entries: [{ id: "mixed" }] }; },
-			async *open() {
+			async *discover() { yield { id: "scale", label: { raw: "混合记录" }, entries: [{ id: "mixed" }] }; },
+			async *open(ctx) {
+				await ctx.json("package.json");
+				const ref = ctx.evidence("package.json");
+				const dispatch = (id, start, end) => ({ evidence: [ref], facts: [{
+					id: "dispatch-" + id, role: "execution", unit: "task", lifecycle: "ended", evidence: [0],
+					action: { kind: "agent.delegate" }, start: { clock: "unix", ms: start }, end: { clock: "unix", ms: end }
+				}] });
+				const scope = { stream: "batch", segment: "current", history: "current" };
 				yield { actors: [{ id: "main", name: "助手" }, { id: "a", name: "搜索", role: "subagent" },
 					{ id: "b", name: "复核", role: "subagent" }] };
 				for (let batch = 0; batch < 100; batch++) {
@@ -31,11 +41,13 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 						const agent = slot === 0 || slot === 1;
 						const kind = !i ? "message.user" : agent ? "agent" : output ? "message.assistant" : "command";
 						const duration = !i || output ? undefined : agent ? 64 : i < 10 ? 10000 : 8;
-						entities.push({ id, actor, kind, sequence: i, title: "活动 " + i, type: duration ? "span" : "event",
-							start: 1000000 + (i < 10 ? i * 20000 : 200000 + i * 8), duration,
-							outcome: j === 999 ? "failed" : "success", evidence: [] });
-						if (child) relations.push({ from: "e" + (i - slot + slot % 2), to: id, kind: "contains", confidence: "confirmed" });
-						if (output) measurements.push({ subject: id, metric: "tokens.output", scope: actor,
+						const start = 1000000 + (i < 10 ? i * 20000 : 200000 + i * 8);
+						entities.push({ id, actor, kind, sequence: i, label: { raw: "活动 " + i }, scope, type: duration ? "span" : "event",
+							start, ...(duration && { end: start + duration, duration }),
+							status: j === 999 ? "failed" : "success", ...(agent ? dispatch(id, start, start + duration) : { evidence: [] }) });
+						if (child) relations.push({ from: { type: "entity", id: "e" + (i - slot + slot % 2) },
+							to: { type: "entity", id }, basis: "nativeReference", kind: "contains", confidence: "confirmed" });
+						if (output) measurements.push({ id: "output-" + i, subject: id, metric: "tokens.output", scope: actor,
 							mode: "delta", unit: "token", value: 1 + i % 400 });
 					}
 					yield { entities, measurements, relations };

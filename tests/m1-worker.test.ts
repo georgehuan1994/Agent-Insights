@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -271,4 +272,37 @@ test("M1 结构化身份和关系原值往返，正文中相同的敏感模式�
 		store.close();
 		reader.close();
 	}
+});
+
+
+test("M7 旧派生索引拒绝直接读取，重开同一入口从未修改的原始资料重建", async t => {
+	const sample = fixture();
+	const workspace = new Workspace([sample.plugin("inline")], worker);
+	t.after(() => {
+		workspace.close();
+		sample.close();
+	});
+	await until(() => !workspace.busy());
+	const entry = workspace.list().sessions[0]!.entries[0]!.id;
+	const file = join(sample.root, "events.jsonl");
+	const original = readFileSync(file);
+	const before = await workspace.open(entry);
+	const cached = workspace.get(before.id)!;
+	assert.equal((await workspace.open(entry)).id, before.id);
+
+	// 模拟旧版本遗留的索引，只有缓存文件改变，来源时间与正文完全不动
+	const old = new DatabaseSync(cached.file);
+	try {
+		old.exec("PRAGMA user_version=3; UPDATE snapshot_v2 SET schema=3");
+	} finally {
+		old.close();
+	}
+	assert.throws(() => new IndexStore(cached.file), { code: "snapshot.version" });
+	assert.throws(() => openSnapshotV2(cached.file, before.id, t.signal), { code: "snapshot.version" });
+	assert.equal(workspace.get(before.id), undefined);
+	const after = await workspace.open(entry);
+	assert.notEqual(after.id, before.id);
+	assert.equal(after.count, before.count);
+	assert.ok(workspace.get(after.id)?.store.currentSchema());
+	assert.deepEqual(readFileSync(file), original);
 });

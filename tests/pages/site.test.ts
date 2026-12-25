@@ -403,6 +403,60 @@ test("静态工作台按需打开 12 段会话，支持关联往返、刷新、�
 	assert.equal(page.workers().length, 1);
 });
 
+test("静态工作台按操作检索，从统计分母、确认影响和当前语言摘要定位同一批事实", async t => {
+	const { page, requests } = await visit(t);
+	await page.goto(root + "demo/?scene=taa-read&lang=zh-CN");
+	await page.locator("#detail").filter({ hasText: "TAAHistory.hlsli" }).waitFor();
+
+	// 单个教学快照中有十三个请求，全部提供回执，执行证据缺失仍标为未知
+	const tab = (name: string) => page.getByRole("tab", { name, exact: true }).click();
+	await tab("统计");
+	const stats = page.locator("#events.stats");
+	await stats.getByText(/执行次数未知/).waitFor();
+	const coverage = stats.locator(".rate-row").filter({ hasText: "请求终回执覆盖率" });
+	await coverage.locator("summary").first().filter({ hasText: "13 / 13" }).click();
+	const denominator = coverage.locator(".stat-row").filter({ hasText: "分母" });
+	await denominator.locator("summary").click();
+	const entities = denominator.locator("[data-stat-entity]");
+	await entities.first().waitFor();
+	assert.equal(await entities.count(), 13);
+	const request = await entities.first().getAttribute("data-stat-entity");
+	await entities.first().click();
+	await page.locator('#detail[data-ready-entity="' + request + '"]').waitFor();
+
+	// 通过操作端的证据语义检索实际文件读取，并由文件视图定位至效果端点
+	const query = page.locator("#query");
+	await page.getByRole("button", { name: "操作清单", exact: true }).click();
+	await query.fill("effect:read file:TAAHistory.hlsli");
+	await page.locator(".match-count").filter({ hasText: /^1$/ }).waitFor();
+	await tab("文件");
+	const files = page.locator("#events .file-content");
+	await files.getByRole("button", { name: /已确认/ }).click();
+	await page.locator('[data-endpoint="effect"][aria-current=true]').waitFor();
+
+	// 语言检索触发摘要扫描与统计回查，不把命中行号或搜索原文发送到其他服务
+	await query.fill("visible:读取文件");
+	await tab("统计");
+	await stats.locator(".facts-grid .stat-row summary").filter({ hasText: "工具请求" }).waitFor();
+	assert.equal(requests.filter(url => url.endsWith(".sqlite")).length, 1);
+});
+
+test("旧版站点清单不得触发旧数据库下载，更新清单后允许原地重试", async t => {
+	const { page, requests } = await visit(t);
+	await page.route("**/manifest.json", async route => {
+		const response = await route.fetch();
+		const manifest = await response.json();
+		await route.fulfill({ response, json: { ...manifest, schema: manifest.schema - 1 } });
+	});
+	await page.goto(root + "demo/");
+	const retry = page.getByRole("button", { name: "重试" });
+	await retry.waitFor();
+	assert.equal(requests.some(url => url.endsWith(".sqlite")), false);
+	await page.unroute("**/manifest.json");
+	await retry.click();
+	await page.locator("#detail").filter({ hasText: "HistoryUV" }).waitFor();
+});
+
 test("两个原生组件独立搜索、展开、跳转和还原，手机上也可临时查看详情", async t => {
 	const { page } = await visit(t);
 	await page.goto(root + "docs/?lang=zh-CN#taa-search");

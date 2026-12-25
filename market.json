@@ -6,9 +6,7 @@
     "description": "Codex CLI & Desktop",
     "package": "@agent-insights/plugin-codex",
     "version": "1.0.2",
-    "apiVersion": 1,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-codex/-/plugin-codex-1.0.2.tgz",
-    "sha256": "ef056865fbaba7e8046ca9d87d00a90b81563dea88c6da5ccdb2f6965aa4e4a7"
+    "apiVersion": 2
   },
   {
     "kind": "official",
@@ -17,9 +15,7 @@
     "description": "Claude Code",
     "package": "@agent-insights/plugin-claude-code",
     "version": "1.0.2",
-    "apiVersion": 1,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-claude-code/-/plugin-claude-code-1.0.2.tgz",
-    "sha256": "7e49f1e2fdc8b3ed7545ef7df2922f82fbe49046ce97cf8b7a339cf20260a7fb"
+    "apiVersion": 2
   },
   {
     "kind": "official",
@@ -28,9 +24,7 @@
     "description": "Copilot CLI & VS Code",
     "package": "@agent-insights/plugin-copilot",
     "version": "1.0.2",
-    "apiVersion": 1,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-copilot/-/plugin-copilot-1.0.2.tgz",
-    "sha256": "f70f161fa1ea33ed09b316d54a2be887ceda593b4b508989f5286ebaa19d2edb"
+    "apiVersion": 2
   },
   {
     "kind": "official",
@@ -39,9 +33,7 @@
     "description": "Universe Editor (ACP)",
     "package": "@agent-insights/plugin-ued",
     "version": "1.0.2",
-    "apiVersion": 1,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-ued/-/plugin-ued-1.0.2.tgz",
-    "sha256": "109446a24aab130f19a6b3157fb8f74aa9136d1a3e0142d3c24631c10f582408"
+    "apiVersion": 2
   },
   {
     "kind": "language",

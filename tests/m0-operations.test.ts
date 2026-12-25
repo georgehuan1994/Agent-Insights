@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { emptyTrace, merge, readPluginFiles } from "@agent-insights/testing";
+import { emptyTrace, merge, readDecoderFiles } from "@agent-insights/testing";
 import { operationOutline } from "../apps/workbench/event-search.js";
 import { axisFor } from "../apps/workbench/timeline-data.js";
 import { identity } from "../packages/engine/index-store.js";
@@ -11,10 +11,10 @@ import { publishFixture } from "./m0-replay.js";
 
 test("M0 合成来源 · 限定临时根并在不同回放之间隔离文件", async () => {
 	for (const path of ["/absolute", "../outside", "folder/../../outside", "D:/absolute", "folder\\file"]) {
-		await assert.rejects(readPluginFiles(codex, { [path]: "demo" }), /根内相对路径/);
+		await assert.rejects(readDecoderFiles(codex, { [path]: "demo" }), /根内相对路径/);
 	}
-	assert.equal((await readPluginFiles(codex, codexRead)).sessions.length, 1);
-	assert.equal((await readPluginFiles(codex, {})).sessions.length, 0);
+	assert.equal((await readDecoderFiles(codex, codexRead)).sessions.length, 1);
+	assert.equal((await readDecoderFiles(codex, {})).sessions.length, 0);
 });
 
 test("M0 G02 · 同一请求多个分片并重复送达终回执时，基线无法建立唯一 peer", async t => {
@@ -23,7 +23,7 @@ test("M0 G02 · 同一请求多个分片并重复送达终回执时，基线无�
 
 	// 同一回执身份有两个证据位置，V3 应保留三份交付和一份主结果
 	assert.deepEqual(store.matches(store.keys("end")).sort(), ["copy", "end"]);
-	assert.equal(rows.filter(row => row.companions?.[0]).length, 0);
+	assert.equal(rows.filter(row => row.rawPeer).length, 0);
 	assert.equal((await page("type:tool.result")).total, 4);
 	assert.equal((await page("input:demo output:done")).total, 0);
 	assert.equal(operationOutline(rows, new Set(), new Set()).length, 5);
@@ -32,7 +32,7 @@ test("M0 G02 · 同一请求多个分片并重复送达终回执时，基线无�
 test("M0 G03 · 两个不同终回执相互矛盾，基线只展示各端状态", async t => {
 	const { page, rows, store } = await publishFixture(t, receiptTrace(true));
 	assert.deepEqual(rows.map(row => row.outcome), [undefined, "success", "failed"]);
-	assert.equal(rows[0]!.companions?.[0], undefined);
+	assert.equal(rows[0]!.rawPeer, undefined);
 	assert.deepEqual((await page("status:failed")).items.map(row => row.id), ["no"]);
 
 	// V3 必须同时给出冲突诊断，不按最后一个结果计算请求成败与耗时
@@ -51,7 +51,7 @@ test("M0 G04 · 权限批准和工具终回执落在不同时间，拒绝没有�
 	], [link("first", "approved"), link("failure", "first", "respondsTo"), link("second", "denied")]);
 	const { rows, page, store } = await publishFixture(t, trace);
 	const requests = rows.filter(row => row.kind === "tool");
-	assert.deepEqual(requests.map(row => row.companions?.[0]), ["failure", undefined]);
+	assert.deepEqual(requests.map(row => row.rawPeer), ["failure", undefined]);
 	assert.deepEqual((await page("status:denied")).items.map(row => row.id), ["denied"]);
 	assert.equal(store.summary().revisions.length, 0);
 
@@ -180,7 +180,7 @@ test("M0 G13 · 零跨度可筛选，异钟和无时点观察不共享时间坐�
 	const data = { rows, byId: new Map(rows.map(row => [row.id, row])) };
 	assert.deepEqual((await page("duration:0ms")).items.map(row => row.id), ["zero"]);
 	assert.equal((await page("duration:29ms")).total, 0);
-	assert.equal(data.byId.get("start")?.companions?.[0], "end");
+	assert.equal(data.byId.get("start")?.rawPeer, "end");
 	assert.deepEqual([...axisFor(data, "local").points.keys()], ["start"]);
 	assert.deepEqual([...axisFor(data, "remote").points.keys()], ["end"]);
 	assert.equal(axisFor(data, "sequence").points.size, 4);
@@ -221,8 +221,8 @@ test("M0 G16 · 原先随插件 ID 改变的联合命中改由确认响应决定
 	const ownership = await publishFixture(t, sampleTrace([call, result], [link(call.id, result.id)]));
 	assert.deepEqual((await confirmed.page(query)).items.map(row => row.id), ["call", "result"]);
 	assert.equal((await ownership.page(query)).total, 0);
-	assert.deepEqual(confirmed.rows.map(row => row.companions?.[0]), ["result", "call"]);
-	assert.deepEqual(ownership.rows.map(row => row.companions?.[0]), [undefined, undefined]);
+	assert.deepEqual(confirmed.rows.map(row => row.rawPeer), ["result", "call"]);
+	assert.deepEqual(ownership.rows.map(row => row.rawPeer), [undefined, undefined]);
 
 	// 内联响应可独立命中。V3 中明确分离的请求和响应也应命中一个操作，推断关系永远不能跨端拼接
 	const inline = await publishFixture(t, sampleTrace([{ ...call, attributes: { ...call.attributes, ...result.attributes } }]));
@@ -243,7 +243,7 @@ test("M0 G17 · 窗口外的终回执可从全局索引定位，当前清单只�
 
 	// V3 的终回执覆盖率为 1/2，分子来自 first。窗口内只有 partial，不能自动视为终态
 	assert.deepEqual(visible.map(row => row.id), ["first", "second", "partial"]);
-	assert.deepEqual(visible.slice(0, 2).map(row => row.companions?.[0]), ["terminal", "partial"]);
+	assert.deepEqual(visible.slice(0, 2).map(row => row.rawPeer), ["terminal", "partial"]);
 	assert.deepEqual(operationOutline(visible, new Set(), new Set()).map(item => item.result?.id), [undefined, "partial"]);
 	assert.deepEqual(operationOutline(rows, new Set(), new Set()).map(item => item.result?.id), ["terminal", "partial"]);
 });

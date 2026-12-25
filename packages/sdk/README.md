@@ -1,28 +1,66 @@
 # @agent-insights/sdk
 
-为 [Agent Insights](https://github.com/georgehuan1994/Agent-Insights/blob/main/README.md) 编写 TypeScript 插件。用 `definePlugin` 声明数据源，通过 `discover` 列出会话，再用 `open` 读取选中入口的活动、文件变更和原始证据。也可以用 `analyze` 为已有追踪补充指标或诊断。
+用公开的 TypeScript 契约为 [Agent Insights](https://github.com/georgehuan1994/Agent-Insights/blob/main/README.md) 接入会话来源或分析器。V3 架构使用 **插件 API 2**。CLI、SDK 与插件各有自己的包版本，不能用包版本代替协议号。
 
-## API 2 开发预览
+## 创建并验证插件
 
-本仓库的 M1 构建支持 `apiVersion: 2`。在 `package.json` 的 `agentInsights` 和默认导出的 `definePlugin(...)` 中声明相同的协议号和 ID，插件版本与包版本一致。独立使用 `source` 或 `analyze`，也可以同时声明两者。
-
-从仓库根目录运行 `pnpm build` 后，使用 `node dist/cli.mjs plugin check ./reader --manifest` 导出声明，或使用 `node dist/cli.mjs plugin check ./reader --root ./fixtures --bind history=./history` 实际回放合成样本。两个命令都会加载插件模块，请仅对可信项目执行。
-
-参阅 [M1 开发与验收说明](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/m1-contract.md) 和 [独立来源与分析器样本](https://github.com/georgehuan1994/Agent-Insights/blob/main/tests/fixtures/m1/plugins.ts)。测试工具提供 `readPluginV2` 与 `readAnalysisV2`。操作投影留在后续阶段。
-
-## 从 API 1 示例开始
-
-使用 Node.js 22.23.2 或更高版本，在空目录中运行以下命令。
+使用 Node.js 22.23.2 或更高版本，安装支持 API 2 的 CLI。若在仓库中验证候选版本，先运行 `pnpm build`，再将下列命令中的 `ainsights` 换成 `node dist/cli.mjs`。只对可信代码执行检查和开发命令，两者都会加载插件模块。
 
 ```sh
-npm install -g @agent-insights/cli
-ainsights plugin create cart-agent
-ainsights plugin check ./cart-agent
-ainsights plugin dev ./cart-agent --port 0
+ainsights plugin create map-agent
+ainsights plugin check ./map-agent --manifest
+ainsights plugin check ./map-agent
+ainsights plugin check ./map-agent --bind archive=./map-agent/archive
+ainsights plugin dev ./map-agent --bind archive=./map-agent/archive --port 0
 ```
 
-打开开发工作台后，可以查看合成的结算测试、失败记录和复测结果。修改 `cart-agent/index.ts` 可调试自己的解析逻辑。按 Ctrl+C 退出。
+脚手架包含负坐标拾取的主样本、批次快照样本和独立日语词典。默认只发现一个入口和 16 条实体。显式绑定 `archive` 后共两个入口和 20 条实体。打开第二个入口可以看到两个交错请求，其中一个请求在同一条记录内失败，另一个请求分两次交付结果。
 
-当前脚手架示例沿用 `apiVersion: 1`。已有 API 1 插件项目可以直接运行 `npm install @agent-insights/sdk`。入口文件应默认导出 `definePlugin(...)` 返回的插件对象，并保持 `id` 与包清单一致。
+## 最小声明
 
-[插件开发教材](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/plugin-development.md) · [SDK 类型声明](https://github.com/georgehuan1994/Agent-Insights/blob/main/packages/sdk/index.ts) · [本地化](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/localization.md) · [MIT 许可证](https://github.com/georgehuan1994/Agent-Insights/blob/main/LICENSE)
+在 `package.json` 中显式声明包名、版本、插件标识、入口及协议。下面的例子使用包内的 TypeScript 入口。
+
+```json
+{
+  "name": "reader",
+  "version": "1.0.0",
+  "type": "module",
+  "agentInsights": { "id": "reader", "entry": "index.ts", "apiVersion": 2 }
+}
+```
+
+在项目中安装对应的 `@agent-insights/sdk` 后，将以下代码保存为 `index.ts`。在 `fixtures/messages.jsonl` 中写入一行合成记录 `{"text":"Hello"}`，即可用 `ainsights plugin check .` 验证。
+
+```ts
+import { definePlugin } from "@agent-insights/sdk";
+
+export default definePlugin({
+    id: "reader", name: "Reader", version: "1.0.0", apiVersion: 2,
+    source: {
+        async *discover(ctx) {
+            for await (const file of ctx.files.glob("*.jsonl")) {
+                yield ctx.session.fromFile(file);
+            }
+        },
+        async *open(ctx, entry) {
+            const path = await ctx.files.resolve(entry);
+            for await (const { value, ref } of ctx.jsonl(path)) {
+                if (typeof value?.text === "string") {
+                    yield ctx.events.message({ role: "user", text: value.text, evidence: ref });
+                }
+            }
+        }
+    }
+});
+```
+
+## 从记录到操作
+
+- `source.discover` 枚举轻量目录，`source.open` 按需交付 `ITraceBatchV2`。原始记录按稳定 ID 定位，证据使用读取上下文签发的根与版本。只在实际需要时申请附加根，缺少可选根时保留其余来源。
+- 通过 `IEntityV2.facts` 表达提议、请求、执行尝试、观察、回执和影响。保留每个角色自身的 ID，用有方向的 `ILink` 或原生键引用连接记录。关联、去重、统计和投影交由宿主完成。
+- `messages` 提供组件内的默认文案与参数声明。用 `{ raw: text }` 保留原文，用 `{ message: { key, args } }` 引用生成的标题。扩展动作使用 `plugin.<id>.` 命名空间。
+- `analyze(view, signal)` 可独立提供，或随来源一起声明。它读取已发布的 `IReadonlySnapshot`，只能分批追加独立读数和诊断。来源与分析器至少提供一项。
+
+旧插件需迁移源码和包清单。核对 `plugin check`、实际回放和新制品摘要后，再按[安装与授权说明](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/plugins.md)切换版本。
+
+[插件开发教材](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/plugin-development.md) · [示例插件](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/index.ts) · [测试工具](https://github.com/georgehuan1994/Agent-Insights/blob/main/packages/testing/README.md) · [本地化](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/localization.md) · [MIT 许可证](https://github.com/georgehuan1994/Agent-Insights/blob/main/LICENSE)

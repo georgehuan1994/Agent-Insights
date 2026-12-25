@@ -257,6 +257,7 @@ function validateAction(plugin: IPluginV2, action: IAction) {
 	const { command, script, targets, purposes } = action;
 	if (command !== undefined) {
 		check(record(command) && typeof command.raw === "string" && strings(command.cwd, command.shell)
+			&& (command.truncated === undefined || typeof command.truncated === "boolean")
 			&& (command.argv === undefined || Array.isArray(command.argv) && command.argv.every(arg => typeof arg === "string")), "invalidCommand");
 		const parsed = command.analysis;
 		if (parsed !== undefined) {

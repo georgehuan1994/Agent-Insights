@@ -8,9 +8,9 @@ import { languageLimit } from "./settings.js";
 import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
 import { BuildError } from "../../packages/engine/process.js";
-import { operationPage, type IOperationQuery } from "../../packages/engine/operation-query.js";
+import { operationPage } from "../../packages/engine/operation-query.js";
 import { statistics } from "../../packages/engine/statistics.js";
-import { workbenchStats } from "../../packages/engine/workbench-stats.js";
+import { operationOptions, workbenchQuery } from "../../packages/engine/workbench-query.js";
 
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
 const language = new AsyncLocalStorage<ReturnType<typeof localeContext>>();
@@ -41,45 +41,6 @@ function asset(path: string, response: ServerResponse, options: IServerOptions) 
 }
 
 /**
- * 限制查询的行窗口，不接受负数和非整数
- * @param raw 查询参数
- * @param fallback 参数缺省值
- * @param max 上限
- */
-function size(raw: string | null, fallback: number, max: number) {
-	const value = Number(raw ?? fallback);
-	return Number.isSafeInteger(value) && value >= 0 ? Math.min(value, max) : fallback;
-}
-
-/**
- * 对统计与查询使用同一组范围参数，拒绝不完整的窗口和未知的返回单位
- * @param params 当前只读请求的参数，可重复指定来源、流、参与者和历史范围
- */
-function operationOptions(params: URLSearchParams): IOperationQuery {
-	const unit = params.get("unit") ?? "operation";
-	const sort = params.get("sort") ?? undefined;
-	const history = params.getAll("history").flatMap(value => value === "all" ? ["current", "inherited", "superseded", "unknown"] : [value]);
-	if (unit !== "operation" && unit !== "entity" && unit !== "execution") throw new ContractError("query.unit");
-	if (sort !== undefined && sort !== "duration" && sort !== "reportedDuration" && sort !== "executionDuration") throw new ContractError("query.sort");
-	if (!history.every(h => h === "current" || h === "inherited" || h === "superseded" || h === "unknown")) throw new ContractError("query.history");
-	const list = (name: string) => params.has(name) ? params.getAll(name) : undefined;
-	const options: IOperationQuery = {
-		unit, sort, history: history.length ? history : undefined, actors: list("actor"), streams: list("stream"), sources: list("source"),
-		subtree: params.get("subtree") ?? undefined, q: params.get("q") ?? "", descending: params.get("order") === "desc",
-		reportedSource: params.get("reportedSource") ?? undefined, reportedUnit: params.get("reportedUnit") ?? undefined,
-		offset: size(params.get("offset"), 0, 1e9),
-		limit: size(params.get("limit"), 500, 2000),
-	};
-	if (params.has("clock") || params.has("start") || params.has("end")) {
-		const clock = params.get("clock");
-		const start = Number(params.get("start")?.trim() || NaN), end = Number(params.get("end")?.trim() || NaN);
-		if (!clock || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new ContractError("query.window");
-		options.window = { clock, start, end };
-	}
-	return options;
-}
-
-/**
  * 统一处理所有插件的目录、活动、文件、状态与证据查询
  * @param workspace 拥有当前索引的工作区
  * @param url 仅含不透明入口键和对象键的查询
@@ -106,30 +67,13 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse, v
 	}
 	const { store } = cached;
 	const compact = params.get("compact") === "1";
-	const window = {
-		ordinal: params.has("ordinal") ? size(params.get("ordinal"), 0, 1e9) : undefined,
-		history: params.get("history") ?? undefined, actor: params.get("actor") ?? undefined,
-		compact, issues: params.get("issues") === "1", entity: params.get("entity") ?? undefined,
-		clock: params.get("clock") ?? undefined, start: params.has("start") ? Number(params.get("start")) : undefined,
-		end: params.has("end") ? Number(params.get("end")) : undefined,
-	};
-	// 原文条件、参与者与历史只筛选身份，不重新建立关系，窗口时点由返回单位决定
-	if (cached.snap.v3 && params.get("workbench") === "1" && (route === "events" || route === "statistics")) {
+	if (route === "events" || route === "timeline" || route === "statistics" && params.get("workbench") === "1") {
 		const request = new AbortController();
 		response.once("close", () => request.abort());
 		const { signal } = request;
 		cached.readers++;
 		try {
-			const options = operationOptions(params);
-			const filter = await store.readingFilter(options.q ?? "", window, visible, signal);
-			if (route === "statistics") {
-				const { entities, facts } = await store.readingMatches(filter, signal);
-				signal.throwIfAborted();
-				return workbenchStats(store.projection()!, options, entities, facts, params);
-			}
-			filter.unit = options.unit!;
-			return await store.readingPage(filter, { ...window, scan: params.get("scan") === "1" }, options.offset!, options.limit!,
-				signal, params.get("fact") ?? undefined, options.q);
+			return await workbenchQuery(store, route, params, signal, cached.snap.count, visible);
 		} finally {
 			cached.readers--;
 		}
@@ -137,7 +81,6 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse, v
 	switch (route) {
 		case "changes": return workspace.changes(cached);
 		case "summary": return workspace.summary(cached, compact);
-		case "timeline": return store.timeline(window, size(params.get("limit"), 1000, 2000));
 		case "statistics": case "operations": {
 			const peer = params.get("peer");
 			const projection = peer === null ? store.projection() : workspace.union(cached, peer);
@@ -146,20 +89,6 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse, v
 			if (route === "operations") return operationPage(projection, options);
 			const { history, actors, sources, streams, window, subtree } = options;
 			return statistics(projection, { history, actors, sources, streams, window, subtree });
-		}
-		case "events": {
-			const scan = params.get("scan") === "1";
-			const positions = params.get("positions")?.split(",").map(Number);
-			const request = new AbortController();
-			response.once("close", () => request.abort());
-			cached.readers++;
-			try {
-				return await store.page(params.get("q") ?? "", size(params.get("offset"), 0, 1e9), size(params.get("limit"), 500, 2000),
-					request.signal, cached.snap.count > 2000 || compact || window.issues || window.clock || window.entity || scan || positions
-						? { ...window, scan, positions } : undefined);
-			} finally {
-				cached.readers--;
-			}
 		}
 		case "inspect": return workspace.inspect(cached, params.get("entity") ?? "", params.get("side") === "before", compact);
 		case "revision": return store.revision(params.get("id") ?? "");

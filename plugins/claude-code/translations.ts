@@ -514,7 +514,7 @@ export const translations = {
 	senderRecipientAndDeliveredMessageMatch: { zh: "已核对发送方、接收方和交付内容，可定位接收记录，无法据此确认已读", en: "Sender, recipient, and delivered message match. Read status is unknown." },
 } satisfies TTranslations;
 
-/** 保持 API 1 索引语言固定，工作台按显式消息键重新渲染 */
+/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");
 
 /**
@@ -523,7 +523,7 @@ export const localized = pluginLabels(translations, "zh");
  * @param args 与源模板占位符对应的可公开参数
  */
 export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
-	return { key, defaultMessage: translations[key].en, args };
+	return { key, args };
 }
 
 /**

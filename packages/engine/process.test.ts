@@ -20,8 +20,9 @@ function start(t: TestContext) {
 
 test("插件进程退出后仍接收 IPC 通道中尚未送达的目录报告", async t => {
 	const { worker, result } = start(t);
+	const declaration = { id: "demo", name: "示例", apiVersion: 2, version: "1.0.0" } as const;
 	const report: IReport = {
-		meta: { id: "demo", name: "示例", apiVersion: 1, version: "1.0.0", analyzer: false },
+		meta: { ...declaration, declaration, analyzer: false },
 		sessions: [], stamps: new Map(), count: 0, missing: false,
 	};
 

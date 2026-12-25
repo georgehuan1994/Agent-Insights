@@ -572,21 +572,20 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 	const guide = page.locator("#events .tree-guide");
 
 	/**
-	 * 验证当前分支只有一条竖线，从父图标下方延伸到最后一个直接子项的行中点
+	 * 验证当前分支只有一条竖线，从父图标下方延伸到最后一个直接子项的图标中点，忽略附加命中行
 	 * @param parent 展开分支的活动标识
 	 * @param last 筛选和折叠后最后一个直接子项的活动标识
 	 */
 	const checkGuide = async (parent: string, last: string) => {
 		const icon = (await entity(parent).locator(".event-icon svg").boundingBox())!;
 		const child = (await entity(last).locator(".event-icon svg").boundingBox())!;
-		const row = (await entity(last).boundingBox())!;
 		assert.equal(child.x - icon.x, 24);
 		assert.equal(await guide.count(), 1);
 		const line = (await guide.boundingBox())!;
 		assert.equal(line.width, 1);
 		assert.ok(Math.abs(line.x + line.width / 2 - (icon.x + icon.width / 2)) <= 0.5);
 		assert.equal(line.y, icon.y + icon.height + 1);
-		assert.equal(line.y + line.height, row.y + row.height / 2);
+		assert.equal(line.y + line.height, child.y + child.height / 2);
 	};
 
 	/**
@@ -1081,16 +1080,16 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 			await page.locator('[data-entity="summarize"][aria-selected=true]').waitFor();
 		}
 
-		// 从全局框选一段含一次失败的区间，顺序轴从首项 #1 到末项 #16
+		// 按起点落入半开窗口计数，时间轴起点早于失败命令，顺序轴右端 #10 不计
 		const y = box.y + 38;
-		await page.mouse.move(box.x + box.width * .15, y);
+		await page.mouse.move(box.x + box.width * (sequence ? .15 : .12), y);
 		await page.keyboard.down("Shift");
 		await page.mouse.down();
 		await page.mouse.move(box.x + box.width * .6, y, { steps: 6 });
 		await page.mouse.up();
 		await page.keyboard.up("Shift");
 		const before = await analysis();
-		if (sequence) assert.deepEqual(before, ["#3 – #10", "8", "异常 1"]);
+		if (sequence) assert.deepEqual(before, ["#3 – #10", "7", "异常 1"]);
 		else assert.deepEqual(before.slice(1), ["9", "异常 1"]);
 
 		// 以偏离中心的指针缩放，指针下的原坐标应在滑块中保持同一相对位置
@@ -2920,22 +2919,24 @@ test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮�
 
 test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeout: 90_000 }, async t => {
 	const root = mkdtempSync(join(tmpdir(), "insights-browser-"));
-	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "scale-test", main: "index.ts" }));
+	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "scale-test", version: "1.0.0",
+		agentInsights: { id: "scale-test", apiVersion: 2, entry: "index.ts" } }));
 
 	// 首个 200 条窗口内保留两级分支、足以跨屏的子树和末尾的独立根项，余下 499 页检验全局定位
 	writeFileSync(join(root, "index.ts"), `export default {
-		id:"scale-test",name:"大规模样本",apiVersion:1,version:"1.0.0",source:{
-			async *discover(){yield {id:"scale",title:"十万条合成记录",entries:[{id:"large"}]};},
-			async *open(){
+		id:"scale-test",name:"大规模样本",apiVersion: 2,version:"1.0.0",source:{
+			async *discover(){yield {id:"scale",label:{raw:"十万条合成记录"},entries:[{id:"large"}]};},
+			async *open() {
+				const scope = { stream: "batch", segment: "current", history: "current" };
 				for(let batch=0;batch<100;batch++){
 					const entities=[];
 					for(let j=0;j<1000;j++){
 						const i=batch*1000+j;
-						entities.push({id:"e"+i,type:"span",kind:"command",title:"检查 "+i,
-							sequence:i,start:1000000+i*8,duration:43,outcome:i===1?"denied":i%97===0?"failed":"success",evidence:[]});
+						entities.push({id:"e"+i,type:"span",kind:"command",label:{raw:"检查 "+i},scope,
+							sequence:i,start:1000000+i*8,end:1000043+i*8,duration:43,status:i===1?"denied":i%97===0?"failed":"success",evidence:[]});
 					}
 					const relations=batch===0?entities.slice(1,160).map((e,i)=>({
-						from:i>=32&&i<63?"e32":i>=64&&i<95?"e64":i>=128?"e128":"e0",to:e.id,kind:"contains",confidence:"confirmed"
+						from:{type:"entity",id:i>=32&&i<63?"e32":i>=64&&i<95?"e64":i>=128?"e128":"e0"},to:{type:"entity",id:e.id},basis:"nativeReference",kind:"contains",confidence:"confirmed"
 					})):[];
 					yield {entities,relations};
 				}
@@ -3119,7 +3120,7 @@ test("浏览器语言、扩展词典与稳定链接共用会话定位，离线�
 	const text = /关卡编辑器在负坐标区域/;
 	await page.getByRole("list", { name: "Conversation messages" }).getByText(text).waitFor();
 	await frame.locator("canvas").first().waitFor();
-	await frame.locator("aside").getByText("Test commands", { exact: true }).waitFor();
+	await frame.locator("aside").getByText("Test commands · Execution attempt", { exact: true }).waitFor();
 	await page.getByRole("tab", { name: "Events", exact: true }).click();
 	const query = page.locator("#query");
 	await query.fill("type:message.user");
@@ -3133,7 +3134,7 @@ test("浏览器语言、扩展词典与稳定链接共用会话定位，离线�
 	await page.getByRole("menuitem", { name: "Display language" }).click();
 	await page.getByRole("menuitemradio", { name: "简体中文" }).click();
 	await page.getByRole("tab", { name: "事件", selected: true }).waitFor();
-	await frame.locator("aside").getByText("测试命令", { exact: true }).waitFor();
+	await frame.locator("aside").getByText("测试命令 · 执行尝试", { exact: true }).waitFor();
 	assert.equal(await query.inputValue(), "type:message.user");
 	assert.match(await current.innerText(), text);
 	assert.equal(new URL(page.url()).hash, hash);
@@ -3158,18 +3159,28 @@ test("浏览器语言、扩展词典与稳定链接共用会话定位，离线�
 
 test("并行同名代理在合并、展开和反向定位时保留真实调用，切换输入和输出后堆叠柱可选中原响应", { timeout: 30_000 }, async t => {
 	const root = mkdtempSync(join(tmpdir(), "insights-parallel-"));
-	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "parallel-test", main: "index.ts" }));
+	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "parallel-test", version: "1.0.0",
+		agentInsights: { id: "parallel-test", apiVersion: 2, entry: "index.ts" } }));
 
 	// 两个同名代理同时执行 Read，只有第二个失败，子调用与派发均给出同钟真实终点
 	writeFileSync(join(root, "index.ts"), `export default {
-		id: "parallel-test", name: "并行派发", apiVersion: 1, version: "1.0.0",
+		id: "parallel-test", name: "并行派发", apiVersion: 2, version: "1.0.0",
+		messages: { input: { args: {}, defaultMessage: "Input", context: "Input tokens", translations: { zh: "输入" } },
+			output: { args: {}, defaultMessage: "Output", context: "Output tokens", translations: { zh: "输出" } } },
 		contributes: { metrics: [
-			{ id: "tokens.input", title: "输入", mode: "delta", unit: "token", aggregation: "sum" },
-			{ id: "tokens.output", title: "输出", mode: "delta", unit: "token", aggregation: "sum" }
+			{ id: "tokens.input", label: { key: "input" }, mode: "delta", unit: "token", aggregation: "sum" },
+			{ id: "tokens.output", label: { key: "output" }, mode: "delta", unit: "token", aggregation: "sum" }
 		] },
 		source: {
-			async *discover() { yield { id: "parallel", title: "并行回归", entries: [{ id: "pair" }] }; },
-			async *open() {
+			async *discover() { yield { id: "parallel", label: { raw: "并行回归" }, entries: [{ id: "pair" }] }; },
+			async *open(ctx) {
+				await ctx.json("package.json");
+				const ref = ctx.evidence("package.json");
+				const dispatch = (id, start, end) => ({ evidence: [ref], facts: [{
+					id: "dispatch-" + id, role: "execution", unit: "task", lifecycle: "ended", evidence: [0],
+					action: { kind: "agent.delegate" }, start: { clock: "unix", ms: start }, end: { clock: "unix", ms: end }
+				}] });
+				const scope = { stream: "batch", segment: "current", history: "current" };
 				const rows = [
 					["start", "event", "开始", 0], ["a", "agent", "Explore", 1000, 7000],
 					["b", "agent", "Explore", 1500, 7500], ["ra", "tool", "Read", 2500, 3500],
@@ -3177,12 +3188,13 @@ test("并行同名代理在合并、展开和反向定位时保留真实调用�
 					["child", "message.assistant", "并行响应", 5000], ["end", "event", "结束", 10000]
 				];
 				yield {
-					entities: rows.map(([id, kind, title, start, end], sequence) => ({ id, kind, title, sequence, start, end,
-						type: end ? "span" : "event", outcome: id === "rb" ? "failed" : "success", evidence: [] })),
-					relations: [["a", "ra"], ["b", "rb"], ["b", "child"]].map(([from, to]) => ({ from, to, kind: "contains", confidence: "confirmed" })),
+					entities: rows.map(([id, kind, title, start, end], sequence) => ({ id, kind, label: { raw: title }, scope, sequence, start, ...(end && { end }),
+						type: end ? "span" : "event", status: id === "rb" ? "failed" : "success", ...(kind === "agent" ? dispatch(id, start, end) : { evidence: [] }) })),
+					relations: [["a", "ra"], ["b", "rb"], ["b", "child"]].map(([from, to]) => ({ from: { type: "entity", id: from },
+						to: { type: "entity", id: to }, basis: "nativeReference", kind: "contains", confidence: "confirmed" })),
 					measurements: ["main", "child"].flatMap((subject, i) => [
-						{ subject, scope: subject, metric: "tokens.input", value: i ? 321 : 654, mode: "delta", unit: "token" },
-						{ subject, scope: subject, metric: "tokens.output", value: i ? 44 : 249, mode: "delta", unit: "token" }
+						{ id: "input-" + i, subject, scope: subject, metric: "tokens.input", value: i ? 321 : 654, mode: "delta", unit: "token" },
+						{ id: "output-" + i, subject, scope: subject, metric: "tokens.output", value: i ? 44 : 249, mode: "delta", unit: "token" }
 					])
 				};
 			}

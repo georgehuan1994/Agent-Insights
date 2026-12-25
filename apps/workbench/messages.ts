@@ -1,5 +1,5 @@
 import { message, pluginMessage, tr, number, protectedText } from "../../packages/i18n/index.ts";
-import type { IContributions, ILocalizedMessage, TTranslations } from "@agent-insights/sdk";
+import type { IContributions, ILocalizedMessage } from "@agent-insights/sdk";
 import type { IPluginInfo, ISessionRow } from "../../packages/engine/protocol.ts";
 import { catalog } from "./catalog.ts";
 
@@ -48,7 +48,7 @@ export function sourceError(code: string, args?: Record<string, string | number>
 		case "contract.relationTarget":
 			return tr("web.missingRelationTarget", "关联的活动或文件不存在", "The related activity or file does not exist.");
 		case "plugin.apiVersion":
-			return tr("web.unsupportedPluginApi", "插件 API 版本不受支持", "Unsupported plugin API version.");
+			return tr("web.unsupportedPluginApi", "请使用新版 SDK 重新构建并安装 API 2 插件", "Rebuild with the current SDK and reinstall the API 2 plugin.");
 		case "message.duplicatePrimary":
 			return tr("web.duplicatePrimary", "同一活动包含多个主结果", "An activity has multiple primary results.");
 	}
@@ -152,47 +152,31 @@ export function localizedContributions(plugin?: IPluginInfo): IContributions | u
 	};
 }
 
-/** 解析当前插件消息所需的两种声明 */
-type TDictionary = Pick<IPluginInfo, "id" | "translations" | "messages">;
+/** 解析展示文本所需的插件身份和随版本发布的消息目录 */
+type TDictionary = Pick<IPluginInfo, "id" | "messages">;
 
 let currentPlugin: TDictionary | undefined;
-let dictionaries: IPluginInfo[] = [];
+let dictionaries: readonly TDictionary[] = [];
 
 /**
- * 绑定当前快照可用的插件词典，切换到未声明词典的旧插件时清空前一个作用域
- * @param id 活动来源插件标识
- * @param dictionary 该版本插件随附的多语言字典
- * @param messages API 2 声明的消息目录
- * @param plugins 独立分析器及其他已登记的插件
+ * 一并切换当前来源和分析器的消息作用域，关闭快照时清空旧目录
+ * @param plugin 当前来源的公开声明，未打开会话时省略
+ * @param plugins 当前目录中的插件，含独立分析器
  */
-export function selectPlugin(id: string, dictionary?: TTranslations, messages?: IPluginInfo["messages"], plugins: IPluginInfo[] = []) {
-	currentPlugin = id ? { id, translations: dictionary, messages } : undefined;
+export function selectPlugin(plugin?: TDictionary, plugins: readonly TDictionary[] = []) {
+	currentPlugin = plugin;
 	dictionaries = plugins;
 }
 
 /**
- * 只解析显式引用，原生标题或与译文碰巧重名的用户输入原样展示
+ * 只在已登记的组件目录中解析显式引用，原生标题或与译文碰巧重名的用户输入原样展示
  * @param plugin 已登记的插件词典，插件 ID 可含点号
- * @param original 原始标题或未提供外部模板时的索引文本
+ * @param original 原始标题或固定索引文本
  * @param ref 由插件提供的局部消息引用
- * @param depth 解析嵌套消息的深度，避免损坏的旧快照造成无限递归
  */
-function resolvePlugin(plugin: TDictionary | undefined, original: string, ref?: ILocalizedMessage, depth = 0): string {
-	if (!ref || typeof ref.key !== "string" || depth > 12) return original;
-	const { key, args } = ref;
-	if (plugin?.messages) return pluginMessage(plugin.id, { key, args }, plugin.messages);
-
-	// API 1 仅对显式嵌套消息递归求值，禁止将已插值的索引文本当作模板
-	const entry = plugin?.translations?.[key];
-	const template = entry?.en ?? ref.defaultMessage;
-	if (!template) return original;
-	const values: Record<string, string | number> = {};
-	for (const [name, value] of Object.entries(args ?? {})) {
-		if (typeof value === "string" || typeof value === "number") values[name] = value;
-		else if (value && !Array.isArray(value) && typeof value.key === "string") values[name] = resolvePlugin(plugin, "", value, depth + 1);
-		else return original;
-	}
-	return message(plugin ? "plugin." + plugin.id + "." + key : "", template, entry ?? {}, values);
+function resolvePlugin(plugin: TDictionary | undefined, original: string, ref?: ILocalizedMessage): string {
+	if (!plugin?.messages || typeof ref?.key !== "string") return original;
+	return pluginMessage(plugin.id, ref, plugin.messages);
 }
 
 /**

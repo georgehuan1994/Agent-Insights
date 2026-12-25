@@ -8,16 +8,17 @@ import { selectPlugin } from "../apps/workbench/messages.ts";
 import { receiptText } from "../apps/workbench/receipt-text.ts";
 import { IndexStore, publish } from "../packages/engine/index-store.ts";
 import { getLocale, setLanguagePacks, setLocale } from "../packages/i18n/index.ts";
-import { phrase, translations } from "../plugins/claude-code/translations.ts";
+import claude from "../plugins/claude-code/index.ts";
+import { phrase } from "../plugins/claude-code/translations.ts";
 
 test("同一条工具回执切换语言时只需补充语言包，路径与返回原文不参与模板翻译", t => {
 	const locale = getLocale();
 	t.after(() => {
-		selectPlugin("");
+		selectPlugin();
 		setLanguagePacks([]);
 		setLocale(locale);
 	});
-	selectPlugin("claude", translations);
+	selectPlugin(claude);
 	const read = { attributes: { output: "读取文件" }, previewMessages: [
 		{ ...phrase("readRange", { start: 1, end: 49 }), primary: true }, phrase("fileTotalLines", { count: 49 })
 	] };
@@ -44,15 +45,23 @@ test("同一条工具回执切换语言时只需补充语言包，路径与返�
 	assert.equal(receiptText(request), "読み方/{start}.md · 9 行目から · Line limit: 40");
 	assert.equal(receiptText(request, "primary"), undefined);
 
-	// 未载入任何插件的离线快照仍可用随记录附带的英文默认模板展示数值
-	selectPlugin("");
+	// 切走来源后不再借用此前的词典，也不从回执行内读取模板
+	selectPlugin();
 	setLocale("zh-CN");
-	assert.equal(receiptText(read), "Lines 1–49 · Total lines: 49");
+	assert.equal(receiptText(read), undefined);
+	assert.ok(read.previewMessages.every(item => !("defaultMessage" in item)));
 });
 
 test("展示短语随工具摘要进入快照，改变模板不改变证据定位", async t => {
 	const root = mkdtempSync(join(tmpdir(), "ai-receipt-text-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const locale = getLocale();
+	t.after(() => {
+		selectPlugin();
+		setLocale(locale);
+	});
+	selectPlugin(claude);
+	setLocale("en");
 	const trace = emptyTrace();
 	const refs = [phrase("matchedFiles", { count: 4 }), { ...phrase("matchedItems", { count: 12 }), primary: true }];
 	const anchors = [];
@@ -69,6 +78,7 @@ test("展示短语随工具摘要进入快照，改变模板不改变证据定�
 			assert.deepEqual(row.previewMessages, previewMessages);
 			if (previewMessages) {
 				assert.equal(row.attributes?.preview, undefined);
+				assert.ok(receiptText(row, "primary")?.includes("12"));
 				assert.equal(receiptText(row, "primary"), receiptText({ previewMessages: [refs[1]!] }));
 			}
 			anchors.push(row.anchor);

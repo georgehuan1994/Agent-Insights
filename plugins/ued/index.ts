@@ -150,7 +150,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 	for (const [session, items] of files) {
 		const id = "changes~" + session;
 		yield { id, title: "文件追踪 · " + session, diagnostic: "files", client: "UED", updatedAt: Math.max(...items.map(file => file.mtime)),
-			titleMessage: { key: "trackedSession", defaultMessage: translations.trackedSession.en, args: { session } },
+			titleMessage: { key: "trackedSession", args: { session } },
 			entries: [{ id, data: { session, files: items.map(file => file.key) } }] };
 	}
 }

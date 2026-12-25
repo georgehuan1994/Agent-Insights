@@ -1,14 +1,14 @@
+import { snapshotSchema } from "../../packages/engine/protocol.js";
 import { existsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { setImmediate } from "node:timers/promises";
-import { ContractError, type IPlugin, type IPluginV2 } from "@agent-insights/sdk";
+import { ContractError, validatePluginV2, type IPluginV2 } from "@agent-insights/sdk";
 import type { IInstallation, IJob, IReport, IResult } from "../../packages/engine/process.js";
-import { ReadBoundary, context, withReadMetrics } from "../../packages/engine/resources.js";
+import { withReadMetrics } from "../../packages/engine/resources.js";
 import { BuildBudget } from "../../packages/engine/budget.js";
 import { project } from "../../packages/engine/projection.js";
-import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace, type TTrace } from "../../packages/engine/contract.js";
-import { IndexStore, publish, safe } from "../../packages/engine/index-store.js";
+import { safe } from "../../packages/engine/index-store.js";
 import { visibleRecord } from "../../packages/engine/redact.js";
 import { analyzeV2, discoverV2, ingestV2 } from "../../packages/engine/ingest.js";
 import { analysisV2, manifestV2, openSnapshotV2, publishV2, sessionV2 } from "../../packages/engine/snapshot-v2.js";
@@ -18,15 +18,15 @@ import { TraceStage, type TStagedTrace } from "../../packages/engine/staging.js"
  * 仅加载宿主指定的模块，重新核对安装身份
  * @param config 启用时记录的插件信息
  */
-async function load(config: IInstallation): Promise<IPlugin | IPluginV2> {
-	const plugin: IPlugin | IPluginV2 = (await import(pathToFileURL(config.module).href)).default;
+async function load(config: IInstallation): Promise<IPluginV2> {
+	const plugin: IPluginV2 = (await import(pathToFileURL(config.module).href)).default;
 	const api = plugin && Object.getOwnPropertyDescriptor(plugin, "apiVersion")?.value;
-	if (![1, 2].includes(api) || config.apiVersion !== undefined && api !== config.apiVersion) {
+	if (api !== 2 || config.apiVersion !== undefined && api !== config.apiVersion) {
 		throw new ContractError("plugin.apiVersion");
 	}
-	validatePlugin(plugin);
+	validatePluginV2(plugin);
 	if (config.id && config.id !== plugin.id) throw new ContractError("plugin.identity");
-	if (plugin.apiVersion === 2 && config.packageVersion !== undefined && config.packageVersion !== plugin.version) {
+	if (config.packageVersion !== undefined && config.packageVersion !== plugin.version) {
 		throw new ContractError("plugin.packageVersion");
 	}
 	return plugin;
@@ -38,8 +38,8 @@ async function load(config: IInstallation): Promise<IPlugin | IPluginV2> {
  * @param plugin 解码器声明，缓存不能跨插件版本或投影规则复用
  * @param budget 当前构建的资源观测
  */
-function contentVersion(trace: TTrace | TStagedTrace, plugin: IPlugin | IPluginV2, budget: BuildBudget): string {
-	const hash = createHash("sha256").update(JSON.stringify([plugin.id, plugin.version, plugin.apiVersion, "schema-3", "projection-2"]));
+function contentVersion(trace: TStagedTrace, plugin: IPluginV2, budget: BuildBudget): string {
+	const hash = createHash("sha256").update(JSON.stringify([plugin.id, plugin.version, plugin.apiVersion, snapshotSchema, "projection-3"]));
 	for (const [key, rows] of Object.entries(trace)) {
 		// 集合名和记录各占一行，JSON 字符串中的换行会被转义
 		hash.update(key).update("\n");
@@ -104,7 +104,7 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 		return report;
 	}
 
-	// 传回插件自己的入口，去除宿主给旧目录补充的展示字段
+	// 传回插件自己的入口，排除宿主目录使用的展示字段
 	const { title: _title, titleMessage: _message, ...entry } = job.entry;
 	const { trace, missing, partial } = plugin.source
 		? await ingestV2(plugin, entry, options)
@@ -120,7 +120,15 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 	await budget.enter("publish");
 	publishV2(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial, projection, () => budget.sample());
 	report.count = trace.entities.length;
-	report.digest = createHash("sha256").update(JSON.stringify(trace.entities.map(row => [row.id, row.facts?.map(f => f.id)]))).digest("hex");
+	report.hasMessages = trace.entities.some(row => row.type !== "observation" && row.message?.stage !== "delegatedInput" &&
+		(row.message ? ["user", "assistant"].includes(row.message.speaker) : ["message.user", "message.assistant"].includes(row.kind)));
+	// 逐行重现身份数组的 JSON 字节，避免收尾时另建全量 ID 数组和长字符串
+	const digest = createHash("sha256").update("[");
+	for (const [index, row] of trace.entities.entries()) {
+		if (index) digest.update(",");
+		digest.update(JSON.stringify([row.id, row.facts?.map(f => f.id)]));
+	}
+	report.digest = digest.update("]").digest("hex");
 	return report;
 }
 
@@ -133,77 +141,7 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 async function execute(job: IJob, signal: AbortSignal, budget: BuildBudget): Promise<IReport> {
 	const plugin = await load(job);
 	signal.throwIfAborted();
-	if (plugin.apiVersion === 2) {
-		job.apiVersion = 2;
-		return executeV2(plugin, job, signal, budget);
-	}
-	const { source, analyze, ...declaration } = plugin;
-	const report: IReport = {
-		meta: { ...declaration, analyzer: !source && !!analyze },
-		sessions: [], stamps: new Map(), count: 0, missing: !!source && !existsSync(job.root),
-	};
-	if (job.metadataOnly || report.missing) return report;
-	if (job.input && analyze && !source) {
-		// 独立分析器与来源进程分开运行，只能通过接口获取已经脱敏的事实
-		const store = new IndexStore(job.input);
-		try {
-			const trace = store.trace();
-			const result = await analyze(trace);
-			const analysis = { measurements: result.measurements ?? [], diagnostics: result.diagnostics ?? [] };
-			validateTrace({ ...trace, ...analysis });
-			report.analysis = visibleRecord(analysis);
-			return report;
-		} finally {
-			store.close();
-		}
-	}
-	if (!job.entry) {
-		if (source) for await (const row of source.discover(context(job.root, report.stamps, signal))) report.sessions.push(row);
-		validateSessions(report.sessions);
-		return report;
-	}
-
-	// 正在追加的日志最多重读一次，绝不发布撕裂的快照
-	for (let attempt = 0; attempt < 2; attempt++) {
-		const trace = emptyTrace();
-		report.stamps.clear();
-		if (source) {
-			const boundary = new ReadBoundary();
-			try {
-				await budget.enter("read");
-				const ctx = { ...context(job.root, report.stamps, signal, boundary), stage: budget.stageEntity.bind(budget) };
-				let next = performance.now() + 25;
-				for await (const batch of source.open(ctx, job.entry)) {
-					budget.append(batch);
-					merge(trace, batch);
-					if (performance.now() >= next) {
-						await setImmediate();
-						signal.throwIfAborted();
-						next = performance.now() + 25;
-					}
-				}
-				if (!boundary.coherent(report.stamps)) continue;
-				for (const [path, line] of boundary.partial) trace.diagnostics.push({
-					severity: "warning", code: "source.partial", message: "source.partial", evidence: [{ path, line }],
-				});
-			} finally {
-				boundary.close();
-			}
-		}
-		// 目录和共享索引只用于定位分支，版本只反映选中入口实际还原的内容
-		await budget.enter("validate");
-		report.version = contentVersion(trace, plugin, budget);
-		if (job.file && analyze) merge(trace, await analyze(structuredClone(trace)));
-		validateTrace(trace);
-		if (!job.file) return report;
-
-		await budget.enter("publish");
-		publish(job.file, trace, undefined, () => budget.sample());
-		report.count = trace.entities.length;
-		report.digest = createHash("sha256").update(JSON.stringify(trace.entities.map(row => row.id))).digest("hex");
-		return report;
-	}
-	throw new ContractError("source.changed");
+	return executeV2(plugin, job, signal, budget);
 }
 
 /**

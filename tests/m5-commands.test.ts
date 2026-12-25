@@ -53,7 +53,7 @@ test("M5 §8.2 原生 argv 不二次解释路径，仅明确的解释器脚本�
 	const action: IAction = { kind: "command.run", command: { raw, argv } };
 	assert.deepEqual(analyzeCommand(raw, undefined, argv).steps.map(item => [item.kind, item.targets[0]?.value]),
 		[["file.read", argv[1]]]);
-	assert.deepEqual(commandSummary({ title: "sample", kind: "event" }, action)?.steps.map(step => step.action.kind), ["read"]);
+	assert.deepEqual(commandSummary(action)?.steps.map(step => step.action.kind), ["read"]);
 	const git = ["git", "log", "-n", "5", "--", "src/a b.ts"];
 	assert.deepEqual(analyzeCommand(git.join(" "), undefined, git).steps[0]?.targets.map(row => row.value), ["src/a b.ts"]);
 	const shell = ["pwsh", "-Command", "Get-Content -Raw src/demo.ts && pnpm test"];
@@ -66,12 +66,11 @@ test("M5 §8.2 原生 argv 不二次解释路径，仅明确的解释器脚本�
 });
 
 test("M5 §8.2 低置信度命令采用本端用途，授权理由不冒充 Agent 说明", () => {
-	const row = { title: "sample", kind: "event" };
 	const action: IAction = { kind: "command.run", command: { raw: "custom-tool $body" },
 		purposes: [{ role: "justification", source: "agent", text: "Permission?" }] };
-	assert.equal(commandSummary(row, action)?.agent, undefined);
+	assert.equal(commandSummary(action)?.agent, undefined);
 	action.purposes!.push({ source: "agent", role: "goal", text: "Inspect the sample" });
-	assert.equal(commandSummary(row, action)?.description, "Inspect the sample");
+	assert.equal(commandSummary(action)?.description, "Inspect the sample");
 });
 
 test("M5 静态解释不能声称已观测到目标，也不能将范围越过命令末尾", () => {

@@ -235,14 +235,14 @@ test("M6 不从卡片耗时或载体时间推算回执，异钟执行分别保�
 	assert.ok(axis.targets.has("late"));
 });
 
-test("只有同钟、双向配对且明确结束的旧来源执行条可以承载回执", () => {
-	const call = { ...activity("call", "tool", 1, 4), companions: ["reply"] };
-	const reply = { ...activity("reply", "tool.result", 4), companions: ["call"] };
+test("仅有载体时点和类型不能把回执画在执行条上", () => {
+	const call = activity("call", "tool", 1, 4);
+	const reply = activity("reply", "tool.result", 4);
 
 	// 时钟冲突、单向引用、上报耗时推算、时间错位和后台启动都不能丢失独立记录
 	for (const rows of [
 		[call, { ...reply, clock: "other" }],
-		[call, { ...reply, companions: undefined }],
+		[call, reply],
 		[{ ...call, end: undefined, duration: 3 }, reply],
 		[{ ...call, end: 3 }, reply],
 		[{ ...call, start: 4 }, reply],

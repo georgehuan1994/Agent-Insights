@@ -347,18 +347,7 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 				call.result = entry;
 			} else (call.markers ??= []).push(entry);
 			grouped.add(id);
-			continue;
 		}
-
-		// 旧来源仅接受双向唯一的同钟端点，不从持续时间或名称猜测工具关系
-		if (row.endpoints || row.kind !== "tool.result" || row.companions?.length !== 1 || byKind.has("tool")) continue;
-		const call = data.byId.get(row.companions[0]!);
-		if (call?.kind !== "tool" || call.companions?.length !== 1 || call.companions[0] !== row.id ||
-			call.outcome === "pending" || row.outcome === "pending" || call.end !== entry.start) continue;
-		const owner = entries.get(call.id);
-		if (!owner || owner.start >= entry.start || entry.start !== entry.end) continue;
-		owner.result = entry;
-		grouped.add(id);
 	}
 
 	for (const { row, endpoint, id } of axis.targets.values()) {

@@ -36,17 +36,23 @@ export interface IMarketItem {
 	/** 下载资源的 SHA-256 十六进制摘要 */
 	sha256?: string;
 
-	/** 插件协议版本，缺省按版本 1 处理 */
-	apiVersion?: number;
+	/** 插件必须明确声明 API 2，语言包不声明插件协议 */
+	apiVersion?: 2;
 
 	/** 语言包覆盖的地区语言，如 `fr-FR` */
 	locale?: string;
 }
 
 // 市场清单在 npm 发布成功后才会更新，离线版本始终跟随本次构建的预装插件
-const bundled = new Map([codex, claude, copilot, ued].map(pkg => [pkg.name, pkg.version]));
-const baseline: IMarketItem[] = (catalog as IMarketItem[]).map(item =>
-	item.kind === "official" ? { ...item, version: bundled.get(item.package ?? "") ?? item.version, url: undefined, sha256: undefined } : item);
+const bundled = new Map([codex, claude, copilot, ued].map(pkg => [pkg.name, pkg]));
+const baseline: IMarketItem[] = (catalog as IMarketItem[]).map(item => {
+	if (item.kind !== "official") return item;
+	const pkg = bundled.get(item.package ?? "");
+	if (!pkg || pkg.agentInsights.id !== item.id || pkg.agentInsights.apiVersion !== 2 || item.apiVersion !== 2) {
+		throw new Error("plugin.apiVersion");
+	}
+	return { ...item, version: pkg.version, url: undefined, sha256: undefined };
+});
 
 /** 预装插件的固定身份，市场收录的第三方条目不能占用 */
 export const official = new Map(baseline.filter(item => item.kind === "official").map(item => [item.id, item as IMarketItem]));
@@ -95,6 +101,12 @@ export function packageName(name: unknown): name is string {
 	return typeof name === "string" && name.length <= 214 && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name);
 }
 
+/** 向管理界面和命令行说明旧制品需要重新构建，保留机器可识别的错误码 */
+export function apiUpgrade() {
+	return "plugin.apiVersion · " + tr("cli.plugin.upgradeApi", "请升级到插件 API 2，使用新版 SDK 重新构建并安装插件",
+		"Upgrade to plugin API 2. Rebuild with the current SDK and reinstall the plugin.");
+}
+
 /** 获取市场目录，默认源离线时仍提供随包发布的官方条目 */
 export async function market(): Promise<IMarketItem[]> {
 	let bytes: Buffer;
@@ -102,7 +114,7 @@ export async function market(): Promise<IMarketItem[]> {
 		bytes = await read(source(), 1024 * 1024);
 	} catch (error) {
 		if (process.env.AGENT_INSIGHTS_MARKET) throw error;
-		return baseline as IMarketItem[];
+		return baseline;
 	}
 
 	// 目录只负责描述版本和来源，不允许通过条目替换宿主保留的官方身份
@@ -130,7 +142,12 @@ export async function market(): Promise<IMarketItem[]> {
 			locales.set(item.id, tags);
 			continue;
 		}
-		if (locales.has(item.id)) throw new Error(invalid);
+		// 默认在线目录可能尚未切换协议，仅使用本机完整基线，显式选择的旧市场应报告升级要求
+		if (item.apiVersion !== 2) {
+			if (!process.env.AGENT_INSIGHTS_MARKET && item.kind === "official") return baseline;
+			throw new Error(apiUpgrade());
+		}
+		if (item.id.includes("..") || item.id.endsWith(".") || locales.has(item.id)) throw new Error(invalid);
 		ids.add(item.id);
 		if (item.kind === "plugin" && !item.url && !item.package) throw new Error(invalid);
 	}

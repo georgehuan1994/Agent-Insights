@@ -350,23 +350,25 @@ export function ManagementDialog() {
 									<strong>{item.product ?? item.name}</strong> <code>{item.version}</code>
 									<small>{item.source === "official" ? tr("web.manage.official", "官方", "Official") : item.source === "local" ?
 										tr("web.manage.file", "本地", "Local") : item.source === "market" ? tr("web.manage.thirdParty", "第三方", "Third-party") : "npm"}
-										{" · "}<span className={item.broken ? "failed" : item.enabled ? "ready" : ""}>{item.broken ? tr("web.manage.broken", "文件异常", "Invalid files") :
+										{" · "}<span className={item.incompatible || item.broken ? "failed" : item.enabled ? "ready" : ""}>
+											{item.incompatible ? tr("web.manage.oldApi", "请重新安装 API 2 版本的插件", "Reinstall a plugin built for API 2") : item.broken ? tr("web.manage.broken", "文件异常", "Invalid files") :
 											item.enabled ? tr("web.manage.enabled", "已启用", "Enabled") : tr("web.manage.disabled", "已禁用", "Disabled")}</span></small>
 									<details><Summary>{tr("web.manage.info", "安装详情", "Installation details")}</Summary>
 										<small>{item.id} · {item.name}</small>
-										{[item.root, ...(item.additionalRoots ?? [])].map((root, index) => <small key={index}>{root}</small>)}
+										<small>{item.root}</small>
 										{item.digest && <small>SHA-256 · <code>{item.digest}</code></small>}
 									</details>
 								</div>
 							</div>
 							{item.update && <button onClick={() => plugin(item, "update")}>{upgrade} {item.update}</button>}
-							{item.source === "official" && (item.broken || item.digest) && <button onClick={() => plugin(item, "restore")}>{restore}</button>}
-							<button disabled={item.broken && !item.enabled} onClick={() => plugin(item, item.enabled ? "disable" : "enable")}>
+							{item.source === "official" && (item.incompatible || item.broken || item.digest) && <button onClick={() => plugin(item, "restore")}>{restore}</button>}
+							<button disabled={(item.incompatible || item.broken) && !item.enabled} onClick={() => plugin(item, item.enabled ? "disable" : "enable")}>
 								{item.enabled ? tr("web.manage.disable", "禁用", "Disable") : item.source === "official"
 									? tr("web.manage.enable", "启用", "Enable") : tr("web.manage.trustEnable", "启用", "Enable")}</button>
 							<button className="remove" onClick={() => plugin(item, "remove")}>{remove}</button>
 							{item.pending && <aside><code>{item.pending.version} · {item.pending.digest}</code>
-								<button onClick={() => plugin(item, "confirm")}>{tr("web.manage.reviewTrust", "审阅并确认", "Review & confirm")}</button>
+								{item.pending.incompatible ? tr("web.manage.oldApi", "请重新安装 API 2 版本的插件", "Reinstall a plugin built for API 2") :
+									<button onClick={() => plugin(item, "confirm")}>{tr("web.manage.reviewTrust", "审阅并确认", "Review & confirm")}</button>}
 								<button onClick={() => plugin(item, "cancel")}>{tr("web.manage.cancel", "取消更新", "Cancel update")}</button></aside>}
 						</article>)}
 					</>}

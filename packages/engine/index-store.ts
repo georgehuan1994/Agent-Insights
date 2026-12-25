@@ -1,9 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import type { IAction, ICorrelationKey, IEntity, IEvidenceRef, IMeasurement } from "@agent-insights/sdk";
+import { ContractError, type IAction, type ICorrelationKey, type IEntity, type IEvidenceRef, type IMeasurement } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
-import type { IActivitySummary, IOverview, IRow } from "./protocol.js";
+import { snapshotSchema, type IActivitySummary, type IOverview, type IRow } from "./protocol.js";
 import { commandSummary } from "./command-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
 import { SnapshotReader } from "./snapshot-reader.js";
@@ -33,46 +33,15 @@ function shortPreview(value: unknown): string | undefined {
 }
 
 /**
- * 从已遮盖的工具输入或输出中生成单行提示，不截取未经保护的原始参数
- * @param row 已通过宿主字段检查的活动
- * @returns 首段可见操作或结果，未识别的结构省略提示
+ * 只使用来源声明的语义生成列表摘要，原始工具参数留在详情
+ * @param semantic 同一活动的标准动作与可选用途
  */
-function operationPreview(row: Omit<IEntity, "keys" | "evidence">): string | undefined {
-	const input = row.attributes?.input;
-	const fields = input && typeof input === "object" ? input as Record<string, unknown> : undefined;
-	const value = row.kind === "tool.result" ? row.attributes?.output :
-		fields ? fields.cmd ?? fields.command ?? fields.file_path ?? fields.path : input;
-	return shortPreview(value);
-}
-
-/**
- * 从已保护的原始字段提取列表信息，在通用预览截断之前保留完整路径
- * @param row 已完成宿主脱敏的单条活动
- * @param semantic 生成本行摘要所需的已遮盖语义
- */
-function activitySummary(row: Omit<IEntity, "keys" | "evidence">, semantic?: IActivityInput): IActivitySummary | undefined {
-	if (semantic) {
-		const { action, inferredPurpose } = semantic;
-		const command = commandSummary(row, action, inferredPurpose);
-		if (command) return { command };
-		const path = action.targets?.find(item => ["file", "directory", "other"].includes(item.kind))?.value;
-		if (path || action.pattern || action.glob) return { path, pattern: shortPreview(action.pattern), glob: shortPreview(action.glob) };
-		return;
-	}
-	const a = row.attributes;
-	if (!a || !["command", "tool", "file", "copilot.toolCall"].includes(row.kind)) return;
-	const command = commandSummary(row);
+function activitySummary(semantic: IActivityInput): IActivitySummary | undefined {
+	const { action, inferredPurpose } = semantic;
+	const command = commandSummary(action, inferredPurpose);
 	if (command) return { command };
-
-	// 文件工具的输入可能仅存在于嵌套参数中，返回文本和工作目录不能替代目标路径
-	const input = a.input && typeof a.input === "object" ? a.input as Record<string, unknown> : undefined;
-	const path = a.path ?? input?.file_path ?? input?.filePath ?? input?.path ?? a.readPath;
-	const search = /^(?:grep|glob|findfiles|findtextinfiles|filesearch|grepsearch)$/i.test(
-		String(a.toolName ?? a.toolId ?? row.title).replace(/^copilot_/, "").replaceAll("_", ""));
-	const pattern = search ? shortPreview(a.pattern ?? a.query ?? input?.pattern ?? input?.query) : undefined;
-	const glob = search ? shortPreview(a.glob ?? a.includePattern ?? input?.glob ?? input?.includePattern) : undefined;
-	const target = typeof path === "string" && path.trim() ? path : undefined;
-	if (target || pattern || glob) return { path: target, pattern, glob };
+	const path = action.targets?.find(item => ["file", "directory", "other"].includes(item.kind))?.value;
+	if (path || action.pattern || action.glob) return { path, pattern: shortPreview(action.pattern), glob: shortPreview(action.glob) };
 }
 
 /**
@@ -123,16 +92,18 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * @param extra 在同一事务内写入扩展协议表，失败时整个候选快照不可用
  * @param sample 当前进程的资源采样和取消检查
  * @param action 仅在生成当前行的展示摘要时提取本端动作和可选提示
+ * @param materialize 按当前坐标生成完整行，未指定时使用已有实体
  */
 export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void,
-	action?: (id: string) => IActivityInput | undefined): void {
+	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IEntity) => IEntity): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=DELETE;
 			PRAGMA cache_size=-16384;
 			PRAGMA temp_store=FILE;
 			BEGIN;
-			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL,peer INTEGER);
+			PRAGMA user_version=${snapshotSchema};
+			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL);
 			CREATE TABLE reading(n INTEGER PRIMARY KEY,body TEXT);
 			CREATE TABLE lookup(key TEXT,id TEXT,PRIMARY KEY(key,id));
 			CREATE TABLE revision(id TEXT PRIMARY KEY,body TEXT);
@@ -143,7 +114,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			CREATE TABLE edges(n INTEGER PRIMARY KEY,src TEXT,dst TEXT,body TEXT);
 			CREATE TABLE compact(body TEXT);
 			CREATE TABLE overview(body TEXT);`);
-		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?)");
 		const coordinate = db.prepare("INSERT INTO reading VALUES(?,?)");
 		const point = db.prepare("INSERT INTO points VALUES(?,?,?,?,?,?,?,?,?)");
 		const mark = db.prepare("INSERT INTO timeline_points VALUES(?,?,?,?)");
@@ -153,7 +124,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 		const peers = toolPeers(trace.entities, trace.relations);
 		for (const [n, item] of trace.entities.entries()) {
 			if (n % 256 === 0) sample?.();
-			const { keys, evidence, ...values } = item;
+			const { keys, evidence, ...values } = materialize?.(item) ?? item;
 			const row = visibleRecord(values);
 			const refs = evidence.map(protect);
 
@@ -165,8 +136,9 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 				}
 				delete row.previewMessages;
 			}
-			const semantic = action?.(item.id);
-			const activity = activitySummary(row, semantic && visibleRecord(semantic));
+			const input = action?.(item.id);
+			const semantic = input && visibleRecord(input);
+			const activity = semantic && activitySummary(semantic);
 
 			// 插件可传入长路径、查询表达式等完整字段，列表只保留遮盖后的短预览
 			if (row.attributes && typeof row.attributes.preview === "string" && row.attributes.preview.length > 256) {
@@ -176,8 +148,8 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 
 			// 提示只进入列表摘要，避免重复存储大段正文或改变活动的定位校验值
 			if (row.kind === "context" && row.text && row.attributes) delete row.attributes.preview;
-			if (!row.previewMessages?.length && !attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = operationPreview(row);
-			const full = JSON.stringify({ ...row, evidence: refs });
+			if (!row.previewMessages?.length && !attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = shortPreview(semantic?.action.input ?? row.attributes?.output);
+			const full = JSON.stringify({ ...row, evidence: refs, commandRaw: semantic?.action.command?.raw });
 			// 纯展示译文不参与活动定位，插件补充翻译后旧链接仍指向同一条证据
 			const stable = row.titleMessage || row.previewMessages ?
 				JSON.stringify({ ...row, titleMessage: undefined, previewMessages: undefined, evidence: refs }) : full;
@@ -186,8 +158,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			// 配对及搜索只改变列表投影，保持完整详情、证据顺序和旧定位链接稳定
 			const peer = peers.get(n);
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
-			const companions = peer === undefined || action ? undefined : [trace.entities[peer]!.id];
-			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, companions, activity, match: undefined };
+			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, activity, match: undefined };
 			// 全局分页只读身份、范围和时点，扫描过程中无需解码展示字符串或证据
 			if (brief.endpoints) {
 				const { id, sequence, kind, actor, clock, start, scope, outcome, endpoints } = brief;
@@ -199,7 +170,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			const search = fields.join("\n").toLowerCase();
 			const end = row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : row.start);
 			put.run(n, row.id, JSON.stringify(brief), full, search, row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
-				row.end ?? (row.duration !== undefined ? end ?? null : null), peer ?? null);
+				row.end ?? (row.duration !== undefined ? end ?? null : null));
 			// 失败调用与回执共享跳转目标，原始两行仍可分别筛选和回查
 			const owner = attributes.callEntity;
 			const issue = row.outcome === "failed" || row.outcome === "denied";
@@ -243,8 +214,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 		for (const item of measurements) record.run(item.subject, JSON.stringify(visibleRecord(item)));
 		db.exec("CREATE INDEX usage_by_event ON usage(n)");
 		const overview: IOverview = {
-			actors: trace.actors, artifacts: trace.artifacts, measurements,
-			relations: trace.relations.map(r => ({ ...r, evidence: undefined })),
+			actors: trace.actors, artifacts: trace.artifacts, measurements: [], relations: [],
 			revisions: trace.revisions.map(r => ({ ...r, before: undefined, after: undefined, patch: undefined, evidence: undefined })),
 			diagnostics: trace.diagnostics.map(d => ({ ...d, evidence: d.evidence?.map(r => ({ ...r, raw: undefined })) })),
 		};
@@ -266,7 +236,10 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			diagnostics: visible.diagnostics.slice(0, 20).map(({ message, severity, entity, messageRef, code, args }) =>
 				({ message: message.slice(0, 240), severity, entity, messageRef, code, args })) };
 		db.prepare("INSERT INTO compact VALUES(?)").run(JSON.stringify(compact));
-		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(visible));
+		// 两组大集合已逐行遮盖并按原序落库，避免在 V8 中再次展开完整图和复制巨型字符串
+		db.prepare("INSERT INTO overview SELECT json_set(?, '$.relations'," +
+			" (SELECT json_group_array(json(body)) FROM (SELECT body FROM edges ORDER BY n)), '$.measurements'," +
+			" (SELECT json_group_array(json(summary)) FROM (SELECT summary FROM usage ORDER BY rowid)))").run(JSON.stringify(visible));
 		extra?.(db);
 		db.exec("COMMIT");
 	} finally {
@@ -281,10 +254,24 @@ export class IndexStore extends SnapshotReader {
 	 * @param file 快照索引位置
 	 */
 	constructor(file: string) {
-		super(new DatabaseSync(file, { readOnly: true }), () => setImmediate());
+		// 先核验派生索引的格式，任何旧表都不能进入摘要和详情查询
+		const db = new DatabaseSync(file, { readOnly: true });
+		try {
+			if (db.prepare("PRAGMA user_version").get()?.user_version !== snapshotSchema) throw new ContractError("snapshot.version");
+			super(db, () => setImmediate());
+		} catch (error) {
+			db.close();
+			throw error;
+		}
 	}
 
-	/** 从已发布的只读投影重建独立分析器需要的事实，省略来源私有参数和关联键 */
+	/** 复用已打开的索引前核验文件和操作表版本，缺失或已过期时由宿主重新构建 */
+	currentSchema() {
+		return this.db.prepare("PRAGMA user_version").get()?.user_version === snapshotSchema &&
+			this.db.prepare("SELECT schema FROM snapshot_v2").get()?.schema === snapshotSchema;
+	}
+
+	/** 从已发布的只读投影收集演示或测试需要的记录，省略来源私有参数和关联键 */
 	trace(): TTrace {
 		const { actors, artifacts, relations, measurements, diagnostics } = this.summary();
 		const entities: IEntity[] = [];

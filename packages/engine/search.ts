@@ -1,3 +1,4 @@
+import { evidenceAt } from "./evidence-pointer.js";
 import type { IEntity, IEvidenceRef, IRelation } from "@agent-insights/sdk";
 import type { IRowMatch } from "./protocol.js";
 
@@ -58,13 +59,12 @@ export function hasSearchText(query: string): boolean {
  * @param ref 已脱敏的单条证据
  */
 export function searchable(ref: IEvidenceRef): string {
-	if (ref.block === undefined || !ref.raw) return ref.raw ?? "";
+	// 已裁剪的片段直接使用插件交付的内容，块序号本身不能确定原生 JSON 结构
+	if (!ref.raw || ref.projected) return ref.raw ?? "";
+	if (!ref.pointer) return ref.block === undefined ? ref.raw : "";
 	try {
-		const object = JSON.parse(ref.raw);
-		if (Array.isArray(object?.message?.content)) {
-			object.message.content = [object.message.content[ref.block]];
-			return JSON.stringify(object);
-		}
+		const value = evidenceAt(JSON.parse(ref.raw), ref.pointer);
+		return value === undefined ? "" : JSON.stringify(value);
 	} catch {
 		// 无法定位块时只搜索活动自身已经确认的内容
 	}
@@ -72,7 +72,7 @@ export function searchable(ref: IEvidenceRef): string {
 }
 
 /**
- * 为 API 1 的唯一确认响应建立双向索引，归属边与原始参数均不能证明响应
+ * 定位可显示原始请求参数的直接响应，归属边与原始参数均不能证明响应
  * @param rows 快照中的活动，数组下标与索引主键一致
  * @param relations 插件核验后的显式关系
  * @returns 相互唯一的请求和回执下标，多次投递同一条边不产生新端点

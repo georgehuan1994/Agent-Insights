@@ -20,7 +20,7 @@ test("M0 Codex X1 / G15 · 读取请求与独立执行的同文命令落在不�
 	assert.equal(store.entity(execution.id)?.attributes?.command, "pwsh -Command " + cmd);
 	assert.deepEqual(store.entity(request.id)?.evidence.map(ref => ref.line), [3, 5]);
 	assert.deepEqual(trace.diagnostics.find(d => d.entity === execution.id)?.candidates, [request.id]);
-	assert.deepEqual([request.companions?.[0], result.companions?.[0], execution.companions?.[0]], [result.id, request.id, undefined]);
+	assert.deepEqual([request.rawPeer, result.rawPeer, execution.rawPeer], [result.id, request.id, undefined]);
 	assert.equal(trace.relations.some(r => r.kind === "reads"), false);
 
 	// 共用静态语法识别读取意图，原始解码器查询仍沿用各自字段，正式 V3 的联合查询另测
@@ -63,12 +63,12 @@ test("M0 Codex X2 / G05 · exec 脚本缺少摘要，两个无直接键的命令
 	assert.match(String(store.entity(request.id)?.attributes?.input), /load\("jobs"\).*tools\.exec_command/);
 	assert.deepEqual((await page("input:load")).items.map(row => row.id), [request.id]);
 	assert.equal(request.activity?.command, undefined);
-	assert.equal(request.companions?.[0], rows.find(row => row.kind === "tool.result")!.id);
+	assert.equal(request.rawPeer, rows.find(row => row.kind === "tool.result")!.id);
 
 	// 真实结构缺少 G05 正例所需的显式归属，两个命令只有候选边
 	assert.deepEqual(commands.map(row => row.attributes?.itemId), ["cmd-a", "cmd-b"]);
 	for (const command of commands) {
-		assert.equal(command.companions?.[0], undefined);
+		assert.equal(command.rawPeer, undefined);
 		assert.deepEqual(trace.diagnostics.find(d => d.entity === command.id)?.candidates, [request.id]);
 		assert.equal(trace.relations.some(r => r.from === request.id && r.to === command.id), false);
 	}
@@ -123,7 +123,7 @@ test("M0 Codex X4、X1 / G06 · 退出头和后台回执可定位，失败筛选
 	]);
 	assert.match(String(receipts[0]?.attributes?.output), /Output:\nExit code: 9$/);
 	assert.match(String(receipts[2]?.attributes?.output), /Output:\nExit code: 2$/);
-	assert.deepEqual(requests.map(r => r.companions?.[0]), receipts.map(r => r.id));
+	assert.deepEqual(requests.map(r => r.rawPeer), receipts.map(r => r.id));
 	assert.equal(rows.filter(r => r.kind === "command").length, 0);
 
 	// V3 应只命中有证据的非零退出，已返回后台句柄不能当作进程结束
@@ -137,7 +137,7 @@ test("M0 Codex X1 延伸 / G06 · 三次空轮询不等于三次执行，末次�
 	const requests = trace.entities.filter(e => e.kind === "tool");
 	const receipts = rows.filter(r => r.kind === "tool.result");
 	assert.deepEqual(requests.map(e => e.title), ["exec_command", "write_stdin", "write_stdin", "write_stdin"]);
-	assert.deepEqual(receipts.map(r => r.companions?.[0]), requests.map(e => e.id));
+	assert.deepEqual(receipts.map(r => r.rawPeer), requests.map(e => e.id));
 	for (const poll of requests.slice(1)) {
 		assert.deepEqual(poll.attributes?.input, { session_id: 42, chars: "" });
 		assert.equal(poll.outcome, "unknown");

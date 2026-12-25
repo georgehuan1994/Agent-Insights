@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ContractError, type IEntryPoint, type ISessionDescriptor } from "@agent-insights/sdk";
-import { validateSessions } from "./contract.js";
 import { identity, IndexStore, readings } from "./index-store.js";
 import { jointProjection } from "./joint.js";
 import type { IProjection } from "./projection.js";
@@ -233,32 +232,16 @@ export class Workspace {
 		for (const source of this.sources) {
 			const start = performance.now();
 
-			// 各数据根使用独立的只读服务，同一路径只扫描一次
-			const { additionalRoots = [], ...config } = source.config;
-			const roots = new Set([config.root, ...additionalRoots]);
-			const jobs = Array.from(roots, async root => ({ root, report: await run({ ...config, root }, signal, this.worker) }));
-			void Promise.allSettled(jobs).then(results => {
+			// 所有授权根交给同一个插件上下文，缺失的可选根由发现结果单独报告
+			void run(source.config, signal, this.worker).then(report => {
 				if (signal.aborted) return;
-				const available = results.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
-				const partial = available.length !== results.length;
-				const missing = available.every(item => item.report.missing);
-				const failure = results.find(r => r.status === "rejected");
-				if (failure && missing) throw failure.reason;
-
-				// 按插件合并目录，跨根重名的会话仍须由插件提供可区分的标识
-				const { meta } = available[0]!.report;
-				const { id, name, version, diagnostic, contributes, translations } = meta;
-				if (this.sources.some(s => s !== source && s.meta?.id === id)) throw new Error("插件标识冲突");
-				for (const { root, report } of available) {
-					for (const session of report.sessions) source.sessions.set(session, root);
-				}
-				if (available.length > 1) validateSessions([...source.sessions.keys()]);
+				const { meta, missing, unavailable } = report;
+				const { id, name, version, diagnostic, contributes } = meta;
+				if (this.sources.some(s => s !== source && s.meta?.id === id)) throw new ContractError("plugin.identity");
+				for (const session of report.sessions) source.sessions.set(session, source.config.root);
 				source.meta = meta;
-				const unavailable = new Set(available.flatMap(item => item.report.unavailable ?? []));
-				source.info = { id, name, version, diagnostic, contributes, translations, status: missing ? "missing" : "ready",
-					messages: meta.declaration?.messages,
-					unavailable: unavailable.size ? [...unavailable] : undefined,
-					message: partial ? "source.partial" : undefined,
+				source.info = { id, name, version, diagnostic, contributes, status: missing ? "missing" : "ready",
+					messages: meta.declaration.messages, unavailable: unavailable?.length ? unavailable : undefined,
 					count: source.sessions.size, elapsed: Math.round(performance.now() - start) };
 				this.project();
 			}).catch(error => {
@@ -296,7 +279,10 @@ export class Workspace {
 			const verified = new Set(keys?.flatMap(k => source.meta?.provides?.includes(k.namespace) ? [...origins.get(identity(k)) ?? []] : []));
 			if (verified.size === 1) listed.client = [...verified][0];
 			for (const entry of entries) {
-				const key = entryKey(source.info.id, root, session.id, entry.id);
+				// 授权根影响入口身份，实际读取仍交给绑定主根及各命名根的同一个上下文
+				const name = "root" in entry && typeof entry.root === "string" ? entry.root : "default";
+				const identityRoot = name === "default" ? root : source.config.roots?.[name] ?? root;
+				const key = entryKey(source.info.id, identityRoot, session.id, entry.id);
 				const target = { source, root, session, entry, key };
 				this.targets.set(key, target);
 				listed.entries.push({ id: key, title: entry.title, titleMessage: entry.titleMessage });
@@ -332,6 +318,7 @@ export class Workspace {
 	 */
 	get(id: string) {
 		const cached = this.cache.get(id);
+		if (cached && !cached.store.currentSchema()) return;
 		if (cached) cached.used = Date.now();
 		return cached;
 	}
@@ -341,7 +328,7 @@ export class Workspace {
 	 * @param cached 要检查的已发布版本
 	 */
 	stale(cached: ICached) {
-		return cached.generation !== this.generation || this.latest.get(cached.snap.entry) !== cached || changed(cached.stamps);
+		return cached.generation !== this.generation || this.latest.get(cached.snap.entry) !== cached || !cached.store.currentSchema() || changed(cached.stamps);
 	}
 
 	/**
@@ -411,7 +398,7 @@ export class Workspace {
 		const evidence = cached.store.entity(id)?.evidence[index];
 		if (!target || !evidence || this.stale(cached)) return;
 		// 根别名只从已核验的快照取值，目录绑定只允许来自此次安装配置
-		const alias = target.source.meta?.apiVersion === 2 && "root" in evidence ? evidence.root : "default";
+		const alias = "root" in evidence ? evidence.root : "default";
 		const roots = target.source.config.roots;
 		const root = alias === "default" ? target.root : typeof alias === "string" && roots && Object.hasOwn(roots, alias) ? roots[alias] : undefined;
 		if (root) return editorLocation(root, cached.stamps, evidence.path, evidence.line);
@@ -459,7 +446,7 @@ export class Workspace {
 			signal.throwIfAborted();
 			throw new BuildError("read", "source.changed");
 		}
-		const snap = { id, entry: target.key, v3: target.source.meta?.apiVersion === 2, count,
+		const snap = { id, entry: target.key, count, hasMessages: report.hasMessages,
 			elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size, metrics };
 		const cached: ICached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
 			version, checked: { entry: target.entry, stamps, result: { changed: false } },
@@ -501,7 +488,7 @@ export class Workspace {
 			for (const source of this.sources) {
 				const { config, meta } = source;
 				// 附带分析器只处理自身来源，独立分析器只接收能够完整表达的同协议快照
-				if (!meta || meta.apiVersion !== owner?.meta?.apiVersion || cached.analyses.has(meta.id)
+				if (!meta || cached.analyses.has(meta.id)
 					|| !(meta.analyzer || meta.analyzeOwn && source === owner)) continue;
 				cached.analyses.set(meta.id, undefined);
 				cached.readers++;

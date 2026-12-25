@@ -1,4 +1,4 @@
-import type { ICatalog, ISnapshot } from "../../../packages/engine/protocol.js";
+import type { ICatalog, ISnapshot, snapshotSchema } from "../../../packages/engine/protocol.js";
 
 /** 教程场景中可以直接定位的一条活动 */
 export interface IScene {
@@ -17,6 +17,9 @@ export interface IPublicSnapshot extends ISnapshot {
 
 /** 站点构建在同一批合成会话上生成的静态资源清单 */
 export interface IDemoManifest {
+	/** 与本地派生索引和公开数据库头一致的版本 */
+	schema: typeof snapshotSchema;
+
 	/** 保留关联入口的目录，宿主记录带诊断标记 */
 	catalog: ICatalog;
 
@@ -37,6 +40,9 @@ export interface IQueryRequest {
 
 	/** 活动标识、筛选词和分页参数等字符串字段 */
 	params: Record<string, string>;
+
+	/** 当前快照的原始记录总数，供分页规则判断 */
+	count: number;
 
 	/** 已按站点子目录解析的数据库地址 */
 	url: string;

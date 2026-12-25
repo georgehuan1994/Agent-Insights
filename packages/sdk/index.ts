@@ -1,11 +1,8 @@
 export { defineProduct } from "./product.js";
 export { analyzeCommand, type ICommandAnalysis, type IStaticStep } from "./commands.js";
 
-/** 插件声明的展示文案，未声明的旧插件仍沿用原有字符串 */
+/** 宿主向工作台传递的展示消息引用，模板仅存放在所属插件的消息目录 */
 export interface ILocalizedMessage extends IMessageRef {
-	/** 所有语言均缺译时使用的模板，如 `Read {count} files`，省略时沿用原文 */
-	defaultMessage?: string;
-
 	/** 由宿主为附加诊断绑定的词典所属插件，其他消息沿用当前入口 */
 	plugin?: string;
 }
@@ -19,7 +16,7 @@ export interface IPreviewMessage extends ILocalizedMessage {
 /** 按消息键、语言标签依次索引的纯文本模板，如 `{ readFile: { en: "Read file", zh: "读取文件" } }` */
 export type TTranslations = Record<string, Record<string, string>>;
 
-/** API 1 的索引字符串与显示时使用的局部消息标识，属性摘要仅保留标量 */
+/** 产品解码时使用的固定索引字符串与显示时使用的局部消息标识，属性摘要仅保留标量 */
 type TLabel<F extends string> = Record<F, string> & (F extends "message"
 	? Record<"messageRef", ILocalizedMessage>
 	: F extends "title" | "notice" | "name" | "label"
@@ -27,7 +24,7 @@ type TLabel<F extends string> = Record<F, string> & (F extends "message"
 		: Record<`${F}Key`, string>);
 
 /**
- * 将 API 1 的静态标签绑定到词典键，索引文本固定使用声明的语言，展示语言由宿主选择
+ * 将解码器中的静态标签绑定到词典键，索引文本固定使用声明的语言，展示语言由宿主选择
  * @param translations 随插件发布的词典，每项应提供英文默认模板
  * @param indexLocale 与浏览器无关的固定索引语言
  */
@@ -46,7 +43,7 @@ export function pluginLabels<T extends TTranslations>(translations: T, indexLoca
 }
 
 /**
- * 把 API 1 可翻译短语与原文预览分开，固定索引文本不重复拼进展示结果
+ * 把解码器提供的可翻译短语与原文预览分开，固定索引文本不重复拼进展示结果
  * @param item 已建立属性的活动
  * @param original 不进入翻译模板的原生名称、命令或用户输入
  * @param parts 来自已核对的枚举和读数，保留缺失值与零值的差别
@@ -664,45 +661,6 @@ export interface ISourceProvider {
 	open(ctx: IPluginContext, entry: IEntryPoint): AsyncIterable<ITraceBatch>;
 }
 
-/** 插件清单及能力声明，`source` 和 `analyze` 至少提供一项 */
-export interface IPlugin {
-	/** 插件唯一标识，以小写英文字母开头，可含小写字母、数字、点和连字符，如 `my-agent` */
-	id: string;
-
-	/** 插件显示名称 */
-	name: string;
-
-	/** 插件版本号，如 `0.1.0` */
-	version: string;
-
-	/** 插件实现的宿主接口版本 */
-	apiVersion: 1;
-
-	/** 插件的会话数据源 */
-	source?: ISourceProvider;
-
-	/**
-	 * 分析会话追踪，返回新增的指标读数和诊断信息
-	 * @param trace 待分析的只读追踪数据
-	 */
-	analyze?: (trace: Readonly<ITraceBatch>) => Pick<ITraceBatch, "diagnostics" | "measurements"> | Promise<Pick<ITraceBatch, "diagnostics" | "measurements">>;
-
-	/** 工作台展示与统计规则 */
-	contributes?: IContributions;
-
-	/** 随插件版本发布的语言资源，消息标识仅在当前插件内生效 */
-	translations?: TTranslations;
-
-	/** 插件提供的关联键命名空间，如 `["claude.tool"]` */
-	provides?: string[];
-
-	/** 插件引用的外部关联键命名空间 */
-	consumes?: string[];
-
-	/** 是否为宿主诊断插件 */
-	diagnostic?: boolean;
-}
-
 /** API 2 模板参数的语义类型，时间与时长以毫秒计 */
 export type TArgKind = "raw" | "number" | "integer" | "durationMs" | "instantMs" | "bytes" | "list" | "message";
 
@@ -851,6 +809,9 @@ export interface IAction {
 
 		/** 命令原文 */
 		raw: string;
+
+		/** 是否已被原始记录截断，截断片段不可视为完整命令 */
+		truncated?: boolean;
 
 		/** 已知的命令解释器名称 */
 		shell?: string;
@@ -1176,7 +1137,34 @@ export interface IAnalysisBatch extends Pick<ITraceBatchV2, "diagnostics" | "mea
 export type TSemanticMapper = (source: Required<ITraceBatch>, batch: Required<ITraceBatchV2>) => void;
 
 /** 插件内部使用的记录解码器，由产品语义映射生成正式的 V3 数据源 */
-export interface ISourceDecoder extends Omit<IPlugin, "source" | "apiVersion" | "analyze" | "translations">, Required<Pick<IPlugin, "source" | "translations">> {}
+export interface ISourceDecoder {
+	/** 插件唯一标识，以小写英文字母开头，可含小写字母、数字、点和连字符，如 `my-agent` */
+	id: string;
+
+	/** 插件显示名称 */
+	name: string;
+
+	/** 插件版本号，如 `0.1.0` */
+	version: string;
+
+	/** 插件的会话数据源 */
+	source: ISourceProvider;
+
+	/** 工作台展示与统计规则 */
+	contributes?: IContributions;
+
+	/** 随插件版本发布的语言资源，消息标识仅在当前插件内生效 */
+	translations: TTranslations;
+
+	/** 插件提供的关联键命名空间，如 `["claude.tool"]` */
+	provides?: string[];
+
+	/** 插件引用的外部关联键命名空间 */
+	consumes?: string[];
+
+	/** 是否为宿主诊断插件 */
+	diagnostic?: boolean;
+}
 
 /** API 2 目录入口，资源路径相对于指定根 */
 export interface IEntryPointV2 extends Omit<IEntryPoint, "title" | "titleMessage"> {
@@ -1863,22 +1851,7 @@ export function validatePluginV2(value: unknown): asserts value is IPluginV2 {
  * 声明符合 API 2 契约的数据源或独立分析器
  * @param plugin 插件清单与实现
  */
-export function definePlugin(plugin: IPluginV2): IPluginV2;
-/**
- * 接收尚未迁移的 API 1 插件
- * @param plugin API 1 插件清单与实现
- */
-export function definePlugin(plugin: IPlugin): IPlugin;
-/**
- * 按显式版本分派声明校验，未知版本不能回退到旧接口
- * @param plugin 插件清单与实现
- * @returns 已校验的原始插件对象
- */
-export function definePlugin(plugin: IPlugin | IPluginV2): IPlugin | IPluginV2 {
-	if (plugin && Object.getOwnPropertyDescriptor(plugin, "apiVersion")?.value === 1) {
-		if (!/^[a-z][a-z0-9.-]*$/.test(plugin.id)) throw new Error("插件声明无效");
-		return plugin;
-	}
+export function definePlugin(plugin: IPluginV2): IPluginV2 {
 	validatePluginV2(plugin);
 	return plugin;
 }

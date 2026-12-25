@@ -1,7 +1,7 @@
 import { selectPlugin, sourceError, w } from "./messages.ts";
 import { embedded, pagesMode, scene } from "./host.ts";
 import { languageQuery, tr, useLanguageVersion } from "./i18n.ts";
-import { visibleHits, visibleMatch, visiblePage, visibleTerm } from "./visible-search.ts";
+import { visibleHits, visibleMatch, visibleTerm } from "./visible-search.ts";
 import { create } from "zustand";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
@@ -371,7 +371,7 @@ useApp.subscribe((next, previous) => {
 	if (next.catalog === previous.catalog && next.at.entry === previous.at.entry) return;
 	const id = next.catalog.sessions.find(row => row.entries.some(entry => entry.id === next.at.entry))?.plugin;
 	const plugin = next.catalog.plugins.find(item => item.id === id);
-	selectPlugin(plugin?.id ?? "", plugin?.translations, plugin?.messages, next.catalog.plugins);
+	selectPlugin(plugin, next.catalog.plugins);
 });
 
 // 时间轴平移和缩放不改变筛选区间，只有画布需要逐帧重绘
@@ -565,8 +565,8 @@ export function move(patch: Partial<ILocation>, push = false) {
 		// 关键词和范围变化后重新从服务端统计，普通选择命中当前页时只读取检查器
 		const query = at.query !== before.query;
 		const aligned = data.page.aligned && pageUnit(at) !== "execution" && pageUnit(before) !== "execution";
-		if (data.snap.v3 && (at.actor !== before.actor || at.history !== before.history ||
-			pageUnit(at) !== pageUnit(before) && !aligned && !["stats", "files"].includes(at.view))) {
+		if (at.actor !== before.actor || at.history !== before.history ||
+			pageUnit(at) !== pageUnit(before) && !aligned && !["stats", "files"].includes(at.view)) {
 			void changePage(0, at.selected);
 		} else if (query || at.exceptions !== before.exceptions || at.range !== before.range) {
 			void changePage(0, !at.query && !at.range && !at.exceptions ? at.reading ?? at.selected : undefined, query);
@@ -688,7 +688,7 @@ export async function api<T>(endpoint: string, params: Record<string, string>, s
 async function pages(snapshot: string, q: string, signal: AbortSignal) {
 	const rows: IRow[] = [];
 	const { at, data } = current();
-	const filtered = !!q && !pagesMode && data?.snap.id === snapshot && data.snap.v3;
+	const filtered = !!q && data?.snap.id === snapshot;
 	const params: Record<string, string> = filtered ? { workbench: "1", unit: pageUnit(at) === "execution" ? "execution" : "entity",
 		...(at.actor && { actor: at.actor }), ...(at.history && { history: at.history }) } : {};
 	let offset = 0;
@@ -833,23 +833,7 @@ export async function workbenchParams(snapshot: string, params: Record<string, s
 	const { q, actor, history } = params;
 	const hits = await visibleHits(args => api<IPage>("events", { snapshot, ...args }, signal), snapshot,
 		{ q: q!, unit: "entity", workbench: "1", ...(actor && { actor }), ...(history && { history }) }, signal);
-	return { ...scope, q: "", visibleRows: JSON.stringify(hits.map(row => row.n)) };
-}
-
-/**
- * 从已发布的投影读取操作与统计页，只有可见文字查询依赖本机词典
- * @param snapshot 固定快照
- * @param params 查询、区间与异常过滤条件
- * @param offset 从零开始的页起点
- * @param signal 取消尚未完成的读取
- * @param entity 反向定位的目标
- * @param compact 是否面向统计或文件视图
- */
-export function eventPage(snapshot: string, params: Record<string, string>, offset: number, signal: AbortSignal, entity?: string, compact = false) {
-	const limit = compact ? 2000 : visibleLimit;
-	const read = (args: Record<string, string>) => api<IPage>("events", { snapshot, ...args }, signal);
-	if (visibleTerm(params.q ?? "") !== undefined) return visiblePage(read, snapshot, params, offset, limit, signal, entity, compact);
-	return read({ ...params, offset: String(offset), limit: String(limit), ...(entity && { entity }), ...(compact && { compact: "1" }) });
+	return { ...scope, q: "", visibleRows: JSON.stringify(hits) };
 }
 
 /**
@@ -862,7 +846,6 @@ export function eventPage(snapshot: string, params: Record<string, string>, offs
  */
 async function readPage(snap: ISnapshot, at: ILocation, offset: number, signal: AbortSignal, entity?: string) {
 	const snapshot = snap.id;
-	if (!snap.v3) return eventPage(snapshot, scopeParams(at), offset, signal, entity);
 	const params = await workbenchParams(snapshot, scopeParams(at), signal);
 	const ordinal = entity && entity === at.selected && at.anchor ? at.ordinal : undefined;
 	const page = await api<IPage>("events", { snapshot, ...params, unit: pageUnit(at), offset: String(offset), limit: String(visibleLimit),
@@ -990,8 +973,10 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 	update({ busy: true, paging: false, stage: pagesMode ? undefined : "load", error: undefined, checkError: undefined, summaryError: undefined });
 	try {
 		const snap = checked ?? await api<ISnapshot>("open", { entry }, signal);
-		const at = location ?? current().at;
-		const paged = !pagesMode && snap.count > 2000;
+		// 纯操作入口在首次查询前选定分页单位，避免先读取时序页再立即整页替换
+		const requested = location ?? current().at;
+		const at = requested.view === "conversation" && snap.hasMessages === false ? { ...requested, view: "events" as const } : requested;
+		const paged = snap.count > 2000;
 		const [result, info] = await Promise.all([
 			paged ? readPage(snap, at, 0, signal, at.selected) : pages(snap.id, "", signal),
 			api<IOverview>("summary", { snapshot: snap.id, ...(paged && { compact: "1" }) }, signal),
@@ -1018,7 +1003,7 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 
 		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
 		const drawer = current().drawer;
-		update({ busy: false, stage: undefined, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data, change: undefined,
+		update({ busy: false, stage: undefined, at: { ...current().at, view: at.view }, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data, change: undefined,
 			endpointHits: pageHits(data),
 			notice: lost ? () => w("thisLinkHasExpiredTheOriginalObject") : undefined });
 		move({ ...at, view, window: location ? location.window : useViewport.getState(), selected: lost ? "" : selected,

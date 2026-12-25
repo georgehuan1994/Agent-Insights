@@ -79,7 +79,7 @@ async function verify({ name, version, sha256 }) {
 }
 
 /**
- * 只选取本次明确发布且版本更高的官方条目，拒绝同版本换包
+ * 允许本次发布升级或首次补齐预装条目，拒绝同版本换包
  * @param items 当前主分支的市场清单
  * @param receipts 本次发布任务交付的官方插件回执
  */
@@ -96,14 +96,14 @@ function select(items, receipts) {
 
 		const matches = items.filter(item => item.id === id || item.package === receipt.name);
 		const item = matches[0];
-		if (matches.length !== 1 || item.kind !== "official" || item.id !== id || item.package !== receipt.name || ![1, 2].includes(item.apiVersion)) {
+		if (matches.length !== 1 || item.kind !== "official" || item.id !== id || item.package !== receipt.name || item.apiVersion !== 2) {
 			throw new Error("市场中的官方插件标识、包名或协议不匹配 " + id);
 		}
 		const current = stable(item.version);
 		const diffs = stable(receipt.version).map((part, i) => part - current[i]);
 		const order = diffs.find(diff => diff !== 0) ?? 0;
-		if (order === 0 && item.sha256 !== receipt.sha256) throw new Error("同版本的归档摘要发生变化 " + id);
-		if (order > 0) selected.push({ item, receipt });
+		if (order === 0 && (item.url || item.sha256) && item.sha256 !== receipt.sha256) throw new Error("同版本的归档摘要发生变化 " + id);
+		if (order > 0 || order === 0 && !item.sha256 && !item.url) selected.push({ item, receipt });
 	}
 	return selected;
 }

@@ -153,7 +153,7 @@ export function languageProjection(home: string, packs: ILanguagePack[], install
 	for (const item of registry) {
 		// 保留未授权版本的命名空间，但不能把它的键误交给同前缀插件
 		const component = "plugin." + item.id;
-		const usable = item.apiVersion !== 2 || item.enabled && Object.hasOwn(source.components, component);
+		const usable = item.apiVersion === 2 && item.enabled && Object.hasOwn(source.components, component);
 		versions.set(component, usable ? item.version : "");
 	}
 	return packs.map(pack => {

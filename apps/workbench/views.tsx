@@ -1,33 +1,23 @@
 import { redactionMarker } from "../../packages/engine/redact.ts";
-import { getLocale, message, number, tr } from "./i18n.ts";
+import { message, number, tr } from "./i18n.ts";
 import { pluginText, quantity, sourceError, w } from "./messages.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ToggleGroup } from "radix-ui";
 import { ArrowRight, fileIcon, Search, X } from "./icons.ts";
 import type { IContributions, IRevision } from "@agent-insights/sdk";
-import type { IRow, IOverview } from "../../packages/engine/protocol.ts";
-import { CopyButton, duration, elapsed, IconButton, ROW_HEIGHT, time, Summary } from "./display.tsx";
-import { activityLabel, activityTitle, failuresIn } from "./conversation.ts";
+import type { IOverview } from "../../packages/engine/protocol.ts";
+import { CopyButton, IconButton, ROW_HEIGHT, time, Summary } from "./display.tsx";
+import { activityTitle } from "./conversation.ts";
 import { diff, Evidence, Patch } from "./inspector.tsx";
-import { summarize } from "./measurements.ts";
-import { api, move, select, useApp, useSummary, type TInterval, type ILoaded } from "./model.ts";
-import { pagesMode } from "./host.ts";
+import { api, select, useApp, useSummary, type ILoaded } from "./model.ts";
 import { roleName, StatsPanel, useStatPart, type TFilePanel } from "./stats.tsx";
 import type { IAxis } from "./timeline.tsx";
 
-export { summarize };
-
-/** 统计与文件所需的最小数据集，省略对话分段和父子索引 */
-export type TScopeData = Pick<ILoaded, "snap" | "rows" | "info" | "byId" | "page">;
-
 /** 共享分析视图所需的只读信息 */
-export interface IView<T = ILoaded> {
+export interface IView {
 	/** 当前视图需要的快照和索引 */
-	data: T;
-
-	/** 当前过滤结果 */
-	rows: IRow[];
+	data: ILoaded;
 
 	/** 插件视图声明 */
 	extensions?: IContributions;
@@ -59,18 +49,10 @@ function useRevision(snapshot: string, id?: string) {
 }
 
 /**
- * 以文件身份分组，按保存版本展示历史，避免补入本机目录的现状
- * @param props 已选分析范围和文件清单
- */
-export function Files(props: IView<TScopeData>) {
-	return props.data.snap.v3 && !pagesMode ? <ProjectedFiles {...props}/> : <FileHistory {...props}/>;
-}
-
-/**
  * 文件目录直接查询完整快照，切换版本、定位目标时只补读当前版本内容
  * @param props 当前可见页和快照身份
  */
-function ProjectedFiles(props: IView<TScopeData>) {
+export function Files(props: IView) {
 	const result = useStatPart(props.data.snap.id, { part: "files" });
 	if (result?.part !== "files") return <p className="empty" role="status">{result === null ? w("filterQueryFailed") : w("pageLoadingScope")}</p>;
 	return <FileHistory {...props} projection={result}/>;
@@ -88,29 +70,27 @@ interface IReadVisit {
 	sequence: number;
 
 	/** 声明读取目标的端点及确认的返回范围 */
-	point?: TFilePanel["targets"][number];
+	point: TFilePanel["targets"][number];
 }
 
 /**
  * 将命令目标和已确认文件分开标识，只有显式提供资源 ID 时才归入同一条记录
  * @param projection 已按分析范围过滤的文件集合
  */
-function resources(projection?: TFilePanel) {
-	const paths = new Map(Object.entries(projection?.paths ?? {}));
+function resources(projection: TFilePanel) {
+	const paths = new Map(Object.entries(projection.paths));
 	const visits = new Map<string, TVisit[]>();
-	if (projection) {
-		for (const item of [...projection.effects, ...projection.targets]) {
-			const ids = "change" in item ? [item.artifact, ...(item.previousArtifact ? [item.previousArtifact] : [])] :
-				[item.artifact ?? item.read?.artifact ?? JSON.stringify(["target", item.kind, item.base, item.value])];
-			for (const id of ids) {
-				if (!paths.has(id) && "value" in item) paths.set(id, item.value);
-				const entries = visits.get(id) ?? [];
-				entries.push(item);
-				visits.set(id, entries);
-			}
+	for (const item of [...projection.effects, ...projection.targets]) {
+		const ids = "change" in item ? [item.artifact, ...(item.previousArtifact ? [item.previousArtifact] : [])] :
+			[item.artifact ?? item.read?.artifact ?? JSON.stringify(["target", item.kind, item.base, item.value])];
+		for (const id of ids) {
+			if (!paths.has(id) && "value" in item) paths.set(id, item.value);
+			const entries = visits.get(id) ?? [];
+			entries.push(item);
+			visits.set(id, entries);
 		}
 	}
-	const refs = new Map(projection?.revisions.map(item => [item.id, item]));
+	const refs = new Map(projection.revisions.map(item => [item.id, item]));
 	return { artifacts: [...paths].map(([id, path]) => ({ id, path })), visits, refs };
 }
 
@@ -138,9 +118,9 @@ function visitName(visit: TVisit) {
  * 目录与版本比较共享正文加载和遮盖规则，V3 目录不依赖活动页的局部关系
  * @param props 当前作用域和可用的资源投影
  */
-function FileHistory({ data, rows, projection }: IView<TScopeData> & {
-	/** 仅已发布 V3 投影具有全局资源端点 */
-	projection?: TFilePanel;
+function FileHistory({ data, projection }: IView & {
+	/** 由完整快照筛选出的资源端点和修订 */
+	projection: TFilePanel;
 }) {
 	const at = useApp(s => s.at);
 	const [baseline, setBaseline] = useState("");
@@ -148,50 +128,32 @@ function FileHistory({ data, rows, projection }: IView<TScopeData> & {
 	const [mode, setMode] = useState<(typeof modes)[number]>("diff");
 	const [query, setQuery] = useState("");
 	const projected = useMemo(() => resources(projection), [projection]);
-	const artifacts = projection ? projected.artifacts : data.info.artifacts;
-	const revisions: IOverview["revisions"] = projection?.revisions ?? data.info.revisions;
+	const files = projected.artifacts;
+	const revisions = projection.revisions;
 	const [chosen, setChosen] = useState("");
 
-	// 范围外的活动仅在从检查器或关联面板明确定位时临时展示
-	const subjects = useMemo(() => new Set(rows.map(r => r.id)), [rows]);
+	// 只按快照确认的修订与读取目标建索引，不能从当前活动页补猜文件影响
 	const versions = useMemo(() => {
 		const map = new Map<string, typeof revisions>();
 		for (const v of revisions) {
-			if (!projection && !subjects.has(v.entity) && !(at.reveal && v.entity === at.selected)) continue;
 			if (!map.has(v.artifact)) map.set(v.artifact, []);
 			map.get(v.artifact)!.push(v);
 		}
 		return map;
-	}, [revisions, subjects, at.selected, at.reveal, projection]);
-
-	// 文件可以只被读取而没有版本，按确认过的读取关系独立索引，避免将读操作解释成差异
+	}, [revisions]);
 	const reads = useMemo(() => {
 		const map = new Map<string, IReadVisit[]>();
-		if (projection) {
-			// 既保留原始请求的导航，也允许单独选择与之关联的效果事实
-			for (const item of projection.targets) {
-				if (!item.read) continue;
-				const id = item.read.artifact;
-				const entries = map.get(id) ?? [];
-				entries.push({ id: item.ref.entity, sequence: item.ref.sequence, point: item });
-				map.set(id, entries);
-			}
-			return map;
-		}
-		for (const relation of data.info.relations) {
-			if (relation.kind !== "reads" || relation.confidence !== "confirmed") continue;
-			const row = data.byId.get(relation.from);
-			if (!row || !subjects.has(row.id) && !(at.reveal && row.id === at.selected)) continue;
-			if (!map.has(relation.to)) map.set(relation.to, []);
-			map.get(relation.to)!.push(row);
+		for (const item of projection.targets) {
+			if (!item.read) continue;
+			const id = item.read.artifact;
+			const entries = map.get(id) ?? [];
+			entries.push({ id: item.ref.entity, sequence: item.ref.sequence, point: item });
+			map.set(id, entries);
 		}
 		return map;
-	}, [data, subjects, at.selected, at.reveal, projection]);
+	}, [projection]);
 
 	// 路径筛选同时约束文件列表、版本历史和正文，输入时不改写事件选择
-	// 大入口按查询装入匹配行，仅无筛选的完整范围可以补入没有版本与读取关系的文件
-	const files = useMemo(() => projection ? artifacts : artifacts.filter(f => versions.has(f.id) || reads.has(f.id) || rows.length === data.snap.count),
-		[artifacts, versions, reads, rows.length, data.snap.count, projection]);
 	const filter = query.trim().toLowerCase();
 	const matches = useMemo(() => filter ? files.filter(f => f.path.toLowerCase().includes(filter)) : files, [files, filter]);
 	const selected = revisions.find(v => v.entity === at.selected && (!at.version || v.id === at.version) && versions.get(v.artifact)?.includes(v));
@@ -267,9 +229,8 @@ function FileHistory({ data, rows, projection }: IView<TScopeData> & {
 									else if (visit) select(visit.ref.entity, true, { fact: visit.ref.fact, record: visit.ref.record, panel: "details" });
 									else if (opened) select(opened[0]!.id, true, { panel: "details" });
 								}}>{fileIcon}<span className="path truncate"><bdi>{f.path}</bdi></span>
-								{opened && !projection && <small>{tr("web.fileReadCount", "读取 {count}", "Reads {count}", { count: opened.length })}</small>}
 								{projected.visits.has(f.id) && <small className="stat-target">{visitName(projected.visits.get(f.id)![0]!)}</small>}
-								{(changes.length > 0 || !opened && !projection) && <small title={quantity("versions", changes.length)}>{changes.length}</small>}
+								{changes.length > 0 && <small title={quantity("versions", changes.length)}>{changes.length}</small>}
 							</button>;
 						})}
 					</div>
@@ -290,11 +251,11 @@ function FileHistory({ data, rows, projection }: IView<TScopeData> & {
 					{visits.map(({ id, sequence, point }, index) => {
 						const row = data.byId.get(id);
 						const a = row?.attributes;
-						const start = point?.read?.range?.firstLine ?? a?.readStartLine, count = point?.read?.range?.lineCount ?? a?.readLineCount;
+						const start = point.read?.range?.firstLine, count = point.read?.range?.lineCount;
 						return <button key={index} className="stretch" aria-pressed={id === at.selected}
-							onClick={() => select(id, true, { panel: "details", fact: point?.ref.fact, record: point?.ref.record ?? 0 })}>
+							onClick={() => select(id, true, { panel: "details", fact: point.ref.fact, record: point.ref.record })}>
 							<small className="mono">#{sequence}</small>{w("readFile")}
-							{point?.read?.context && <span>{tr("web.statReadContext", "关联依据", "Context evidence")}</span>}
+							{point.read?.context && <span>{tr("web.statReadContext", "关联依据", "Context evidence")}</span>}
 							{typeof start === "number" && <span>{tr("web.fileStartLine", "起始行 {line}", "Start line {line}", { line: start })}</span>}
 							{typeof count === "number" && <span>{message("web.readLines", "Reads {count} lines", {
 								zh: "读取 {count} 行", en: { one: "Reads {count} line", other: "Reads {count} lines" }
@@ -348,7 +309,7 @@ function FileHistory({ data, rows, projection }: IView<TScopeData> & {
 					<p className="note">{w("thisReadCreatedNoFileVersionSee")}</p>
 					<button className="stretch locate-version" onClick={() => {
 						const read = visits.find(r => r.id === at.selected) ?? visits[0]!;
-						select(read.id, true, { view: "events", panel: "details", fact: read.point?.ref.fact, record: read.point?.ref.record ?? 0 });
+						select(read.id, true, { view: "events", panel: "details", fact: read.point.ref.fact, record: read.point.ref.record });
 					}}>{w("goToRead")}<i/><ArrowRight/></button>
 				</> : <p className="empty">{w("noHistoricalVersionsForThisFile")}</p>}
 			</section>}
@@ -357,50 +318,10 @@ function FileHistory({ data, rows, projection }: IView<TScopeData> & {
 }
 
 /**
- * 同一时钟内分别计算自然跨度、活动区间并集及耗时之和
- * @param rows 所选活动
- * @param axis 当前时钟轴
- * @param range 框选范围
- */
-export function measure(rows: IRow[], axis: IAxis, range?: TInterval) {
-	const spans: TInterval[] = [];
-	let start = Infinity, end = -Infinity, known = 0, total = 0, timed = 0;
-	for (const row of rows) {
-		const point = axis.points.get(row.id);
-		const value = elapsed(row);
-		if (axis.name === "sequence" || !point) continue;
-		const [a, b] = point;
-		const lo = Math.max(a, range?.[0] ?? -Infinity);
-		const hi = Math.min(b, range?.[1] ?? Infinity);
-		if (lo > hi) continue;
-		start = Math.min(start, lo); end = Math.max(end, hi); timed++;
-		if (value === undefined) continue;
-
-		// 全选与部分框选共用时间轴区间，工具自行报告的耗时可能不含调度或返回前的等待
-		known++;
-		total += hi - lo;
-		if (b > a) spans.push([lo, hi]);
-	}
-	let last = -Infinity, active = 0;
-	for (const [lo, hi] of spans.sort((a, b) => a[0] - b[0])) {
-		active += Math.max(0, hi - Math.max(lo, last)); last = Math.max(last, hi);
-	}
-	return { span: timed > 1 || end > start ? end - start : undefined, active: spans.length ? active : undefined, total: known ? total : undefined, known, timed };
-}
-
-/**
- * 呈现活动组成、计量和可反查的数据质量诊断
- * @param props 当前搜索结果与概览
- */
-export function Stats(props: IView<TScopeData>) {
-	return props.data.snap.v3 && !pagesMode ? <ProjectedStats key={props.data.snap.id} {...props}/> : <RecordStats {...props}/>;
-}
-
-/**
  * 查询完整快照的规范事实，独立分析器完成后仅轮询诊断，不重复下载活动
  * @param props 当前快照和分析轴
  */
-function ProjectedStats({ data, axis, extensions }: IView<TScopeData>) {
+export function Stats({ data, axis, extensions }: IView) {
 	const snapshot = data.snap.id;
 	const result = useStatPart(snapshot, { part: "summary", axis: axis.name });
 	const [info, setInfo] = useState<IOverview>();
@@ -431,7 +352,7 @@ function ProjectedStats({ data, axis, extensions }: IView<TScopeData>) {
  */
 function Diagnostics({ data, subjects }: {
 	/** 当前入口的诊断与可见活动标题 */
-	data: TScopeData;
+	data: ILoaded;
 
 	/** 受范围限定的原始主体 */
 	subjects: ReadonlySet<string>;
@@ -488,103 +409,4 @@ function Diagnostics({ data, subjects }: {
 			{items.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreNotesTotalCount", "更多提示 · 共 {count} 条", "More notes · Total {count} notes", { count: items.length })}</button>}
 		</details>)}
 	</>;
-}
-
-/**
- * 没有事实索引的早期来源与静态演示仅展示原始载体汇总
- * @param props 已完整加载的记录
- */
-function RecordStats({ rows, data, axis, extensions }: IView<TScopeData>) {
-	const range = useApp(s => s.at.range);
-	const [field, setField] = useState("kind");
-	const [limit, setLimit] = useState(100);
-	const subjects = useMemo(() => new Set(rows.map(r => r.id)), [rows]);
-	const counts = useMemo(() => measure(rows, axis, range), [rows, axis, range]);
-	const groups = useMemo(() => {
-		const groups = new Map<string | undefined, IRow[]>();
-		const failed = new Set(failuresIn(rows).targets.map(row => row.id));
-		for (const row of rows) {
-			// 使用原始名称与消息标识分组，翻译相同的不同活动不合并，展开状态不随换语言重置
-			const key = field === "kind" ? row.kind : field === "actor" ? row.actor :
-				field === "model" ? row.attributes?.model == null ? undefined : String(row.attributes.model) :
-					JSON.stringify([row.title, row.titleMessage]);
-			if (!groups.has(key)) groups.set(key, []);
-			groups.get(key)!.push(row);
-		}
-		return [...groups].map(([key, items]) => ({
-			key, items, total: measure(items, axis, range).total,
-			abnormal: items.filter(r => failed.has(r.id)).length, success: items.filter(r => r.outcome === "success").length
-		})).sort((a, b) => (b.total ?? 0) - (a.total ?? 0) || b.items.length - a.items.length);
-	}, [rows, axis, range, field]);
-	const metrics = useMemo(() => summarize(data.info.measurements, extensions, subjects), [data, subjects, extensions]);
-
-	const versions = data.info.revisions.filter(v => subjects.has(v.entity));
-	const reads = data.info.relations.filter(r => r.kind === "reads" && r.confidence === "confirmed" && subjects.has(r.from));
-	const files = new Set([...versions.map(v => v.artifact), ...reads.map(r => r.to)]);
-
-	// 累计耗时按最大分组归一化，只用于比较各组的相对耗时，不表示占全局时间的比例
-	const longest = groups[0]?.total ?? 0;
-	return <div className="scroll stats" id="events">
-		<div className="bar"><b>{range ? w("selectedRange") : w("currentScope")}</b><small>{quantity("items", rows.length)}</small><i/>
-			<small>{axis.name === "sequence" ? w("sequence") : axis.name === "unix" ? w("timeline") : axis.name}</small></div>
-		<div className="numbers">
-			{[[w("elapsed"), duration(counts.span)], [w("combinedIntervals"), duration(counts.active)], [w("totalDuration"), duration(counts.total)], [w("knownDuration"), number(counts.known) + " / " + number(rows.length)]].map(([k, v]) => <div key={k}><small>{k}</small><b>{v}</b></div>)}
-		</div>
-		<p className="note">{axis.name === "sequence" ? w("selectAClockToSeeTimingCoverage") :
-			tr("web.clockCoverage",
-				"当前时钟覆盖 {n} 项。累计耗时按时间轴起止计算，包含嵌套与并行区间。工具报告耗时见详情，共享计时仅计一次。",
-				"Items covered by this clock: {n}. Totals include nested and parallel intervals. See details for tool-reported durations. Shared timing counts once.", { n: counts.timed })}</p>
-		<div className="bar"><b>{w("activityBreakdown")}</b><i/><select aria-label={w("groupStatistics")} value={field} onChange={e => setField(e.target.value)}>
-			<option value="kind">{w("category")}</option><option value="actor">{w("actor")}</option><option value="title">{w("name")}</option><option value="model">{w("model")}</option></select>
-		</div>
-		<div className="summary"><span>{w("group")}</span><span>{w("count")}</span><span>{w("success")}</span><span title={w("oneIssuePerFailedOrDeniedCall")}>{w("issues3")}</span><span>{w("totalDuration")}</span></div>
-		{!groups.length && <p className="note">{w("noMatchingActivitiesInThisRange")}</p>}
-		{groups.slice(0, limit).map(g => <details key={g.items[0]!.id}>
-			<Summary className="summary">
-				<span className="truncate" title={field === "title" ? activityTitle(g.items[0]!) : g.key ?? w("unknown")}>{field === "title" ? activityTitle(g.items[0]!) : g.key ?? w("unknown")}</span>
-				<span>{g.items.length.toLocaleString(getLocale())}</span>
-				<span>{g.success.toLocaleString(getLocale())}</span>
-				<span className={g.abnormal ? "failed" : ""}>{g.abnormal.toLocaleString(getLocale())}</span>
-				<span className="timing">{longest > 0 && !!g.total && <span aria-hidden style={{ width: g.total / longest * 100 + "%" }}/>}{duration(g.total)}</span>
-			</Summary>
-			<Members rows={g.items} axis={axis} range={range}/>
-		</details>)}
-		{groups.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreGroupsTotalCount", "更多分组 · 共 {count} 项", "More groups · Total {count} items", { count: groups.length })}</button>}
-		<h3>{tr("web.usageAndReadingsCount", "用量与读数 · {count}", "Usage and readings · {count}", { count: metrics.length })}</h3>
-		{metrics.slice(0, limit).map(({ key, values, title, item, value, rule }) => <details key={key}>
-			<Summary><span className="truncate" title={title}>{title}</span><small>{item.mode} · {rule}</small><i/>
-				<span className="mono">{value === undefined ? quantity("items", values.length) : value.toLocaleString(getLocale()) + " " + item.unit}</span>
-			</Summary>
-			<p className="note">{tr("web.readingRange", "范围 · {scope}", "Range · {scope}", { scope: item.scope })}</p>
-			{values.slice(0, limit).map((v, i) => <button key={i} className="stretch" onClick={() => select(v.subject, true, { view: "events" })}>
-				<span className="truncate">{data.byId.has(v.subject) && activityTitle(data.byId.get(v.subject)!)}</span><i/>{v.value.toLocaleString(getLocale())} {v.unit}<ArrowRight/></button>)}
-			{values.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreReadingsTotalCount", "更多读数 · 共 {count} 项", "More readings · Total {count} items", { count: values.length })}</button>}
-		</details>)}
-		{metrics.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreMetricsTotalCount", "更多指标 · 共 {count} 项", "More metrics · Total {count} items", { count: metrics.length })}</button>}
-		<button className="stretch" onClick={() => move({ view: "files" }, true)}>{w("fileHistory")}<i/>{quantity("files", files.size)} · {quantity("versions", versions.length)}{reads.length > 0 && " · " + quantity("reads", reads.length)}<ArrowRight/></button>
-		<Diagnostics data={data} subjects={subjects}/>
-	</div>;
-}
-
-/**
- * 分批展示参与统计的活动，避免一次插入大量 DOM 节点
- * @param props 同组活动
- */
-function Members({ rows, axis, range }: {
-	/** 参与计算的对象 */
-	rows: IRow[];
-
-	/** 分配计时来源和区间的当前时钟 */
-	axis: IAxis;
-
-	/** 在当前时钟上框选的区间，缺省时展示全部 */
-	range?: TInterval;
-}) {
-	const [limit, set] = useState(50);
-	return <>{rows.slice(0, limit).map(r => {
-		const value = duration(measure([r], axis, range).total);
-		return <button key={r.id} className="stretch" title={activityLabel(r)} onClick={() => select(r.id, true, { view: "events" })}>
-			<small>#{r.sequence}</small><span className="truncate">{activityTitle(r)}</span><i/>{value}<ArrowRight/>
-		</button>;
-	})}{rows.length > limit && <button onClick={() => set(limit + 100)}>{w("showMore2")}</button>}</>;
 }

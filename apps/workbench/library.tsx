@@ -21,6 +21,26 @@ const quickAgents = [["codex", "Codex"], ["claude", "Claude"], ["copilot", "Copi
 /** 每个项目初次显示和单次追加的会话数 */
 const pageSize = 5;
 
+/** 归一化旧版置顶清单中偶尔使用的十六进制摘要，保留暂未发现的会话 */
+function readPins() {
+	const raw = pref<unknown>("pins", []);
+	const entries = new Set<string>();
+	let migrated = false;
+	if (Array.isArray(raw)) for (const key of raw) {
+		if (typeof key !== "string") continue;
+		if (!/^[0-9a-f]{64}$/.test(key)) {
+			entries.add(key);
+			continue;
+		}
+
+		// 旧键和当前键对应同一份 32 字节摘要，不需要访问会话内容
+		const bytes = key.match(/../g)!.map(hex => Number.parseInt(hex, 16));
+		entries.add(btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""));
+		migrated = true;
+	}
+	return { entries, migrated };
+}
+
 /**
  * 按日期显示会话最近活跃时间
  * @param date 更新时间，毫秒
@@ -132,7 +152,11 @@ export function Library({ directory, onClose }: {
 	const [extra, setExtra] = useState(false);
 
 	// 置顶状态按会话的首选入口 ID 保存
-	const [pins, setPins] = useState(() => new Set(pref<string[]>("pins", [])));
+	const [initialPins] = useState(readPins);
+	const [pins, setPins] = useState(initialPins.entries);
+	useLayoutEffect(() => {
+		if (initialPins.migrated) save("pins", [...initialPins.entries]);
+	}, [initialPins]);
 	const [collapsed, setCollapsed] = useState(() => directory.current.collapsed);
 	const [limits, setLimits] = useState(() => directory.current.limits);
 	const scroller = useRef<HTMLDivElement>(null);

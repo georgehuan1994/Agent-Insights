@@ -5,7 +5,7 @@ import { gt, valid } from "semver";
 import { tr } from "../../packages/i18n/index.js";
 import { run, type IManifest } from "../../packages/engine/process.js";
 import { rootDirectory } from "../../packages/engine/roots.js";
-import { market, marketBytes, official, type IMarketItem } from "./market.js";
+import { apiUpgrade, market, marketBytes, official, type IMarketItem } from "./market.js";
 import { checkId, compile, digest, inspect, npmPlugin, unpack } from "./plugin-package.js";
 import { bundled, commit, installation, modulePath, plugins, records, verified, type IBuild, type IPluginInfo, type IRecordEntry } from "./plugin-registry.js";
 
@@ -33,7 +33,7 @@ export interface IPluginRequest {
  */
 async function lookup(id: string) {
 	const item = (await market()).find(item => item.id === id && item.kind !== "language");
-	if (!item || ![1, 2].includes(item.apiVersion ?? 1)) throw new Error(tr("cli.plugin.notFound", "市场未收录此插件或版本不兼容", "Plugin unavailable or incompatible."));
+	if (!item) throw new Error(tr("cli.plugin.notFound", "市场未收录此插件或版本不兼容", "Plugin unavailable or incompatible."));
 	return item;
 }
 
@@ -93,8 +93,8 @@ async function install(home: string, request: IPluginRequest, directory?: string
 			id: pkg.id, version: pkg.version, apiVersion: pkg.apiVersion, name: pkg.name, source,
 			module: modulePath(home, pkg.id, hash), digest: hash
 		};
-		if (current && current.digest === hash && verified(home, current)) throw new Error(tr("cli.plugin.duplicate", "此版本和内容已安装", "Identical package already installed."));
-		if (current && source !== "official" && current.digest !== hash) {
+		if (current?.apiVersion === 2 && current.digest === hash && verified(home, current)) throw new Error(tr("cli.plugin.duplicate", "此版本和内容已安装", "Identical package already installed."));
+		if (current && source !== "official" && (current.digest !== hash || current.apiVersion !== 2)) {
 			commit(home, current, { ...current, name: pkg.name, pending: copy }, code);
 			return;
 		}
@@ -125,14 +125,16 @@ async function install(home: string, request: IPluginRequest, directory?: string
  * @param requested 用户显式指定的全量替换授权
  */
 function grantsFor(meta: IManifest, previous?: Record<string, string>, requested?: Record<string, string>) {
-	const declared = meta.declaration?.roots ?? [];
+	const declared = meta.declaration.roots ?? [];
 	const allowed = new Set(declared.map(binding => binding.id));
 	if (requested && Object.keys(requested).some(id => !allowed.has(id))) throw new Error("root.undeclared");
 	const grants = Object.fromEntries(Object.entries(requested ?? previous ?? {}).filter(([id]) => allowed.has(id)));
 	if (declared.some(({ id, required }) => required && (!Object.hasOwn(grants, id) || !rootDirectory(grants[id])))) {
 		throw new Error("root.required");
 	}
-	return Object.keys(grants).length ? grants : undefined;
+
+	// 预装插件也允许主动撤销全部附加目录，空授权必须与从未配置区分开
+	return requested || previous ? grants : undefined;
 }
 
 /**
@@ -155,6 +157,11 @@ export async function pluginAction(home: string, request: IPluginRequest, cli: b
 		const base = bundled(target);
 		base.enabled = current?.enabled ?? true;
 		base.root = current?.root;
+		// 恢复预装版本时只保留发行配置仍承认的授权，已撤销的根不能被默认值重新打开
+		if (current?.roots !== undefined) {
+			const declared = installation(home, base).roots ?? {};
+			base.roots = Object.fromEntries(Object.entries(current.roots).filter(([id]) => Object.hasOwn(declared, id)));
+		}
 		return commit(home, current, base);
 	}
 	if (!current) throw new Error(tr("cli.plugin.missing", "插件尚未安装", "Plugin is not installed."));
@@ -166,6 +173,7 @@ export async function pluginAction(home: string, request: IPluginRequest, cli: b
 	// 确认版本只切换指定副本，不能因旧页面上的确认而运行新上传的代码
 	const candidate = action === "confirm" ? current.pending : current;
 	if (!candidate) throw new Error(tr("cli.plugin.notPending", "没有待确认的版本", "No pending version."));
+	if (candidate.apiVersion !== 2) throw new Error(apiUpgrade());
 	if (candidate.source !== "official" && (trust !== true || (!cli || request.digest !== undefined) && request.digest !== candidate.digest)) {
 		throw new Error(tr("cli.plugin.trust", "插件可使用本机账户权限运行代码，请确认来源并传入 --trust 和对应摘要", "The plugin runs with your account privileges. Review the source and confirm with --trust and its digest."));
 	}
@@ -178,7 +186,7 @@ export async function pluginAction(home: string, request: IPluginRequest, cli: b
 
 	// 只随授权版本提交 Worker 核验过的纯数据目录，新版未声明消息时必须清除旧目录
 	commit(home, current, { ...candidate, root: data, roots: grantsFor(result.meta, current.roots, roots),
-		messages: result.meta.declaration?.messages,
+		messages: result.meta.declaration.messages,
 		enabled: action === "enable" || current.enabled });
 }
 
@@ -202,7 +210,7 @@ export async function checkPlugins(home: string, auto = false): Promise<IPluginI
 	const updates = new Map<string, string>();
 	for (const entry of entries) {
 		if (entry.source === "local") continue;
-		const item = catalog.find(item => item.id === entry.id && [1, 2].includes(item.apiVersion ?? 1));
+		const item = catalog.find(item => item.id === entry.id && item.apiVersion === 2);
 		if (entry.source !== "npm" && (!item || item.kind === "language" || item.package && item.package !== entry.name)) continue;
 		const version = entry.source === "npm" ? await npmPlugin(entry.name) : item!.version;
 		if (!valid(version) || !gt(version, entry.version)) continue;

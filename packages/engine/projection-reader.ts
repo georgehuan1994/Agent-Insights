@@ -1,4 +1,5 @@
-import type { IEntityV2, ISnapshotTables, TFact } from "@agent-insights/sdk";
+import { snapshotSchema } from "./protocol.js";
+import { ContractError, type IEntityV2, type ISnapshotTables, type TFact } from "@agent-insights/sdk";
 import type { IIdentityGraph } from "./identity-v3.js";
 import type { IProjection } from "./projection.js";
 import type { IQueryDatabase } from "./snapshot-reader.js";
@@ -6,12 +7,12 @@ import type { IQueryDatabase } from "./snapshot-reader.js";
 /**
  * 只装载发布时已经核验的规范图，不在读取、筛选或翻页后重新推断身份
  * @param db 当前快照的只读 SQLite 连接
- * @returns API 1 快照没有按事实建立的索引
+ * @returns 单独测试的行索引没有操作图，正式快照的协议必须匹配
  */
 export function readProjection(db: IQueryDatabase): IProjection | undefined {
 	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_v2'").get()) return;
-	const header = db.prepare("SELECT source FROM snapshot_v2 WHERE schema=3").get();
-	if (!header) return;
+	const header = db.prepare("SELECT source FROM snapshot_v2 WHERE schema=?").get(snapshotSchema);
+	if (!header) throw new ContractError("snapshot.version");
 	const query = db.prepare("SELECT body FROM records_v2 WHERE collection=? ORDER BY n");
 	const detail = db.prepare("SELECT body FROM records_v2 WHERE collection='facts' AND n=?");
 

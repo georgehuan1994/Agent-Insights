@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { readPlugin } from "@agent-insights/testing";
+import { readDecoder } from "@agent-insights/testing";
 import { decoder as plugin } from "./index.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174020";
@@ -20,7 +20,7 @@ async function replay(t: TestContext, records: unknown[]) {
 	const project = join(root, "projects", "D--demo");
 	mkdirSync(project, { recursive: true });
 	writeFileSync(join(project, sessionId + ".jsonl"), [prompt, ...records].map(row => JSON.stringify(row)).join("\n"));
-	const { trace } = await readPlugin(plugin, root);
+	const { trace } = await readDecoder(plugin, root);
 	return { trace, calls: trace.entities.filter(e => e.kind === "tool"), results: trace.entities.filter(e => e.kind === "tool.result") };
 }
 

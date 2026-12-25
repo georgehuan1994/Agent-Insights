@@ -1,0 +1,19 @@
+{
+  "id": "my-agent-ja",
+  "locale": "ja",
+  "name": "日本語",
+  "version": "1.0.0",
+  "complete": true,
+  "targets": {
+    "plugin.my-agent": "^0.1.0"
+  },
+  "messages": {
+    "plugin.my-agent.archive": "アーカイブのタスク記録を読み取る",
+    "plugin.my-agent.stage": "工程",
+    "plugin.my-agent.taskStage": "タスクの工程",
+    "plugin.my-agent.tests": "テストコマンド",
+    "plugin.my-agent.outputTokens": "出力トークン",
+    "plugin.my-agent.engineer": "開発アシスタント",
+    "plugin.my-agent.reviewer": "コードレビュー"
+  }
+}

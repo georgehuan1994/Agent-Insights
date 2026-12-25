@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readPlugin } from "@agent-insights/testing";
+import { readDecoder } from "@agent-insights/testing";
 import { decoder as claude } from "../plugins/claude-code/index.ts";
 import { decoder as ued } from "../plugins/ued/index.ts";
 
@@ -17,12 +17,12 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	const host = join(root, "ued");
 	writeClaude(native);
 	writeUed(host);
-	const { sessions } = await readPlugin(claude, native);
+	const { sessions } = await readDecoder(claude, native);
 	assert.equal(sessions.length, 4);
 	const entry = sessions.find(item => item.title.includes("TAA 拖影"))?.entries[0];
 	assert.ok(entry);
-	const { trace } = await readPlugin(claude, native, entry.id);
-	const { trace: observed } = await readPlugin(ued, host, "claude~" + entry.id);
+	const { trace } = await readDecoder(claude, native, entry.id);
+	const { trace: observed } = await readDecoder(ued, host, "claude~" + entry.id);
 	assert.deepEqual(trace.diagnostics, []);
 	assert.deepEqual(observed.diagnostics, []);
 

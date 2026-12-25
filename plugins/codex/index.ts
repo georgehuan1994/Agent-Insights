@@ -268,7 +268,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 	const root: IEntity = {
 		id: thread, actor: thread, type: "event", kind: parent ? "agent" : "session",
 		title: actor + " · " + count + " 条记录", sequence: first,
-		titleMessage: { key: "recordSummary", defaultMessage: translations.recordSummary.en,
+		titleMessage: { key: "recordSummary",
 			args: { actor: parent && !string(meta.agent_path) ? { key: "subagent" } : actor, count } },
 		attributes, evidence: [project(header.ref, attributes)]
 	};
@@ -385,7 +385,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		if (event === "task_started" || event === "turn_started") {
 			const seconds = number(p.started_at);
 			const entity = emit("turn", "轮次 " + (turns.size + 1), {
-				titleMessage: { key: "numberedTurn", defaultMessage: translations.numberedTurn.en, args: { index: turns.size + 1 } },
+				titleMessage: { key: "numberedTurn", args: { index: turns.size + 1 } },
 				type: "span", start: seconds === undefined ? time : seconds * 1000, outcome: "pending",
 				attributes: { turn: explicit, rootTurn: p.root_turn_id, contextWindow: p.model_context_window }
 			}, root);
@@ -567,7 +567,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 				const title = command ? (Array.isArray(item.command) ? item.command.join(" ") : string(item.command)) :
 					file ? translations.fileChanges.zh : item.tool ?? item.type;
 				const entity = emit(file ? "file" : command ? "command" : "codex.execution", String(title || item.type).slice(0, 180), {
-					titleMessage: file && paths.length > 1 ? { key: "filesChanged", defaultMessage: translations.filesChanged.en, args: { count: paths.length } }
+					titleMessage: file && paths.length > 1 ? { key: "filesChanged", args: { count: paths.length } }
 						: file ? { key: "fileChanges" } : undefined,
 					...execution(p), keys: ids, attributes: {
 						command: command ? title : undefined, exitCode: item.exit_code, output: item.aggregated_output ?? item.result,
@@ -661,7 +661,9 @@ async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<ITra
 		for (const key of keys) {
 			const rows = trace[key];
 			if (start < rows.length) Object.assign(batch, { [key]: rows.slice(start, start + size) });
+			// 已交付的实体还持有语义和关联索引，逐批释放，避免与宿主的全量暂存重叠
 			if (start + size >= rows.length) rows.length = 0;
+			else for (let i = start; i < start + size; i++) delete rows[i];
 		}
 		yield batch;
 	}

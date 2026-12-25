@@ -69,12 +69,15 @@ async function stopServer(child: ChildProcess) {
  * @param args 工作台启动参数，端口和浏览器由测试统一管理
  * @param root 测试结束后要删除的临时样本目录，省略时保留原目录
  * @param env 隔离会话来源的子进程环境，默认继承测试环境
+ * @param entry 工作台入口，外部安装验收时指定已安装包内的启动器
+ * @param cwd 工作台运行目录，默认使用当前目录
  */
-export async function startCliServer(t: TestContext, args: string[], root?: string, env = process.env) {
+export async function startCliServer(t: TestContext, args: string[], root?: string, env = process.env,
+	entry = "dist/cli.mjs", cwd = process.cwd()) {
 	if (root) onCleanup(t, () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 	t.signal.throwIfAborted();
-	const child = fork("dist/cli.mjs", [...args, "--port", "0", "--no-open"], {
-		env, execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"],
+	const child = fork(entry, [...args, "--port", "0", "--no-open"], {
+		cwd, env, execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"],
 	});
 	onCleanup(t, () => stopServer(child));
 

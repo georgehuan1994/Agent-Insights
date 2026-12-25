@@ -198,7 +198,12 @@ function match(row: IEndpoint, fact: TFact, entity: IEntityV2, term: ISearchTerm
 		case "output": candidates = [result?.output]; break;
 		case "tool": candidates = [action?.nativeName]; break;
 		case undefined: candidates = [action?.nativeName, action?.input, action?.command?.raw, action?.script?.raw, result?.output, ...paths, ...patterns, ...intents]; break;
-		default: return;
+		default: {
+			// 扩展标量与命令、结果等条件联合检索，仍限于同一个已确认的匹配组
+			const attribute = entity.attributes?.[field];
+			if (typeof attribute !== "string" && typeof attribute !== "number" && typeof attribute !== "boolean") return;
+			candidates = [String(attribute)];
+		}
 	}
 	for (const text of candidates) {
 		const index = text?.toLowerCase().indexOf(value) ?? -1;

@@ -35,6 +35,14 @@ test("M6 大入口区分操作、原始记录和执行页，同载体的多次�
 	await mode("逐条时序");
 	await count.filter({ hasText: /^2$/ }).waitFor();
 
+	// 使用真实的关联结果跨页查看请求和回执，保留独立的行位置
+	await query.fill("input:batch- output:answer-");
+	await count.filter({ hasText: /2,?002/ }).waitFor();
+	await page.locator('#events [data-entity="start-0"]').waitFor();
+	await index.fill("6");
+	await index.press("Enter");
+	await page.locator('#events [data-entity="end-0"]').waitFor();
+
 	// 请求与第一次尝试共享同一实体，保持一个时序命中并允许独立切换端点
 	await query.fill("input:batch-1000 input:first");
 	await count.filter({ hasText: /^1$/ }).waitFor();

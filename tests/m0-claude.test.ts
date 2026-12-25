@@ -28,7 +28,7 @@ test("M0 Claude A2 G01/G15 并行读取逆序返回，拒绝不产生读取，�
 
 	// V3 保留当前正确配对，I=2、R=2、F=1，原始请求上限与实际响应范围分别查证
 	const receipts = rows.filter(row => row.kind === "tool.result");
-	assert.deepEqual(receipts.map(row => row.companions?.[0]), [blocked.id, read.id]);
+	assert.deepEqual(receipts.map(row => row.rawPeer), [blocked.id, read.id]);
 	const result = receipts[1]!;
 	assert.deepEqual(store.request(result.id)?.input, { file_path: "src/demo.ts", offset: 1, limit: 80 });
 	assert.equal(result.attributes?.readLineCount, 12);
@@ -45,8 +45,7 @@ test("M0 Claude A2 G01/G15 并行读取逆序返回，拒绝不产生读取，�
 	assert.deepEqual([first.total, second.total], [2, 2]);
 	const joined = [...first.items, ...second.items];
 	assert.deepEqual(joined, (await page(query)).items);
-	assert.deepEqual(joined.map(row => [row.id, row.companions?.[0], row.match?.target]),
-		[[read.id, result.id, result.id], [result.id, read.id, result.id]]);
+	assert.deepEqual(joined.map(row => row.id), [read.id, result.id]);
 	assert.equal((await page("input:blocked.ts output:line12")).total, 0);
 
 	// 关系先到，再逆序送达各批实体，不能按批次到达顺序替换原始顺序
@@ -114,5 +113,5 @@ test("M0 Claude A2 G20 子代理复用原始调用 ID，外层成功和内层失
 
 	// V3 仍须在各自流内联合检索，外层请求不借用子代理输出
 	assert.equal((await page("input:Explore output:child-failed")).total, 0);
-	assert.deepEqual((await page("input:demo-child output:child-failed")).items.map(row => row.id), [inner.id, inner.companions?.[0]]);
+	assert.deepEqual((await page("input:demo-child output:child-failed")).items.map(row => row.id), [inner.id, inner.rawPeer]);
 });

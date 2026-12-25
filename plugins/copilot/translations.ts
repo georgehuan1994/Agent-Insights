@@ -364,7 +364,7 @@ export const translations = {
 } satisfies TTranslations;
 
 /**
- * 从同一份语义引用生成 API 1 的固定检索字段，用户切换语言只重新求值展示字段
+ * 从同一份语义引用生成固定检索字段，用户切换语言只重新求值展示字段
  * @param key 已登记的局部模板名
  * @param args 未格式化的标量或技术标识
  */
@@ -372,7 +372,7 @@ export function indexed(key: keyof typeof translations, args: Record<string, str
 	return translations[key].zh.replace(/\{(\w+)\}/g, (_, name: string) => String(args[name]));
 }
 
-/** 保持 API 1 索引语言固定，工作台按显式消息键重新渲染 */
+/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");
 
 /**
@@ -381,7 +381,7 @@ export const localized = pluginLabels(translations, "zh");
  * @param args 经过校验的工具读数或范围
  */
 export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
-	return { key, defaultMessage: translations[key].en, args };
+	return { key, args };
 }
 
 /**

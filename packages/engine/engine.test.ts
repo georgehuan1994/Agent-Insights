@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { IEntity, IMeasurement, IPlugin } from "@agent-insights/sdk";
-import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } from "./contract.js";
+import { validatePluginV2, type IEntity, type IMeasurement } from "@agent-insights/sdk";
+import { emptyTrace, merge, validateSessions, validateTrace } from "./contract.js";
 import { identity, IndexStore, publish, readings, safe } from "./index-store.js";
 import { visibleRecord } from "./redact.js";
 import { changed, context, editorLocation, ReadBoundary, type TStamps } from "./resources.js";
@@ -55,9 +55,9 @@ test("允许跨批次前向引用，发布前拒绝重复键、断开的边以�
 	merge(t, { entities: [event(2)] });
 	assert.throws(() => validateTrace(t), /重复/);
 	assert.throws(() => validateSessions([{ id: "root", title: "测试", entries: [], preferred: "missing" }]), /目录/);
-	const plugin: IPlugin = { apiVersion: 1, id: "custom", version: "1.0.0", name: "测试", analyze: () => ({}) };
-	assert.throws(() => validatePlugin({ ...plugin, contributes: { columns: [{ id: "message", field: "absent", title: "未知字段" }] } }), /字段/);
-	assert.throws(() => validatePlugin({ ...plugin, contributes: { metrics: [{ id: "g", title: "读数", mode: "gauge", unit: "token", aggregation: "sum" }] } }), /增量/);
+
+	// 运行时和 SDK 入口均拒绝旧协议，贡献项的约束由 API 2 契约测试覆盖
+	assert.throws(() => validatePluginV2({ apiVersion: 1 }), { code: "plugin.apiVersion" });
 });
 
 test("活跃日志允许完整前缀之后的追加，覆盖前文或替换文件时拒绝发布", async t => {
@@ -180,7 +180,7 @@ test("先遮盖完整正文再生成预览，详情与全文检索保留安全�
 		{ ...event(4), text: "<developer_instructions>hidden_instructions</developer_instructions>" },
 		{ ...event(5), text: "secret: |\n  hidden_yaml" }
 	];
-	publish(path, trace);
+	publish(path, trace, undefined, undefined, id => id === "id1" ? { action: { kind: "command.run", input: "pnpm test" } } : undefined);
 	db = new IndexStore(path);
 
 	// 列表不能携带整份正文或证据，仍可凭预览以外的文字找到同一项活动

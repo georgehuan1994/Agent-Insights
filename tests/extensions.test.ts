@@ -15,9 +15,11 @@ test("外部来源可独立打开，分析器失败不阻塞其他分析或主�
 	for (const id of ["local-test", "counter", "broken"]) {
 		if (id !== "local-test") {
 			assert.equal(invoke("create", id).status, 0);
-			const body = id === "counter" ? 'return { diagnostics:[{ message:"计数 " + trace.entities.length }] }' : 'throw new Error("private_failure")';
+			const body = id === "counter" ? 'yield { diagnostics:[{ code:"plugin.counter.count", message:{ key:"count", args:{ n:(await view.page("entities", 0, 100)).length } } }] }' : 'throw new Error("private_failure")';
 			writeFileSync(join(cwd, id, "index.ts"), `export default {
-				id:"${id}",name:"${id}",apiVersion:1,version:"1.0.0",async analyze(trace) { ${body} }
+				id:"${id}",name:"${id}",apiVersion:2,version:"0.1.0",
+				messages:{ count:{ defaultMessage:"Count {n}", args:{ n:"integer" }, context:"Test count" } },
+				async *analyze(view) { ${body} }
 			}`);
 		}
 		assert.equal(invoke("install", "./" + id).status, 0);
@@ -55,7 +57,7 @@ test("外部来源可独立打开，分析器失败不阻塞其他分析或主�
 			info = await api<IOverview>("summary?snapshot=" + snap.id);
 		}
 		assert.equal(info.pending, false);
-		assert.deepEqual(info.diagnostics.map(d => d.message).sort(), ["analysis.failed", "计数 16"]);
+		assert.deepEqual(info.diagnostics.map(d => d.message).sort(), ["Count 16", "analysis.failed"]);
 		assert.equal(info.diagnostics.find(d => d.message === "analysis.failed")?.analysisFailure, "broken");
 		assert.doesNotMatch(JSON.stringify(info), /private_failure/);
 	} finally {
@@ -76,7 +78,8 @@ function fixture(t: TestContext) {
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));
 	const home = join(cwd, "config");
 	// 固定测试文案语言，防止宿主终端偏好影响中文断言
-	const options = { cwd, env: { ...process.env, LC_ALL: "zh_CN.UTF-8", AGENT_INSIGHTS_HOME: home }, windowsHide: true };
+	const options = { cwd, env: { ...process.env, LC_ALL: "zh_CN.UTF-8", AGENT_INSIGHTS_HOME: home,
+		AGENT_INSIGHTS_MARKET: resolve("market.json") }, windowsHide: true };
 	const invoke = (...args: string[]) => spawnSync(process.execPath, [cli, "plugin", ...args], {
 		...options, encoding: "utf8", timeout: 30000
 	});
@@ -87,9 +90,18 @@ function fixture(t: TestContext) {
 
 test("生成插件可以检查，安装和列举不执行代码，信任与构建产物绑定", { skip: !existsSync(cli) }, t => {
 	const { home, cwd, invoke, source } = fixture(t);
+	// 脚手架中的扩展动作、词典与插件命名空间必须一致，附加根只在显式绑定后可见
+	const pkg = JSON.parse(readFileSync(join(cwd, "local-test", "package.json"), "utf8"));
+	assert.deepEqual(pkg.agentInsights, { id: "local-test", apiVersion: 2, entry: "index.ts" });
+	const language = JSON.parse(readFileSync(join(cwd, "local-test", "ja.json"), "utf8"));
+	assert.deepEqual(Object.keys(language.targets), ["plugin.local-test"]);
+	assert.ok(Object.keys(language.messages).every(key => key.startsWith("plugin.local-test.")));
+	const bound = invoke("check", "./local-test", "--bind", "archive=./local-test/archive");
+	assert.equal(bound.status, 0, bound.stderr);
+	assert.match(bound.stdout, /2 个入口/);
 	const check = invoke("check", "./local-test");
 	assert.equal(check.status, 0, check.stderr);
-	assert.match(check.stdout, /检查通过 local-test/);
+	assert.match(check.stdout, /检查通过 local-test · 1 个入口/);
 
 	// 只有明确启用后，插件顶层代码才可以创建标记文件
 	const marker = join(cwd, "executed.txt");
@@ -119,17 +131,17 @@ test("检查命令拒绝缺失关系端点和随机对象标识", { skip: !exist
 	const { source, invoke } = fixture(t);
 	const definition = (batch: string) => `
 		export default {
-			id: "local-test", name: "Test", apiVersion: 1, version: "0.1.0",
+			id: "local-test", name: "Test", apiVersion: 2, version: "0.1.0",
 			source: {
-				async *discover() { yield { id: "s", title: "Test", entries: [{ id: "file" }] }; },
+				async *discover() { yield { id: "s", label: { raw: "Test" }, entries: [{ id: "file" }] }; },
 				async *open() { yield ${batch}; }
 			}
 		};`;
-	writeFileSync(source, definition('{ relations: [{ from:"a", to:"b", kind:"contains", confidence:"confirmed" }] }'));
+	writeFileSync(source, definition('{ relations: [{ from:{type:"entity",id:"a"}, to:{type:"entity",id:"b"}, kind:"contains", basis:"nativeReference", confidence:"confirmed" }] }'));
 	const missing = invoke("check", "./local-test");
 	assert.notEqual(missing.status, 0);
-	assert.match(missing.stderr, /未知对象/);
-	writeFileSync(source, definition('{ entities: [{ id:crypto.randomUUID(), type:"event", kind:"log", title:"x", sequence:0, evidence:[] }] }'));
+	assert.match(missing.stderr, /stage\.danglingRef/);
+	writeFileSync(source, definition('{ entities: [{ id:crypto.randomUUID(), type:"event", kind:"log", label:{raw:"x"}, sequence:0, scope:{stream:"sample",segment:"demo",history:"current"}, evidence:[] }] }'));
 	const unstable = invoke("check", "./local-test");
 	assert.notEqual(unstable.status, 0);
 	assert.match(unstable.stderr, /不稳定/);
@@ -158,9 +170,9 @@ test("开发命令监听源码并刷新同一工作台的目录", { skip: !exist
 		};
 		assert.match(await catalog(), /local-test/);
 		writeFileSync(source, `export default {
-			id: "local-test", name: "Reloaded", apiVersion: 1, version: "0.1.0",
+			id: "local-test", name: "Reloaded", apiVersion: 2, version: "0.1.0",
 			source: {
-				async *discover() { yield { id: "second", title: "Changed source", entries: [{ id: "demo" }] }; },
+				async *discover() { yield { id: "second", label: { raw: "Changed source" }, entries: [{ id: "demo" }] }; },
 				async *open() { yield { entities: [] }; }
 			}
 		};`);

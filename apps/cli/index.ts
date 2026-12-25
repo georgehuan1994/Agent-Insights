@@ -14,6 +14,7 @@ import { records } from "./plugin-registry.js";
 import { activeLanguages, preferenceCommand, settings } from "./settings.js";
 import { applicationCommand, applicationReady, onApplicationRestart } from "./updates.js";
 import { server } from "./server.js";
+import { apiUpgrade } from "./market.js";
 import { extensions, installed } from "./extensions.js";
 
 const args = process.argv.slice(2);
@@ -148,7 +149,8 @@ async function main() {
 	await launch();
 }
 main().catch(error => {
-	if (error instanceof ContractError && error.code === "contract.relationTarget") {
+	if (error instanceof ContractError && error.code === "plugin.apiVersion") console.error(apiUpgrade());
+	else if (error instanceof ContractError && error.code === "contract.relationTarget") {
 		console.error(tr("cli.plugin.relationTarget", "关系引用了未知对象", "The relation references an unknown object."));
 	} else if (error instanceof ContractError && Object.keys(error.args).length) console.error(error.code, JSON.stringify(error.args));
 	else console.error(error instanceof Error ? error.message : tr("cli.start", "启动失败", "Startup failed."));

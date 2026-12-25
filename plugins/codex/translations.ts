@@ -220,5 +220,5 @@ export const translations = {
 	noVerifiedPublicFieldChanges: { zh: "本次没有可核实的公开字段变化", en: "No verified public field changes." },
 } satisfies TTranslations;
 
-/** 保持 API 1 索引语言固定，工作台按显式消息键重新渲染 */
+/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");

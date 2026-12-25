@@ -13,7 +13,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,11 +36,17 @@ jobs:
             pnpm exec playwright-core install chromium
           fi
           node -p "'CHROME_PATH=' + require('playwright-core').chromium.executablePath()" >> "$GITHUB_ENV"
+      - run: git diff --check
       - run: pnpm check
       - run: pnpm test
       - run: node dist/cli.mjs language check market/ja.json
       - run: pnpm test:web
-        timeout-minutes: 5
+        timeout-minutes: 10
+      - run: pnpm test:pages
+      - name: Exercise three cold starts with default resource limits
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        run: node --import tsx --test tests/m3-stress.ts
       - name: Pack and inspect all seven packages
         run: node scripts/pack-release.mjs "${{ runner.temp }}/release"
       - name: Verify installed CLI outside the repository
@@ -51,6 +57,10 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund --prefix $dest $cli.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-install.mjs $dest
+      - name: Exercise API 2 with an independently installed plugin and language pack
+        env:
+          AGENT_INSIGHTS_PACK_DIR: ${{ runner.temp }}/release
+        run: node --import tsx --test tests/installation/m7-install.test.ts
       - name: Upload tested Linux archives
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

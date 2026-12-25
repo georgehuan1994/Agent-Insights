@@ -11,11 +11,12 @@ import { IndexStore } from "../packages/engine/index-store.ts";
 import { manifestV2, publishV2, sessionV2 } from "../packages/engine/snapshot-v2.ts";
 import { TraceStage } from "../packages/engine/staging.ts";
 import { getLocale, setLanguagePacks, setLocale } from "../packages/i18n/index.ts";
+import claude from "../plugins/claude-code/index.ts";
 import { localized, translations } from "../plugins/claude-code/translations.ts";
-import { translations as codex } from "../plugins/codex/translations.ts";
+import codex from "../plugins/codex/index.ts";
 import { WorldState } from "../plugins/codex/world.ts";
 import { describe } from "../plugins/copilot/sdk-display.ts";
-import { translations as copilot } from "../plugins/copilot/translations.ts";
+import copilot from "../plugins/copilot/index.ts";
 import { inline } from "./fixtures/m1/plugins.ts";
 
 test("API 2 目录、声明、证据、诊断和结果共享带点插件的消息目录，切换语言复用同一快照", async t => {
@@ -26,7 +27,7 @@ test("API 2 目录、声明、证据、诊断和结果共享带点插件的消�
 	t.after(() => {
 		store?.close();
 		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-		selectPlugin("");
+		selectPlugin();
 		setLanguagePacks([]);
 		setLocale(locale);
 	});
@@ -58,7 +59,7 @@ test("API 2 目录、声明、证据、诊断和结果共享带点插件的消�
 	store = new IndexStore(db);
 	const row = (await store.page("", 0, 1)).items[0]!;
 	const original = JSON.stringify(row);
-	selectPlugin(info.id, undefined, info.messages);
+	selectPlugin(info);
 	setLocale("zh-CN");
 	assert.equal(activityTitle(row), "文件");
 	assert.equal(sessionTitle(session, [info]), "文件");
@@ -89,10 +90,10 @@ test("API 2 目录、声明、证据、诊断和结果共享带点插件的消�
 test("插件名称和用户文本即使与翻译或角色标签相同也按原文处理", t => {
 	const locale = getLocale();
 	t.after(() => {
-		selectPlugin("");
+		selectPlugin();
 		setLocale(locale);
 	});
-	selectPlugin("claude", translations);
+	selectPlugin(claude);
 	setLocale("en");
 	const row = { id: "sample", kind: "message.user", type: "event" as const, title: "派发输入", sequence: 0, anchor: "demo" };
 	assert.equal(messageRole(row), "user");
@@ -105,20 +106,20 @@ test("插件名称和用户文本即使与翻译或角色标签相同也按原�
 test("官方插件的状态变化、用量及动态用途均按消息键切换，原始工具名保留", t => {
 	const previous = getLocale();
 	t.after(() => {
-		selectPlugin("");
+		selectPlugin();
 		setLocale(previous);
 	});
 	setLocale("en");
-	selectPlugin("codex", codex);
+	selectPlugin(codex);
 	const world = new WorldState();
 	world.read({ full: true, state: { command_sessions: { sessions: { 101: { status: "Running", in_use: false } } } } });
 	const change = world.read({ full: false, state: { command_sessions: { sessions: { 101: { in_use: true } } } } });
 	assert.equal(receiptText(change), "Command session #101 Idle → Busy");
-	selectPlugin("copilot", copilot);
+	selectPlugin(copilot);
 	const usage = { id: "row", title: "demo", kind: "model", type: "event" as const, sequence: 0, evidence: [],
 		attributes: { sourceType: "assistant.usage", model: "读取文件", inputTokens: 12, outputTokens: 0 } };
 	describe(usage);
 	assert.equal(receiptText(usage), "读取文件 · Input: 12 · Output: 0");
-	selectPlugin("claude", translations);
+	selectPlugin(claude);
 	assert.equal(pluginText("", { key: "queueMatched", args: { kind: { key: "userFollowUp" } } }), "Matched by command ID and delivery batch to User follow-up.");
 });

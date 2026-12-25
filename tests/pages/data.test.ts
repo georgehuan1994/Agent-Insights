@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { DemoReader } from "../../apps/workbench/static/reader.js";
 import type { IDemoManifest } from "../../apps/workbench/static/protocol.js";
+import { snapshotSchema } from "../../packages/engine/protocol.js";
+import { workbenchQuery } from "../../packages/engine/workbench-query.js";
 import { publicDatabase, withDemo } from "../../scripts/export-demo.js";
 
 const directory = "apps/site/dist/demo/data";
@@ -46,6 +48,13 @@ test("公开数据仅包含合成会话，换目录后仍可复用教学链接",
 
 	for (const folder of [directory, exported]) {
 		const data = manifest(folder);
+		assert.equal(data.schema, snapshotSchema);
+
+		// 每个插件的模板只随组件目录加载一次，离线切换地区不依赖旧词典或活动内嵌模板
+		for (const plugin of data.catalog.plugins) {
+			assert.ok(plugin.messages && Object.keys(plugin.messages).length);
+			assert.ok(!Object.hasOwn(plugin, "translations"));
+		}
 		const names = data.snapshots.map(snapshot => snapshot.digest + ".sqlite");
 		assert.deepEqual(readdirSync(folder).sort(), ["manifest.json", ...names].sort());
 		assert.ok(!JSON.stringify(data).includes(marker));
@@ -54,17 +63,29 @@ test("公开数据仅包含合成会话，换目录后仍可复用教学链接",
 			const path = join(folder, snapshot.digest + ".sqlite");
 			const bytes = readFileSync(path);
 			assert.equal(createHash("sha256").update(bytes).digest("hex"), snapshot.digest);
+			assert.ok(!bytes.includes('"defaultMessage"'));
 			assert.ok(!bytes.includes(marker) && !bytes.includes("agent-insights-demo-"));
 
 			// 检查实际库表而非前端可见字段，禁止将原始临时缓存和查找键直接发布
 			const db = new DatabaseSync(path, { readOnly: true });
 			try {
 				const names = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row => row.name);
-				assert.deepEqual(names, ["activity", "endpoints_v2", "file_state", "overview", "records_v2", "related", "revision", "search_v2", "usage"]);
-				assert.equal(db.prepare("SELECT count(*) AS n FROM records_v2 WHERE collection!='artifacts'").get()!.n, 0);
+				assert.deepEqual(names, ["activity", "compact", "edges", "endpoints_v2", "file_state", "overview", "points", "reading",
+					"records_v2", "related", "revision", "search_v2", "snapshot_v2", "timeline_points", "usage"]);
+				assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, snapshotSchema);
+				assert.equal(db.prepare("SELECT id FROM snapshot_v2 WHERE schema=?").get(snapshotSchema)?.id, snapshot.id);
+
+				// 保留经证明的身份等价类和历史类型，排除构建机查找键、原始引用和私有身份
 				const privateKeys = db.prepare(`SELECT count(*) AS n FROM search_v2, json_each(search_v2.body, '$.rows') AS item
-					WHERE json_type(item.value, '$.fact.identity') IS NOT NULL OR json_type(item.value, '$.entity.scope') IS NOT NULL`);
+					WHERE json_type(item.value, '$.fact.identity') IS NOT NULL OR json_type(item.value, '$.entity.scope.origin') IS NOT NULL
+					OR json_type(item.value, '$.entity.scope.history') IS NULL`);
 				assert.equal(privateKeys.get()!.n, 0);
+				const privateRows = db.prepare(`SELECT count(*) AS n FROM records_v2
+					WHERE collection IN ('references','entities','relations') OR json_type(body,'$.identity') IS NOT NULL
+					OR json_type(body,'$.scope.origin') IS NOT NULL OR json_type(body,'$.keys') IS NOT NULL
+					OR (collection='unresolved' AND json_type(body,'$.key') IS NOT NULL)
+					OR (collection='carriers' AND EXISTS(SELECT 1 FROM json_each(body,'$.facts') WHERE json_type(value,'$.identity') IS NOT NULL))`);
+				assert.equal(privateRows.get()!.n, 0);
 				for (const scene of Object.values(first.scenes).filter(s => s.entry === snapshot.entry)) {
 					assert.ok(db.prepare("SELECT 1 FROM activity WHERE id=?").get(scene.entity));
 				}
@@ -96,6 +117,22 @@ test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件�
 				const rows = await cached.store.page("", 0, snap.count);
 				assert.deepEqual(await reader.page("", 0, snap.count), rows);
 				assert.equal(rows.total, snap.count);
+
+				// 在线和离线读取同一组规范身份，操作页、端点、执行次数和文件下钻必须逐项一致
+				const signal = new AbortController().signal;
+				for (const [route, fields] of [
+					["events", "unit=operation&limit=4"], ["events", "unit=execution&limit=3"], ["events", "unit=entity&q=role:receipt"],
+					["statistics", "part=summary"], ["statistics", "part=summary&q=status:failed"],
+					["statistics", "part=facts&role=invocation&limit=2"], ["statistics", "part=files"], ["statistics", "part=readings&group=0"],
+					["timeline", "limit=10"],
+				] as const) {
+					const params = new URLSearchParams("workbench=1&" + fields);
+					const expected = await workbenchQuery(cached.store, route, params, signal, snap.count);
+					const actual = await workbenchQuery(reader, route, params, signal, snap.count);
+					assert.deepEqual(actual, expected, fields);
+				}
+				assert.deepEqual(reader.operations({ q: "command:python3 output:-320" }),
+					cached.store.operations({ q: "command:python3 output:-320" }));
 				const deployed = new DatabaseSync(join(directory, snap.digest + ".sqlite"), { readOnly: true });
 				try {
 					assert.deepEqual(deployed.prepare("SELECT id FROM activity ORDER BY n").all().map(row => row.id), rows.items.map(row => row.id));
@@ -139,4 +176,13 @@ test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件�
 			}
 		}
 	});
+});
+
+test("静态数据库拒绝旧版本，即使内容可以正常反序列化", async () => {
+	const snapshot = manifest(directory).snapshots[0]!;
+	const bytes = readFileSync(join(directory, snapshot.digest + ".sqlite"));
+
+	// 只改内存副本中 SQLite 文件头的 user_version，不接触构建产物
+	bytes.writeUInt32BE(snapshotSchema - 1, 60);
+	await assert.rejects(DemoReader.open(new Uint8Array(bytes)), /demoUpdated/);
 });

@@ -5,7 +5,7 @@ import type { Workspace } from "../../packages/engine/workspace.js";
 import { packConflicts, setLanguagePacks, tr } from "../../packages/i18n/index.js";
 import { checkPlugins, managePlugin, type IPluginRequest } from "./extensions.js";
 import { installed, plugins, type IPluginInfo } from "./plugin-registry.js";
-import { market, type IMarketItem } from "./market.js";
+import { apiUpgrade, market, type IMarketItem } from "./market.js";
 import { activeLanguages, checkLanguages, installLanguage, languageProjection, languages, manageLanguage, settings } from "./settings.js";
 import { applicationStatus, checkApplication, prepareApplication, restartApplication, rollbackApplication } from "./updates.js";
 
@@ -35,6 +35,7 @@ interface IRequest {
  * @param error 任务失败原因
  */
 export function message(error: unknown) {
+	if (error instanceof Error && error.message === "plugin.apiVersion") return apiUpgrade();
 	return error instanceof Error ? error.message : tr("cli.manage.failed", "操作失败，请重试", "Operation failed. Try again.");
 }
 

@@ -44,8 +44,11 @@ async function coldOpen(page: Page, url: string) {
 	const events = initial.filter(r => r.url().includes("/api/events?"));
 	assert.equal(events.length, 1);
 	const list: IPage = await events[0]!.json();
-	assert.equal(list.total, snap.count);
-	assert.ok(list.items.length > 0 && list.items.length <= 200);
+	// 每个操作含请求、尝试起止和回执四个载体，当前范围排除 100 个继承操作
+	assert.equal(new URL(events[0]!.url()).searchParams.get("unit"), "operation");
+	assert.equal(list.total, 24_900);
+	assert.equal(list.items.length, 800);
+	assert.equal(new Set(list.items.flatMap(row => row.endpoints?.map(p => p.operation) ?? [])).size, 200);
 	const timeline: ITimelinePage = await initial.find(r => r.url().includes("/api/timeline?"))!.json();
 	assert.ok(timeline.items.length > 0 && timeline.items.length <= 1000);
 	const inspections = initial.filter(r => r.url().includes("/api/inspect?"));

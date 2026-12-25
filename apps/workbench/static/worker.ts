@@ -1,3 +1,4 @@
+import { workbenchQuery } from "../../../packages/engine/workbench-query.js";
 import { DemoReader } from "./reader.js";
 import type { IQueryReply, IQueryRequest } from "./protocol.js";
 
@@ -33,8 +34,12 @@ async function query(request: IQueryRequest, signal: AbortSignal) {
 	signal.throwIfAborted();
 	const { params } = request;
 	switch (request.endpoint) {
-		case "summary": return reader.summary();
-		case "events": return reader.page(params.q ?? "", Number(params.offset ?? 0), Number(params.limit ?? 500), signal);
+		case "summary": return reader.summary(params.compact === "1");
+		case "timeline": case "events": case "statistics": {
+			const { visibleRows, ...query } = params;
+			return workbenchQuery(reader, request.endpoint, new URLSearchParams(query), signal, request.count,
+				visibleRows ? JSON.parse(visibleRows) : undefined);
+		}
 		case "inspect": return reader.inspect(params.entity ?? "", params.side === "before");
 		case "revision": return reader.revision(params.id ?? "");
 		default: throw new Error("demoUnsupported");

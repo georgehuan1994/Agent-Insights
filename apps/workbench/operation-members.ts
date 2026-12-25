@@ -56,13 +56,9 @@ export function groupOperations(rows: IRow[], inferred: boolean, members: Map<st
 	const groups = new Map<string, IRow[]>();
 	const anchors = new Map<string, IRow>();
 	const proposals = new Map<string, string>();
-	const legacy = new Map<string, IRow>();
 	for (const row of rows) {
 		const points = row.endpoints;
-		if (!points) {
-			if (row.companions?.length) legacy.set(row.id, row);
-			continue;
-		}
+		if (!points) continue;
 
 		// 同一载体可能附带多个独立操作的提议，不能由其中一个操作吞掉整条发言
 		const operation = points[0]?.operation;
@@ -103,19 +99,6 @@ export function groupOperations(rows: IRow[], inferred: boolean, members: Map<st
 		const terminal = group.find(part => part.endpoints?.some(point => point.role === "receipt" && point.terminal &&
 			point.respondsTo === anchor.canonical && !point.conflict));
 		if (terminal) results.set(row.id, terminal);
-	}
-
-	// 旧来源只有直接邻接关系，仅互相确认且位于同一段时可合并显示
-	for (const caller of legacy.values()) {
-		if (caller.kind !== "tool") continue;
-		const replies = caller.companions!.flatMap(id => {
-			const response = legacy.get(id);
-			return response?.kind === "tool.result" && response.companions?.length === 1 && response.companions[0] === caller.id ? [response] : [];
-		});
-		if (!replies.length) continue;
-		members.set(caller.id, replies);
-		for (const response of replies) owners.set(response.id, caller.id);
-		if (replies.length === 1) results.set(caller.id, replies[0]!);
 	}
 }
 

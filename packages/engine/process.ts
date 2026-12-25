@@ -4,7 +4,7 @@ import { renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IBuildMetrics, IBuildStatus, TBuildStage } from "./protocol.js";
-import { ContractError, type IEntryPoint, type IPlugin, type IPluginV2, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { ContractError, type IEntryPoint, type IContributions, type IPluginV2, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import type { TStamps } from "./resources.js";
 
 /** 一份显式启用的插件配置 */
@@ -15,9 +15,6 @@ export interface IInstallation {
 	/** 读取数据的根目录 */
 	root: string;
 
-	/** 同一插件独立发现的其他数据根，如 VS Code 的 `Code/User` 目录 */
-	additionalRoots?: string[];
-
 	/** 用户逐项授权的附加根，键为声明中的逻辑名称 */
 	roots?: Record<string, string>;
 
@@ -25,7 +22,7 @@ export interface IInstallation {
 	fallbackRoot?: string;
 
 	/** 安装清单声明的协议，未安装的内置或测试模块可直接核验运行时声明 */
-	apiVersion?: 1 | 2;
+	apiVersion?: number;
 
 	/** 已核验发行包的版本，API 2 不允许包版本与运行声明分离 */
 	packageVersion?: string;
@@ -35,12 +32,12 @@ export interface IInstallation {
 }
 
 /** 通过 IPC 传输的声明，排除可执行代码 */
-export interface IManifest extends Omit<IPlugin, "source" | "analyze" | "apiVersion"> {
-	/** 当前进程实际加载的插件协议 */
-	apiVersion: 1 | 2;
+export interface IManifest extends Pick<IPluginV2, "id" | "name" | "version" | "apiVersion" | "diagnostic" | "provides" | "consumes"> {
+	/** 附有目录消息的工作台展示声明 */
+	contributes?: IContributions;
 
 	/** 仅含数据的 API 2 开发者清单，完整保留字段、根与消息声明 */
-	declaration?: Omit<IPluginV2, "source" | "analyze">;
+	declaration: Omit<IPluginV2, "source" | "analyze">;
 
 	/** 是否在本来源快照完成后运行附带的分析器 */
 	analyzeOwn?: boolean;
@@ -72,6 +69,9 @@ export interface IJob extends IInstallation {
 
 /** 子进程返回的受限摘要 */
 export interface IReport {
+	/** 是否存在参与主对话的发言，仅打开来源时填充 */
+	hasMessages?: boolean;
+
 	/** 单次执行的阶段用时和峰值 */
 	metrics?: IBuildMetrics;
 

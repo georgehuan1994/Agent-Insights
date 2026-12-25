@@ -1,3 +1,4 @@
+import { evidenceAt } from "./evidence-pointer.js";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -143,14 +144,7 @@ function checkLocation(source: IReadResource, ref: IEvidenceRefV2, store?: Retur
 		} catch {
 			throw new ContractError("evidence.pointer");
 		}
-		if (pointer === "") return;
-		if (!pointer.startsWith("/") || /~(?![01])/.test(pointer)) throw new ContractError("evidence.pointer");
-		for (const token of pointer.slice(1).split("/")) {
-			const field = token.replaceAll("~1", "/").replaceAll("~0", "~");
-			if (!value || typeof value !== "object" || !Object.hasOwn(value, field)
-				|| Array.isArray(value) && !/^(?:0|[1-9]\d*)$/.test(field)) throw new ContractError("evidence.pointer");
-			value = (value as Record<string, unknown>)[field];
-		}
+		if (evidenceAt(value, pointer) === undefined) throw new ContractError("evidence.pointer");
 	}
 }
 

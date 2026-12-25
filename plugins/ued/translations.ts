@@ -34,5 +34,5 @@ export const translations = {
 	noUniqueCompatibleRpcEndpoint: { zh: "未找到唯一兼容的 RPC 端点", en: "No unique compatible RPC endpoint" },
 } satisfies TTranslations;
 
-/** 保持 API 1 索引语言固定，工作台按显式消息键重新渲染 */
+/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");

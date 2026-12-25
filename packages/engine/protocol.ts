@@ -1,4 +1,4 @@
-import type { IActor, TTranslations, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IPluginV2, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
+import type { IActor, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IPluginV2, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
 import type { ICommandSummary } from "./command-summary.js";
 import type { IEndpoint } from "./operation-query.js";
 
@@ -40,9 +40,6 @@ export interface IPluginInfo {
 	/** 声明的扩展 */
 	contributes?: IContributions;
 
-	/** 随本次插件声明一并加载的文案，旧版插件可省略 */
-	translations?: TTranslations;
-
 	/** API 2 插件校验过的消息目录，键为组件内的局部名称 */
 	messages?: IPluginV2["messages"];
 
@@ -65,10 +62,13 @@ export interface ICatalog {
 	plugins: IPluginInfo[];
 }
 
+/** 本地派生索引与离线快照共用的存储版本 */
+export const snapshotSchema = 4;
+
 /** 已发布的不可变分析结果 */
 export interface ISnapshot {
-	/** 是否已发布带有规范操作身份的 V3 快照 */
-	v3?: boolean;
+	/** 是否存在可阅读的发言，纯操作入口可直接加载操作页 */
+	hasMessages?: boolean;
 
 	/** 本地构建的阶段计量，不含原始路径和记录内容 */
 	metrics?: IBuildMetrics;
@@ -106,9 +106,6 @@ export type TChanges = {
 export interface IRowMatch {
 	/** 平铺尝试时与该命中直接关联的独立执行身份 */
 	executions?: string[];
-
-	/** 跨调用和结果才满足全部条件时共用的导航目标，取结果活动 ID */
-	target?: string;
 
 	/** 片段所属的原始字段，如 `command`、`input` 或 `output` */
 	field?: string;
@@ -211,9 +208,6 @@ export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 
 	/** 当前原始记录提供的全部操作端点，空数组表示该记录不含操作事实 */
 	endpoints?: IRowEndpoint[];
-
-	/** 仅旧来源使用的直接邻接活动，不能据此推断 V3 端点 */
-	companions?: string[];
 
 	/** 已确认的父派发实体，多个父级存在争议时省略 */
 	delegatedBy?: string;
@@ -371,7 +365,10 @@ export interface IDetail {
 	materials?: Pick<IOverview, "measurements" | "revisions" | "relations" | "artifacts">;
 
 	/** 含完整正文与证据 */
-	entity: IEntity;
+	entity: IEntity & {
+		/** 插件明确提供的命令原文，仅在加载完整详情时返回 */
+		commandRaw?: string;
+	};
 
 	/** 本实体涉及的所有操作端点，内联记录由事实和证据下标消歧 */
 	endpoints?: IEndpoint[];

@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import type { IEntity, IRelation } from "@agent-insights/sdk";
 import { emptyTrace, validateTrace } from "./contract.js";
 import { IndexStore, publish } from "./index-store.js";
-import { hasSearchText } from "./search.js";
+import { hasSearchText, searchable } from "./search.js";
 
 /**
  * 发布一份独立快照，关闭数据库后再删除临时目录
@@ -85,7 +85,6 @@ test("输入和输出按归属检索，工具原名两侧可见，全文与摘�
 		assert.doesNotMatch(found.items[0]?.match?.text ?? "", /[\t\n]/);
 	}
 	assert.equal((await db.page("Bash", 0, 5)).total, 2);
-	assert.equal((await db.page("Bash 尾部结果", 0, 5)).items[0]?.match?.target, undefined);
 	assert.equal((await db.page("Bash 尾部结果", 0, 5)).total, 1);
 	assert.equal((await db.page("sourcetype:tool_result", 0, 5)).items[0]?.match, undefined);
 	assert.equal((await db.page("demo.jsonl:11", 0, 5)).total, 2);
@@ -93,7 +92,7 @@ test("输入和输出按归属检索，工具原名两侧可见，全文与摘�
 	assert.equal(original.request("one-result"), undefined);
 });
 
-test("同一对的互补条件共用结果导航，跨页保序且结构条件须各自满足", async t => {
+test("互补条件分别定位已确认响应的两端，跨页保序且结构条件须各自满足", async t => {
 	const [a, ar] = pair("a", 0, "alpha shared", "omega shared");
 	const [b, br] = pair("b", 1, "beta", "delta");
 	const { db } = snapshot(t, [a, b, ar, br]);
@@ -103,7 +102,7 @@ test("同一对的互补条件共用结果导航，跨页保序且结构条件�
 		assert.equal(first.total, 2);
 		assert.equal(first.items[0]?.id, "a");
 		assert.equal(next.items[0]?.id, "a-result");
-		assert.deepEqual([first.items[0]?.match, next.items[0]?.match].map(match => match?.target), ["a-result", "a-result"]);
+		assert.ok(first.items[0]?.match && next.items[0]?.match);
 		assert.equal(first.items[0]?.match?.field, q.startsWith("input:") ? "input" : "command");
 		assert.equal(next.items[0]?.match?.field, "output");
 	}
@@ -111,7 +110,7 @@ test("同一对的互补条件共用结果导航，跨页保序且结构条件�
 	// 两侧各自命中的同文不能折成一个，另一调用、类型过滤和未知字段均不能代替缺失条件
 	const shared = await db.page("shared", 0, 5);
 	assert.equal(shared.total, 2);
-	assert.ok(shared.items.every(row => !row.match?.target));
+	assert.ok(shared.items.every(row => row.match?.terms?.includes("shared")));
 	for (const q of ["alpha delta", "beta omega", "type:tool alpha omega", "type:tool type:tool.result", "unknown:alpha omega"]) {
 		assert.equal((await db.page(q, 0, 5)).total, 0);
 	}
@@ -135,8 +134,7 @@ test("跨扫描批次的配对可取消后重新查询，查询缓存不改变�
 	const first = await db.page("echo 完成检查", 0, 2);
 	assert.equal(first.total, 3);
 	assert.deepEqual(first.items.map(row => row.id), ["far", "row300"]);
-	assert.equal(first.items[1]?.match?.target, undefined);
-	assert.equal((await db.page("echo 完成检查", 2, 2)).items[0]?.match?.target, result.id);
+	assert.equal((await db.page("echo 完成检查", 2, 2)).items[0]?.id, result.id);
 	assert.equal((await db.page("input:D:\\demo\\task.ts output:完成检查", 0, 2)).total, 2);
 });
 
@@ -162,7 +160,10 @@ test("缺失、冲突和重复配对保持原状，遮盖优先于索引、详�
 
 test("普通会话的长正文也能生成可定位片段，结构化筛选保留原有行为", async t => {
 	// 证据片段必须沿用全文检索的块范围，不能混入同一行的其他活动
-	const evidence = { path: "demo.jsonl", block: 0, raw: JSON.stringify({ message: { content: ["当前块", "其他块"] } }) };
+	const evidence = { path: "demo.jsonl", block: 0, pointer: "/a~1b/0", raw: JSON.stringify({ "a/b": ["当前块", "其他块"] }) };
+	assert.equal(searchable({ ...evidence, projected: true, raw: "已投影片段" }), "已投影片段");
+	assert.equal(searchable({ ...evidence, pointer: undefined }), "");
+	assert.equal(searchable({ ...evidence, pointer: "/a~1b/length" }), "");
 	const { db } = snapshot(t, [{ id: "message", sequence: 0, title: "用户", kind: "message.user", type: "event",
 		text: "普通段落".repeat(120) + "最后一段", evidence: [evidence] }]);
 	const page = await db.page("type:message.user 最后一段", 0, 5);

@@ -148,7 +148,7 @@ export async function catalog(ctx: IPluginContext, discover: boolean): Promise<I
 			const original = file.physical === id;
 			const suffix = file.name.slice(8, 27) + " · " + file.physical.slice(-8);
 			return { id: file.physical, resource: file.key, title: (original ? "原始日志" : "历史分支") + " · " + suffix,
-				titleMessage: { key: original ? "originalEntry" : "historyEntry", defaultMessage: original ? "Original log · {suffix}" : "Historical branch · {suffix}", args: { suffix } } };
+				titleMessage: { key: original ? "originalEntry" : "historyEntry", args: { suffix } } };
 		});
 		const meta = discover && preferred && (!row.originator || !row.cwd) ? await preview(ctx, preferred) : undefined;
 		const workspace = string(row.cwd ?? meta?.cwd)?.replace(/^\\\\\?\\/, "");

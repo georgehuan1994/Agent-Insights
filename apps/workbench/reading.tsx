@@ -16,7 +16,7 @@ export interface IEventSection {
 	/** 参与当前范围的活动数，包含已收起的后代 */
 	count: number;
 
-	/** 关键词命中的位置数，一次跨调用和结果的组合只计一处 */
+	/** 关键词实际命中的原始记录数，不含相邻上下文 */
 	hits?: number;
 
 	/** 命中筛选并按已知调用去重的异常数 */
@@ -27,7 +27,7 @@ export interface IEventSection {
  * 按筛选前的发言边界统计事件段，避免把来源切换或轮次切换后的操作归到上一段
  * @param chat 当前快照的对话及前文索引
  * @param scope 可展示的活动范围，关键词搜索时包含上下文
- * @param matches 关键词命中的活动及其组合定位目标
+ * @param matches 关键词命中的活动及对应片段
  */
 export function eventSections(chat: IConversation, scope: ReadonlySet<string>, matches?: ReadonlyMap<string, IRowMatch>) {
 	const byMessage = new Map<string, IEventSection>();
@@ -41,16 +41,16 @@ export function eventSections(chat: IConversation, scope: ReadonlySet<string>, m
 		const context = chat.context.get(message.id);
 		if (!context || context !== chat.context.get(block.id)) continue;
 		const section: IEventSection = { id: block.id, message, count: 0, errors: 0 };
-		const targets = new Set<string>();
+		let hits = 0;
 		const failures = new Set<string>();
 		for (const row of block.activities) {
 			if (!scope.has(row.id)) continue;
 			section.count++;
 			if (matches && !matches.has(row.id)) continue;
-			if (matches) targets.add(matches.get(row.id)?.target ?? row.id);
+			if (matches) hits++;
 			if (row.outcome === "failed" || row.outcome === "denied") failures.add(failureKey(row));
 		}
-		if (matches) section.hits = targets.size;
+		if (matches) section.hits = hits;
 		section.errors = failures.size;
 		if (section.count) {
 			byMessage.set(message.id, section);

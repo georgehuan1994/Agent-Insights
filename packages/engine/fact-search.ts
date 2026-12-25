@@ -4,6 +4,21 @@ import type { IProjection } from "./projection.js";
 import type { IQueryDatabase } from "./snapshot-reader.js";
 import type { ISearchTerm } from "./search.js";
 
+/**
+ * 只允许已声明可检索的短标量随操作投影复制，大字段与嵌套属性留在原始记录
+ * @param attributes 当前载体的扩展属性
+ * @param fields 插件声明可检索的字段 ID
+ */
+export function indexedFields(attributes: IEntityV2["attributes"], fields: readonly string[]) {
+	if (!attributes || !fields.length) return;
+	const values = fields.flatMap(id => {
+		const value = attributes[id];
+		return typeof value === "boolean" || typeof value === "number" || typeof value === "string" && value.length <= 256 ?
+			[[id.toLowerCase(), value] as const] : [];
+	});
+	if (values.length) return Object.fromEntries(values);
+}
+
 /** 一个操作内的检索材料，只包含检索字段与证据坐标 */
 interface IDocument {
 	/** 全图已确认的联合条件范围 */
@@ -32,14 +47,16 @@ interface IDocument {
  * @param points 该操作的全部可选端点
  * @param positions 有序实体在索引中的零基行号
  * @param local 已按局部 ID 登记的原始事实
+ * @param fields 插件声明可检索的短标量字段
  */
 export function searchDocument(projection: IProjection, operation: IOperation, points: IEndpoint[],
-	positions: Map<string, number>, local: Map<string, TFact>): IDocument {
+	positions: Map<string, number>, local: Map<string, TFact>, fields: readonly string[]): IDocument {
 	const rows: IDocument["rows"] = [];
 	for (const endpoint of points) {
-		const { id, kind, type, sequence, actor, evidence, scope } = projection.entities.get(endpoint.fact)!;
+		const { id, kind, type, sequence, actor, evidence, scope, attributes } = projection.entities.get(endpoint.fact)!;
 		const fact = local.get(endpoint.fact)!;
 		rows.push({ n: positions.get(id)!, endpoint, fact, entity: { id, kind, type, sequence, actor, scope,
+			attributes: indexedFields(attributes, fields),
 			evidence: evidence.map(({ root, path, resourceVersion, line, block }) => ({ root, path, resourceVersion, line, block })) } });
 	}
 	return { groups: groups(operation), rows };

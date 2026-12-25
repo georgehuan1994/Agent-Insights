@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { ContractError, type IAnalysisBatch, type IDiagnosticV2, type IEntityV2, type IEvidenceRefV2, type IMessageRef, type IPluginV2,
+import { ContractError, type IAnalysisBatch, type IDiagnosticV2, type IEntity, type IEntityV2, type IEvidenceRefV2, type IMessageRef, type IPluginV2,
 	type IReadonlySnapshot, type ISessionDescriptor, type ISessionDescriptorV2, type ISnapshotTables, type TDisplayText } from "@agent-insights/sdk";
 import type { IManifest } from "./process.js";
 import type { TStagedTrace } from "./staging.js";
@@ -9,8 +9,8 @@ import { safeActor, visibleRecord } from "./redact.js";
 import { project } from "./projection.js";
 import { measurements } from "./measurements.js";
 import { endpoints } from "./operation-query.js";
-import { searchDocument } from "./fact-search.js";
-import type { IRowEndpoint } from "./protocol.js";
+import { indexedFields, searchDocument } from "./fact-search.js";
+import { snapshotSchema, type IRowEndpoint } from "./protocol.js";
 
 /** 已提交快照的只读表名，原始关系与规范关系可独立回查 */
 const tables: (keyof ISnapshotTables)[] = [
@@ -102,7 +102,7 @@ export function analysisV2(plugin: IPluginV2, batch: IAnalysisBatch, source = fa
 	const selected = new Set(measurements(rows, new Map()).flatMap(group => group.readings.map(row => row.id)));
 	return {
 		measurements: rows.filter(row => selected.has(row.id)).map(({ evidence: refs, ...row }) => ({
-			...row, evidence: refs && evidence(owner, refs),
+			...row, evidence: !source && refs ? evidence(owner, refs) : undefined,
 		})),
 		diagnostics: (batch.diagnostics ?? []).map(({ message, evidence: refs, ...row }: IDiagnosticV2) => ({
 			...row, message: display(plugin, { message }), messageRef: message, evidence: refs && evidence(owner, refs),
@@ -162,7 +162,17 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 	const conflicts = new Set(graph.diagnostics.flatMap(item => item.ids));
 	trace.actors = staged.actors;
 	trace.artifacts = staged.artifacts;
-	trace.entities = staged.entities.map(entity => {
+	// 排序和关联只保留轻量坐标，避免让所有端点、摘要与暂存访问器同时驻留
+	trace.entities = staged.entities.map(({ id, sequence, kind, type, actor, label }) => ({
+		id, sequence, kind, type, actor, title: label ? display(plugin, label) : kind, evidence: [],
+	}));
+
+	/**
+	 * 写入当前活动时才展开完整投影和原文，交给 SQLite 后立即释放本行
+	 * @param position 已按全局顺序排列的载体坐标
+	 */
+	function materialize(position: IEntity) {
+		const entity = stagedById.get(position.id)!;
 		const { label, facts, id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliary, attributes, keys } = entity;
 		const invoked = facts?.filter(f => f.role === "invocation") ?? [];
 		const response = invoked.length === 1 ? requests.get(graph.canonical.get(invoked[0]!.id)!) : undefined;
@@ -212,15 +222,10 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 		// 保持来源的暂存引用，发布当前行时才取出正文和证据，不把全量原文重新装回堆中
 		return { id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliaryKind: auxiliary, attributes, keys, units, ...interval,
 			endpoints: points, delegatedBy,
-			title: label ? display(plugin, label) : kind, titleMessage: label && "message" in label ? label.message : undefined, previewMessages,
-
-			/** 仅在写入当前活动时读取暂存正文 */
-			get text() { return entity.text; },
-
-			/** 仅在写入当前活动时生成展示证据 */
-			get evidence() { return evidence(plugin, entity.evidence); },
+			title: position.title, titleMessage: label && "message" in label ? label.message : undefined, previewMessages,
+			text: entity.text, evidence: evidence(plugin, entity.evidence),
 			...(response?.durationMs !== undefined && { duration: response.durationMs }), outcome: outcome === "conflict" ? "unknown" as const : outcome };
-	});
+	}
 	const current = new Set(staged.entities.filter(row => row.scope.history === "current").map(row => row.id));
 	trace.revisions = staged.revisions.filter(row => current.has(row.entity)).map(({ evidence: refs, ...row }) => ({
 		...row, evidence: refs && evidence(plugin, refs),
@@ -245,8 +250,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 			const prefix = "plugin." + plugin.id + ".record.";
 			const kind = edge.kind.startsWith(prefix) ? edge.kind.slice(prefix.length) : edge.kind;
 			if (kind === "respondsTo") continue;
-			trace.relations.push({ kind, from: edge.from.id, to: edge.to.id, confidence: edge.confidence,
-				evidence: edge.evidence && evidence(plugin, edge.evidence) });
+			trace.relations.push({ kind, from: edge.from.id, to: edge.to.id, confidence: edge.confidence });
 		}
 	}
 
@@ -254,12 +258,13 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 	publish(file, trace, db => {
 		db.exec("CREATE TABLE snapshot_v2(id TEXT PRIMARY KEY, schema INTEGER, source TEXT);" +
 			"CREATE TABLE records_v2(collection TEXT, n INTEGER, body TEXT, PRIMARY KEY(collection,n)) WITHOUT ROWID;");
-		db.prepare("INSERT INTO snapshot_v2 VALUES(?, 3, ?)").run(id, plugin.id);
+		db.prepare("INSERT INTO snapshot_v2 VALUES(?, ?, ?)").run(id, snapshotSchema, plugin.id);
 		const add = db.prepare("INSERT INTO records_v2 VALUES(?, ?, ?)");
 		for (const [index, actor] of staged.actors.entries()) add.run("actors", index, JSON.stringify(safeActor(actor)));
 
 		// 本地协议表保留原生键及其作用域，独立分析器和后续关联可以逐字段核验
 		const entities = staged.entities.toSorted((a, b) => a.sequence - b.sequence);
+		const fields = plugin.contributes?.fields?.filter(field => field.searchable).map(field => field.id) ?? [];
 		const normalized = { ...staged, entities, links: graph.relations, unresolved: graph.unresolved };
 		for (const table of tables) {
 			if (table === "operations" || table === "facts" || table === "actors" || table === "identities" || table === "issues") continue;
@@ -274,7 +279,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 				// 全图统计保留身份、时序、事实和坐标，工具输入输出仅按事实从原表读取
 				if (table === "entities") {
 					const { label, text, attributes, evidence, facts, ...carrier } = record as IEntityV2;
-					add.run("carriers", index, JSON.stringify({ ...carrier,
+					add.run("carriers", index, JSON.stringify({ ...carrier, attributes: indexedFields(attributes, fields),
 						evidence: evidence.map(({ raw, ...ref }) => ref),
 						facts: facts?.map(fact => ({
 							...fact,
@@ -312,7 +317,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 			if (n % 256 === 0) sample?.();
 			const points = endpoints(projection, operation);
 			for (const point of points) addEndpoint.run(point.entity, n, JSON.stringify(point));
-			const document = searchDocument(projection, operation, points, positions, local);
+			const document = searchDocument(projection, operation, points, positions, local, fields);
 			addDocument.run(n, JSON.stringify({ groups: document.groups, rows: document.rows.map(item =>
 				({ ...item, entity: visibleRecord(item.entity), fact: visibleRecord(item.fact) })) }));
 			const related = operation.related.map(edge => ({ ...edge, evidence: edge.evidence?.map(protect) }));
@@ -334,7 +339,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 			carriers.get(candidate.id)?.scope.history !== "current") return { action };
 		const purpose = candidate.action.purposes?.find(item => item.source === "agent" && (item.role === "goal" || item.role === "description"));
 		return { action, inferredPurpose: purpose?.text };
-	});
+	}, materialize);
 }
 
 /**
@@ -347,7 +352,8 @@ export function openSnapshotV2(file: string, expected: string | undefined, signa
 	signal.throwIfAborted();
 	const db = new DatabaseSync(file, { readOnly: true });
 	try {
-		const id = db.prepare("SELECT id FROM snapshot_v2 WHERE schema=3").get()?.id;
+		if (db.prepare("PRAGMA user_version").get()?.user_version !== snapshotSchema) throw new ContractError("snapshot.version");
+		const id = db.prepare("SELECT id FROM snapshot_v2 WHERE schema=?").get(snapshotSchema)?.id;
 		if (typeof id !== "string" || expected !== undefined && expected !== id) throw new ContractError("snapshot.version");
 		const query = db.prepare("SELECT body FROM records_v2 WHERE collection=? AND n>=? ORDER BY n LIMIT ?");
 		const view: IReadonlySnapshot = {

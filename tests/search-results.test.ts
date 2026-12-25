@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { IRow } from "../packages/engine/protocol.ts";
+import { readingPlan } from "../packages/engine/reading-plan.ts";
 import { conversation } from "../apps/workbench/conversation.ts";
-import { conversationHits, matchingRows, searchLines } from "../apps/workbench/search-results.ts";
+import { conversationHits, searchLines } from "../apps/workbench/search-results.ts";
 
 // 两条发言之间连续执行 18 项活动，末尾另有一组无关活动
 const rows: IRow[] = Array.from({ length: 24 }, (_, sequence) => ({
@@ -25,11 +26,22 @@ test("命中窗口去重，保留发言和无关组，展开省略段不改变�
 	assert.deepEqual(closed.items.map(item => item.id), ["0", "1", "19", "20"]);
 });
 
-test("区间内只剩组合命中的一端时排除整对，独立命中及临时揭示仍可用", () => {
-	const matches = new Map([["4", { target: "7" }], ["7", { target: "7" }], ["12", {}]]);
-	assert.deepEqual(matchingRows(rows, matches).map(row => row.id), ["4", "7", "12"]);
-	assert.deepEqual(matchingRows(rows.slice(5), matches).map(row => row.id), ["12"]);
-	assert.deepEqual(matchingRows(rows.slice(0, 7), matches), []);
+test("跨界回执只作操作上下文，独立命中及临时揭示仍可用", () => {
+	const scope: IRow[] = rows.map(row => {
+		if (row.sequence !== 4 && row.sequence !== 7) return row;
+		const anchor = row.sequence === 4;
+		return { ...row, endpoints: [{
+			operation: "call", canonical: row.id, fact: row.id, entity: row.id, anchor,
+			role: anchor ? "invocation" : "receipt", evidence: [0],
+		}] };
+	});
+	const matches = new Map([[4, []], [7, []], [12, []]]);
+	const filter = { unit: "operation", clock: "sequence", matches } as const;
+	assert.deepEqual([...readingPlan(scope, filter).positions], [4, 7, 12]);
+	assert.deepEqual([...readingPlan(scope, { ...filter, start: 5, end: 14 }).positions], [12]);
+	const first = readingPlan(scope, { ...filter, start: 0, end: 7 });
+	assert.equal(first.units.length, 1);
+	assert.deepEqual([...first.context], [7]);
 
 	// 明确的范围限制也适用于相邻行，零命中时可从外部单独跳到一个真实对象
 	const allowed = new Set(["9", "12", "13"]);

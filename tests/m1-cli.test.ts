@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { installed, plugins, records } from "../apps/cli/plugin-registry.js";
+import { digest } from "../apps/cli/plugin-package.js";
+import { installed, modulePath, plugins, records } from "../apps/cli/plugin-registry.js";
 
 /**
  * 构造只依赖公开 SDK 的本地包，三个根中的同名日志分别提供一条消息
@@ -199,13 +200,63 @@ test("M1 CLI · 可选授权可全部撤销，保留名、重复名与矛盾参�
 	assert.equal(active().roots, undefined);
 });
 
+test("M7 旧版授权禁止执行，重新确认新版只继承已授权且仍有声明的根", t => {
+	const { cwd, home, pass, fail, loaded, discovery } = fixture(t);
+	const oldLoaded = join(cwd, "old-loaded");
+	const code = Buffer.from('import {writeFileSync} from "node:fs";writeFileSync(' + JSON.stringify(oldLoaded) + ',"unexpected")');
+	const hash = digest(code);
+	const module = modulePath(home, "reader", hash);
+	mkdirSync(join(home, "plugins"), { recursive: true });
+	writeFileSync(module, code);
+
+	// 旧版正在启用且另有待确认制品，两个入口都不得把以前的信任作为 API 2 的执行依据
+	const legacy = { id: "reader", name: "reader", version: "0.9.0", apiVersion: 1, source: "local", module, digest: hash };
+	const root = join(cwd, "primary");
+	const grants = { logs: join(cwd, "logs"), retired: join(cwd, "archive") };
+	const prior = JSON.stringify([{ ...legacy, root, roots: grants, enabled: true, pending: legacy }]);
+	const config = join(home, "plugins.json");
+	writeFileSync(config, prior);
+	const active = () => installed(home).find(item => item.id === "reader");
+	assert.match(pass("list"), /reader plugin\.apiVersion .*Upgrade to plugin API 2/);
+	assert.equal(active(), undefined);
+	fail(/plugin\.apiVersion/, "enable", "reader", "--trust");
+	fail(/plugin\.apiVersion/, "confirm", "reader", "--trust");
+	assert.equal(readFileSync(config, "utf8"), prior);
+	assert.equal(existsSync(oldLoaded), false);
+
+	// 新包即使声明同名插件，也必须核对新版摘要，授权失败时保留旧记录和候选
+	pass("update", "reader", "./reader");
+	const pending = records(home).find(item => item.id === "reader")!.pending!;
+	assert.equal(pending.apiVersion, 2);
+	assert.notEqual(pending.digest, hash);
+	assert.equal(readFileSync(join(home, "plugins.json.bak"), "utf8"), prior);
+	fail(/--trust/, "confirm", "reader");
+	fail(/--trust/, "confirm", "reader", "--trust", "--digest", hash);
+	assert.equal(existsSync(loaded), false);
+	assert.equal(active(), undefined);
+
+	// 允许保留 logs，旧的 retired 即使目录存在且恰好等于新 archive 的路径，也不能换名授权
+	pass("confirm", "reader", "--trust", "--digest", pending.digest);
+	assert.equal(active()?.module, pending.module);
+	assert.equal(active()?.root, root);
+	assert.deepEqual(active()?.roots, { logs: grants.logs });
+	assert.equal(existsSync(oldLoaded), false);
+	assert.equal(existsSync(loaded), true);
+	assert.equal(existsSync(discovery), false);
+	assert.equal(readFileSync(module).equals(code), true);
+
+	// 等待确认期间的清单已完成隔离，不应将新候选误当旧制品反复备份
+	assert.deepEqual(readdirSync(home).filter(name => name.endsWith(".bak")), ["plugins.json.bak"]);
+	assert.equal(readFileSync(join(root, "demo.jsonl"), "utf8"), '{"text":"primary"}\n');
+});
+
 test("M1 CLI · 静态清单与模块的 API 或包版本不一致时阻止检查和启用", t => {
 	const { pass, fail, descriptor, home, loaded, discovery } = fixture(t);
 	descriptor(3, "1.0.0");
-	fail("plugin.apiVersion", "install", "./reader");
+	fail(/plugin\.apiVersion .*Upgrade to plugin API 2/, "install", "./reader");
 	assert.equal(existsSync(loaded), false);
 	descriptor(1, "1.0.0");
-	fail("plugin.apiVersion", "check", "./reader", "--manifest");
+	fail(/plugin\.apiVersion .*Upgrade to plugin API 2/, "check", "./reader", "--manifest");
 	descriptor(2, "1.0.1");
 	fail("plugin.packageVersion", "check", "./reader", "--manifest");
 	pass("install", "./reader", "--root", "./primary");

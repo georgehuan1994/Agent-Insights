@@ -1,0 +1,3 @@
+{"session":"Batch preview","tasks":[{"id":"tiles","kind":"render","title":"Render map tiles","time":1767348000010,"submit":"A","uri":"render://atlas/sector-7","stage":"tiles"},{"id":"check","kind":"command","title":"Check terrain","time":1767348000015,"until":1767348000033,"submit":"B","command":"terrain-check --edge west","run":"runner-9","part":0,"final":true,"outcome":"failed","text":"Outside map boundary","stage":"validation"}]}
+{"tasks":[{"id":"progress","kind":"tool.result","title":"Preview ready","time":1767348000040,"request":"A","part":0,"text":"preview-chunk-1"}]}
+{"tasks":[{"id":"complete","kind":"tool.result","title":"All tiles available","time":1767348000050,"request":"A","part":1,"final":true,"outcome":"success","text":"tiles-ready"}]}

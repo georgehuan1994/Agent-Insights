@@ -86,16 +86,18 @@ function condition(term: ISearchTerm, params: (string | number)[]) {
 	params.push(field, field === "file" ? "path" : field === "model" ? "model.name" : field, value);
 	const attribute = "EXISTS (SELECT 1 FROM json_each(full,'$.attributes') f WHERE lower(f.key) IN (?,?) AND instr(lower(CAST(f.value AS TEXT)),?)>0)";
 	if (!term.content) return attribute;
+	// 仅独立响应记录需要排除请求上回填的输出，同一载体的内联结果仍然可查
+	const inline = "kind NOT IN ('tool','tool.result') OR (kind='tool' AND NOT EXISTS (SELECT 1 FROM edges WHERE dst=activity.id AND json_extract(body,'$.kind')='respondsTo'))";
 	if (field === "input") {
 		// 按实际参数值匹配，避免 JSON 序列化将路径分隔符和引号重复转义
 		params.push(value);
-		return "(CASE WHEN peer IS NULL THEN " + attribute + " ELSE kind='tool' AND EXISTS " +
+		return "(CASE WHEN " + inline + " THEN " + attribute + " ELSE kind='tool' AND EXISTS " +
 			"(SELECT 1 FROM json_tree(full,'$.attributes.input') i WHERE instr(lower(CAST(i.atom AS TEXT)),?)>0) END)";
 	}
 	const kind = field === "command" ? "tool" : "tool.result";
 	const prefix = field === "stdout" || field === "stderr" ? "$.attributes.receipt." : "$.attributes.";
 	params.push(kind, prefix + field, value);
-	return "(CASE WHEN peer IS NULL THEN " + attribute + " ELSE kind=? AND instr(lower(CAST(json_extract(full,?) AS TEXT)),?)>0 END)";
+	return "(CASE WHEN " + inline + " THEN " + attribute + " ELSE kind=? AND instr(lower(CAST(json_extract(full,?) AS TEXT)),?)>0 END)";
 }
 
 /**
@@ -119,8 +121,8 @@ function conditions(q: string) {
 
 	// 仅传回完整命中和可参与跨端匹配的非空部分，避免将大段输出送入 JS
 	const mask = clauses.map((clause, i) => "(CASE WHEN " + clause + " THEN " + 2 ** i + " ELSE 0 END)").join("+");
-	const sql = "SELECT * FROM (SELECT n,id,peer," + mask + " AS hits FROM activity WHERE " + range + ")" +
-		" WHERE hits=" + all + " OR (peer IS NOT NULL AND hits>0) ORDER BY n";
+	const sql = "SELECT * FROM (SELECT n,id," + mask + " AS hits FROM activity WHERE " + range + ")" +
+		" WHERE hits>0 ORDER BY n";
 	return { sql, params, content, all };
 }
 
@@ -242,7 +244,7 @@ export class SnapshotReader {
 		const terms = searchTerms(q);
 		const items: IRow[] = [];
 		const full = this.db.prepare("SELECT full FROM activity WHERE n=?");
-		const select = this.db.prepare("SELECT n,brief,peer FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n");
+		const select = this.db.prepare("SELECT n,brief FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n");
 		for (const item of select.iterate(JSON.stringify(positions))) {
 			const row: IRow = JSON.parse(String(item.brief));
 			const n = Number(item.n);
@@ -262,8 +264,8 @@ export class SnapshotReader {
 					terms: terms.filter(term => !term.field || term.field === first.field).map(term => term.value) };
 			} else if (terms.some(term => term.content)) {
 				const content = terms.filter(term => term.content);
-				row.match = searchMatch(row, content, item.peer !== null, row.toolName) ??
-					searchMatch(JSON.parse(String(full.get(n)!.full)), content, item.peer !== null, row.toolName);
+				row.match = searchMatch(row, content, row.kind === "tool" || row.toolName !== undefined, row.toolName) ??
+					searchMatch(JSON.parse(String(full.get(n)!.full)), content, row.kind === "tool" || row.toolName !== undefined, row.toolName);
 			}
 			items.push(row);
 		}
@@ -443,7 +445,7 @@ export class SnapshotReader {
 			// 按主键区间扫描，让无命中的查询也能定期响应取消及其他请求
 			const rows: number[] = [];
 			const targets = new Map<number, string>();
-			const partial = new Map<number, number>();
+			const partial = new Map<string, [number, number]>();
 			const last = Number(this.db.prepare("SELECT max(n) AS n FROM activity").get()?.n ?? -1);
 			const statement = this.db.prepare(sql);
 			for (let start = 0; start <= last; start += 1024) {
@@ -457,18 +459,27 @@ export class SnapshotReader {
 					}
 
 					// 仅当两端都无法独立满足条件时合并，按结果 ID 导航，避免并行调用之间串配
-					const peer = Number(row.peer);
-					if (peer > n) partial.set(n, Number(row.hits));
-					else {
-						const first = partial.get(peer);
-						if (first === undefined || ((first | Number(row.hits)) >>> 0) !== all) continue;
-						targets.set(peer, String(row.id));
-						targets.set(n, String(row.id));
-						rows.push(peer, n);
-					}
+					partial.set(String(row.id), [n, Number(row.hits)]);
 				}
 			}
-			if (targets.size) rows.sort((a, b) => a - b);
+
+			// 原文的互补词只沿已确认的直接响应边联合，不能因相邻、相同名称或推断关系拼接
+			if (partial.size) {
+				const linked = new Set<number>();
+				const edges = this.db.prepare("SELECT src,dst FROM edges JOIN activity ON activity.id=src" +
+					" WHERE json_extract(brief,'$.toolName') IS NOT NULL AND json_extract(body,'$.kind')='respondsTo'" +
+					" AND json_extract(body,'$.confidence')='confirmed'");
+				for (const edge of edges.iterate()) {
+					const from = partial.get(String(edge.src)), to = partial.get(String(edge.dst));
+					if (!from || !to || ((from[1] | to[1]) >>> 0) !== all) continue;
+					for (const n of [from[0], to[0]]) {
+						linked.add(n);
+						targets.set(n, String(edge.src));
+					}
+				}
+				for (const n of linked) rows.push(n);
+				rows.sort((a, b) => a - b);
+			}
 			this.last = { q, rows, targets, content };
 		}
 		const { rows, targets, content } = this.last;
@@ -481,16 +492,15 @@ export class SnapshotReader {
 		// 命中工具名或短属性时直接使用摘要，缺少正文才逐条读取本页的完整活动
 		const items: IRow[] = [];
 		const full = this.db.prepare("SELECT full FROM activity WHERE n=?");
-		const page = this.db.prepare("SELECT n,brief,peer FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n");
+		const page = this.db.prepare("SELECT n,brief FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n");
 		for (const item of page.iterate(JSON.stringify(window?.rows ?? rows.slice(offset, offset + limit)))) {
 			const row: IRow = JSON.parse(String(item.brief));
 			if (content.length && !options?.compact) {
 				const n = Number(item.n);
-				const target = targets.get(n);
-				const paired = item.peer !== null;
+				const paired = row.kind === "tool" || row.toolName !== undefined;
 				const match = (content.length === 1 ? searchMatch(row, content, paired, row.toolName) : undefined) ??
 					searchMatch(JSON.parse(String(full.get(n)!.full)), content, paired, row.toolName);
-				if (match || target) row.match = target ? { ...match, target } : match;
+				if (match) row.match = match;
 			}
 			items.push(row);
 		}
@@ -506,7 +516,8 @@ export class SnapshotReader {
 	 */
 	request(id: string): IDetail["request"] {
 		const row = this.db.prepare("SELECT json_extract(r.brief,'$.toolName') AS name, c.full -> '$.attributes.input' AS input," +
-			" json_extract(c.full,'$.attributes.command') AS command FROM activity r JOIN activity c ON c.n=r.peer WHERE r.id=? AND r.kind='tool.result'").get(id);
+			" json_extract(c.full,'$.attributes.command') AS command FROM activity r JOIN edges e ON e.src=r.id JOIN activity c ON c.id=e.dst" +
+			" WHERE r.id=? AND json_extract(e.body,'$.kind')='respondsTo' AND json_extract(e.body,'$.confidence')='confirmed'").get(id);
 		if (!row || typeof row.name !== "string") return;
 		const input = row.input === null ? undefined : JSON.parse(String(row.input));
 		const command = typeof row.command === "string" && row.command !== input?.command && row.command !== input ? row.command : undefined;
