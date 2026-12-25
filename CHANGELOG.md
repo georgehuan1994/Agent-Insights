@@ -1,5 +1,43 @@
 # 更新日志
 
+## v0.2.0 (2026-12-25)
+
+- [@agent-insights/sdk](https://www.npmjs.com/package/@agent-insights/sdk/v/0.2.0) 0.1.2 → 0.2.0
+- [@agent-insights/testing](https://www.npmjs.com/package/@agent-insights/testing/v/0.2.0) 0.1.2 → 0.2.0
+- [@agent-insights/plugin-codex](https://www.npmjs.com/package/@agent-insights/plugin-codex/v/1.1.0) 1.0.2 → 1.1.0
+- [@agent-insights/plugin-claude-code](https://www.npmjs.com/package/@agent-insights/plugin-claude-code/v/1.1.0) 1.0.2 → 1.1.0
+- [@agent-insights/plugin-copilot](https://www.npmjs.com/package/@agent-insights/plugin-copilot/v/1.1.0) 1.0.2 → 1.1.0
+- [@agent-insights/plugin-ued](https://www.npmjs.com/package/@agent-insights/plugin-ued/v/1.1.0) 1.0.2 → 1.1.0
+- [@agent-insights/cli](https://www.npmjs.com/package/@agent-insights/cli/v/0.2.0) 0.1.2 → 0.2.0
+
+### 破坏性变更
+
+- ` readme · 拆分中英文说明，CLI 0.2.0 起仅加载 API 2 插件 ` ([9c8c692](https://github.com/georgehuan1994/Agent-Insights/commit/9c8c692db0cc1429ae8acbcee2893d2831d0632a))
+
+### 新功能
+
+- v3 · 完成 M7 插件生态迁移、离线演示与升级验收 ([08ec07c](https://github.com/georgehuan1994/Agent-Insights/commit/08ec07c15797225f88fc32faca827ac9e60e7114))
+- v3 · 统一 M6 工作台各视图的端点查询、统计与交互 ([9f6fe2b](https://github.com/georgehuan1994/Agent-Insights/commit/9f6fe2b14f2f5f7ac573a1a29508a298efcc75a3))
+- v3 · 迁移 M5 官方插件并统一命令与文件操作语义 ([0559714](https://github.com/georgehuan1994/Agent-Insights/commit/0559714ce571f3e907abe394dfab117174e58b8d))
+- v3 · 实现 M4 消息目录、独立语言包与动态本地化 ([0ac369b](https://github.com/georgehuan1994/Agent-Insights/commit/0ac369b199607bc0d7c782f2494359bd487a80d6))
+- v3 · 实现 M3 大入口资源控制、分段读取与可取消的快照发布 ([757add3](https://github.com/georgehuan1994/Agent-Insights/commit/757add37a52d0c67613b09ada66672d5cedf872a))
+- v3 · 实现 M2 操作关联、身份去重、投影与统计 ([b90247c](https://github.com/georgehuan1994/Agent-Insights/commit/b90247ce890a813fef4a41e42c8564cba8ed7ef5))
+- v3 · 实现 M1 插件 API 2、分批暂存与只读快照契约 ([a22b2e8](https://github.com/georgehuan1994/Agent-Insights/commit/a22b2e8e9b9d3441738b2c220a2be9a7f3c076b8))
+- workbench · 支持会话置顶、操作清单和本地化活动摘要 ([23459bf](https://github.com/georgehuan1994/Agent-Insights/commit/23459bf9b10179e4a85c35de63299079d1b50f54))
+- workbench · 支持对话消息吸顶和时间轴输入输出 Token 切换 ([f68efc7](https://github.com/georgehuan1994/Agent-Insights/commit/f68efc71b38e1e50a3d7c206c39b14d457c45498))
+
+### 修复
+
+- ci · 统一浏览器测试资源清理并诊断退出卡顿 ([6013d3f](https://github.com/georgehuan1994/Agent-Insights/commit/6013d3f9971ef433b3532321c82242958e8dac0b))
+
+### 其他
+
+- v3 · 固定三类会话的 M0 回放基线与架构验收用例 ([82b34e5](https://github.com/georgehuan1994/Agent-Insights/commit/82b34e5762cc38b564cb1ac8532cd5bf7cd7daa0))
+- site · 更新 README 对话截图、官网时间轴与双语使用指南 ([5545cca](https://github.com/georgehuan1994/Agent-Insights/commit/5545ccaaa6eb6f448f627c3ad605056ae3bd75cc))
+- readme · 更新本地安装、开发调试和贡献说明 ([a826e32](https://github.com/georgehuan1994/Agent-Insights/commit/a826e326e2925099ca99619538c828846ebb73e3))
+
+[查看全部变更](https://github.com/georgehuan1994/Agent-Insights/compare/v0.1.2...v0.2.0)
+
 ## v0.1.2 (2026-12-24)
 
 - [@agent-insights/sdk](https://www.npmjs.com/package/@agent-insights/sdk/v/0.1.2) 0.1.1 → 0.1.2

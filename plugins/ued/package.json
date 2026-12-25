@@ -7,7 +7,7 @@
     "url": "git+https://github.com/georgehuan1994/Agent-Insights.git",
     "directory": "plugins/ued"
   },
-  "version": "1.0.2",
+  "version": "1.1.0",
   "type": "module",
   "main": "dist/index.js",
   "files": ["dist/index.js"],

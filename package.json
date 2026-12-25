@@ -33,7 +33,7 @@
     "typescript-eslint": "^8.60.0",
     "vite": "^7.3.0"
   },
-  "version": "0.1.2",
+  "version": "0.2.0",
   "bin": {
     "ainsights": "dist/launcher.mjs"
   },
