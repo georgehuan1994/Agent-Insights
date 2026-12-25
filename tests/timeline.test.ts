@@ -73,12 +73,15 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 	assert.deepEqual(agent[0]!.children!.map(e => [e.label, e.start - zero]), [["Grep", 11695], ["Read", 14545], ["Read", 16680]]);
 	const files = result.find(track => track.visual === "file")!.entries;
 	assert.deepEqual(files.map(e => e.label), ["Grep", "Read", "Read", "Edit"]);
+	assert.ok(files.every(e => e.result && e.result.id === data.byId.get(e.id)?.peerId && e.result.start === e.end));
 	const commands = result.find(track => track.visual === "command")!.entries;
 	assert.deepEqual(commands.map(e => e.label), ["CaptureProbe", "python3", "ctest", "ctest", "git diff"]);
 	assert.deepEqual(commands.filter(e => e.label === "ctest").map(e => e.outcome), ["failed", "success"]);
 	assert.equal(result.find(track => track.key === "ext.agents")?.title, "子代理日志");
 	const chart = layout({ tracks: result, full: axis.full, sequence: false });
-	assert.equal(chart.locations.get(agent[0]!.children![0]!.id)?.root.id, agent[0]!.id);
+	const child = agent[0]!.children![0]!;
+	assert.equal(chart.locations.get(child.id)?.root.id, agent[0]!.id);
+	assert.equal(chart.locations.get(child.result!.id)?.root.id, agent[0]!.id);
 	assert.deepEqual(new Set(chart.locations.keys()), new Set(axis.points.keys()));
 
 	// 同一时刻的编辑和模型输出分别可定位，合并区间后主线与子代理的和保持不变
@@ -100,6 +103,54 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 	assert.equal(input.entries[0]!.created, 4120);
 	const reported = info.measurements.filter(m => m.metric === "tokens.input").reduce((sum, m) => sum + m.value, 0);
 	assert.equal(buckets(input.entries, axis.full, 10000).result.reduce((sum, g) => sum + g.main + g.child, 0), reported);
+});
+
+test("并行读取按各自的回执时刻标记末端，顺序轴保留逆序到达的独立结果", () => {
+	// 同名工具同时发起，先发出的调用最后返回，上报耗时不参与计算末端
+	const data = snapshot([
+		{ ...activity("first", "tool", 1, 9), title: "Read", duration: 3, peerId: "last" },
+		{ ...activity("second", "tool", 1, 6), title: "Read", peerId: "early" },
+		{ ...activity("early", "tool.result", 6), outcome: "failed", peerId: "second" },
+		{ ...activity("last", "tool.result", 9), outcome: "success", peerId: "first" },
+	]);
+	const axis = axisFor(data);
+	const projected = tracks(data, axis);
+	assert.deepEqual(projected.flatMap(t => t.entries.map(e => [e.id, e.result?.id, e.result?.start])), [["first", "last", 9], ["second", "early", 6]]);
+	const chart = layout({ tracks: projected, full: axis.full, sequence: false });
+	assert.equal(chart.rows[0]!.error, true);
+	assert.equal(chart.locations.get("early")?.level, 1);
+	assert.equal(chart.locations.get("early")?.root.id, "second");
+	assert.equal(chart.locations.get("early")?.entry.start, 6);
+	assert.equal(chart.locations.get("last")?.entry.outcome, "success");
+	assert.deepEqual(chart.order.map(e => e.id), ["first", "last", "second", "early"]);
+
+	// 切换顺序轴时双方按来源顺序占位，不把回执定位到对应调用的序号
+	const sequence = axisFor(data, "sequence");
+	const entries = tracks(data, sequence).flatMap(t => t.entries).sort((a, b) => a.start - b.start);
+	assert.deepEqual(entries.map(e => [e.id, e.start]), [["first", 1], ["second", 2], ["early", 3], ["last", 4]]);
+	assert.ok(entries.every(e => !e.result && e.start === e.end));
+});
+
+test("只有同钟、双向配对且明确结束的执行条可以承载回执", () => {
+	const call = { ...activity("call", "tool", 1, 4), peerId: "reply" };
+	const reply = { ...activity("reply", "tool.result", 4), peerId: "call" };
+
+	// 时钟冲突、单向引用、上报耗时推算、时间错位和后台启动都不能丢失独立记录
+	for (const rows of [
+		[call, { ...reply, clock: "other" }],
+		[call, { ...reply, peerId: undefined }],
+		[{ ...call, end: undefined, duration: 3 }, reply],
+		[{ ...call, end: 3 }, reply],
+		[{ ...call, start: 4 }, reply],
+		[{ ...call, start: 5 }, reply],
+		[{ ...call, outcome: "pending" as const }, reply],
+	]) {
+		const data = snapshot(rows);
+		const entries = axisFor(data).clocks.filter(clock => clock !== "sequence")
+			.flatMap(clock => tracks(data, axisFor(data, clock)).flatMap(t => t.entries));
+		assert.deepEqual(entries.map(e => e.id).sort(), ["call", "reply"]);
+		assert.ok(entries.every(e => !e.result));
+	}
 });
 
 test("并行派发、晚写入的上级和递归派发仅收纳同钟同范围内确认的调用", () => {

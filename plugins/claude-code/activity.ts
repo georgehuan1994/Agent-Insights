@@ -1,4 +1,5 @@
-import type { IField, IInspector } from "@agent-insights/sdk";
+import type { IEntity, IField, IInspector } from "@agent-insights/sdk";
+import { phrase, phrases, tally } from "./translations.js";
 
 /**
  * 保留非空字符串，避免把结构化载荷拼接进标题和预览
@@ -110,8 +111,7 @@ function queuedAttachment(attachment: any) {
 		const notificationTools = count(attachment.usage?.toolUses);
 		const notificationDuration = count(attachment.usage?.durationMs);
 		return { displayName: "排队任务通知", explanation: "后台任务通过队列交付通知，其中的读数不重复计入会话用量",
-			preview: preview(notificationTools === undefined ? undefined : notificationTools + " 次工具调用",
-				notificationTokens === undefined ? undefined : notificationTokens + " Token"),
+			previewMessages: phrases(tally("toolCalls", notificationTools), tally("notificationTokens", notificationTokens)),
 			facts: { notificationTokens, notificationTools, notificationDuration } };
 	}
 	if (attachment.origin?.kind === "peer") {
@@ -133,20 +133,38 @@ function queuedAttachment(attachment: any) {
  * @param attachment 后台任务状态快照
  */
 function taskStatus(attachment: any) {
-	const states = new Map([["running", "运行中"], ["completed", "已完成"], ["failed", "失败"], ["stopped", "已停止"]]);
-	const types = new Map([["local_agent", "本地代理"], ["local_bash", "本地命令"]]);
-	const taskType = types.has(attachment.taskType) ? string(attachment.taskType) : undefined;
-	const taskStatus = states.has(attachment.status) ? string(attachment.status) : undefined;
+	const state = attachment.status;
+	const taskStatus = state === "running" || state === "completed" || state === "failed" || state === "stopped" ? state : undefined;
+	const taskType = attachment.taskType === "local_agent" || attachment.taskType === "local_bash" ? attachment.taskType : undefined;
 	const taskId = taskType ? taskKey(attachment.taskId) : undefined;
 	return { displayName: "后台任务状态", explanation: "记录后台任务在此刻报告的状态，不代表当前轮次已经结束",
-		preview: preview(types.get(attachment.taskType), states.get(attachment.status)), facts: { taskId, taskType, taskStatus } };
+		previewMessages: phrases(taskType ? phrase(taskType === "local_agent" ? "localAgent" : "localCommand") : undefined,
+			taskStatus ? phrase(taskStatus) : undefined), facts: { taskId, taskType, taskStatus } };
+}
+
+/** 附件可展示的简短说明与独立写入证据的事实 */
+interface IAttachmentActivity extends Pick<IEntity, "previewMessages"> {
+	/** 附件的展示用途 */
+	displayName: string;
+
+	/** 此条记录能核实的信息及其限制 */
+	explanation: string;
+
+	/** 归属的时间轴轨道，未指定时由活动类别决定 */
+	track?: string;
+
+	/** 无需动态插值的短文本 */
+	preview?: string;
+
+	/** 允许写入证据的附件元数据 */
+	facts?: Record<string, unknown>;
 }
 
 /**
  * 解释会话附件，只公开已知的计数、开关和格式可核实的标识
  * @param attachment 原始附件，如 `skill_listing` 或 `total_tokens_reminder`
  */
-export function attachmentActivity(attachment: any) {
+export function attachmentActivity(attachment: any): IAttachmentActivity {
 	switch (attachment?.type) {
 		case "environment": {
 			const snapshot = attachment.snapshot;
@@ -154,8 +172,8 @@ export function attachmentActivity(attachment: any) {
 			const isGitRepo = flag(snapshot?.isGitRepo);
 			const environmentChanges = size(attachment.changes);
 			return { displayName: environmentChanges ? "运行环境更新" : "运行环境", explanation: "客户端记录了工作区环境，目录和环境正文不展示",
-				preview: preview(platform, isGitRepo === undefined ? undefined : isGitRepo ? "Git 仓库" : "非 Git 仓库",
-					environmentChanges === undefined ? undefined : environmentChanges + " 项变化"),
+				preview: platform, previewMessages: phrases(isGitRepo === undefined ? undefined : phrase(isGitRepo ? "gitRepository" : "outsideGit"),
+					tally("environmentChangeCount", environmentChanges)),
 				facts: { platform, isGitRepo, environmentChanges, isWorktree: flag(snapshot?.isWorktree), extraDirectoryCount: size(snapshot?.additionalWorkingDirectories) } };
 		}
 		case "model": {
@@ -170,32 +188,31 @@ export function attachmentActivity(attachment: any) {
 			const addedTypes = size(attachment.addedTypes);
 			const removedTypes = size(attachment.removedTypes);
 			return { displayName: "代理清单更新", explanation: "列出可用代理类型的变化，是否实际派发需核对代理调用",
-				preview: preview(addedTypes === undefined ? undefined : "新增 " + addedTypes + " 类",
-					removedTypes === undefined ? undefined : "移除 " + removedTypes + " 类"),
+				previewMessages: phrases(tally("addedTypes", addedTypes), tally("removedTypes", removedTypes)),
 				facts: { addedTypes, removedTypes, builtInTypes: size(attachment.builtInTypes), isInitial: flag(attachment.isInitial) } };
 		}
 		case "skill_listing": {
 			const skillCount = count(attachment.skillCount) ?? size(attachment.names);
 			return { displayName: "技能清单", explanation: "说明当前可用的技能数量，不能据此判断哪些技能已经使用",
-				preview: skillCount === undefined ? undefined : skillCount + " 项技能", facts: { skillCount, isInitial: flag(attachment.isInitial) } };
+				previewMessages: phrases(tally("skillTotal", skillCount)), facts: { skillCount, isInitial: flag(attachment.isInitial) } };
 		}
 		case "total_tokens_reminder": {
 			// 仅识别完整协议行，剩余数独立于模型回执中的消耗量，不从其他提醒文字中抽取数字
 			const match = /^<total_tokens>(\d+) tokens left<\/total_tokens>$/.exec(string(attachment.text) ?? "");
 			const remainingTokens = match ? count(Number(match[1])) : undefined;
 			return { displayName: "Token 用量提醒", explanation: "客户端报告的剩余 Token 仅供对照，不计入模型用量",
-				preview: remainingTokens === undefined ? undefined : "剩余 " + remainingTokens + " Token", facts: { remainingTokens } };
+				previewMessages: phrases(tally("tokenBalance", remainingTokens)), facts: { remainingTokens } };
 		}
 		case "instructions": {
 			const instructionFiles = size(attachment.files);
 			const changed = flag(attachment.changed);
 			return { displayName: changed ? "指令文件更新" : "指令文件", explanation: "记录附加到上下文的指令文件数量，文件路径和指令内容不展示",
-				preview: instructionFiles === undefined ? undefined : instructionFiles + " 份文件", facts: { instructionFiles, changed } };
+				previewMessages: phrases(tally("fileCount", instructionFiles)), facts: { instructionFiles, changed } };
 		}
 		case "session_context": {
 			const hasGitStatus = attachment.context?.gitStatus != null ? true : undefined;
 			return { displayName: "会话上下文", explanation: "客户端补充的会话背景，不展开工作区状态正文",
-				preview: hasGitStatus ? "包含 Git 状态" : undefined, facts: { hasGitStatus } };
+				previewMessages: hasGitStatus ? [phrase("includesGitStatus")] : undefined, facts: { hasGitStatus } };
 		}
 		case "date": {
 			const raw = string(attachment.date);
@@ -207,20 +224,19 @@ export function attachmentActivity(attachment: any) {
 			const managedCommit = flag(attachment.managedCommit);
 			const managedPr = flag(attachment.managedPr);
 			return { displayName: "远程会话设置", explanation: "记录远程会话的提交和拉取请求管理设置，不能据此确认发生了提交",
-				preview: preview(managedCommit === undefined ? undefined : managedCommit ? "托管提交" : "未托管提交",
-					managedPr === undefined ? undefined : managedPr ? "托管拉取请求" : "未托管拉取请求"), facts: { managedCommit, managedPr } };
+				previewMessages: phrases(managedCommit === undefined ? undefined : phrase(managedCommit ? "managedCommits" : "unmanagedCommits"),
+					managedPr === undefined ? undefined : phrase(managedPr ? "managedPullRequests" : "unmanagedPullRequests")), facts: { managedCommit, managedPr } };
 		}
 		case "prompt_snapshot": {
 			const promptParts = size(attachment.systemPrompt);
 			const promptTools = size(attachment.tools);
 			return { displayName: "提示词快照", explanation: "仅统计系统提示的组成部分，不展示内部指令",
-				preview: preview(promptParts === undefined ? undefined : promptParts + " 个片段",
-					promptTools === undefined ? undefined : promptTools + " 项工具"), facts: { promptParts, promptTools } };
+				previewMessages: phrases(tally("fragments", promptParts), tally("tools", promptTools)), facts: { promptParts, promptTools } };
 		}
 		case "task_reminder": {
 			const itemCount = count(attachment.itemCount) ?? size(attachment.content);
 			return { displayName: "任务提醒", explanation: "本次提醒中包含的任务条目数，任务正文不展示",
-				preview: itemCount === undefined ? undefined : itemCount + " 项任务", facts: { itemCount } };
+				previewMessages: phrases(tally("taskCount", itemCount)), facts: { itemCount } };
 		}
 		case "queued_command":
 			return queuedAttachment(attachment);
@@ -229,14 +245,14 @@ export function attachmentActivity(attachment: any) {
 		case "command_permissions": {
 			const allowedToolCount = size(attachment.allowedTools);
 			return { displayName: "命令权限配置", explanation: "客户端附加的工具许可范围，不能据此确认具体调用已获授权",
-				preview: allowedToolCount === undefined ? undefined : allowedToolCount + " 项许可", facts: { allowedToolCount } };
+				previewMessages: phrases(tally("permissions", allowedToolCount)), facts: { allowedToolCount } };
 		}
 		case "hook_permission_decision": {
 			const callId = string(attachment.toolUseID);
 			const hookEvent = attachment.hookEvent === "PermissionRequest" ? "PermissionRequest" : undefined;
 			const decision = ["allow", "deny", "ask"].includes(attachment.decision) ? string(attachment.decision) : undefined;
 			return { displayName: "权限钩子决定", explanation: "钩子对授权请求给出处理意见，工具执行结果以对应回执为准",
-				preview: decision === "deny" ? "拒绝" : decision === "allow" ? "允许" : decision === "ask" ? "请求确认" : undefined,
+				previewMessages: decision ? [phrase(decision === "deny" ? "deny" : decision === "allow" ? "allow" : "askForConfirmation")] : undefined,
 				facts: { hookEvent, callId, decision } };
 		}
 		case "plan_mode":
@@ -246,14 +262,14 @@ export function attachmentActivity(attachment: any) {
 			const isSubAgent = flag(attachment.isSubAgent);
 			return { displayName: exit ? "退出计划模式" : "计划模式提示", explanation: exit
 				? "客户端记录了计划模式结束，后续执行情况需另行核实" : "为当前工作提供计划模式提示，重复提示不代表多次进入该模式",
-				preview: preview(isSubAgent === undefined ? undefined : isSubAgent ? "子代理" : "主会话",
-					planExists === undefined ? undefined : planExists ? "已有计划" : "尚无计划"), facts: { planExists, isSubAgent } };
+				previewMessages: phrases(isSubAgent === undefined ? undefined : phrase(isSubAgent ? "subagent" : "mainSession"),
+					planExists === undefined ? undefined : phrase(planExists ? "planExists" : "noPlanYet")), facts: { planExists, isSubAgent } };
 		}
 		case "auto_mode": {
 			const bypass = flag(attachment.bypass);
 			const autoModeConsentFlow = flag(attachment.autoModeConsentFlow);
 			return { displayName: "自动模式设置", explanation: "记录自动模式下的配置，无法据此确认具体权限选择",
-				preview: bypass === undefined ? undefined : bypass ? "跳过权限检查" : "保留权限检查",
+				previewMessages: bypass === undefined ? undefined : [phrase(bypass ? "skipPermissionChecks" : "keepPermissionChecks")],
 				facts: { bypass, autoModeConsentFlow, bashFirst: flag(attachment.bashFirst), steerOnly: flag(attachment.steerOnly) } };
 		}
 		case "read_truncation_notice":
@@ -264,8 +280,7 @@ export function attachmentActivity(attachment: any) {
 			const droppedBlocks = count(attachment.newlyDropped?.blockCount);
 			const droppedTurns = count(attachment.newlyDropped?.turnCount);
 			return { displayName: "思考块丢弃提示", explanation: "客户端报告本次丢弃的思考块数量与涉及的轮次，不展示思考内容或指纹",
-				preview: preview(droppedBlocks === undefined ? undefined : "丢弃 " + droppedBlocks + " 个思考块",
-					droppedTurns === undefined ? undefined : "涉及 " + droppedTurns + " 轮"),
+				previewMessages: phrases(tally("droppedBlockCount", droppedBlocks), tally("affectedTurnCount", droppedTurns)),
 				facts: { droppedBlocks, droppedTurns, sentThinkingBlocks: count(attachment.thinkingBlocksSent),
 					sentThinkingTurns: count(attachment.thinkingTurnsSent) } };
 		}
@@ -278,21 +293,21 @@ export function attachmentActivity(attachment: any) {
 			const attachedStartLine = count(attachment.content?.file?.startLine);
 			const attachedTotalLines = count(attachment.content?.file?.totalLines);
 			return { displayName: "文件附件", explanation: "客户端为上下文补充文件内容，仅记录行号和行数，不生成文件版本",
-				preview: preview(attachedStartLine && attachedStartLine > 1 ? "从第 " + attachedStartLine + " 行开始" : undefined,
-					attachedLines === undefined ? undefined : attachedLines + " 行"), facts: { attachedLines, attachedStartLine, attachedTotalLines } };
+				previewMessages: phrases(attachedStartLine && attachedStartLine > 1 ? phrase("readStart", { start: attachedStartLine }) : undefined,
+					tally("lineCount", attachedLines)), facts: { attachedLines, attachedStartLine, attachedTotalLines } };
 		}
 		case "edited_text_file":
 			return { displayName: "文件变化提示", explanation: "客户端提供了文本文件的变化提示，不根据片段推断完整文件版本" };
 		case "nested_memory": {
 			const memoryDiffers = flag(attachment.content?.contentDiffersFromDisk);
 			return { displayName: "目录记忆", explanation: "为当前工作目录加载的补充上下文，省略路径与正文",
-				preview: preview(attachment.content?.type === "Project" ? "项目记忆" : undefined, memoryDiffers ? "与磁盘内容不同" : undefined),
+				previewMessages: phrases(attachment.content?.type === "Project" ? phrase("projectMemory") : undefined, memoryDiffers ? phrase("differsFromDisk") : undefined),
 				facts: { memoryDiffers } };
 		}
 		case "invoked_skills": {
 			const invokedSkills = size(attachment.skills);
 			return { displayName: "已调用技能", explanation: "客户端记录的已调用技能清单，不据此重复计算工具调用",
-				preview: invokedSkills === undefined ? undefined : invokedSkills + " 项技能", facts: { invokedSkills } };
+				previewMessages: phrases(tally("skillTotal", invokedSkills)), facts: { invokedSkills } };
 		}
 		case "silent_turn_reminder":
 			return { displayName: "静默轮次提示", explanation: "客户端为未发言的轮次补充提示，不记为新的用户输入" };
@@ -307,8 +322,13 @@ export function attachmentActivity(attachment: any) {
 	}
 }
 
-/** 任务清单的请求状态和回执状态共用相同译名，与后台任务状态分开 */
-export const taskStates = new Map([["pending", "待处理"], ["in_progress", "进行中"], ["completed", "已完成"], ["deleted", "已删除"]]);
+// 各语种可以分别表达请求的目标、变化前的状态和回执确认的状态
+export const taskStates = new Map([
+	["pending", { request: "setPending", previous: "wasPending", current: "pending" } as const],
+	["in_progress", { request: "setInProgress", previous: "wasInProgress", current: "inProgress" } as const],
+	["completed", { request: "setCompleted", previous: "wasCompleted", current: "completed" } as const],
+	["deleted", { request: "setDeleted", previous: "wasDeleted", current: "deleted" } as const]
+]);
 
 /**
  * 提取清单任务的请求目标，状态变更只表示意图，不用请求覆盖回执
@@ -330,13 +350,12 @@ function taskActivity(name: string, input: any) {
 	}
 	const requestedTaskStatus = string(input?.status);
 	const status = requestedTaskStatus && taskStates.get(requestedTaskStatus);
-	const changes = [
-		status ? "设为" + status : undefined, taskSubject ? undefined : string(input?.description) ? "更新说明" : undefined,
-		string(input?.activeForm) ? "更新进行中提示" : undefined, size(input?.addBlockedBy) ? "添加前置任务" : undefined,
-		size(input?.addBlocks) ? "添加后续任务" : undefined
-	].filter(Boolean).join("、");
+	const changes = phrases(status ? phrase(status.request) : undefined,
+		!taskSubject && string(input?.description) ? phrase("updateDescription") : undefined,
+		string(input?.activeForm) ? phrase("updateProgressText") : undefined,
+		size(input?.addBlockedBy) ? phrase("addPrerequisite") : undefined, size(input?.addBlocks) ? phrase("addDependentTask") : undefined);
 	return { displayName: "更新清单任务", taskItemId, taskSubject, requestedTaskStatus,
-		preview: preview(item, changes, taskSubject), explanation: "请求修改任务状态、内容或依赖关系，是否生效以回执为准" };
+		preview: preview(item, taskSubject), previewMessages: changes, explanation: "请求修改任务状态、内容或依赖关系，是否生效以回执为准" };
 }
 
 /**
@@ -344,7 +363,7 @@ function taskActivity(name: string, input: any) {
  * @param name 工具原名，如 `Read` 或 `Agent`
  * @param input 当前调用的参数
  */
-export function toolActivity(name: string, input: any): Record<string, unknown> {
+export function toolActivity(name: string, input: any): Record<string, unknown> & Pick<IEntity, "previewMessages"> {
 	const path = string(input?.file_path);
 	switch (name) {
 		case "Read": {
@@ -352,8 +371,8 @@ export function toolActivity(name: string, input: any): Record<string, unknown> 
 			const offset = count(input?.offset);
 			const limit = count(input?.limit);
 			return { displayName: "读取文件", explanation: "请求参数限定读取范围，实际读取的行数以工具回执为准",
-				path, offset, limit, preview: preview(path, offset === undefined ? undefined : "从第 " + offset + " 行开始",
-					limit === undefined ? undefined : "最多 " + limit + " 行") };
+				path, offset, limit, preview: path,
+				previewMessages: phrases(offset === undefined ? undefined : phrase("readStart", { start: offset }), tally("readLimit", limit)) };
 		}
 		case "Grep":
 		case "Glob": {
@@ -379,7 +398,7 @@ export function toolActivity(name: string, input: any): Record<string, unknown> 
 			const command = string(input?.command);
 			const requestBackground = flag(input?.run_in_background);
 			return { displayName: "执行命令", track: "command", command, requestBackground,
-				preview: preview(requestBackground ? "请求后台运行" : undefined, command ?? string(input?.description)),
+				preview: command ?? string(input?.description), previewMessages: requestBackground ? [phrase("requestedBackgroundExecution")] : undefined,
 				explanation: "记录提交给终端的命令，退出码和输出取自匹配的工具回执" };
 		}
 		case "Skill": {
@@ -406,7 +425,7 @@ export function toolActivity(name: string, input: any): Record<string, unknown> 
 		case "AskUserQuestion": {
 			const questions = size(input?.questions);
 			return { displayName: "询问用户", explanation: "向用户请求补充信息，调用至返回的跨度可能包含等待答复的时间",
-				preview: questions === undefined ? undefined : "提出 " + questions + " 个问题" };
+				previewMessages: phrases(tally("askedQuestions", questions)) };
 		}
 		case "EnterPlanMode":
 			return { displayName: "请求进入计划模式", explanation: "请求切换到计划模式，是否成功以工具回执为准" };
@@ -422,7 +441,7 @@ export function toolActivity(name: string, input: any): Record<string, unknown> 
 			const description = string(input?.description);
 			const requestBackground = flag(input?.run_in_background);
 			return { displayName: "派发子代理", track: "agent", agentType, description, requestBackground,
-				preview: preview(agentType, requestBackground ? "请求后台运行" : undefined, description),
+				preview: preview(agentType, description), previewMessages: requestBackground ? [phrase("requestedBackgroundExecution")] : undefined,
 				explanation: "请求子代理执行任务，后台启动回执只说明任务已经启动" };
 		}
 		default:

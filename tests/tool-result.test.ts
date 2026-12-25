@@ -22,15 +22,15 @@ test("单列和分栏标题各显示一次工具名，翻译操作用途时保�
 	selectPlugin(claude.id, claude.translations);
 	setLocale("zh-CN");
 	const row: IRow = { id: "result", anchor: "test", sequence: 2, kind: "tool.result", type: "event", title: "工具返回", toolName: "Bash",
-		attributes: { sourceType: "tool_result", displayName: "执行命令结果", preview: "done" } };
+		attributes: { sourceType: "tool_result", displayName: "执行命令", callEntity: "call", preview: "done" } };
 	assert.equal(activityTitle(row), "Bash · 执行命令结果");
 	assert.equal(activityLabel(row), "Bash · 执行命令结果 · done");
 	assert.equal(activityParts(row).source, "Bash");
 
-	// 插件动态拼接的标题需要拆分翻译，明确的后台启动回执则沿用整句翻译
+	// 先翻译操作用途再填入结果标题，明确的后台启动回执沿用整句翻译
 	setLocale("en");
-	assert.equal(activityLabel(row), "Bash · Run command · Result · done");
-	const receipt = { ...row, attributes: { ...row.attributes, displayName: "后台命令启动回执" } };
+	assert.equal(activityLabel(row), "Bash · Run command result · done");
+	const receipt = { ...row, attributes: { ...row.attributes, displayName: "后台命令启动回执", backgroundTask: true } };
 	assert.equal(activityTitle(receipt), "Bash · Background command launch receipt");
 	assert.equal(row.attributes?.sourceType, "tool_result");
 });

@@ -5,17 +5,21 @@ import { labelText, localizedContributions, sessionNotice, sessionTitle, w } fro
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Command } from "cmdk";
-import { ArrowRight, CaretDown, CaretRight, Filter, Folder, GitBranch, Refresh, Search, Star, Diagnostics, X } from "./icons.ts";
+import { Tooltip } from "radix-ui";
+import { ArrowRight, CaretDown, CaretRight, Clock, Filter, Folder, GitBranch, Refresh, Search, Pin, Diagnostics, X } from "./icons.ts";
 import { AgentLogo } from "./agent-logos.tsx";
 import { ActivityCaption } from "./chat.tsx";
 import { activityLabel } from "./conversation.ts";
 import type { ISessionRow } from "../../packages/engine/protocol.ts";
-import { Dialog, duration, IconButton, modifier, Popup, pref, save, Summary } from "./display.tsx";
+import { Dialog, duration, IconButton, modifier, Popup, portal, pref, save, Summary } from "./display.tsx";
 import { discover, load, open, openSettings, preferred, select, switchView, update, useApp, views } from "./model.ts";
 import "./explorer.css";
 
 /** 按展示顺序关联内置来源的插件 ID 和快捷筛选名称 */
 const quickAgents = [["codex", "Codex"], ["claude", "Claude"], ["copilot", "Copilot"]] as const;
+
+/** 每个项目初次显示和单次追加的会话数 */
+const pageSize = 5;
 
 /**
  * 按日期显示会话最近活跃时间
@@ -28,9 +32,38 @@ function stamp(date?: number) {
 	return d.toLocaleDateString(getLocale(), { month: "numeric", day: "numeric", year: today.getFullYear() === d.getFullYear() ? undefined : "numeric" });
 }
 
-/** 以项目或收藏为单位的目录分组 */
+/**
+ * 显示目录已提供的会话信息，悬停时无需打开或解析会话
+ * @param props 会话及其本地化标题和提示
+ */
+function SessionPreview({ row, title, notice }: {
+	/** 当前悬停或键盘聚焦的会话 */
+	row: ISessionRow;
+
+	/** 列表中可能被截断的会话标题 */
+	title: string;
+
+	/** 插件提供的入口提示 */
+	notice?: string;
+}) {
+	return <>
+		<b>{title}</b>
+		{row.updatedAt !== undefined && <span className="row"><Clock/>{new Date(row.updatedAt).toLocaleString(getLocale(), { dateStyle: "medium", timeStyle: "short" })}</span>}
+		{notice && <span className="warn">{notice}</span>}
+		<span className="row session-project"><Folder/><span>{row.workspace || (row.diagnostic ? w("diagnosticRecords") : w("noProject"))}</span></span>
+		<span className="row"><AgentLogo plugin={row.plugin}/><span>{[row.agent, row.client].filter(Boolean).join(" · ")}</span></span>
+		{row.entries.length > 1 && <span className="row"><GitBranch/>{w("entryPoint")} · {row.entries.length}</span>}
+		{(row.archived || row.parent || !row.entries.length) && <span className="row">
+			{row.archived && <span className="badge">{w("archived")}</span>}
+			{row.parent && <span className="badge">{w("subagent")}</span>}
+			{!row.entries.length && <span className="warn">{w("unavailable")}</span>}
+		</span>}
+	</>;
+}
+
+/** 以项目或置顶会话为单位的目录分组 */
 interface IGroup {
-	/** 稳定分组键，区分收藏组与同名项目 */
+	/** 稳定分组键，区分置顶组与同名项目 */
 	key: string;
 
 	/** 项目路径或系统分组名 */
@@ -40,14 +73,23 @@ interface IGroup {
 	items: ISessionRow[];
 }
 
+/** 追加同一项目下一批会话的虚拟列表行 */
+interface IMore {
+	/** 尚有会话未展示的项目 */
+	more: IGroup;
+}
+
 /** 在工作台内保留本页目录状态，切换面板与跨越抽屉断点时共用 */
 export function useDirectory() {
 	return useRef({
 		/** 目录搜索条件，与分析区的活动筛选相互独立 */
 		filters: { text: "", plugin: "", client: "", workspace: "", kind: "", period: 0, host: "" },
 
-		/** 已折叠的分组键，如 `stars` */
+		/** 已折叠的分组键，如 `pinned` */
 		collapsed: new Set<string>(),
+
+		/** 当前筛选下各项目已展开的会话数上限，缺省时只显示首批 */
+		limits: new Map<string, number>(),
 
 		/** 虚拟列表距离顶部的滚动偏移，单位为像素 */
 		offset: 0,
@@ -73,10 +115,11 @@ export function Library({ directory, onClose }: {
 }) {
 	const catalog = useApp(s => s.catalog);
 	const entry = useApp(s => s.at.entry);
+	const drawer = useApp(s => s.drawer === "nav");
 
 	// 从关联或链接打开 UED 记录后仍展示普通会话，只恢复有独立入口的诊断分类
 	const diagnostic = catalog.plugins.filter(p => p.diagnostic && p.id !== "ued");
-	const [filters, setFilters] = useState(() => {
+	const [filters, updateFilters] = useState(() => {
 		const saved = directory.current;
 		if (saved.initialized) return saved.filters;
 		const initial = catalog.sessions.find(s => s.diagnostic && diagnostic.some(p => p.id === s.plugin) && s.entries.some(e => e.id === entry));
@@ -87,11 +130,35 @@ export function Library({ directory, onClose }: {
 	// 快捷按钮与更多筛选共用插件 ID，其他插件仍可通过下拉菜单选择
 	const agents = catalog.plugins.filter(p => !p.diagnostic);
 	const [extra, setExtra] = useState(false);
-	const [favorites, setFavorites] = useState(() => pref<string[]>("stars", []));
+
+	// 置顶状态按会话的首选入口 ID 保存
+	const [pins, setPins] = useState(() => new Set(pref<string[]>("pins", [])));
 	const [collapsed, setCollapsed] = useState(() => directory.current.collapsed);
+	const [limits, setLimits] = useState(() => directory.current.limits);
 	const scroller = useRef<HTMLDivElement>(null);
 	const filterCount = [kind, client, workspace, period, plugin].filter(Boolean).length;
 	const quickSelected = quickAgents.some(([id]) => id === plugin);
+
+	/**
+	 * 切换查询范围后各项目重新从首批会话开始显示
+	 * @param next 新的目录筛选条件
+	 */
+	function setFilters(next: typeof filters) {
+		updateFilters(next);
+		setLimits(new Map());
+	}
+
+	/**
+	 * 切换会话的置顶状态，不影响当前打开的执行入口
+	 * @param target 目录首选的执行入口 ID
+	 */
+	function togglePin(target: string) {
+		const next = new Set(pins);
+		if (next.has(target)) next.delete(target);
+		else next.add(target);
+		setPins(next);
+		save("pins", [...next]);
+	}
 
 	/**
 	 * 切换诊断入口时清空搜索文本，仅重置筛选时保留原搜索
@@ -105,43 +172,47 @@ export function Library({ directory, onClose }: {
 	const language = useLanguageVersion();
 	const { groups, count } = useMemo(() => {
 		const groups = new Map<string, IGroup>();
-		const stars = new Set(favorites);
 		const search = text.trim().toLowerCase();
 		const cutoff = Date.now() - period * 86400000;
 		const active = catalog.sessions.filter(s => {
 			if (host ? s.plugin !== host || s.diagnostic !== kind : s.diagnostic || plugin && plugin !== s.plugin) return false;
 			if (client && client !== s.client || workspace && workspace !== s.workspace || period && (s.updatedAt ?? 0) < cutoff) return false;
 			if (!host && !search && !kind && (s.parent || s.archived)) return false;
-			if (kind === "children" && !s.parent || kind === "archived" && !s.archived || kind === "unavailable" && s.entries.length || kind === "star" && !stars.has(preferred(s)?.id ?? "")) return false;
+			if (kind === "children" && !s.parent || kind === "archived" && !s.archived || kind === "unavailable" && s.entries.length || kind === "pinned" && !pins.has(preferred(s)?.id ?? "")) return false;
 			return !search || [s.title, sessionTitle(s, catalog.plugins), s.workspace, s.agent, s.client, s.id].join(" ").toLowerCase().includes(search);
 		}).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 
-		// 收藏组始终在前，普通项目即便取名为「收藏」也保留独立分组
+		// 置顶会话只出现在首组，普通项目即便取名为「置顶」也保留独立分组
 		for (const row of active) {
-			const star = stars.has(preferred(row)?.id ?? "");
-			const key = star ? "stars" : "workspace:" + (row.workspace ?? "");
-			const title = star ? w("favorites") : row.workspace || (host ? w("diagnosticRecords") : w("noProject"));
+			const pinned = pins.has(preferred(row)?.id ?? "");
+			const key = pinned ? "pinned" : "workspace:" + (row.workspace ?? "");
+			const title = pinned ? w("pinned") : row.workspace || (host ? w("diagnosticRecords") : w("noProject"));
 			if (!groups.has(key)) groups.set(key, { key, title, items: [] });
 			groups.get(key)!.items.push(row);
 		}
-		return { groups: [...groups.values()].sort((a, b) => +(b.key === "stars") - +(a.key === "stars")), count: active.length };
-	}, [catalog, host, kind, text, plugin, client, workspace, period, favorites, language]);
+		return { groups: [...groups.values()].sort((a, b) => +(b.key === "pinned") - +(a.key === "pinned")), count: active.length };
+	}, [catalog, host, kind, text, plugin, client, workspace, period, pins, language]);
 
+	// 置顶组和宿主诊断保留全部记录，项目的显示上限只影响行列表，不改变分组计数
 	const items = useMemo(() => {
-		const visible: (IGroup | ISessionRow)[] = [];
+		const visible: (IGroup | ISessionRow | IMore)[] = [];
 		for (const group of groups) {
 			visible.push(group);
-			if (!collapsed.has(group.key)) for (const row of group.items) visible.push(row);
+			if (collapsed.has(group.key)) continue;
+			const limit = host || group.key === "pinned" ? group.items.length : limits.get(group.key) ?? pageSize;
+			for (let i = 0; i < Math.min(limit, group.items.length); i++) visible.push(group.items[i]!);
+			if (limit < group.items.length) visible.push({ more: group });
 		}
 		return visible;
-	}, [groups, collapsed]);
+	}, [groups, collapsed, host, limits]);
 	const getKey = useMemo(() => (index: number) => {
 		const row = items[index]!;
+		if ("more" in row) return "more:" + row.more.key;
 		return "items" in row ? "group:" + row.key : JSON.stringify([row.plugin, row.id]);
 	}, [items]);
 	const virtual = useVirtualizer({
 		count: items.length, getScrollElement: () => scroller.current, getItemKey: getKey,
-		estimateSize: index => "items" in items[index]! ? 30 : 50, overscan: 8,
+		estimateSize: index => "entries" in items[index]! ? 50 : 30, overscan: 8,
 		initialOffset: () => directory.current.offset
 	});
 	const [visible, setVisible] = useState(false);
@@ -168,17 +239,28 @@ export function Library({ directory, onClose }: {
 		}
 		saved.filters = filters;
 		saved.collapsed = collapsed;
+		saved.limits = limits;
 		saved.initialized = true;
-	}, [directory, filters, collapsed, virtual]);
+	}, [directory, filters, collapsed, limits, virtual]);
 
 	// 刷新时链接中的入口可能早于目录到达，等目录包含该会话后再定位，后续加载其他来源时不打断手动滚动
 	useLayoutEffect(() => {
 		if (!visible || !entry || entry === directory.current.revealed) return;
-		const index = items.findIndex(row => !("items" in row) && row.entries.some(e => e.id === entry));
-		if (index < 0) return;
+		const index = items.findIndex(row => "entries" in row && row.entries.some(e => e.id === entry));
+		if (index < 0) {
+			// 链接或命令面板可能指向尚未展开的批次，保留用户主动折叠的项目
+			for (const row of items) {
+				if (!("more" in row)) continue;
+				const at = row.more.items.findIndex(s => s.entries.some(e => e.id === entry));
+				if (at < 0) continue;
+				setLimits(new Map(limits).set(row.more.key, Math.ceil((at + 1) / pageSize) * pageSize));
+				break;
+			}
+			return;
+		}
 		directory.current.revealed = entry;
 		virtual.scrollToIndex(index, { align: "auto" });
-	}, [entry, catalog, virtual, directory, visible]);
+	}, [entry, items, limits, virtual, directory, visible]);
 
 	/**
 	 * 提取常规会话中存在的候选值
@@ -249,7 +331,7 @@ export function Library({ directory, onClose }: {
 							}
 							if (e.key === "ArrowDown" || e.key === "Enter") {
 								e.preventDefault();
-								const first = items.findIndex(row => !("items" in row));
+								const first = items.findIndex(row => "entries" in row);
 								if (e.key === "Enter" && first >= 0) {
 									const target = preferred(items[first] as ISessionRow);
 									if (target) open(target.id);
@@ -278,7 +360,7 @@ export function Library({ directory, onClose }: {
 							<option value={0}>{w("allDates")}</option>{[1, 7, 30].map(n => <option key={n} value={n}>{w("last")}{n}{w("days")}</option>)}
 						</select></label>
 						<label>{w("status")}<select aria-label={w("status")} value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
-							<option value="">{w("regularSessions")}</option><option value="all">{w("allSessions")}</option><option value="star">{w("starred")}</option>
+							<option value="">{w("regularSessions")}</option><option value="all">{w("allSessions")}</option><option value="pinned">{w("pinnedSessions")}</option>
 							<option value="archived">{w("archived")}</option><option value="children">{w("subagent")}</option><option value="unavailable">{w("unavailable")}</option>
 						</select></label>
 						<button disabled={!filterCount} onClick={() => resetFilters()}>{w("resetFilters")}</button>
@@ -310,32 +392,49 @@ export function Library({ directory, onClose }: {
 						return <div key={v.key} data-index={v.index} ref={virtual.measureElement} style={style} className="virtual">
 							<button className="session-action folder" title={row.title} aria-expanded={!closed} onClick={() => toggleGroup(row.key)}>
 								{closed ? <CaretRight/> : <CaretDown/>}
-								{row.key === "stars" ? <Star weight="fill"/> : <Folder weight="duotone"/>}
+								{row.key === "pinned" ? <Pin weight="fill"/> : <Folder weight="duotone"/>}
 								<span className="truncate">{name}</span><i/><small>{row.items.length}</small>
 							</button>
 						</div>;
 					}
+					if ("more" in row) {
+						const key = row.more.key;
+						return <div key={v.key} data-index={v.index} ref={virtual.measureElement} style={style} className="virtual">
+							<button className="session-action session-more" onClick={e => {
+								setLimits(new Map(limits).set(key, (limits.get(key) ?? pageSize) + pageSize));
+
+								// 键盘触发时让焦点留在原行位置，从第一条新增会话继续浏览
+								if (e.detail === 0) focusRow(v.index);
+							}}>{w("showMoreSessions")}<CaretDown/></button>
+						</div>;
+					}
 					const target = preferred(row)?.id;
-					const star = !!target && favorites.includes(target);
+					const pinned = !!target && pins.has(target);
 					const title = sessionTitle(row, catalog.plugins);
 					const notice = sessionNotice(row, catalog.plugins);
 					return <div key={v.key} data-index={v.index} ref={virtual.measureElement} style={style} className="virtual session">
-						<button className="session-action" data-entry={target} aria-current={row.entries.some(e => e.id === entry)}
-							title={notice || title} onClick={() => target ? open(target) : update({ notice: notice ?? w("noEntryPointAvailableForThisRecord") })}>
-							<span className="row"><span className="truncate">{title}</span><i/><small>{stamp(row.updatedAt)}</small></span>
-							<span className="row session-meta">
-								<span className="badge agent-badge" data-plugin={row.plugin} title={row.agent}>
-									<AgentLogo plugin={row.plugin}/><span className="truncate">{row.agent}</span>
-								</span>
-								{row.client && <span className="badge client-badge truncate" title={row.client}>{row.client}</span>}
-								{row.entries.length > 1 && <GitBranch/>}{!target && <small className="warn">{w("unavailable2")}</small>}
-							</span>
-						</button>
-						{target && <IconButton className="star" label={star ? w("removeFromFavorites") : w("favorites")} active={star} icon={Star} onClick={() => {
-							const next = star ? favorites.filter(k => k !== target) : [...favorites, target];
-							setFavorites(next);
-							save("stars", next);
-						}}/>}
+						<Tooltip.Root>
+							<Tooltip.Trigger asChild>
+								<button className="session-action" data-entry={target} aria-current={row.entries.some(e => e.id === entry)}
+									onClick={() => target ? open(target) : update({ notice: notice ?? w("noEntryPointAvailableForThisRecord") })}>
+									<span className="row session-title"><span className="truncate">{title}</span><i/><small className="session-date">{stamp(row.updatedAt)}</small></span>
+									<span className="row session-meta">
+										<span className="badge agent-badge" data-plugin={row.plugin}>
+											<AgentLogo plugin={row.plugin}/><span className="truncate">{row.agent}</span>
+										</span>
+										{row.client && <span className="badge client-badge truncate">{row.client}</span>}
+										{row.entries.length > 1 && <GitBranch/>}{!target && <small className="warn">{w("unavailable2")}</small>}
+									</span>
+								</button>
+							</Tooltip.Trigger>
+							<Tooltip.Portal container={portal()}>
+								<Tooltip.Content className="tip session-preview" side={drawer ? "bottom" : "right"} align="start" sideOffset={10} collisionPadding={8} hideWhenDetached>
+									<SessionPreview row={row} title={title} notice={notice}/>
+								</Tooltip.Content>
+							</Tooltip.Portal>
+						</Tooltip.Root>
+						{target && <IconButton className="pin" label={pinned ? w("unpinSession") : w("pinSession")} active={pinned} icon={Pin}
+							onClick={() => togglePin(target)}/>}
 					</div>;
 				})}
 			</div>

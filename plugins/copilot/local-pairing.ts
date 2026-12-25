@@ -3,6 +3,7 @@ import type { TTrace } from "./conversation.js";
 import { describeTool, mismatch, parameterFields, protectedReason, toolName } from "./local-tools.js";
 import { list, type Replay } from "./replay.js";
 import { visible } from "./sdk-display.js";
+import { phrase } from "./translations.js";
 
 /** 一个已提交请求中可核对的模型工具提议、响应卡片与末尾确认提示 */
 export interface IRequestTools {
@@ -108,7 +109,7 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 					else if (field === "input") attrs.inputSource = "模型工具提议";
 					else attrs.parameterSource = nativeParameters ? "工作台卡片与模型工具提议" : "模型工具提议";
 				}
-				describeTool(attrs, false, target.title);
+				target.previewMessages = describeTool(attrs, false, target.title);
 
 				// 提议没有独立计时，标明复用的卡片，供时间轴和统计识别同一次工具执行
 				if (target.start !== undefined || target.end !== undefined) {
@@ -126,7 +127,9 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 				}
 			} else {
 				// 空卡片可说明未能核对的原因，拒绝配对时不复制提议的参数、结果和计时
-				if (target && problem === protectedReason) target.attributes!.preview ??= "参数已遮盖，无法核对";
+				if (target && problem === protectedReason && !target.attributes!.preview) {
+					target.previewMessages = [phrase("redactedArgumentsPreventVerification")];
+				}
 
 				// 错误文字不提供工具执行的起止和结果枚举，仍把提议与卡片分开
 				const errorText = typeof proposed.output === "string" && /^\s*(?:error\b|failed\b|错误|失败)/i.test(proposed.output);

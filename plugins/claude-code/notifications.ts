@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
-import { preview, string } from "./activity.js";
+import { string } from "./activity.js";
+import { phrase } from "./translations.js";
 
 /** 已通过来源和通知头核验的任务通知，正文、附件及输出地址不进入追踪 */
 interface INotice {
@@ -116,9 +117,11 @@ function connect(trace: Required<ITraceBatch>, event: IEntity, notice: INotice, 
 	const attrs = event.attributes!;
 	const subject = agent ? "子代理" : "后台命令";
 	event.outcome = status === "completed" ? "success" : status === "failed" ? "failed" : "cancelled";
+	const state = status === "completed" ? "completed" : status === "failed" ? "failed" : status === "killed" ? "terminated" : "stopped";
+	event.previewMessages = [phrase(state), ...event.previewMessages ?? []];
 	Object.assign(attrs, {
 		taskId, callId, taskType: agent ? "local_agent" : "local_bash", taskStatus: status, callEntity: call.id,
-		displayName: subject + "通知", preview: preview(subject + labels.get(status), string(attrs.preview)),
+		displayName: subject + "通知",
 		explanation: "已按任务标识核对原调用，通知报告" + subject + labels.get(status) + "，其中的用量不重复统计",
 	});
 
@@ -158,6 +161,9 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
 		agent.attributes!.callEntity = call.id;
 	}
 	result.outcome = "success";
+
+	// 子代理流有时只能通过文本启动回执与后续通知核实后台执行
+	result.attributes!.backgroundTask = true;
 	result.attributes!.displayName = agent ? "子代理启动回执" : "后台命令启动回执";
 	result.attributes!.explanation = "回执确认后台任务已启动，后续通知报告任务" + labels.get(status);
 }

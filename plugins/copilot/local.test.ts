@@ -619,10 +619,12 @@ test("模型提议只为一致的卡片补参数，保留确认、命令展示�
 	const { trace } = await readPlugin(plugin, root, entry);
 	const [matched, conflict, hint] = trace.entities.filter(item => item.kind === "tool");
 	assert.equal(matched!.attributes?.displayName, "读取文件");
-	assert.equal(matched!.attributes?.preview, "src/price.ts 第 1–40 行");
+	assert.equal(matched!.attributes?.preview, "src/price.ts");
+	assert.deepEqual(matched!.previewMessages?.[0]?.args, { start: 1, end: 40 });
 	assert.equal(matched!.attributes?.inputSource, "模型工具提议");
 	assert.equal(matched!.outcome, "unknown");
-	assert.equal(conflict!.attributes?.preview, "src/price.ts 第 1–30 行");
+	assert.equal(conflict!.attributes?.preview, "src/price.ts");
+	assert.deepEqual(conflict!.previewMessages?.[0]?.args, { start: 1, end: 30 });
 	assert.equal(hint!.attributes?.preview, "file:///d:/src/price.ts");
 	assert.equal(trace.relations.filter(r => r.kind === "observes").length, 1);
 	const command = trace.entities.find(item => item.kind === "command")!;

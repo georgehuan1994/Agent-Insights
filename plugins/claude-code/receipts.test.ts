@@ -128,5 +128,9 @@ test("任务清单只投影已核实的状态、数量和标识，任务描述�
 		assert.equal(records[4]?.attributes?.updatedFieldCount, 0);
 		assert.equal(records[4]?.outcome, "failed");
 	}
+
+	// 新建、变更和列举各有一个主结果，未确认状态或更新失败时不能重复编号来暗示成功
+	assert.deepEqual(results.map(item => item.previewMessages?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
+		[["taskItem"], ["inProgress"], ["taskCount"], [], []]);
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
 });

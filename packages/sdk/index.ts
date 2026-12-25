@@ -10,6 +10,12 @@ export interface ILocalizedMessage {
 	args?: Record<string, string | number>;
 }
 
+/** 活动预览中的本地化短语，完整预览沿用声明顺序 */
+export interface IPreviewMessage extends ILocalizedMessage {
+	/** 是否为操作清单的单行结果，每条回执至多指定一项，未指定时仅展示执行状态 */
+	primary?: boolean;
+}
+
 /** 按消息键、语言标签依次索引的纯文本模板，如 `{ readFile: { en: "Read file", zh: "读取文件" } }` */
 export type TTranslations = Record<string, Record<string, string>>;
 
@@ -266,6 +272,9 @@ export interface IEntity {
 
 	/** 可翻译的展示标题，缺省时保留原始标题 */
 	titleMessage?: ILocalizedMessage;
+
+	/** 追加在原文预览后的可翻译短语，如读取范围和文件总行数，不参与原始证据和定位 */
+	previewMessages?: IPreviewMessage[];
 
 	/** 入口内的展示序号，取安全整数，不表示因果关系 */
 	sequence: number;

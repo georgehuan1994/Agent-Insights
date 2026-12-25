@@ -327,6 +327,42 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 		}
 
 		/**
+		 * 在真实回执时刻绘制圆点，视窗边缘由画布裁剪，不移到可见条带的最小宽度处
+		 * @param result 可见的工具回执
+		 * @param cy 条带中心的纵坐标，单位为 CSS 像素
+		 */
+		function resultDot(result: IFlameEntry, cy: number) {
+			const active = result.id === selected;
+			ctx.beginPath();
+			ctx.arc(x(result.start), cy, active ? 3.5 : 2.5, 0, 2 * Math.PI);
+			ctx.fillStyle = active ? colors.active : failed(result) ? colors.error : colors.text;
+			ctx.fill();
+			ctx.strokeStyle = colors.bg;
+			ctx.lineWidth = 1.5;
+			ctx.stroke();
+			ctx.lineWidth = 1;
+		}
+
+		/**
+		 * 为可辨认的执行条登记独立末端，短条无法可靠分开两端时保留双方候选
+		 * @param target 调用的可选区域
+		 * @param cy 条带中心的纵坐标，单位为 CSS 像素
+		 * @returns 文字标签需为标记预留的像素数
+		 */
+		function endpoint(target: IRegion, cy: number) {
+			const result = target.entry.result;
+			if (!result || result.start < lo || result.start > hi) return 0;
+			const px = x(result.start);
+			resultDot(result, cy);
+			target.endpoint = {
+				entry: result, parent: target.parent, track: target.track,
+				left: px - 4, right: px + 4, top: cy - 5, bottom: cy + 5,
+				candidates: px - x(target.entry.start) < 10 ? () => [target.entry.id, result.id] : undefined
+			};
+			return 4;
+		}
+
+		/**
 		 * 在派发条内部递归绘制已确认的调用，同级重叠时以直接父级区分候选
 		 * @param parent 本次派发或内嵌派发
 		 * @param track 代理所在轨道
@@ -350,12 +386,14 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					ctx.strokeStyle = colors.active;
 					ctx.strokeRect(l - 1.5, top - 1.5, r - l + 3, height + 3);
 				}
-				targets.push({ left: l - 1, right: r + 1, top: top - 1, bottom: top + height + 1, entry: child, parent: parent.id, track });
+				const target = { left: l - 1, right: r + 1, top: top - 1, bottom: top + height + 1, entry: child, parent: parent.id, track };
+				targets.push(target);
+				const inset = endpoint(target, cy);
 				if (nested) children(child, track, l, r, cy, Math.max(4, height - 4));
 				else if (r - l > 29 && height >= 11) {
 					ctx.font = small;
 					ctx.fillStyle = colors.bg;
-					ctx.fillText(fit(child.label ?? child.title, r - l - 5), l + 3, cy);
+					ctx.fillText(fit(child.label ?? child.title, r - l - 5 - inset), l + 3, cy);
 				}
 			}
 		}
@@ -409,18 +447,31 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 				const b = Math.max(a + min, Math.min(width, Math.round(raw + length)));
 				const space = b - a;
 				const target: IRegion = { left: a - 2, right: b + 2, top: y, bottom: y + h, entry: e, track };
-				if (dense || overflow) {
-					target.candidates = px => lane.slice(start, stop).flatMap(item => item.members ?? [item.entry])
-						.filter(item => x(item.start) <= px + 3 && x(item.end) >= px - 3).map(item => item.id);
-				}
 				targets.push(target);
 				const base = kind === "file" || kind === "command" || kind === "agent" ? colors[kind] :
 					e.role === "user" ? colors.file : e.role ? colors.command : colors.neutral;
 				const ink = error ? colors.error : chosen ? colors.active : base;
 				if (dense || overflow) {
-					// 同一像素的调用只标记一次，避免为无法分辨的文字、父条和按钮逐项排版
+					// 只根据视窗内的真实成员恢复候选，条身的像素容差不能带入已经离屏的回执
+					target.candidates = (px, py) => lane.slice(start, stop).flatMap(item => item.members ?? [item.entry])
+						.filter(item => item.start <= hi && item.end >= lo && x(item.start) <= px + 3 && x(item.end) >= px - 3)
+						.flatMap(item => item.result && item.end <= hi && Math.abs(x(item.end) - px) <= 3 && Math.abs(py - cy) < 5
+							? [item.id, item.result.id] : [item.id]);
+
+					// 同一像素仅画代表项，跨多列的重叠区间按各自的结束时刻标记
 					ctx.fillStyle = ink;
 					ctx.fillRect(a, cy - Math.floor(barHeight / 2), dense ? 1 : space, barHeight);
+					if (dense) {
+						if (e.result && e.end >= lo && e.end <= hi) resultDot(e.result, cy);
+					} else if (overflow) {
+						const dots = new Map<number, IFlameEntry>();
+						for (const item of overflow) {
+							if (!item.result || item.end < lo || item.end > hi) continue;
+							const col = Math.round(x(item.end));
+							if (!dots.has(col) || item.result.id === selected) dots.set(col, item.result);
+						}
+						for (const dot of dots.values()) resultDot(dot, cy);
+					}
 					occupied = b;
 					continue;
 				}
@@ -477,6 +528,8 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					ctx.strokeRect(a - 1.5, top - 1.5, space + 3, barHeight + 3);
 				}
 
+				const inset = endpoint(target, cy);
+
 				// 长区间内部标注，短区间在实际空位中择侧标注，禁止覆盖邻近调用
 				if (casual && point || space <= 2) {
 					occupied = b;
@@ -493,25 +546,26 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					block(right, cy - 9, button, 18, colors.prompt);
 					ctx.fillStyle = hiddenError ? colors.error : colors.agent;
 					ctx.fillText(extra, right + 6, cy);
-					targets.push({ ...target, left: right, right: right + button, expand: true, detail: w("expandTimeline") });
+					targets.push({ ...target, endpoint: undefined, left: right, right: right + button, expand: true, detail: w("expandTimeline") });
 				}
 				ctx.font = casual || kind === "file" || h < 24 ? small : mono;
 				const title = e.label ?? e.title;
-				const check = kind === "command" && e.outcome === "success" && space >= measure(title + " ✓") + 5;
+				const check = kind === "command" && e.outcome === "success" && space - inset >= measure(title + " ✓") + 5;
 				const name = title + (error ? " ×" : check ? " ✓" : "");
 				const label = agent ? name + " · " + tr("web.timelineCalls", "{n} 次调用", "{n} calls", { n: e.children!.length }) +
 					(sequence || point ? "" : " · " + formatTime(e.end - e.start, false)) : name;
-				const inside = !agent && space >= measure(name) + 5;
+				const inside = !agent && space - inset >= measure(name) + 5;
+				const after = b + inset;
 				let text = label;
 				let where = 0;
-				if (inside) where = a + Math.round((space - measure(text)) / 2);
+				if (inside) where = a + Math.round((space - inset - measure(text)) / 2);
 				else if (casual) {
-					text = fit(label, space - 8);
+					text = fit(label, space - 8 - inset);
 					where = a + 4;
-				} else if (right - b >= measure(name) + 5 || right - b >= a - occupied) {
-					where = b + 3;
-					text = fit(label, right - b - 5);
-					if (error && !text && right - b >= 13) text = "×";
+				} else if (right - after >= measure(name) + 5 || right - after >= a - occupied) {
+					where = after + 3;
+					text = fit(label, right - after - 5);
+					if (error && !text && right - after >= 13) text = "×";
 				} else {
 					text = fit(label, a - occupied - 5);
 					where = a - 3 - measure(text);
@@ -522,7 +576,7 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					target.left = Math.min(target.left, where);
 					target.right = Math.max(target.right, where + measure(text));
 				}
-				occupied = Math.max(occupied, target.right);
+				occupied = Math.max(occupied, target.right, after);
 			}
 		}
 

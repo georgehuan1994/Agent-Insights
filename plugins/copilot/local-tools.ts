@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
+import type { ILocalizedMessage } from "@agent-insights/sdk";
 import { resource } from "./edits.js";
 import { list, record, type TRecordData } from "./replay.js";
-import { visible } from "./sdk-display.js";
+import { readRange, visible } from "./sdk-display.js";
+import { phrase } from "./translations.js";
 
 /**
  * 统一模型与工作台对同一工具的命名，如 `read_file` 和 `copilot_readFile`
@@ -122,24 +124,27 @@ function basename(path: string): string | undefined {
 /**
  * 按完整目标去重，仅列出前两个文件名和已核实的文件数
  * @param values 检查错误的文件路径或补丁头中的目标文件
+ * @param messages 需要另行展示的文件数量提示
  */
-function files(values: unknown[]): string | undefined {
+function files(values: unknown[], messages: ILocalizedMessage[]): string | undefined {
 	const targets = new Set<string>();
 	for (const item of values) {
 		const path = typeof item === "string" ? resource(item) : undefined;
 		if (path && !masked(path)) targets.add(path);
 	}
 	const labels = [...targets].slice(0, 2).map(basename).filter(Boolean);
-	if (labels.length) return labels.join("、") + (targets.size > 2 ? " 等 " + targets.size + " 个文件" : "");
+	if (targets.size > 2) messages.push(phrase("fileCount", { count: targets.size }));
+	if (labels.length) return labels.join("、");
 }
 
 /**
  * 根据工具参数提取动作对象，补丁正文和待办事项的详细内容仅保留在受保护的输入字段
  * @param tool 已合并工作台和模型别名的工具名称
  * @param args 本次调用的受保护参数
+ * @param messages 只收集可翻译的动作和计数，文件名与用户输入保留原文
  * @param path 已验证的单个目标路径
  */
-function target(tool: string, args: TRecordData, path?: string): string | undefined {
+function target(tool: string, args: TRecordData, messages: ILocalizedMessage[], path?: string): string | undefined {
 	switch (tool) {
 		case "runtask": {
 			// 任务标识包含任务类型，保留完整标识，避免同名任务在不同工作区难以区分
@@ -149,28 +154,31 @@ function target(tool: string, args: TRecordData, path?: string): string | undefi
 			break;
 		}
 		case "geterrors":
-			return files(list(args.filePaths));
+			return files(list(args.filePaths), messages);
 		case "applypatch": {
 			// 仅识别补丁协议中的文件头，普通上下文、增删行和代码片段不能用作目标文件
 			const patch = args.input;
 			if (typeof patch !== "string" || masked(patch) || !/^\*\*\* Begin Patch\r?\n/.test(patch)) break;
 			const headers = patch.matchAll(/^\*\*\* (?:Add|Delete|Update) File: ([^\r\n]+)\r?$/gm);
-			return files(Array.from(headers, match => match[1]));
+			return files(Array.from(headers, match => match[1]), messages);
 		}
 		case "managetodolist": {
 			if (!Array.isArray(args.todoList)) break;
 			const states = args.todoList.map((item: unknown) => record(item).status);
-			const parts = ["共 " + states.length + " 项"];
-			for (const [key, label] of [["completed", "已完成"], ["in-progress", "进行中"], ["not-started", "未开始"]]) {
+			messages.push(phrase("todoCount", { count: states.length }));
+			for (const [key, label] of [["completed", "todoCompleted"], ["in-progress", "todoInProgress"], ["not-started", "todoNotStarted"]] as const) {
 				const total = states.filter((state: unknown) => state === key).length;
-				if (total) parts.push(label + " " + total);
+				if (total) messages.push(phrase(label, { count: total }));
 			}
-			return parts.join(" · ");
+			return;
 		}
 		case "memory": {
 			const command = visible(args.command);
-			const label = command === "view" ? "查看" : command === "insert" ? "插入" : command;
-			return [label, path].filter(Boolean).join(" · ");
+			if (command === "view" || command === "insert") {
+				messages.push(phrase(command));
+				return path;
+			}
+			return [command, path].filter(Boolean).join(" · ");
 		}
 	}
 }
@@ -189,7 +197,7 @@ function hint(title: string, tool?: string): string {
 	}).replace(/\x60([^\x60]+)\x60/g, "$1");
 	switch (name) {
 		case "readfile": return text.replace(/^(?:Reading|Read|正在读取|读取)\s+/i, "");
-		case "findtextinfiles": return text.replace(/^Searching for regex\s+/i, "正则 ").replace(/^Searching for text\s+/i, "");
+		case "findtextinfiles": return text.replace(/^Searching for (?:regex|text)\s+/i, "");
 		default: return text;
 	}
 }
@@ -199,29 +207,35 @@ function hint(title: string, tool?: string): string {
  * @param attrs 卡片或提议的活动属性
  * @param proposal 是否为模型提议，提议本身不能证明执行
  * @param fallback 卡片提供的展示文字，缺少结构化参数时使用
+ * @returns 由工作台按当前语言渲染的短语，重新配对时替换此前的提示
  */
-export function describeTool(attrs: TRecordData, proposal: boolean, fallback?: string): void {
+export function describeTool(attrs: TRecordData, proposal: boolean, fallback?: string): ILocalizedMessage[] | undefined {
 	const original = typeof attrs.toolId === "string" ? attrs.toolId : undefined;
 	const tool = toolName(original);
 	const name = names.get(tool);
 	attrs.sourceType = original ?? (proposal ? "toolCalls" : "toolInvocationSerialized");
-	attrs.displayName = proposal ? "提议" + (name ?? "调用工具") :
-		attrs.track === "command" ? "运行终端命令" : attrs.track === "agent" ? "派发子代理" : name ?? "调用工具";
+	attrs.displayName = attrs.track === "command" ? "运行终端命令" : attrs.track === "agent" ? "派发子代理" : name ?? "调用工具";
 
 	// 只有明确给出的行号才进入读取范围，行号从 1 开始并包含末行
 	const { startLine, endLine, path, query, includePattern, isRegexp } = attrs;
-	let lines: string | undefined;
-	if (startLine && endLine && startLine <= endLine) lines = startLine === endLine ? "第 " + startLine + " 行" : "第 " + startLine + "–" + endLine + " 行";
-	else if (startLine && !endLine) lines = "从第 " + startLine + " 行开始";
-	else if (!startLine && endLine) lines = "至第 " + endLine + " 行";
-	const location = [path, lines].filter(Boolean).join(" ");
-	const search = [query && (isRegexp === true ? "正则 " : "") + query, includePattern].filter(Boolean).join(" · ");
+	const messages: ILocalizedMessage[] = [];
+	const lines = readRange(startLine, endLine);
+	if (lines) messages.push(lines);
+	if (query && isRegexp === true) messages.push(phrase("regularExpression"));
 	const args = record(attrs.input);
 	const command = attrs.command ?? (typeof args.command === "string" ? args.command : undefined);
 	const task = attrs.description ?? (typeof args.description === "string" ? args.description : undefined);
-	const action = target(tool, args, path) || command || task || [location, search].filter(Boolean).join(" · ");
+	const specific = target(tool, args, messages, path);
+	let action = specific || (messages.length ? undefined : command || task) || [path, query, includePattern].filter(Boolean).join(" · ");
 
 	// 只在缺少结构化目标时简化工作台 Markdown 链接，保留原始提示供核对
-	const hintText = fallback && fallback !== original ? hint(fallback, original) : undefined;
-	attrs.preview = visible(action || hintText || (masked(attrs.input) ? "参数已遮盖" : undefined));
+	if (!action && !messages.length) {
+		if (fallback && fallback !== original) {
+			action = hint(fallback, original);
+			if (tool === "findtextinfiles" && /^Searching for regex\s+/i.test(fallback)) messages.push(phrase("regularExpression"));
+		}
+		if (!action && masked(attrs.input)) messages.push(phrase("redactedArguments"));
+	}
+	attrs.preview = visible(action);
+	return messages.length ? messages : undefined;
 }

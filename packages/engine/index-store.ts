@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type { ICorrelationKey, IEntity, IEvidenceRef, IMeasurement } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
-import type { IOverview, IRow } from "./protocol.js";
+import type { IActivitySummary, IOverview, IRow } from "./protocol.js";
+import { commandSummary } from "./command-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
 import { SnapshotReader } from "./snapshot-reader.js";
 
@@ -71,6 +72,60 @@ function operationPreview(row: Omit<IEntity, "keys" | "evidence">): string | und
 }
 
 /**
+ * 从已保护的原始字段提取列表信息，在通用预览截断之前保留完整路径
+ * @param row 已完成宿主脱敏的单条活动
+ */
+function activitySummary(row: Omit<IEntity, "keys" | "evidence">): IActivitySummary | undefined {
+	const a = row.attributes;
+	if (!a || !["command", "tool", "file", "copilot.toolCall"].includes(row.kind)) return;
+	const command = commandSummary(row);
+	if (command) return { command };
+
+	// 文件工具的输入可能仅存在于嵌套参数中，返回文本和工作目录不能替代目标路径
+	const input = a.input && typeof a.input === "object" ? a.input as Record<string, unknown> : undefined;
+	const path = a.path ?? input?.file_path ?? input?.filePath ?? input?.path ?? a.readPath;
+	const search = /^(?:grep|glob|findfiles|findtextinfiles|filesearch|grepsearch)$/i.test(
+		String(a.toolName ?? a.toolId ?? row.title).replace(/^copilot_/, "").replaceAll("_", ""));
+	const pattern = search ? shortPreview(a.pattern ?? a.query ?? input?.pattern ?? input?.query) : undefined;
+	const glob = search ? shortPreview(a.glob ?? a.includePattern ?? input?.glob ?? input?.includePattern) : undefined;
+	const target = typeof path === "string" && path.trim() ? path : undefined;
+	if (target || pattern || glob) return { path: target, pattern, glob };
+}
+
+/**
+ * 只将 Codex 在同轮内核实的单一工具返回关联到调用，不合并独立的命令执行项
+ * @param trace 已按记录顺序排列的快照
+ */
+function codexPeers(trace: TTrace) {
+	const positions = new Map<string, number>();
+	for (const [index, row] of trace.entities.entries()) {
+		if (row.kind === "tool" || row.kind === "tool.result") positions.set(row.id, index);
+	}
+
+	// 协议允许同一次调用分多次返回，这种情况下保留每个返回点
+	const unique = new Map<number, number | undefined>();
+	const outputs = new Map<number, number | undefined>();
+	for (const relation of trace.relations) {
+		if (relation.kind !== "contains" || relation.confidence !== "confirmed") continue;
+		const from = positions.get(relation.from);
+		const to = positions.get(relation.to);
+		if (from === undefined || to === undefined) continue;
+		const call = trace.entities[from]!;
+		const result = trace.entities[to]!;
+		if (call.kind !== "tool" || result.kind !== "tool.result" || call.actor !== result.actor || call.sequence >= result.sequence) continue;
+		unique.set(from, unique.has(from) ? undefined : to);
+		outputs.set(to, outputs.has(to) ? undefined : from);
+	}
+	const pairs = new Map<number, number>();
+	for (const [call, result] of unique) {
+		if (result === undefined || outputs.get(result) !== call) continue;
+		pairs.set(call, result);
+		pairs.set(result, call);
+	}
+	return pairs;
+}
+
+/**
  * 对原文优先进行字段级遮盖，未改动的记录保留原始字节对应的文本
  * @param ref 已经由解析插件限定可见范围的证据
  */
@@ -132,14 +187,18 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 		const link = db.prepare("INSERT OR IGNORE INTO lookup VALUES(?,?)");
 		const names = new Map(trace.actors.map(a => [a.id, a.name]));
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
-		const peers = plugin === "claude" ? toolPeers(trace.entities) : undefined;
+		const peers = plugin === "claude" ? toolPeers(trace.entities) : plugin === "codex" ? codexPeers(trace) : undefined;
 		for (const [n, item] of trace.entities.entries()) {
 			const { keys, evidence, ...values } = item;
 			const row = safe(values);
 			const refs = evidence.map(protect);
 
 			// 若宿主进一步遮盖了正文，不能沿用插件提前截取的片段，尤其是被截断的凭据
-			if (row.text !== item.text && row.attributes) delete row.attributes.preview;
+			if (row.text !== item.text) {
+				if (row.attributes) delete row.attributes.preview;
+				delete row.previewMessages;
+			}
+			const activity = activitySummary(row);
 
 			// 插件可传入长路径、查询表达式等完整字段，列表只保留遮盖后的短预览
 			if (row.attributes && typeof row.attributes.preview === "string" && row.attributes.preview.length > 256) {
@@ -149,16 +208,18 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 
 			// 提示只进入列表摘要，避免重复存储大段正文或改变活动的定位校验值
 			if (row.kind === "context" && row.text && row.attributes) delete row.attributes.preview;
-			if (!attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = operationPreview(row);
+			if (!row.previewMessages?.length && !attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = operationPreview(row);
 			const full = JSON.stringify({ ...row, evidence: refs });
 			// 纯展示译文不参与活动定位，插件补充翻译后旧链接仍指向同一条证据
-			const stable = row.titleMessage ? JSON.stringify({ ...row, titleMessage: undefined, evidence: refs }) : full;
+			const stable = row.titleMessage || row.previewMessages ?
+				JSON.stringify({ ...row, titleMessage: undefined, previewMessages: undefined, evidence: refs }) : full;
 			const anchor = createHash("sha256").update(stable).digest("base64url").slice(0, 22);
 
 			// 配对及搜索只改变列表投影，保持完整详情、证据顺序和旧定位链接稳定
 			const peer = peers?.get(n);
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
-			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, match: undefined };
+			const peerId = peer === undefined ? undefined : trace.entities[peer]!.id;
+			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, peerId, activity, match: undefined };
 			const actor = safe(names.get(row.actor ?? "") ?? "");
 			const fields = peer === undefined ? [row.title, row.text, row.kind, actor, JSON.stringify(row.attributes), ...refs.map(searchable)]
 				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];

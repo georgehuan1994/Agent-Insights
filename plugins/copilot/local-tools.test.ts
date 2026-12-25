@@ -125,10 +125,18 @@ test("任务、诊断、待办、图片和记忆在提议与卡片上呈现同�
 	assert.deepEqual(tools.map(item => item.sourceType), ids);
 	assert.deepEqual(tools.map(item => item.displayName), ["运行任务", "检查错误", "管理待办事项", "查看图片", "管理记忆"]);
 	assert.deepEqual(tools.map(item => item.preview), [
-		"shell: build · demo", "a.ts、b.ts 等 3 个文件", "共 3 项 · 已完成 1 · 进行中 1 · 未开始 1", "src/demo.png", "插入 · /memories/demo.md",
+		"shell: build · demo", "a.ts、b.ts", undefined, "src/demo.png", "/memories/demo.md",
 	]);
 	assert.deepEqual(proposals.map(item => item.preview), tools.map(item => item.preview));
-	assert.deepEqual(proposals.map(item => item.displayName), tools.map(item => "提议" + item.displayName));
+	assert.deepEqual(proposals.map(item => item.displayName), tools.map(item => item.displayName));
+
+	// 卡片与模型提议均保留各自的计数，待办明细不进入预览
+	for (const kind of ["tool", "copilot.toolCall"]) {
+		const messages = trace.entities.filter(e => e.kind === kind).map(item => item.previewMessages?.map(ref => [ref.key, ref.args?.count]));
+		assert.deepEqual(messages, [undefined, [["fileCount", 3]], [
+			["todoCount", 3], ["todoCompleted", 1], ["todoInProgress", 1], ["todoNotStarted", 1]
+		], undefined, [["insert", undefined]]]);
+	}
 	assert.ok([...tools, ...proposals].every(item => item.inputSource === "模型工具提议"));
 });
 
@@ -145,8 +153,8 @@ test("补丁只摘要目标文件，已遮盖的补丁不借用模型参数或�
 	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
 	assert.equal(tools[0]!.attributes!.preview, "price.ts、test.ts");
 	assert.equal(proposals[0]!.attributes!.preview, "price.ts、test.ts");
-	assert.equal(tools[1]!.attributes!.preview, "参数已遮盖，无法核对");
-	assert.equal(proposals[1]!.attributes!.preview, "参数已遮盖");
+	assert.equal(tools[1]!.previewMessages?.[0]?.key, "redactedArgumentsPreventVerification");
+	assert.equal(proposals[1]!.previewMessages?.[0]?.key, "redactedArguments");
 	assert.equal(tools[1]!.attributes!.input, undefined);
 	assert.equal(tools[1]!.attributes!.output, undefined);
 	assert.equal(proposals[1]!.start, undefined);
@@ -163,7 +171,8 @@ test("参数来源与输入独立标记，卡片提示不携带行内代码及�
 	const tools = trace.entities.filter(item => item.kind === "tool");
 	assert.equal(tools[0]!.attributes!.inputSource, "模型工具提议");
 	assert.equal(tools[0]!.attributes!.parameterSource, "工作台卡片与模型工具提议");
-	assert.equal(tools[0]!.attributes!.preview, "price.ts 第 1–12 行");
+	assert.equal(tools[0]!.attributes!.preview, "price.ts");
+	assert.deepEqual(tools[0]!.previewMessages?.[0]?.args, { start: 1, end: 12 });
 	assert.doesNotMatch(tools[0]!.evidence[0]!.raw!, /parameterSource|模型工具提议|startLine/);
 	assert.equal(tools[1]!.attributes!.parameterSource, "工作台卡片");
 	assert.equal(tools[2]!.attributes!.preview, "Running build demo");

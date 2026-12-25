@@ -438,7 +438,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		if (target.expand) return callbacks.expand();
 		const ids = candidates(regions, target, event.offsetX, event.offsetY);
 		if (ids.length > 1) callbacks.cluster(ids, target.track.visual);
-		else callbacks.select(ids[0] ?? target.entry.id);
+		else if (ids.length) callbacks.select(ids[0]!);
 	}, { signal });
 	canvas.addEventListener("lostpointercapture", () => {
 		press = dragging = undefined;

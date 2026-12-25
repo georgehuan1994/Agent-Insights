@@ -152,7 +152,17 @@
 	height:50px;
 	padding:5px 10px 5px 34px;
 }
-.session .session-action::before {
+.session-more {
+	height:30px;
+	padding-left:34px;
+	justify-content:flex-start;
+	font-size:12px;
+	color:var(--muted);
+}
+.session-more svg {
+	width:12px;
+}
+.session .session-action::before,.session-more::before {
 	content:"";
 	position:absolute;
 	inset:0 auto 0 18px;
@@ -163,9 +173,6 @@
 .session-meta {
 	gap:5px;
 	margin-top:3px;
-}
-.session-action[data-entry] .session-meta {
-	padding-right:18px;
 }
 .session-meta>svg {
 	color:var(--icon);
@@ -198,10 +205,10 @@
 	background:color-mix(in srgb,var(--muted) 17%,var(--panel));
 }
 @container library (max-width:255px) {
-	.session .session-action {
+	.session .session-action,.session-more {
 		padding-inline:21px 7px;
 	}
-	.session .session-action::before {
+	.session .session-action::before,.session-more::before {
 		left:11px;
 	}
 	.session-meta {
@@ -211,21 +218,68 @@
 		padding-inline:4px;
 	}
 }
-.session .star {
+/* 触屏保留独立的置顶按钮，鼠标和键盘操作时用日期的位置展示按钮 */
+.session .pin {
 	position:absolute;
 	bottom:3px;
-	right:3px;
-	width:22px;
-	height:22px;
+	right:5px;
 }
-.session .star[aria-pressed=true] {
+.session .pin[aria-pressed=true] {
 	background:transparent;
 	color:var(--warm);
 }
-@media(hover:hover) {
-	.session:not(:hover,:focus-within) .star[aria-pressed=false] {
-		opacity:0;
+@media(hover:none) {
+	.session-action[data-entry] .session-meta {
+		padding-right:24px;
 	}
+}
+@media(hover:hover) {
+	.session .pin {
+		top:3px;
+		bottom:auto;
+	}
+	.session:not(:hover,:has(:focus-visible)) .pin {
+		opacity:0;
+		pointer-events:none;
+	}
+	.session:is(:hover,:has(:focus-visible)) .session-date {
+		display:none;
+	}
+	.session:is(:hover,:has(:focus-visible)) [data-entry] .session-title {
+		padding-right:22px;
+	}
+	.session:hover .session-action {
+		background:var(--hover);
+		color:var(--bright);
+	}
+}
+
+/* 预览挂在工作台的浮层容器内，完整路径和长标题可以跨行 */
+.tip.session-preview {
+	display:grid;
+	gap:6px;
+	width:min(316px,calc(100vw - 16px));
+	max-height:calc(100vh - 16px);
+	overflow:hidden;
+	overflow-wrap:anywhere;
+	padding:12px 14px;
+	border-radius:10px;
+}
+.session-preview b {
+	font-size:13px;
+}
+.session-preview .row {
+	gap:8px;
+}
+.session-preview svg {
+	width:15px;
+	height:15px;
+	color:var(--icon);
+}
+.session-preview .session-project {
+	margin-top:3px;
+	padding-top:9px;
+	border-top:1px solid var(--edge);
 }
 .library .diag {
 	border-top:1px solid var(--line);

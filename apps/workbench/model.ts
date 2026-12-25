@@ -106,8 +106,8 @@ interface ILocation {
 	/** 时间、时长等排序字段，减号前缀表示降序 */
 	sort: string;
 
-	/** 是否为平铺浏览 */
-	flat: boolean;
+	/** 操作清单按调用归并，逐条时序保留原始记录，层级视图保留包含关系 */
+	eventMode: "operations" | "sequence" | "tree";
 
 	/** 仅在跳转时临时显示隐藏目标 */
 	reveal?: boolean;
@@ -251,7 +251,7 @@ function initial(): ILocation {
 		panel: inspectors.find(x => x === params.get("inspect") || panelIds[x] === params.get("inspect")) ?? "详情",
 		view: views.find(x => x === params.get("tab") || viewIds[x] === params.get("tab")) ?? "对话",
 		side: params.get("side") === "before" ? "before" : "after",
-		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true
+		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Map(), sort: "", eventMode: "operations", reveal: true
 	};
 }
 
@@ -385,7 +385,7 @@ export function changeQuery(query: string) {
 	if (position && !position.header && data) {
 		const group = data.chat.owner.get(position.reading);
 		if (at.view === "对话" && group) before.expanded = new Map(before.expanded).set(group, true);
-		if (at.view === "事件" && !at.flat) {
+		if (at.view === "事件" && at.eventMode === "tree") {
 			before.folded = new Set(before.folded);
 			for (let id = data.parent.get(position.reading); id; id = data.parent.get(id)) before.folded.delete(id);
 			if (group && before.collapsed?.has(group)) {
@@ -637,7 +637,7 @@ export function open(entry: string, selected = "", checked?: ISnapshot) {
 	showSession();
 	restore = undefined;
 	const next: ILocation = {
-		entry, selected, query: "", exceptions: false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Map(), sort: "", flat: false, reveal: true,
+		entry, selected, query: "", exceptions: false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Map(), sort: "", eventMode: "operations", reveal: true,
 		side: "after", version: undefined, collapsed: undefined,
 		range: undefined, window: undefined, clock: undefined
 	};

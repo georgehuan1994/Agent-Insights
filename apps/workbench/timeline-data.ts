@@ -135,7 +135,7 @@ const fileTools = new Set([
 ]);
 
 /**
- * 为执行条选择展示语义，已确认的返回记录仍可在工具轨单独访问
+ * 为执行条选择展示语义，无法放到条末的回执保留在工具轨
  * @param row 当前活动
  */
 function visualFor(row: IRow) {
@@ -276,8 +276,22 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 		byKind.set(t.kind, items);
 	}
 
-	// 先登记有真实坐标的派发，插件显式接管混合工具轨时保留其逐条展示
+	// 先核对双方原始坐标，不用上报耗时推算回执时刻，插件显式指定的轨道仍逐条展示
+	const results = new Map<string, IFlameEntry>();
 	if (!sequence) for (const row of data.rows) {
+		if (row.kind === "tool.result" && row.peerId && row.type === "event" && !byKind.has(row.kind) && !byKind.has("tool")) {
+			const call = data.byId.get(row.peerId);
+			const point = axis.points.get(row.id);
+			if (!point || point[0] !== point[1] || call?.kind !== "tool" || call.type !== "span" || call.peerId !== row.id) continue;
+
+			// 双方都须在当前时钟独立可定位，后台启动回执不能充当执行结束
+			if (!axis.points.has(call.id) || axis.timingSources.has(call.id) || axis.timingSources.has(row.id)) continue;
+			if (call.start === undefined || call.start >= point[0] || call.end !== point[0] || call.outcome === "pending" || row.outcome === "pending") continue;
+			results.set(call.id, { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row), outcome: row.outcome });
+			continue;
+		}
+
+		// 派发可以比子调用晚写入，提前登记有真实坐标的父条
 		if (!dispatch(row) || (row.kind === "tool" && byKind.has(row.kind))) continue;
 		const point = axis.points.get(row.id);
 		if (point && !axis.timingSources.has(row.id)) {
@@ -289,11 +303,15 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 	// 顺序轴不推算跨度或折叠单独的记录
 	for (const row of data.rows) {
 		const point = axis.points.get(row.id);
-		if (!point || axis.timingSources.has(row.id)) continue;
+		if (!point || axis.timingSources.has(row.id) || (row.peerId && results.get(row.peerId)?.id === row.id)) continue;
 		const visual = sequence ? undefined : visualFor(row);
 		const role = !delegated(row) ? messageRole(row) : undefined;
-		const entry = parents.get(row.id) ?? { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row),
+		const entry: IFlameEntry = parents.get(row.id) ?? { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row),
 			label: visual && shortLabel(row, visual), role, outcome: row.outcome };
+
+		// 仅修改图表投影，保留双方在时间轴上的原始坐标与活动标识
+		const resultPoint = results.get(row.id);
+		if (resultPoint) entry.result = resultPoint;
 
 		// 后台启动回执不会覆盖后续执行，越界、异钟及未配对的工具仍在独立轨道可见
 		const matches = byKind.get(row.kind);

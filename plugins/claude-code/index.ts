@@ -1,6 +1,6 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { translations } from "./translations.js";
-import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
+import { phrase, phrases, tally, translations } from "./translations.js";
+import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type IPreviewMessage, type ITraceBatch } from "@agent-insights/sdk";
 import { linkNotifications, rememberNotification } from "./notifications.js";
 import { linkPeers, rememberPeer } from "./peers.js";
 import { attachmentActivity, count, fields, flag, hidden, inspectors, preview, queueActivity, recordActivity, string, taskKey, taskStates, toolActivity, toolInput } from "./activity.js";
@@ -322,15 +322,16 @@ function toolReceipt(value: any) {
  */
 function describeReceipt(call: IEntity, result: IEntity, receipt: NonNullable<ReturnType<typeof toolReceipt>>) {
 	let fields: Record<string, unknown>;
-	let summary: string | undefined;
+	let summary: IEntity["previewMessages"];
+	let highlight: IPreviewMessage | undefined;
 	switch (call.title) {
 		case "Bash": {
 			const { persistedOutputSize, timedOutAfterMs, bashEditDiff } = receipt;
 			const changedFileCount = bashEditDiff?.unavailable ? undefined : bashEditDiff?.files.length;
 			const patchFileCount = bashEditDiff?.unavailable ? undefined : bashEditDiff?.files.filter(file => file.hunks?.length).length;
 			fields = { persistedOutputSize, timedOutAfterMs, changedFileCount, patchFileCount, diffUnavailable: bashEditDiff?.unavailable };
-			summary = preview(persistedOutputSize === undefined ? undefined : "另存输出 " + persistedOutputSize + " 字节",
-				bashEditDiff?.unavailable ? "文件差异不可用" : changedFileCount === undefined ? undefined : "变更 " + changedFileCount + " 个文件");
+			highlight = bashEditDiff?.unavailable ? phrase("fileDiffUnavailable") : tally("filesChanged", changedFileCount);
+			summary = phrases(tally("savedOutputSize", persistedOutputSize), highlight);
 			break;
 		}
 		case "TaskCreate":
@@ -342,22 +343,26 @@ function describeReceipt(call: IEntity, result: IEntity, receipt: NonNullable<Re
 			if (taskItemId) fields.taskItemId = taskItemId;
 			const previous = previousTaskStatus && taskStates.get(previousTaskStatus);
 			const current = taskStatus && taskStates.get(taskStatus);
-			summary = preview(taskItemId ? "任务 " + taskItemId : undefined,
-				storedTaskCount === undefined ? undefined : storedTaskCount + " 项任务",
-				previous && current ? previous + " → " + current : current,
-				updatedFieldCount === undefined ? undefined : "更新 " + updatedFieldCount + " 个字段");
+
+			// 清单优先报告实际状态，只有创建任务时才需要在结果里补充新编号
+			const item = taskItemId ? phrase("taskItem", { id: taskItemId }) : undefined;
+			const tasks = tally("taskCount", storedTaskCount);
+			const state = current ? phrase(current.current) : undefined;
+			highlight = state ?? tasks ?? (call.title === "TaskCreate" ? item : undefined);
+			summary = phrases(item, tasks, previous && current ? phrase(previous.previous) : undefined,
+				state, tally("updatedFields", updatedFieldCount));
 			break;
 		}
 		case "Edit":
 		case "MultiEdit":
 		case "Write":
 			fields = { fileOperation: receipt.fileOperation };
-			summary = receipt.fileOperation === "create" ? "创建文件" : receipt.fileOperation === "update" ? "更新文件" : undefined;
+			if (receipt.fileOperation) summary = [phrase(receipt.fileOperation === "create" ? "createFile" : "updateFile")];
 			break;
 		case "Read": {
 			if (receipt.unchanged) {
 				fields = { fileOperation: "file_unchanged", readPath: receipt.file?.filePath };
-				summary = "文件未变化，回执未重复返回文件内容";
+				summary = [phrase("fileUnchangedContentsOmittedFromThe")];
 				break;
 			}
 
@@ -365,44 +370,55 @@ function describeReceipt(call: IEntity, result: IEntity, receipt: NonNullable<Re
 			if (!receipt.file) return;
 			const { filePath, startLine, numLines, totalLines } = receipt.file;
 			const last = startLine && numLines ? count(startLine + numLines - 1) : undefined;
-			const range = last !== undefined && (totalLines === undefined || last <= totalLines)
-				? last === startLine ? "第 " + last + " 行" : "第 " + startLine + "–" + last + " 行"
-				: numLines === undefined ? undefined : "读取 " + numLines + " 行";
+			highlight = startLine && last !== undefined && (totalLines === undefined || last <= totalLines)
+				? last === startLine ? phrase("readLine", { line: last }) : phrase("readRange", { start: startLine, end: last })
+				: tally("readCount", numLines);
 			fields = { readPath: filePath, readStartLine: startLine, readLineCount: numLines, totalLines };
-			summary = preview(range, totalLines === undefined ? undefined : "文件共 " + totalLines + " 行");
-			if (range) call.attributes!.preview = preview(filePath ?? string(call.attributes?.path), range);
+			summary = phrases(highlight, tally("fileTotalLines", totalLines));
 			break;
 		}
 		case "Glob":
 		case "Grep": {
 			const { numFiles, numLines, totalLines, truncated, totalMatches, countIsComplete } = receipt;
 			fields = { numFiles, matchLines: numLines, totalMatchLines: totalLines, truncated, totalMatches, countIsComplete };
-			summary = preview(numLines === undefined ? undefined : "返回 " + numLines + " 行",
-				totalMatches !== undefined ? "匹配 " + totalMatches + " 项" : numLines === undefined && numFiles !== undefined ? "返回 " + numFiles + " 个文件" : undefined,
-				truncated ? "已截断" : undefined, countIsComplete === false ? "计数不完整" : undefined);
+
+			// 内容搜索可返回多行但文件数为零，不能据此判断无匹配，计数不完整时优先提示限制
+			const files = tally("matchedFiles", numFiles);
+			const items = tally("matchedItems", totalMatches);
+			const lines = tally("returnedLineCount", numLines);
+			const cut = truncated ? phrase("truncated") : undefined;
+			const partial = countIsComplete === false ? phrase("incompleteCount") : undefined;
+			highlight = cut ?? partial ?? items ?? (numLines ? lines : undefined) ?? files ?? lines;
+			summary = phrases(files, items, lines, cut, partial);
 			break;
 		}
 		case "WebFetch": {
 			const { code, bytes } = receipt;
 			const httpStatus = code !== undefined && code >= 100 && code <= 599 ? code : undefined;
 			fields = { httpStatus, bytes };
-			summary = preview(httpStatus === undefined ? undefined : "HTTP " + httpStatus, bytes === undefined ? undefined : bytes + " 字节");
+			highlight = httpStatus === undefined ? undefined : phrase("httpCode", { code: String(httpStatus) });
+			summary = phrases(highlight, tally("bytesReceived", bytes));
 			break;
 		}
 		case "WebSearch":
 			fields = { searchCount: receipt.searchCount };
-			summary = receipt.searchCount === undefined ? undefined : "回执记录 " + receipt.searchCount + " 次搜索";
+			highlight = tally("searchCount", receipt.searchCount);
+			summary = phrases(highlight);
 			break;
 		case "AskUserQuestion":
 			fields = { questionCount: receipt.questionCount, answerCount: receipt.answerCount };
-			summary = receipt.answerCount === undefined ? undefined : "收到 " + receipt.answerCount + " 项答复";
+			highlight = tally("answerCount", receipt.answerCount);
+			summary = phrases(highlight);
 			break;
 		default:
 			return;
 	}
+
+	// 主结果与完整预览共享同一条翻译引用，不将展示顺序或语言写入协议字段
+	if (highlight) highlight.primary = true;
 	Object.assign(call.attributes!, fields);
 	Object.assign(result.attributes!, fields);
-	if (summary) result.attributes!.preview = summary;
+	if (summary) result.previewMessages = summary;
 }
 
 /**
@@ -598,7 +614,7 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 
 		// 采用包含执行流、物理行号和块下标的活动标识，避免同名工具或复用的原生标识合并异常
 		result.attributes!.callEntity = call.id;
-		result.attributes!.displayName = (attr.displayName ?? call.title) + "结果";
+		result.attributes!.displayName = attr.displayName ?? call.title;
 		if (attr.track) result.attributes!.track = attr.track;
 
 		// 工具回执优先采用明确的毫秒字段，WebSearch 的秒数换算后再次排除溢出
@@ -623,7 +639,9 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 			for (const entity of [call, result]) Object.assign(entity.attributes!, {
 				backgroundTask: true, backgroundTaskId, status: "async_launched", agentId: receipt?.agentId
 			});
-			result.attributes!.preview = preview("已在后台启动", string(result.attributes?.preview));
+			result.attributes!.displayName = call.title === "Bash" ? "后台命令启动回执"
+				: call.title === "Agent" || call.title === "Task" ? "子代理启动回执" : "后台任务启动回执";
+			result.previewMessages = [phrase("startedInBackground"), ...result.previewMessages ?? []];
 			add(launched, backgroundTaskId ?? receipt?.agentId, call);
 		}
 		if (call.outcome !== "success") continue;
@@ -862,12 +880,12 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				if (commandUuid && deliveryId) add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
 				add(uuids, row.uuid, entity);
 			} else {
-				const { facts: metadata, ...description } = attachmentActivity(attachment);
+				const { facts: metadata, previewMessages, ...description } = attachmentActivity(attachment);
 				const visible = { ...facts, ...metadata };
 				const attributes = { ...visible, ...description, sourceType, recordType: row.type, masked: true };
 				const decision = attachmentType === "hook_permission_decision";
 				const entity = emit(decision || attachmentType === "command_permissions" ? "permission" : "claude.attachment",
-					description.displayName, project(ref, visible), { attributes, outcome: decision && attachment.decision === "deny" ? "denied" : undefined });
+					description.displayName, project(ref, visible), { attributes, previewMessages, outcome: decision && attachment.decision === "deny" ? "denied" : undefined });
 				if (attachmentType === "queued_command" && facts.origin === "task-notification") rememberNotification(entity, row);
 				if (attachmentType === "queued_command" && (facts.origin === "peer" || facts.origin === "coordinator")) rememberPeer(entity, attachment);
 				if (decision) decisions.push(entity);
@@ -1005,13 +1023,14 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				emit("claude.thinking", block.type === "thinking" ? "思考片段" : "已遮盖的思考片段",
 					project(ref, { type: block.type }, index), { type: "observation", attributes }, model);
 			} else if (assistant && block.type === "tool_use") {
-				// 工具原名用于派发和文件判断，单独提供中文名称与轨道用途
+				// 保留工具原名用于派发和文件判断，预览消息不混入操作参数和证据
 				const name = string(block.name) ?? "工具调用";
 				const input = toolInput(block.input);
-				const attributes = { input, uuid: row.uuid, callId: block.id, sourceType: string(block.name) ?? block.type,
-					...toolActivity(name, input) };
+				const { previewMessages, ...description } = toolActivity(name, input);
+				const attributes = { input, uuid: row.uuid, callId: block.id, sourceType: string(block.name) ?? block.type, ...description };
 				const entity = emit("tool", name, project(ref, { type: block.type, name: block.name, id: block.id, input }, index), {
-					type: "span", outcome: "pending", attributes, keys: string(block.id) ? [{ namespace: "claude.tool", scope: session, value: block.id }] : []
+					type: "span", outcome: "pending", attributes, previewMessages,
+					keys: string(block.id) ? [{ namespace: "claude.tool", scope: session, value: block.id }] : []
 				}, model);
 				add(calls, block.id, entity);
 				if (name === "SendMessage") rememberPeer(entity, block);

@@ -15,12 +15,12 @@ import { DiamondIcon } from "@phosphor-icons/react/Diamond";
 import { XCircleIcon } from "@phosphor-icons/react/XCircle";
 import { ProhibitIcon } from "@phosphor-icons/react/Prohibit";
 import { HourglassMediumIcon } from "@phosphor-icons/react/HourglassMedium";
-import { StarIcon } from "@phosphor-icons/react/Star";
+import { PushPinIcon } from "@phosphor-icons/react/PushPin";
 import { BookmarkIcon } from "@phosphor-icons/react/Bookmark";
 
 export type { Icon };
 export { IconContext } from "@phosphor-icons/react/dist/lib/context";
-export { StarIcon as Star, BookmarkIcon as Bookmark, XCircleIcon as CopyFailed, RobotIcon as Robot, TerminalIcon as Terminal };
+export { PushPinIcon as Pin, BookmarkIcon as Bookmark, XCircleIcon as CopyFailed, RobotIcon as Robot, TerminalIcon as Terminal };
 export { BracketsCurlyIcon as BracketsCurly } from "@phosphor-icons/react/BracketsCurly";
 export { TextAlignLeftIcon as TextOutput } from "@phosphor-icons/react/TextAlignLeft";
 
@@ -39,7 +39,7 @@ export { CheckIcon as Check } from "@phosphor-icons/react/Check";
 export { XIcon as X } from "@phosphor-icons/react/X";
 export { MoonIcon as Moon } from "@phosphor-icons/react/Moon";
 export { SunIcon as Sun } from "@phosphor-icons/react/Sun";
-export { PushPinIcon as Pin } from "@phosphor-icons/react/PushPin";
+export { ClockIcon as Clock } from "@phosphor-icons/react/Clock";
 export { FolderIcon as Folder } from "@phosphor-icons/react/Folder";
 export { GitBranchIcon as GitBranch } from "@phosphor-icons/react/GitBranch";
 export { StethoscopeIcon as Diagnostics } from "@phosphor-icons/react/Stethoscope";
@@ -109,10 +109,10 @@ export const statusIcons: Partial<Record<NonNullable<IEntity["outcome"]>, ReactE
 };
 
 /**
- * 收藏和书签使用实心表示已保存，面板开关沿用主题选中色
+ * 置顶和书签使用实心表示已保存，面板开关沿用主题选中色
  * @param icon 操作按钮所用图标
  * @param active 是否已开启对应选项
  */
 export function buttonWeight(icon: Icon, active?: boolean): IconWeight {
-	return active && (icon === StarIcon || icon === BookmarkIcon) ? "fill" : "regular";
+	return active && (icon === PushPinIcon || icon === BookmarkIcon) ? "fill" : "regular";
 }

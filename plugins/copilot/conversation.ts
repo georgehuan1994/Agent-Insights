@@ -142,7 +142,7 @@ function card(entity: IEntity, part: TRecordData): void {
 		outputSource: output != null ? "工作台卡片" : undefined,
 		truncated: data.terminalCommandOutput?.truncated, agentName: visible(data.agentName), model: visible(data.modelId ?? data.modelName),
 	});
-	describeTool(attrs, false, entity.title);
+	entity.previewMessages = describeTool(attrs, false, entity.title);
 }
 
 /**
@@ -455,9 +455,9 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 				inputSource: input != null ? "模型工具提议" : undefined, outputSource: output != null ? "模型工具结果" : undefined,
 				subAgentInvocationId: call.subAgentInvocationId, track: "model",
 				explanation: "模型提出的工具调用，返回内容按完整调用标识查找，提议本身不代表已执行" };
-			describeTool(info, true);
+			const previewMessages = describeTool(info, true);
 			const proposal: IEntity = { id: id + "/call/" + i + "/" + fingerprint([full, call.name]), type: "event",
-				kind: "copilot.toolCall", title: markdown(call.name) ?? "模型工具调用", attributes: info, actor: turn.actor,
+				kind: "copilot.toolCall", title: markdown(call.name) ?? "模型工具调用", attributes: info, actor: turn.actor, previewMessages,
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
 			if (result) proposal.evidence.push(...log.evidence([...root, "toolCallResults", full], { output }));
 			trace.entities.push(proposal);

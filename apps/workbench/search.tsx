@@ -44,6 +44,16 @@ function matchLabel(field?: string) {
 }
 
 /**
+ * 按字面值切分命中位置，长词优先，奇数下标的片段需要高亮
+ * @param text 已脱敏的文件路径、命令或命中摘录
+ * @param terms 当前行的实际命中词
+ */
+export function matchParts(text: string, terms?: string[]) {
+	const words = terms?.filter(Boolean).sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+	return words?.length ? text.split(new RegExp("(" + words.join("|") + ")", "iu")) : [text];
+}
+
+/**
  * 在有限宽度内优先保留第一个命中词，长前缀从左侧截断
  * @param props 当前行的安全片段，只有结构化条件时不占用第二行
  */
@@ -55,9 +65,7 @@ export function MatchExcerpt({ match }: {
 	const { text, field, terms } = match;
 	const label = matchLabel(field);
 
-	// 将用户输入作为字面值，较长的短语优先匹配，避免高亮掉短语的一部分
-	const words = terms?.filter(Boolean).sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-	const parts = words?.length ? text.split(new RegExp("(" + words.join("|") + ")", "iu")) : [text];
+	const parts = matchParts(text, terms);
 	return <span className="match-excerpt" title={label ? label + " · " + text : text}>
 		{label && <span className="match-field truncate">{label}</span>}
 		<span className="match-text mono">

@@ -1,7 +1,7 @@
-import type { TTranslations } from "@agent-insights/sdk";
+import type { ILocalizedMessage, TTranslations } from "@agent-insights/sdk";
 
 // 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
-export const translations: TTranslations = {
+export const translations = {
 	numberedModelTurn: { zh: "模型轮次 {index}", en: "Model turn {index}" },
 	numberedRequest: { zh: "请求 {index}", en: "Request {index}" },
 	inProgress: { zh: "进行中", en: "In progress" },
@@ -259,9 +259,11 @@ export const translations: TTranslations = {
 	userAction: { zh: "用户操作", en: "User action" },
 	skipped: { zh: "已跳过", en: "Skipped" },
 	proposalAndCardArgumentsConflict: { zh: "工具提议与卡片参数冲突", en: "Proposal and card arguments conflict" },
-	andMore: { zh: "等", en: "and more" },
-	files: { zh: "个文件", en: "files" },
-	total: { zh: "共", en: "Total" },
+	fileCount: { zh: "共 {count} 个文件", en: "Files: {count}" },
+	todoCount: { zh: "共 {count} 项", en: "To-dos: {count}" },
+	todoCompleted: { zh: "已完成 {count} 项", en: "Completed: {count}" },
+	todoInProgress: { zh: "进行中 {count} 项", en: "In progress: {count}" },
+	todoNotStarted: { zh: "未开始 {count} 项", en: "Not started: {count}" },
 	completed: { zh: "已完成", en: "Completed" },
 	notStarted: { zh: "未开始", en: "Not started" },
 	view: { zh: "查看", en: "View" },
@@ -269,11 +271,11 @@ export const translations: TTranslations = {
 	regularExpression: { zh: "正则", en: "Regular expression" },
 	proposal: { zh: "提议", en: "Proposal" },
 	invokeTool: { zh: "调用工具", en: "Invoke tool" },
-	no: { zh: "第", en: "No." },
-	lines: { zh: "行", en: "lines" },
-	startingAtLine: { zh: "从第", en: "Starting at line" },
-	onward: { zh: "行开始", en: "onward" },
-	toLine: { zh: "至第", en: "to line" },
+	readLine: { zh: "第 {line} 行", en: "Line {line}" },
+	readRange: { zh: "第 {start}–{end} 行", en: "Lines {start}–{end}" },
+	readStart: { zh: "从第 {start} 行开始", en: "From line {start}" },
+	readEnd: { zh: "至第 {end} 行", en: "Through line {end}" },
+	readThroughEnd: { zh: "从第 {start} 行至末尾", en: "Line {start} through end" },
 	redactedArguments: { zh: "参数已遮盖", en: "Redacted arguments" },
 	emptyWindow: { zh: "空窗口", en: "Empty window" },
 	indexKeyAndSessionIdDiffer: { zh: "索引键与会话标识不一致", en: "Index key and session ID differ" },
@@ -292,10 +294,10 @@ export const translations: TTranslations = {
 	missingInitialObject: { zh: "缺少初始对象", en: "Missing initial object" },
 	viewFileOrDirectory: { zh: "查看文件或目录", en: "View file or directory" },
 	editFile: { zh: "编辑文件", en: "Edit file" },
-	throughEnd: { zh: "行至末尾", en: "through end" },
 	runCommand: { zh: "执行命令", en: "Run command" },
 	exitCode: { zh: "退出码", en: "Exit code" },
-	fileChanges: { zh: "项文件变更", en: "file changes" },
+	commandExit: { zh: "退出码 {code}", en: "Exit code {code}" },
+	fileChanges: { zh: "{count} 项文件变更", en: "File changes: {count}" },
 	commandFromTheToolCallA: { zh: "命令取自工具调用，非零退出码表示命令失败", en: "Command from the tool call. A nonzero exit code means failure." },
 	theSdkRecordedAToolRequest: { zh: "SDK 记录了工具执行请求，结果根据同一执行者和调用标识核对", en: "The SDK recorded a tool request. Results are matched by actor and call ID." },
 	writerModelAndWorkingDirectoryAt: { zh: "记录会话创建时的写入来源、模型选择与工作目录", en: "Writer, model, and working directory at session creation." },
@@ -325,4 +327,13 @@ export const translations: TTranslations = {
 	permissionDecisionsDescribeAuthorizationSeeThe: { zh: "权限决定仅说明是否允许操作，实际执行结果由工具记录确认", en: "Permission decisions describe authorization. See the tool result for the outcome." },
 	subagentBoundariesAreMatchedByDispatch: { zh: "子代理按派发调用标识核对结束记录，父代理标识用于区分嵌套任务", en: "Subagent boundaries are matched by dispatch call ID. Parent IDs distinguish nested tasks." },
 	toolResult2: { zh: "记录工具返回的结果", en: "Tool result." },
-};
+} satisfies TTranslations;
+
+/**
+ * 引用由客户端按显示语言格式化的 Copilot 工具消息
+ * @param key 插件词典键，语言包使用 `plugin.copilot.` 前缀
+ * @param args 经过校验的工具读数或范围
+ */
+export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
+	return { key, defaultMessage: translations[key].zh, args };
+}

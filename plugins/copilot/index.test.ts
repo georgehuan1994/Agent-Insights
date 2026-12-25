@@ -316,11 +316,13 @@ test("授权与执行分开，失败命令保留已写入的文件，工具参�
 	assert.equal(permission?.attributes?.toolCallId, "s");
 	assert.equal(command?.title, "pnpm test");
 	assert.equal(command?.attributes?.displayName, "执行命令");
-	assert.equal(command?.attributes?.preview, "pnpm test · summary.txt · 退出码 3 · 1 项文件变更");
+	assert.equal(command?.attributes?.preview, "pnpm test · summary.txt");
+	assert.deepEqual(command?.previewMessages?.map(ref => [ref.key, ref.args]), [["commandExit", { code: "3" }], ["fileChanges", { count: 1 }]]);
 	assert.equal(command?.attributes?.cwd, "D:\\demo");
 	assert.equal(command?.outcome, "failed");
 	assert.equal(trace.revisions[0]?.evidence?.[0]?.pointer, "/data/fileEdits/1");
-	assert.equal(read?.attributes?.preview, "view · src/demo.ts · 第 4–10 行");
+	assert.equal(read?.attributes?.preview, "view · src/demo.ts");
+	assert.deepEqual(read?.previewMessages?.[0]?.args, { start: 4, end: 10 });
 	assert.equal(grep?.attributes?.preview, "grep · Config · src");
 	assert.equal(grep?.outcome, "pending");
 });
