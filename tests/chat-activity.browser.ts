@@ -1,16 +1,13 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { chromium } from "playwright-core";
-import { executablePath } from "./chromium.js";
+import { launchBrowser } from "./browser.js";
 import { createActivitySession } from "./fixtures/activity.js";
 import { managedServer } from "./managed-server.js";
 
 test("对话合并逆序回执，按原始 ID 跳转并按需展开辅助记录和命令", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const { url, root } = await managedServer(t);
 	const { reference, example, command } = createActivitySession(root);
-	const browser = await chromium.launch({ executablePath });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1840, height: 1280 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];

@@ -1,16 +1,14 @@
 import { strict as assert } from "node:assert";
-import { fork } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { chromium, type Locator } from "playwright-core";
+import type { Locator } from "playwright-core";
 import type { TFlameWindow } from "../apps/workbench/flame/contract.ts";
 import type { ICatalog, TChanges } from "../packages/engine/protocol.js";
-import { executablePath } from "./chromium.js";
+import { launchBrowser } from "./browser.js";
+import { startCliServer } from "./cli-server.js";
 
 /**
  * 启动打包后的工作台，返回本次测试的回环地址
@@ -25,28 +23,12 @@ async function startWorkbench(t: TestContext, source: string | string[] = ["plug
 		CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude"),
 		COPILOT_HOME: join(root, "copilot"), UED_HOME: join(root, "ued")
 	} : process.env;
-	const args = ["--port", "0", "--no-open"];
-	if (Array.isArray(source)) args.unshift(...source);
-	const child = fork("dist/cli.mjs", args, { env, silent: true, execArgv: [] });
-	t.after(async () => {
-		if (child.connected) {
-			const stopped = once(child, "exit");
-			child.disconnect();
-			await stopped;
-		}
-		if (root) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-	});
-	const [output] = await once(child.stdout!, "data");
-	const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(String(output))?.[0];
-	assert.ok(url);
-	return url;
+	return startCliServer(t, Array.isArray(source) ? source : [], root, env);
 }
 
 test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天的文件修改", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath, "请通过 CHROME_PATH 指定 Chromium 浏览器");
 	const url = await startWorkbench(t, ["--demo"]);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const screenshot = process.env.INSIGHTS_SCREENSHOT;
 
 	// 文档截图沿用工作台的面板尺寸偏好，保证代码和完整路径能在同一行读完
@@ -178,10 +160,8 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 });
 
 test("桌面默认分栏随窗口缩放，手动尺寸在刷新后保留，双击和重置恢复默认比例", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 
 	// 以 1.375 倍缩放还原 2560 × 1239 的桌面，允许分隔线和子像素取整产生少量偏差
 	const viewport = { width: 1862, height: 901 };
@@ -282,10 +262,8 @@ test("桌面默认分栏随窗口缩放，手动尺寸在刷新后保留，双�
 });
 
 test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板时保留选择、书签、视窗与分析区间", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t, ["--demo"]);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 940 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];
@@ -406,10 +384,8 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 });
 
 test("工作区设置复用会话旁的标签页，分类滚动、搜索和快捷浮窗共用偏好", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1200, height: 600 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];
@@ -530,7 +506,6 @@ test("工作区设置复用会话旁的标签页，分类滚动、搜索和快�
 });
 
 test("SDK 示例插件从一次失败定位证据、比较复测并查看文件版本", { timeout: 60_000 }, async t => {
-	assert.ok(executablePath, "请通过 CHROME_PATH 指定 Chromium 浏览器");
 	const url = await startWorkbench(t);
 
 	// 保护本机接口，未经工作台约定的调用不得读取目录
@@ -549,8 +524,7 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 	assert.equal((await fetch(url + "flame/manifest.json")).status, 404);
 	assert.equal((await fetch(url + "flame/upstream/not-listed.js")).status, 404);
 
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];
@@ -1012,10 +986,8 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 });
 
 test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留独立的分析区间", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];
@@ -1215,10 +1187,8 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 });
 
 test("关闭更新提示后仅提醒新版本，检查失败和快照失效单独提示", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN" });
 	page.setDefaultTimeout(6000);
 
@@ -1278,10 +1248,8 @@ test("关闭更新提示后仅提醒新版本，检查失败和快照失效单�
 });
 
 test("检查器高亮命令、输出与补丁，查看和复制原文时保留完整内容", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN" });
 	page.setDefaultTimeout(6000);
 
@@ -1348,10 +1316,8 @@ test("检查器高亮命令、输出与补丁，查看和复制原文时保留�
 });
 
 test("会话目录按项目每次显示五条，悬停预览只隐藏本行日期，刷新后保留置顶会话", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1600, height: 1280 } });
 	page.setDefaultTimeout(6000);
 
@@ -1419,10 +1385,8 @@ test("会话目录按项目每次显示五条，悬停预览只隐藏本行日�
 });
 
 test("左侧窄栏在载入和重扫时保留插件面板，切回目录恢复原滚动位置", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 390, height: 844 } });
 	page.setDefaultTimeout(6000);
 
@@ -1494,7 +1458,6 @@ test("左侧窄栏在载入和重扫时保留插件面板，切回目录恢复�
 });
 
 test("会话目录按产品筛选，切换会话和查看宿主关联时保留桌面列表", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-library-"));
 	const cwd = "D:\\demo";
 	const codex = "019b6000-1111-7000-8000-000000000001";
@@ -1541,8 +1504,7 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	]);
 
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(10_000);
 	const errors: string[] = [];
@@ -1734,7 +1696,6 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 });
 
 test("Claude 搜索保留对话和事件上下文，组合命中只定位到同一次调用的结果", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-search-"));
 	const project = join(root, "claude", "projects", "D--demo");
 	mkdirSync(project, { recursive: true });
@@ -1753,8 +1714,7 @@ test("Claude 搜索保留对话和事件上下文，组合命中只定位到同�
 	}
 	writeFileSync(join(project, sessionId + ".jsonl"), lines.map(row => JSON.stringify({ sessionId, ...row })).join("\n") + "\n");
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 980 } });
 	page.setDefaultTimeout(6000);
 	await page.goto(url);
@@ -1845,7 +1805,6 @@ test("Claude 搜索保留对话和事件上下文，组合命中只定位到同�
 });
 
 test("Claude 同次失败保留两份证据，读取不生成修改版本，累计耗时采用起止区间", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-read-"));
 	const project = join(root, "claude", "projects", "D--demo");
 	mkdirSync(project, { recursive: true });
@@ -1870,8 +1829,7 @@ test("Claude 同次失败保留两份证据，读取不生成修改版本，累�
 	];
 	writeFileSync(join(project, sessionId + ".jsonl"), lines.map(row => JSON.stringify({ sessionId, ...row })).join("\n") + "\n");
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 980 } });
 	page.setDefaultTimeout(8_000);
 	await page.goto(url);
@@ -1929,7 +1887,6 @@ test("Claude 同次失败保留两份证据，读取不生成修改版本，累�
 });
 
 test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以独立定位", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-activity-"));
 	const scope = join(root, "Code", "User", "workspaceStorage", "sample");
 	const chat = join(scope, "chatSessions");
@@ -1987,8 +1944,7 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 			{ type: "textEdit", uri, requestId: "r1", epoch: 3, edits: [{ range, text: "新价" }] }] };
 	writeFileSync(join(edit, "state.json"), JSON.stringify({ version: 2, timeline }));
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 980 } });
 	const errors: string[] = [];
 	page.on("pageerror", e => errors.push(e.message));
@@ -2085,7 +2041,6 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 });
 
 test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型提议只累计一次耗时", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-timing-"));
 	const chat = join(root, "Code", "User", "workspaceStorage", "sample", "chatSessions");
 	mkdirSync(chat, { recursive: true });
@@ -2102,8 +2057,7 @@ test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型�
 		result: { metadata: { toolCallRounds: [round, ...points] } } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ version: 3, sessionId: "demo", requests: [request] }));
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 880 }, deviceScaleFactor: 1.375 });
 	page.setDefaultTimeout(10_000);
 	const errors: string[] = [];
@@ -2277,12 +2231,10 @@ function writeConversation(root: string) {
 }
 
 test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常保留详情与阅读位置", { timeout: 60_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-conversation-"));
 	const ids = writeConversation(root);
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
 	page.setDefaultTimeout(10_000);
 	const errors: string[] = [];
@@ -2619,7 +2571,6 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 });
 
 test("对话在同一条长回复内按标题切换摘要，回到原文和筛选结果时不遮挡正文", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-pinned-"));
 	const thread = "019b6000-1111-7000-8000-000000000004";
 	const folder = join(root, "codex", "sessions", "2026", "01", "02");
@@ -2642,8 +2593,7 @@ test("对话在同一条长回复内按标题切换摘要，回到原文和筛�
 	mkdirSync(folder, { recursive: true });
 	writeFileSync(join(folder, "rollout-2026-01-02T03-04-05-" + thread + ".jsonl"), rows.map((row, ordinal) => JSON.stringify({ ordinal, ...row })).join("\n") + "\n");
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
 	page.setDefaultTimeout(5000);
 	await page.goto(url);
@@ -2720,7 +2670,6 @@ test("对话在同一条长回复内按标题切换摘要，回到原文和筛�
 });
 
 test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮失败和各自的历史位置", { timeout: 45_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-reading-"));
 	const thread = "019b6000-1111-7000-8000-000000000003";
 	const folder = join(root, "codex", "sessions", "2026", "01", "02");
@@ -2767,8 +2716,7 @@ test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮�
 	mkdirSync(folder, { recursive: true });
 	writeFileSync(join(folder, "rollout-2026-01-02T03-04-05-" + thread + ".jsonl"), rows.join("\n") + "\n");
 	const url = await startWorkbench(t, root);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
 	page.setDefaultTimeout(8_000);
 	const chat = page.getByRole("list", { name: "对话内容" });
@@ -2919,7 +2867,6 @@ test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮�
 });
 
 test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeout: 90_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-browser-"));
 	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "scale-test", main: "index.ts" }));
 
@@ -2943,25 +2890,8 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 			}
 		}
 	}`);
-	const child = fork("dist/cli.mjs", ["plugin", "dev", root, "--root", root, "--port", "0", "--no-open"], { execArgv: [], silent: true });
-	const output = createInterface({ input: child.stdout! });
-	t.after(async () => {
-		output.close();
-		if (child.connected) {
-			const stopped = once(child, "exit");
-			child.disconnect();
-			await stopped;
-		}
-		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-	});
-	let url = "";
-	for await (const line of output) {
-		url = /http:\/\/127\.0\.0\.1:\d+\//.exec(line)?.[0] ?? "";
-		if (url) break;
-	}
-	assert.ok(url);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const url = await startCliServer(t, ["plugin", "dev", root, "--root", root], root);
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
@@ -3114,10 +3044,8 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 });
 
 test("浏览器语言、扩展词典与旧链接共用会话定位，离线切换时保留原文和筛选", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath, "请通过 CHROME_PATH 指定 Chromium 浏览器");
 	const url = await startWorkbench(t);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "en-GB", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(6000);
 	const failures: string[] = [];
@@ -3173,9 +3101,7 @@ test("浏览器语言、扩展词典与旧链接共用会话定位，离线切�
 });
 
 test("并行同名代理在合并、展开和反向定位时保留真实调用，切换输入和输出后堆叠柱可选中原响应", { timeout: 30_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-parallel-"));
-	t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "parallel-test", main: "index.ts" }));
 
 	// 两个同名代理同时执行 Read，只有第二个失败，主线与第二个代理同一时刻返回响应
@@ -3206,9 +3132,8 @@ test("并行同名代理在合并、展开和反向定位时保留真实调用�
 			}
 		}
 	}`);
-	const url = await startWorkbench(t, ["plugin", "dev", root, "--root", root]);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const url = await startCliServer(t, ["plugin", "dev", root, "--root", root], root);
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
 	page.setDefaultTimeout(5000);
 	const errors: string[] = [];
@@ -3279,11 +3204,9 @@ test("并行同名代理在合并、展开和反向定位时保留真实调用�
 	assert.deepEqual(errors, []);
 });
 
-test("视窗边缘按实际成员命中重叠条，离屏输出不参与点击，键盘定位保留倍率", async t => {
-	assert.ok(executablePath);
+test("视窗边缘按实际成员命中重叠条，离屏输出不参与点击，键盘定位保留倍率", { timeout: 30_000 }, async t => {
 	const url = await startWorkbench(t, ["--demo"]);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ viewport: { width: 1000, height: 260 } });
 	await page.goto(url + "flame/index.html");
 	const canvas = page.locator("canvas");

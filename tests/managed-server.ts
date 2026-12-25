@@ -1,10 +1,9 @@
-import { strict as assert } from "node:assert";
-import { fork, execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
+import { startCliServer } from "./cli-server.js";
 
 /**
  * 将插件、会话、市场和发行源全部隔离到合成目录，禁用任何线上查询
@@ -22,18 +21,7 @@ export async function managedServer(t: TestContext, ...args: string[]) {
 		CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude"), COPILOT_HOME: join(root, "copilot"),
 		VSCODE_USER_HOME: join(root, "vscode"), UED_HOME: join(root, "ued"),
 	};
-	const child = fork("dist/cli.mjs", ["serve", "--port", "0", "--lang", "en", ...args], { env, silent: true, execArgv: [] });
-	t.after(async () => {
-		if (child.connected) {
-			const stopped = once(child, "exit");
-			child.disconnect();
-			await stopped;
-		}
-		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-	});
-	const [output] = await once(child.stdout!, "data", { signal: AbortSignal.timeout(10000) });
-	const url = /https?:\/\/[^/]+\//.exec(String(output))?.[0];
-	assert.ok(url);
+	const url = await startCliServer(t, ["serve", "--lang", "en", ...args], root, env);
 
 	/**
 	 * 通过独立 CLI 进程修改同一实例

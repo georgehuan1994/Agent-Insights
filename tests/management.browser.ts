@@ -1,18 +1,16 @@
 import { strict as assert } from "node:assert";
 import { join } from "node:path";
 import { test } from "node:test";
-import { chromium, type Route } from "playwright-core";
+import type { Route } from "playwright-core";
 import { create } from "tar";
 import { managedServer } from "./managed-server.js";
-import { executablePath } from "./chromium.js";
+import { launchBrowser } from "./browser.js";
 
 test("管理中心在真实浏览器中上传、授权、卸载、恢复、切换语言并检查更新", { timeout: 60_000 }, async t => {
-	assert.ok(executablePath);
 	const { url, root, cli } = await managedServer(t);
 	const file = join(root, "example.tgz");
 	await create({ file, cwd: "examples/my-agent", gzip: true, prefix: "package/" }, ["index.ts", "package.json"]);
-	const browser = await chromium.launch({ executablePath });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "en-US" });
 	page.setDefaultTimeout(6500);
 	const errors: string[] = [];

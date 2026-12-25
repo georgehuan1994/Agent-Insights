@@ -39,6 +39,7 @@ jobs:
       - run: pnpm check
       - run: pnpm test
       - run: pnpm test:web
+        timeout-minutes: 5
       - name: Pack and inspect all seven packages
         run: node scripts/pack-release.mjs "${{ runner.temp }}/release"
       - name: Verify installed CLI outside the repository

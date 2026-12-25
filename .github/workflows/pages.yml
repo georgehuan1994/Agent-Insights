@@ -37,6 +37,7 @@ jobs:
       - run: pnpm check
       - run: pnpm test
       - run: pnpm test:web
+        timeout-minutes: 5
       - run: pnpm test:pages
 
       # 直接归档通过静态浏览器测试的完整目录，包括 Git 忽略的示例数据库和时间轴资源
