@@ -1,17 +1,13 @@
 import { strict as assert } from "node:assert";
-import { fork } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { chromium } from "playwright-core";
 import type { IOverview, IPage } from "../packages/engine/protocol.js";
-import { executablePath } from "./chromium.js";
+import { launchBrowser } from "./browser.js";
+import { startCliServer } from "./cli-server.js";
 
 test("十万条混合活动的时间轴点击、连续缩放和平移", { timeout: 90_000 }, async t => {
-	assert.ok(executablePath);
 	const root = mkdtempSync(join(tmpdir(), "insights-timeline-"));
 	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "mixed-trace", main: "index.ts" }));
 
@@ -48,25 +44,8 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 		}
 	}`);
 
-	const child = fork("dist/cli.mjs", ["plugin", "dev", root, "--root", root, "--port", "0", "--no-open"], { execArgv: [], silent: true });
-	const output = createInterface({ input: child.stdout! });
-	t.after(async () => {
-		output.close();
-		if (child.connected) {
-			const stopped = once(child, "exit");
-			child.disconnect();
-			await stopped;
-		}
-		rmSync(root, { recursive: true, force: true, maxRetries: 3 });
-	});
-	let url = "";
-	for await (const line of output) {
-		url = /http:\/\/127\.0\.0\.1:\d+\//.exec(line)?.[0] ?? "";
-		if (url) break;
-	}
-	assert.ok(url);
-	const browser = await chromium.launch({ executablePath, headless: true });
-	t.after(() => browser.close());
+	const url = await startCliServer(t, ["plugin", "dev", root, "--root", root], root);
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));

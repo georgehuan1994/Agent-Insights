@@ -2,8 +2,7 @@ import { strict as assert } from "node:assert";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { chromium } from "playwright-core";
-import { executablePath } from "./chromium.js";
+import { launchBrowser } from "./browser.js";
 import { createActivitySession } from "./fixtures/activity.js";
 import { managedServer } from "./managed-server.js";
 
@@ -14,7 +13,6 @@ import { managedServer } from "./managed-server.js";
  * @param withMixedResults 是否在同一轮中加入任务变更、长搜索表达式和 JSON 输出
  */
 async function openEvents(t: TestContext, messages?: Record<string, string>, withMixedResults = false) {
-	assert.ok(executablePath);
 	const { url, root, home } = await managedServer(t);
 	const sample = createActivitySession(root, true, withMixedResults);
 
@@ -23,8 +21,7 @@ async function openEvents(t: TestContext, messages?: Record<string, string>, wit
 		mkdirSync(home, { recursive: true });
 		writeFileSync(join(home, "languages.json"), JSON.stringify([{ name: "日本語", locale: "ja", version: "1.0.0", messages }]));
 	}
-	const browser = await chromium.launch({ executablePath });
-	t.after(() => browser.close());
+	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1840, height: 1360 } });
 	page.setDefaultTimeout(8000);
 	const errors: string[] = [];
