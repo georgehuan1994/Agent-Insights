@@ -215,7 +215,12 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	assert.equal(await page.locator("html").getAttribute("lang"), "en");
 });
 
-test("快速开始按页面语言展示在线演示、本地安装和本地开发，旧书签仍定位到安装说明", async t => {
+const quickStartCommands = [
+	"npm install -g @agent-insights/cli\nainsights",
+	"git clone https://github.com/georgehuan1994/Agent-Insights.git\ncd Agent-Insights\npnpm install --frozen-lockfile"
+];
+
+test("快速开始从各自的 README 展示单语正文和相同命令，旧书签仍定位到安装说明", async t => {
 	const { page } = await visit(t);
 	for (const lang of ["zh-CN", "en"]) {
 		// 原本地演示和会话说明的链接都应定位安装步骤，开发命令使用独立书签
@@ -237,11 +242,14 @@ test("快速开始按页面语言展示在线演示、本地安装和本地开�
 		assert.equal(await development.getByText("F5", { exact: true }).count(), 1);
 		assert.equal(await development.getByText("pnpm dev", { exact: true }).count(), 1);
 
-		// 同一段的两个链接分别指向对应语言的演示，页面只应渲染其中一个
+		// 站点不显示 README 的双语标题、另一种语言的正文或语言切换链接
+		assert.doesNotMatch(await quick.innerText(), lang === "en" ? /\p{Script=Han}/u : /Open the live demo|Local installation|Local development/);
 		const link = quick.locator('a[href*="demo/"]');
 		assert.equal(await link.innerText(), lang === "en" ? "Open the live demo" : "打开在线演示");
 		assert.equal(await link.getAttribute("href"), "../demo/?lang=" + lang);
-		assert.equal(await quick.locator(".terminal").count(), 2);
+		assert.equal(await quick.locator('a[href$="/plugins.md"]').getAttribute("href"),
+			"https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/plugins.md");
+		assert.deepEqual(await quick.locator(".terminal code").allTextContents(), quickStartCommands);
 	}
 });
 
@@ -257,11 +265,7 @@ test("指南的命令按词高亮并原样复制，章节标题随滚动交接�
 	const blocks = page.locator("#quick-start .terminal");
 	assert.deepEqual(await blocks.first().locator(".tok-program").allTextContents(), ["npm", "ainsights"]);
 	assert.deepEqual(await blocks.last().locator(".tok-flag").allTextContents(), ["--frozen-lockfile"]);
-	const commands = [
-		"npm install -g @agent-insights/cli\nainsights",
-		"git clone https://github.com/georgehuan1994/Agent-Insights.git\ncd Agent-Insights\npnpm install --frozen-lockfile"
-	];
-	for (const [index, command] of commands.entries()) {
+	for (const [index, command] of quickStartCommands.entries()) {
 		const block = blocks.nth(index);
 		await block.getByRole("button", { name: "复制命令" }).click();
 		await block.getByRole("status").filter({ hasText: "已复制" }).waitFor();

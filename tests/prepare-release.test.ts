@@ -34,6 +34,8 @@ test("包范围遵循运行依赖、随包资源和构建来源，忽略纯测�
 	assert.deepEqual(changed("apps/site/build.mjs"), []);
 	assert.deepEqual(changed("apps/workbench/static/client.ts"), []);
 	assert.deepEqual(changed("scripts/workbench.mjs"), ["cli"]);
+	assert.deepEqual(changed("README.md"), ["cli"]);
+	assert.deepEqual(changed("README.zh-CN.md"), ["cli"]);
 	assert.deepEqual(changed("market/ja.json"), ["cli"]);
 	for (const path of ["scripts/release.mjs", ".github/workflows/release.yml", "tests/web.browser.ts", "packages/sdk/index.test.ts"]) {
 		assert.deepEqual(changed(path), []);

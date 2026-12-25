@@ -130,6 +130,9 @@ function verifyLibrary(read, manifest) {
  */
 function verifyCli(read, manifest, stage) {
 	assert.deepEqual(manifest.bin, { ainsights: "dist/launcher.mjs" });
+	for (const file of ["README.md", "README.zh-CN.md"]) {
+		assert.ok(read(file).equals(readFileSync(join(root, file))), "随包说明与仓库版本不一致 " + file);
+	}
 	assert.ok(read("CHANGELOG.md").equals(readFileSync(join(root, "CHANGELOG.md"))), "随包更新日志与当前发行记录不一致");
 	assert.match(read(manifest.bin.ainsights).toString(), /^#!\/usr\/bin\/env node\r?\n/);
 	for (const path of [
