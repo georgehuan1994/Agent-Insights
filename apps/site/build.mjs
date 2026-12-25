@@ -20,7 +20,7 @@ const { renderToStaticMarkup } = fromWorkbench("react-dom/server");
 
 // 两种文字共用稳定的章节标识，正文改名时已有书签仍可定位
 const anchors = [
-	"quick-start", "demo-sessions", "try-locally", "local-sessions", "review-a-task",
+	"quick-start", "demo-sessions", "local-sessions", "local-development", "review-a-task",
 	"examples", "claude-code", "codex", "copilot", "find-an-action", "tool-results", "search-context",
 	"unexpected-activity", "repeated-searches", "file-reads", "memory", "compare-runs", "timing",
 	"codex-context", "navigation", "settings"
@@ -62,10 +62,10 @@ function readQuickStart() {
 			continue;
 		}
 
-		// 标题前的中文书签同时用于两种语言的指南
-		const alias = token.raw.match(/^<a name="([\p{L}\p{N}-]+)"><\/a>$/u);
-		if (alias) {
-			legacy.push(alias[1]);
+		// 同一段内的多行书签指向同一标题，合并小节后仍能从旧链接跳转
+		const aliases = token.raw.split("\n").map(line => line.match(/^<a name="([\p{L}\p{N}-]+)"><\/a>$/u)?.[1]);
+		if (aliases.every(Boolean)) {
+			legacy.push(aliases);
 			continue;
 		}
 
@@ -94,8 +94,9 @@ function readGuide() {
 	if (zh.length !== anchors.length || en.length !== anchors.length || zh.some((item, i) => item.depth !== en[i].depth)) {
 		throw new Error("请同步更新中英文指南及其章节锚点");
 	}
-	const legacy = zh.map((item, i) => quick.legacy[i] ?? item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-"));
-	if (new Set([...anchors, ...legacy]).size !== anchors.length * 2) throw new Error("章节锚点重复");
+	const legacy = zh.map((item, i) => quick.legacy[i] ?? [item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-")]);
+	const ids = anchors.concat(legacy.flat());
+	if (new Set(ids).size !== ids.length) throw new Error("章节锚点重复");
 	return { en: english, "zh-CN": chinese, legacy };
 }
 
@@ -133,7 +134,7 @@ function guide(content, preview, lang, t) {
 
 	// 目录始终定位章节的自然起点，避免已吸顶的标题影响锚点和滚动判断
 	renderer.heading = function({ tokens, depth }) {
-		const alias = `<span id="${content.legacy[index]}" class="alias" aria-hidden="true"></span>`;
+		const alias = content.legacy[index].map(name => `<span id="${name}" class="alias" aria-hidden="true"></span>`).join("");
 		const id = anchors[index++];
 		const label = this.parser.parseInline(tokens);
 		const link = `<a href="#${id}">${label}</a>`;
@@ -148,7 +149,8 @@ function guide(content, preview, lang, t) {
 		let href = token.href;
 		if (href.startsWith("docs/workbench.md#")) href = href.slice(href.indexOf("#"));
 		if (href.startsWith("#")) {
-			const anchor = anchors[content.legacy.indexOf(decodeURIComponent(href.slice(1)))];
+			const name = decodeURIComponent(href.slice(1));
+			const anchor = anchors[content.legacy.findIndex(aliases => aliases.includes(name))];
 			if (!anchor) throw new Error("找不到指南中的章节 " + href);
 			href = "#" + anchor;
 		} else if (href.startsWith(published + "demo/")) {
