@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -13,7 +13,8 @@ import { installed, modulePath, plugins, records } from "../apps/cli/plugin-regi
  * @param required 是否要求用户显式绑定 logs，关闭后可验证撤销全部授权
  */
 function fixture(t: TestContext, required = true) {
-	const cwd = mkdtempSync(join(tmpdir(), "ainsights-m1-"));
+	// macOS 的临时目录可经符号链接访问，夹具与 CLI 子进程须从同一物理目录解析相对授权路径
+	const cwd = mkdtempSync(join(realpathSync(tmpdir()), "ainsights-m1-"));
 	t.after(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 4 }));
 	const home = join(cwd, "config");
 	const market = join(cwd, "market.json");
