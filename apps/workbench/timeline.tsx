@@ -1,4 +1,5 @@
-import { getLocale, useLanguageVersion } from "./i18n.ts";
+import { getLanguagePacks, direction } from "../../packages/i18n/index.ts";
+import { getLocale, number, tr, useLanguageVersion } from "./i18n.ts";
 import { quantity, tokenCount, w } from "./messages.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Toolbar } from "radix-ui";
@@ -47,7 +48,7 @@ export function useTimelinePage(data: ILoaded, clock: string | undefined, collap
 				void api<ITimelinePage>("timeline", params, signal).then(next => {
 					if (!signal.aborted) setLayer(next);
 				}).catch(() => {
-					if (!signal.aborted) update({ notice: w("timelineUnavailableReloadTheWorkbench") });
+					if (!signal.aborted) update({ notice: () => w("timelineUnavailableReloadTheWorkbench") });
 				});
 			}, delay ? 120 : 0);
 		}
@@ -73,7 +74,7 @@ export function useTimelinePage(data: ILoaded, clock: string | undefined, collap
  */
 function locateActivity(id: string) {
 	// 图表挂载后仍可切换页签，命中时读取当前视图，避免切换页签重建时间轴
-	select(id, true, { view: useApp.getState().at.view === "对话" ? "对话" : "事件" });
+	select(id, true, { view: useApp.getState().at.view === "conversation" ? "conversation" : "events" });
 }
 
 /**
@@ -219,10 +220,20 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 	// 排序后原位替换，顺序轴上即使有其他同优先级的轨道也不会移动
 	const all = useMemo(() => metric === "output" && input && output ?
 		ordered.map(track => track === input ? output : track) : ordered, [ordered, metric, input, output]);
+	// 同一语言版本共享一份时间轴词典，切换轨道和缩放时避免复制全部资源
+	const frameLanguage = useMemo<NonNullable<IFlameData["language"]>>(() => ({
+		locale: getLocale(), dir: direction(), revision: language,
+		packs: getLanguagePacks().flatMap(pack => {
+			const messages = Object.fromEntries(Object.entries(pack.messages).filter(([key]) => key.startsWith("web.")));
+			return Object.keys(messages).length ? [{ ...pack, messages }] : [];
+		}),
+		compact: { notation: "compact", roundingMode: "trunc" }
+	}), [language]);
 	const source = useMemo<IFlameData>(() => ({
+		language: frameLanguage,
 		sequence, full: axis.full, tracks: all.filter(t => !hide.includes(t.key)),
 		tokenTitles: input && output ? { input: input.title, output: output.title } : undefined
-	}), [sequence, axis, all, hide, input, output]);
+	}), [frameLanguage, sequence, axis, all, hide, input, output]);
 	const tokens = source.tracks.find(t => isTokenMetric(t.visual));
 	const hasMessages = useMemo(() => source.tracks.some(t => t.entries.some(e => e.role)), [source]);
 
@@ -289,7 +300,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 	 * 显示分析区间端点，时间轴以首个活动为原点
 	 * @param n 时钟坐标或从 1 开始的活动序号
 	 */
-	const fmt = (n: number) => sequence ? "#" + Math.round(n) : duration(n - axis.full[0]);
+	const fmt = (n: number) => sequence ? "#" + number(Math.round(n)) : duration(n - axis.full[0]);
 	const rangeLabel = range && fmt(range[0]) + " – " + fmt(range[1]);
 
 	/**
@@ -341,14 +352,14 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 			</button>}
 			renderItem={name => name === "sequence" ? w("sequence") : name === "unix" ? w("timeline") : <span className="truncate" title={name}>{name}</span>}
 			content={<div className="flame-wrap">
-				<iframe title={w("executionTracks")} key={getLocale()} src="./flame/index.html" onLoad={e => {
+				<iframe title={w("executionTracks")} src="./flame/index.html" onLoad={e => {
 					const next = (e.currentTarget.contentWindow as TFlameWindow | null)?.flame;
 					setApi(next); setError(!next);
 				}}/>
 				{(error || !source.tracks.length) && <div className="empty">{error ? w("timelineUnavailableYouCanStillBrowseActivities") : all.length ? w("showTracksInManageTracks") : w("noActivitiesOnThisClock")}</div>}
 			</div>}>
 			{rangeLabel && <div className="range-slot">
-				<button className="range" aria-label={w("clearSelection")} title={w("clearSelection2") + rangeLabel} onClick={() => move({ range: undefined })}>
+				<button className="range" aria-label={w("clearSelection")} title={tr("web.clearSelectedRange", "清除分析区间 · {range}", "Clear selection · {range}", { range: rangeLabel })} onClick={() => move({ range: undefined })}>
 					<span className="mono truncate">{rangeLabel}</span><X/>
 				</button>
 			</div>}
@@ -360,8 +371,8 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 						<label><Checkbox.Root className="checkbox" checked={!hide.includes(t.key)} onCheckedChange={visible => toggleTrack(t, visible === true)}>
 							<Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
 						<span className="truncate">{t.title}</span><i/><small>{t.entries.length.toLocaleString(getLocale())}</small></label>
-						<IconButton label={w("moveUp") + t.title} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
-						<IconButton label={w("moveDown") + t.title} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
+						<IconButton label={tr("web.moveTrackUp", "上移{name}", "Move up {name}", { name: t.title })} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
+						<IconButton label={tr("web.moveTrackDown", "下移{name}", "Move down {name}", { name: t.title })} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
 					</div>)}
 					{marks.map(id => {
 						const row = data.byId.get(id);
@@ -386,7 +397,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 				{tokens ? <> · {tokens.title} <span className="output-key">{w("mainAssistant")}</span> <span className="output-key child">{w("subagent")}</span></>
 					: hasMessages && <> · <span style={{ color: "var(--accent)" }}>{w("user2")}</span>　<span style={{ color: "var(--positive)" }}>{w("assistant2")}</span></>}
 				{" · " + gestures}</>}</div>
-		{cluster.length > 0 && <Dialog title={w("selectActivity") + quantity("items", cluster.length)} onClose={() => setCluster([])}>
+		{cluster.length > 0 && <Dialog title={tr("web.activityPicker", "选择活动 · {items}", "Select activity · {items}", { items: quantity("items", cluster.length) })} onClose={() => setCluster([])}>
 			<div className="scroll">{cluster.slice(0, limit).map(({ id, value, child, cached, created }) => {
 				const row = data.byId.get(id);
 				return row && <button key={id} className="stretch" title={timelineLabel(data, row, true)} onClick={() => {locateActivity(id); setCluster([]);}}>

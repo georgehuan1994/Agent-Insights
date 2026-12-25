@@ -1,4 +1,4 @@
-import { initializeLanguage, languageQuery, setWebLanguagePacks, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
+import { initializeLanguage, languageQuery, refreshWebLanguages, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
 import { localizedContributions, pluginText, quantity, sessionTitle, w } from "./messages.ts";
 import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -301,7 +301,7 @@ function App() {
 	// 来源检查失败时保留上次确认的版本，恢复后再决定是否展示更新
 	const field = checkError ? "checkError" : summaryError && !summaryError.dismissed ? "summaryError" : "change";
 	const warning = state[field];
-	const message = error || notice || (!warning?.dismissed && warning?.message);
+	const message = error?.() || notice?.() || (!warning?.dismissed && warning?.message());
 
 	/** 只关闭当前可见的提示，避免其他消息遮挡期间误确认来源更新 */
 	function dismiss() {
@@ -400,7 +400,7 @@ function App() {
 					<small className="truncate">{current.workspace?.split(/[\\/]/).filter(Boolean).at(-1) || current.agent}</small><span className="slash">/</span>
 					<span className="truncate" title={title}>{title}</span>
 					{current.entries.length > 1 && <select aria-label={w("entryPoint")} value={at.entry} onChange={e => open(e.target.value)}>
-						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{pluginText(entry.title ?? w("entry") + (i + 1), entry.titleMessage)}</option>)}
+						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{pluginText(entry.title ?? tr("web.entryNumber", "入口 {index}", "Entry {index}", { index: i + 1 }), entry.titleMessage)}</option>)}
 					</select>}
 				</div>}
 				<i/>
@@ -452,10 +452,10 @@ function App() {
 				{data && <><span>{quantity("activities", data.snap.count)}</span><span>{quantity("actors", data.info.actors.length)}</span>
 					{(data.info.issues ?? failures.count) > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>
 						{data.page ? quantity("issues", data.info.issues ?? 0) : failures.label}</span>}
-					<button onClick={() => switchView("统计")}>{issues > 0 && <Warning className="warn"/>}
+					<button onClick={() => switchView("stats")}>{issues > 0 && <Warning className="warn"/>}
 						{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}
 					</button>
-					<i/><span className="mono truncate" title={data.snap.id}>{w("snapshot2")}{data.snap.id.slice(0, 8)} · {duration(data.snap.elapsed)}</span></>}
+					<i/><span className="mono truncate" title={data.snap.id}>{tr("web.snapshotId", "快照 {id}", "Snapshot {id}", { id: data.snap.id.slice(0, 8) })} · {duration(data.snap.elapsed)}</span></>}
 				{busy && <span role="status">{state.stage ? progressLabel(state.stage) : w("loading2")}</span>}
 				{busy && state.stage && data && <button onClick={cancelLoad}>{w("cancelRead")}</button>}
 				{data?.info.pending && <span>{w("analyzing")}</span>}
@@ -468,7 +468,7 @@ function App() {
 
 // 首屏使用离线内置文案，市场资源加载失败时不阻断会话浏览
 initializeLanguage();
-void api<ILanguagePack[]>("languages", {}).then(setWebLanguagePacks).catch(() => undefined);
+void refreshWebLanguages(() => api<ILanguagePack[]>("languages", {})).catch(() => undefined);
 createRoot(document.getElementById("root")!).render(
 	<IconContext.Provider value={iconDefaults}>{embedded ? <Example/> : <App/>}</IconContext.Provider>
 );

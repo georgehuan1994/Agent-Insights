@@ -1,3 +1,4 @@
+import { extendExplanation, indexed, localized, localizePreview, phrase, translations } from "./translations.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
@@ -79,8 +80,8 @@ function argumentsOf(value: unknown): any {
  * 解释工作台保存的响应枚举，未知编号仍由原字段展示
  * @param value 请求的 modelState.value 或索引的 lastResponseState
  */
-export function responseStatus(value: unknown): string | undefined {
-	if (typeof value === "number" && Number.isInteger(value)) return ["进行中", "完成", "已取消", "失败", "等待输入"][value];
+export function responseStatus(value: unknown) {
+	if (typeof value === "number" && Number.isInteger(value)) return (["inProgress", "complete", "canceled", "failed", "waitingForInput"] as const)[value];
 }
 
 /**
@@ -108,7 +109,9 @@ function card(entity: IEntity, part: TRecordData): void {
 
 	// 原始命令用于核对模型提议，展示文案和编辑版本不能单独证明实际执行的命令
 	entity.kind = terminal ? "command" : delegate ? "agent" : "tool";
-	entity.title = command || markdown(data.description) || markdown(part.invocationMessage) || markdown(part.toolId) || "工具卡片";
+	const title = command || markdown(data.description) || markdown(part.invocationMessage) || markdown(part.toolId);
+	if (title) entity.title = title;
+	else Object.assign(entity, localized("title", "toolCard"));
 
 	// 只保留卡片明确报告的时点，结束时间倒退时仍可定位开始时间
 	entity.start = timestamp(part.startedAt);
@@ -127,19 +130,19 @@ function card(entity: IEntity, part: TRecordData): void {
 	const fields = parameters(input, data);
 	const attrs = entity.attributes!;
 	Object.assign(attrs, {
-		track: entity.kind, confirmationLabel: confirmationLabel(part.isConfirmed),
-		explanation: terminal ? "终端卡片分别记录原始命令、可能的编辑版本和执行结果，显示文本不一定等于实际执行内容"
-			: delegate ? "工作台记录的子代理任务，依据委派标识关联同一请求中的子工具"
-			: "工作台保存的工具卡片，确认方式和卡片结束标记都不能单独证明调用成功",
+		track: entity.kind, ...confirmationLabel(part.isConfirmed),
+		...localized("explanation", terminal ? "theTerminalCardRecordsTheOriginal"
+			: delegate ? "theWorkbenchLinksSubagentTasksTo"
+			: "theSavedToolCardSConfirmation"),
 		toolId: part.toolId, toolName: part.toolId, toolCallId: part.toolCallId, subAgentInvocationId: part.subAgentInvocationId,
 		confirmation: protectToolData(part.isConfirmed), complete: part.isComplete, error, command, exitCode,
 		resultError: typeof part.resultError === "boolean" ? part.resultError : undefined,
 		userEdited: markdown(data.commandLine?.userEdited), toolEdited: markdown(data.commandLine?.toolEdited),
 		forDisplay: markdown(data.commandLine?.forDisplay), cwd: resource(data.cwd), terminalCommandId: visible(data.terminalCommandId),
 		isBackground: data.isBackground, description: markdown(data.description), pastTenseMessage: markdown(part.pastTenseMessage),
-		input, output, ...fields, inputSource: input != null ? "工作台卡片" : undefined,
-		parameterSource: parameterFields.some(key => fields[key] != null) ? "工作台卡片" : undefined,
-		outputSource: output != null ? "工作台卡片" : undefined,
+		input, output, ...fields, ...(input != null ? { inputFromHost: true, ...localized("inputSource", "workbenchCard") } : {}),
+		...(parameterFields.some(key => fields[key] != null) ? localized("parameterSource", "workbenchCard") : {}),
+		...(output != null ? localized("outputSource", "workbenchCard") : {}),
 		truncated: data.terminalCommandOutput?.truncated, agentName: visible(data.agentName), model: visible(data.modelId ?? data.modelName),
 	});
 	entity.previewMessages = describeTool(attrs, false, entity.title);
@@ -170,16 +173,16 @@ function location(value: any) {
 function contextFields(item: TRecordData, attachment: boolean) {
 	// 图片只发布附件类别和粘贴标记，不传入原图、文件地址或剪贴板内容
 	if (attachment && item.kind === "image") {
-		return { materialKind: "image", sourceType: "variableData.variables", displayName: "图片附件",
+		return { materialKind: "image", sourceType: "variableData.variables", ...localized("displayName", "imageAttachment"),
 			name: undefined, isPasted: typeof item.isPasted === "boolean" ? item.isPasted : undefined,
-			explanation: "本次请求包含图片，只保留附件位置和已知来源，图像内容已遮盖", masked: true };
+			...localized("explanation", "theRequestIncludesAnImageOnly"), masked: true };
 	}
 	const reference = item.reference;
 	const file = ["file", "folder", "directory", "workspace", "promptFile"].includes(item.kind);
 	const value = attachment ? file ? item.value : undefined : reference?.value ?? reference;
 	const name = resource(markdown(item.name) ?? markdown(reference?.variableName));
 	const status = item.options?.status?.kind;
-	const availability = Number.isInteger(status) ? [undefined, "完整", "部分", "省略"][status] : undefined;
+	const availability = Number.isInteger(status) ? ([undefined, "complete2", "partial", "omitted"] as const)[status] : undefined;
 
 	// 粘贴文本、图片和提示文件可能内嵌全文，只允许已确认的地址结构或文件地址字符串
 	const address = typeof value === "string" ? /^(?:file|vscode-remote):\/\//i.test(value) ? value : undefined :
@@ -188,10 +191,12 @@ function contextFields(item: TRecordData, attachment: boolean) {
 	return {
 		materialKind: visible(item.kind), name, ...fields, automaticallyAdded: item.automaticallyAdded,
 		sourceType: attachment ? "variableData.variables" : "contentReferences",
-		displayName: attachment ? fields.range ? "输入附件选区" : "输入附件" : "响应引用",
-		explanation: attachment ? "请求携带的上下文材料，仅列出可核实的名称、地址和文档选区"
-			: "响应中报告的资源引用，不能据此判断工具已读取内容或模型获得了完整文件",
-		referenceStatus: status, availability, preview: [fields.preview || name || item.kind, availability].filter(Boolean).join(" · "),
+		...localized("displayName", attachment ? fields.range ? "attachmentSelection" : "inputAttachment" : "responseReference"),
+		...localized("explanation", attachment ? "onlyVerifiableNamesResourceAddressesAnd"
+			: "aResponseReferencedThisResourceA"),
+		referenceStatus: status, availabilityKey: availability, availability: availability && translations[availability].zh,
+		previewOriginal: availability ? fields.preview || name || visible(item.kind) : undefined,
+		preview: [fields.preview || name || item.kind, availability && translations[availability].zh].filter(Boolean).join(" · "),
 	};
 }
 
@@ -233,32 +238,32 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				const text = protectedPart(part) ? undefined : markdown(raw) ?? markdown(part.content);
 				if (!text?.trim()) {
 					attrs.masked = protectedPart(part) || protectedPart(part.content);
-					attrs.displayName = attrs.masked ? "受保护的响应片段" : "空白响应片段";
-					attrs.explanation = "未发现可展示的正文，仅保留响应位置";
+					Object.assign(attrs, localized("displayName", attrs.masked ? "protectedResponseFragment" : "emptyResponseFragment"));
+					Object.assign(attrs, localized("explanation", "noVisibleTextOnlyTheResponse"));
 					break;
 				}
 				entity.type = "event";
 				entity.kind = "message.assistant";
 				entity.title = "Copilot";
 				entity.text = text;
-				attrs.explanation = "工作台按响应片段顺序保存的助手发言";
+				Object.assign(attrs, localized("explanation", "assistantTextSavedInFragmentOrder"));
 				break;
 			}
 			case "mcpServersStarting":
-				attrs.displayName = "正在启动 MCP 服务器";
-				attrs.explanation = "工作台记录了 MCP 服务器启动阶段，无法据此判断是否已启动成功";
+				Object.assign(attrs, localized("displayName", "startingMcpServer"));
+				Object.assign(attrs, localized("explanation", "serverStartupRecordedCompletionIsUnconfirmed"));
 				attrs.track = "event";
 				break;
 			case "thinking":
-				attrs.displayName = "思考片段";
-				attrs.explanation = "仅保留片段在响应中的位置，思考内容已遮盖";
+				Object.assign(attrs, localized("displayName", "thinkingFragment"));
+				Object.assign(attrs, localized("explanation", "onlyTheFragmentPositionIsRetained"));
 				attrs.masked = true;
 				break;
 			case "undoStop":
-				entity.title = "撤销边界";
+				Object.assign(entity, localized("title", "undoBoundary"));
 				attrs.undoStopId = part.id;
 				attrs.track = "file";
-				attrs.explanation = "用于关联同一请求的编辑检查点，不能据此判定发生了撤销操作";
+				Object.assign(attrs, localized("explanation", "linksEditCheckpointsInTheSame"));
 				break;
 			case "inlineReference": {
 				// 符号引用把文档范围放在 location 中，普通引用可直接指向 URI
@@ -267,16 +272,16 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				const referenceName = resource(visible(part.name) ?? visible(ref?.name));
 				const target = location(ref?.location ?? ref ?? part.uri);
 				Object.assign(attrs, target, {
-					displayName: "行内引用", referenceName, preview: [referenceName, target.preview].filter(Boolean).join(" · "),
-					explanation: "助手正文中的资源位置，不代表执行了读取操作",
+					...localized("displayName", "inlineReference"), referenceName, preview: [referenceName, target.preview].filter(Boolean).join(" · "),
+					...localized("explanation", "aResourceLocationInTheAssistant"),
 				});
 				break;
 			}
 			case "codeblockUri":
 				Object.assign(attrs, location(part.uri), {
-					displayName: part.isEdit === true ? "编辑目标文件" : "代码块位置", track: "file",
+					...localized("displayName", part.isEdit === true ? "editTarget" : "codeBlockLocation"), track: "file",
 					isEdit: typeof part.isEdit === "boolean" ? part.isEdit : undefined,
-					explanation: "代码块指向的资源，编辑结果需核对同一请求的编辑组和文件时间线",
+					...localized("explanation", "resourceReferencedByACodeBlock"),
 				});
 				break;
 			case "textEditGroup":
@@ -286,17 +291,18 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				const editCount = batches?.reduce((sum: number, batch: unknown[]) => sum + batch.length, 0);
 				const target = location(part.uri);
 				Object.assign(attrs, target, {
-					displayName: category === "textEditGroup" ? "文本编辑组" : "笔记本编辑组",
-					track: "file", explanation: "响应中的编辑分组，实际生效范围需核对编辑时间线和当前游标",
+					...localized("displayName", category === "textEditGroup" ? "textEditGroup" : "notebookEditGroup"),
+					track: "file", ...localized("explanation", "responseEditGroupCheckTheEdit"),
 					editGroups: batches?.length, editCount, done: typeof part.done === "boolean" ? part.done : undefined,
-					preview: [editCount === undefined ? undefined : editCount + " 处修改", target.preview].filter(Boolean).join(" · "),
+					preview: [editCount === undefined ? undefined : indexed("modificationCount", { count: editCount }), target.preview].filter(Boolean).join(" · "),
 				});
+				if (editCount !== undefined) localizePreview(entity, target.preview, phrase("modificationCount", { count: editCount }));
 				break;
 			}
 			case "questionCarousel": {
-				entity.title = "提问";
+				Object.assign(entity, localized("title", "question"));
 				attrs.track = "event";
-				attrs.explanation = "工作台展示的问题组，仅核对问题标识和答复条数，已使用标记不能证明每题均已作答";
+				Object.assign(attrs, localized("explanation", "questionIdsAndAnswerCountsAre"));
 				if (protectedPart(part)) {
 					attrs.masked = true;
 					break;
@@ -314,15 +320,17 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				}
 				attrs.preview = [attrs.questionCount !== undefined ? attrs.questionCount + " 个问题" : undefined,
 					attrs.responseCount !== undefined ? attrs.responseCount + " 条答复记录" : undefined, attrs.questions[0]].filter(Boolean).join(" · ");
+				localizePreview(entity, attrs.questions[0], attrs.questionCount !== undefined ? phrase("questionCount", { count: attrs.questionCount }) : undefined,
+					attrs.responseCount !== undefined ? phrase("replyCount", { count: attrs.responseCount }) : undefined);
 				break;
 			}
 			case "confirmation": {
 				// 继续执行的确认卡只报告请求的轮次上限，不能由按钮或使用标记推断实际选择
 				const limit = part.data?.copilotRequestedRoundLimit;
 				const roundLimit = Number.isSafeInteger(limit) && limit > 0 && !protectedPart(part) ? limit : undefined;
-				entity.title = roundLimit !== undefined ? "请求继续执行" : "操作确认";
+				Object.assign(entity, localized("title", roundLimit !== undefined ? "requestContinuation" : "confirmAction"));
 				attrs.track = "event";
-				attrs.explanation = "工作台保存的确认提示，是否已使用不能说明用户选择了哪个操作";
+				Object.assign(attrs, localized("explanation", "savedConfirmationPromptTheUsedFlag"));
 				if (protectedPart(part)) {
 					attrs.masked = true;
 					break;
@@ -332,10 +340,13 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				if (typeof part.isUsed === "boolean") attrs.isUsed = part.isUsed;
 				attrs.preview = [roundLimit !== undefined ? "请求上限 " + roundLimit + " 轮" : markdown(part.title),
 					attrs.isUsed === true ? "已使用" : attrs.isUsed === false ? "未使用" : undefined].filter(Boolean).join(" · ");
+				localizePreview(entity, roundLimit === undefined ? markdown(part.title) : undefined,
+					roundLimit !== undefined ? phrase("requestedLimit", { count: roundLimit }) : undefined,
+					typeof attrs.isUsed === "boolean" ? phrase(attrs.isUsed ? "used" : "unused") : undefined);
 				break;
 			}
 			default:
-				if (!describePart(part, attrs)) attrs.explanation = "未识别的工作台响应片段，保留原始类型和保存位置";
+				if (!describePart(part, attrs, entity)) Object.assign(attrs, localized("explanation", "unknownWorkbenchResponseFragmentOriginalType"));
 				break;
 		}
 
@@ -367,8 +378,8 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				trace.relations.push({ from: entity.id, to: tool.id, kind: "references", confidence: "confirmed" });
 				if (!parent && typeof agent === "string" && agent) {
 					parent = agent;
-					attrs.explanation += "。子代理归属来自同一交互标识的提问工具";
-					entity.evidence.push({ ...tool.evidence[0]!, label: "子代理归属 · 提问工具" });
+					extendExplanation(attrs, "relatedQuestion");
+					entity.evidence.push({ ...tool.evidence[0]!, ...localized("label", "subagentAttributionQuestionTool") });
 				}
 			}
 		}
@@ -379,15 +390,15 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 		let ancestor = agents.length === 1 ? agents[0]!.id : undefined;
 		while (ancestor && ancestor !== entity.id) ancestor = parents.get(ancestor);
 		if (ancestor === entity.id) {
-			trace.diagnostics.push({ entity: entity.id, message: "子代理归属构成循环，停止展开", candidates: agents.map(item => item.id) });
+			trace.diagnostics.push({ entity: entity.id, ...localized("message", "cycleInSubagentAttributionFurtherExpansion"), candidates: agents.map(item => item.id) });
 		} else if (parent && agents.length === 1) {
 			owner = agents[0]!;
 			parents.set(entity.id, owner.id);
 			entity.actor = owner.id;
-			const indirect = entity.evidence.some(ref => ref.label?.startsWith("子代理归属 · "));
+			const indirect = entity.evidence.some(ref => ref.labelMessage?.key === "subagentAttributionQuestionTool" || ref.labelMessage?.key === "subagentAttributionEditTarget");
 			trace.relations.push({ from: owner.id, to: entity.id, kind: "delegates", confidence: indirect ? "inferred" : "confirmed" });
 		} else if (parent) {
-			trace.diagnostics.push({ entity: entity.id, message: "子代理调用缺失或不唯一", candidates: agents.map(item => item.id) });
+			trace.diagnostics.push({ entity: entity.id, ...localized("message", "subagentCallMissingOrAmbiguous"), candidates: agents.map(item => item.id) });
 		}
 		trace.relations.push({ from: owner.id, to: entity.id, kind: "contains", confidence: "confirmed" });
 	}
@@ -434,11 +445,12 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		const model = round.modelId ?? turn.attributes?.model;
 		const toolCount = Array.isArray(round.toolCalls) ? round.toolCalls.length : undefined;
 		const attrs = { roundId: round.id, model, output: markdown(round.response), roundTimestamp,
-			sourceType: "toolCallRounds", explanation: "模型在本轮生成的响应和工具提议，记录时刻不代表调用持续时间",
+			sourceType: "toolCallRounds", ...localized("explanation", "modelResponsesAndToolProposalsIn"),
 			preview: [model, toolCount === undefined ? undefined : toolCount + " 项工具提议"].filter(Boolean).join(" · ") };
 		const entity: IEntity = { id, type: "span", kind: "model", title: "模型轮次 " + (position + 1), actor: turn.actor,
-			titleMessage: { key: "numberedModelTurn", defaultMessage: "模型轮次 {index}", args: { index: position + 1 } },
+			titleMessage: { key: "numberedModelTurn", defaultMessage: translations.numberedModelTurn.en, args: { index: position + 1 } },
 			start: roundTimestamp, sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, projected(attrs)) };
+		if (toolCount !== undefined) localizePreview(entity, model, phrase("toolProposalCount", { count: toolCount }));
 		trace.entities.push(entity);
 		index(rounds, round.id, entity);
 		trace.relations.push({ from: turn.id, to: id, kind: "contains", confidence: "confirmed" });
@@ -452,12 +464,14 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 			const input = protectToolData(argumentsOf(call.arguments));
 			const output = toolOutput(result);
 			const info = { toolCallId: full, toolId: call.name, input, output, ...parameters(input),
-				inputSource: input != null ? "模型工具提议" : undefined, outputSource: output != null ? "模型工具结果" : undefined,
+				...(input != null ? localized("inputSource", "modelToolProposal") : {}), ...(output != null ? localized("outputSource", "modelToolResult") : {}),
 				subAgentInvocationId: call.subAgentInvocationId, track: "model",
-				explanation: "模型提出的工具调用，返回内容按完整调用标识查找，提议本身不代表已执行" };
+				...localized("explanation", "toolProposedByTheModelResults") };
 			const previewMessages = describeTool(info, true);
+			const name = markdown(call.name);
 			const proposal: IEntity = { id: id + "/call/" + i + "/" + fingerprint([full, call.name]), type: "event",
-				kind: "copilot.toolCall", title: markdown(call.name) ?? "模型工具调用", attributes: info, actor: turn.actor, previewMessages,
+				kind: "copilot.toolCall", ...(name === undefined ? localized("title", "modelToolCall") : { title: name }),
+				attributes: info, actor: turn.actor, previewMessages,
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
 			if (result) proposal.evidence.push(...log.evidence([...root, "toolCallResults", full], { output }));
 			trace.entities.push(proposal);
@@ -485,17 +499,23 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 			? fingerprint([toolCallRoundId, summary.text, duration]) : undefined;
 		const matches = signature ? previous.get(signature) : undefined;
 		const duplicate = matches?.length === 1 && isDeepStrictEqual(matches[0]!.attributes?.usage, usage) ? matches[0] : undefined;
-		const status = outcome === "success" ? "成功" : outcome === "failed" ? "失败" : undefined;
+		const status = outcome === "success" ? "success" : outcome === "failed" ? "failed" : undefined;
+		const origin = source === "foreground" ? "foreground" : source === "background" ? "background" : undefined;
+		const summaryCount = count(numRounds);
 		const fields = { toolCallRoundId, source, outcome, summarizationMode, numRounds, numRoundsSinceLastSummarization, usage,
 			model: visible(summary.model), contextLengthBefore: count(summary.contextLengthBefore) };
 		const attrs = { ...fields, sourceType: i < 0 ? "metadata.summary" : "metadata.summaries", track: "model",
-			explanation: "模型为后续请求整理历史上下文，所列用量属于摘要生成过程，摘要正文不展示。仅有耗时的记录不推算起止时刻",
-			preview: [duplicate && "疑似重复记录", source === "foreground" ? "前台" : source === "background" ? "后台" : undefined,
-				count(numRounds) !== undefined ? numRounds + " 轮" : undefined, status].filter(Boolean).join(" · ") || "仅记录摘要位置" };
+			...localized("explanation", "theModelSummarizedPreviousContextUsage"),
+			preview: [duplicate && translations.possibleDuplicate.zh, origin && translations[origin].zh,
+				summaryCount !== undefined ? indexed("summaryRounds", { count: summaryCount }) : undefined, status && translations[status].zh]
+				.filter(Boolean).join(" · ") || translations.summaryLocationOnly.zh };
 		const id = turn.id + "/summary/" + (i < 0 ? "legacy" : i);
 		const ref = i < 0 ? [...root, "summary"] : [...root, "summaries", i];
-		const entity: IEntity = { id, title: "上下文摘要", type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
+		const entity: IEntity = { id, ...localized("title", "contextSummary"), type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
 			sequence: trace.entities.length, duration, evidence: log.evidence(ref, { ...fields, durationMs: duration }) };
+		localizePreview(entity, undefined, duplicate && phrase("possibleDuplicate"), origin && phrase(origin),
+			summaryCount !== undefined ? phrase("summaryRounds", { count: summaryCount }) : undefined, status && phrase(status),
+			!duplicate && !origin && summaryCount === undefined && !status ? phrase("summaryLocationOnly") : undefined);
 		trace.entities.push(entity);
 		if (signature) index(previous, signature, entity);
 		if (duplicate) trace.relations.push({ from: id, to: duplicate.id, kind: "references", confidence: "inferred" });
@@ -503,7 +523,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		if (!toolCallRoundId) continue;
 		const targets = rounds.get(toolCallRoundId) ?? [];
 		if (targets.length === 1) trace.relations.push({ from: id, to: targets[0]!.id, kind: "summarizes", confidence: "confirmed" });
-		else trace.diagnostics.push({ entity: id, message: "摘要轮次缺失或不唯一", candidates: targets.map(item => item.id) });
+		else trace.diagnostics.push({ entity: id, ...localized("message", "summaryTurnMissingOrAmbiguous"), candidates: targets.map(item => item.id) });
 	}
 	return issued;
 }
@@ -544,21 +564,27 @@ function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, tu
 function observation(change: IQueueChange, turn?: IEntity): IEntity {
 	const { previousValue, currentValue, ref } = change;
 	const sourceType = turn ? "modelState" : "pendingRequests";
-	const title = turn ? currentValue === 4 ? "等待输入" : currentValue === 0 ? "恢复执行" : "等待结束" : "待处理请求";
-	const explanation = turn ? "工作台在本次请求中更新了响应状态，记录可能晚于后续请求，未提供该阶段的耗时"
-		: "会话的待处理请求数量发生变化，数量减少不能证明请求已发送或已取消";
-	const preview = turn ? responseStatus(previousValue) + " → " + responseStatus(currentValue)
+	const title = turn ? currentValue === 4 ? "waitingForInput" : currentValue === 0 ? "resumeExecution" : "waitEnded" : "pendingRequests";
+	const explanation = turn ? "updatedResponseStatusThisRecordCan"
+		: "thePendingRequestCountChangedA";
+	const previous = responseStatus(previousValue), current = responseStatus(currentValue);
+	const preview = turn ? (previous ? translations[previous].zh : previousValue) + " → " + (current ? translations[current].zh : currentValue)
 		: (change.delivery === "steering" ? "补充输入 · " : "") + previousValue + " → " + currentValue;
-	const displayName = turn ? undefined : currentValue > previousValue ? "请求入队" : "待处理请求减少";
+	const displayName = turn ? undefined : currentValue > previousValue ? "requestQueued" : "fewerPendingRequests";
 	const data = { previousValue, currentValue, requestId: turn?.attributes?.requestId, delivery: change.delivery };
-	return {
+	const event: IEntity = {
 		id: (turn ? turn.id + "/" : "") + sourceType + "/" + ref.line,
-		kind: "copilot." + sourceType, title, type: "observation", actor: turn?.actor,
+		kind: "copilot." + sourceType, ...localized("title", title), type: "observation", actor: turn?.actor,
 		// 合并前暂存所属请求和输入消息之后的最早插入位置，避免请求被整体重写后状态先于请求
 		sequence: turn ? turn.sequence + 2 : 0,
-		attributes: { ...data, displayName, sourceType, track: "event", explanation, preview },
+		attributes: { ...data, ...(displayName ? localized("displayName", displayName) : {}), sourceType, track: "event", ...localized("explanation", explanation), preview },
 		evidence: [{ ...ref, projected: true, raw: JSON.stringify(data) }],
 	};
+	if (turn) localizePreview(event, undefined, phrase("statusChange", {
+		before: previous ? { key: previous } : String(previousValue), after: current ? { key: current } : String(currentValue),
+	}));
+	else if (!turn && change.delivery === "steering") localizePreview(event, undefined, phrase("queueChange", { before: previousValue, after: currentValue }));
+	return event;
 }
 
 /**
@@ -596,7 +622,7 @@ function mergeHistory(trace: TTrace, history: IEntity[]): void {
 		}
 		bound = Math.min(bound, line);
 		for (const ref of entity.evidence) {
-			if ((ref.label === "已替换的卡片" || ref.label === "较早的提问") && ref.line !== undefined) bound = Math.min(bound, ref.line);
+			if ((ref.labelMessage?.key === "supersededCard" || ref.labelMessage?.key === "previousQuestion") && ref.line !== undefined) bound = Math.min(bound, ref.line);
 		}
 		lines[i] = bound;
 	}
@@ -630,7 +656,7 @@ export function conversation(trace: TTrace, log: Replay): void {
 	for (const [row, request] of list(log.state?.requests).entries()) {
 		// 保持原请求下标，跳过已删除或损坏的槽位
 		if (request !== record(request)) {
-			trace.diagnostics.push({ message: "请求槽位无有效对象", evidence: log.evidence(["requests", row]) });
+			trace.diagnostics.push({ ...localized("message", "invalidObjectInRequestSlot"), evidence: log.evidence(["requests", row]) });
 			continue;
 		}
 		const actor = markdown(request.agent?.id) || "Copilot";
@@ -646,10 +672,10 @@ export function conversation(trace: TTrace, log: Replay): void {
 		const metadata = record(request.result?.metadata);
 		const status = responseStatus(modelState?.value);
 		const attrs = { requestId, responseId, responseTimestamp, model: modelId, mode: modeInfo?.kind, isSystemInitiated,
-			state: modelState?.value, responseStatus: status, timeSpentWaiting, promptTokens, completionTokens, lastCallCompletionTokens,
+			state: modelState?.value, ...(status && localized("responseStatus", status)), timeSpentWaiting, promptTokens, completionTokens, lastCallCompletionTokens,
 			cachedTokens, promptTokenDetails, sourceType: "requests",
-			explanation: "一次工作台请求可含多轮模型调用。响应记录时间不代表完成时间，实际耗时以工作台的耗时读数为准",
-			preview: [isSystemInitiated ? "系统发起" : undefined, modelId, modeInfo?.kind, status].filter(Boolean).join(" · "),
+			...localized("explanation", "oneWorkbenchRequestCanIncludeMultiple"),
+			preview: [isSystemInitiated ? "系统发起" : undefined, modelId, modeInfo?.kind, status && translations[status].zh].filter(Boolean).join(" · "),
 			outputBuffer, copilotCredits, modelTotals, latestModelCall: request.latestModelCall, usage: metadata.usage,
 			metadataPromptTokens: count(metadata.promptTokens), metadataCompletionTokens: count(metadata.completionTokens ?? metadata.outputTokens),
 			timings: request.result?.timings, error: request.result?.errorDetails };
@@ -659,18 +685,19 @@ export function conversation(trace: TTrace, log: Replay): void {
 
 		// 超长输入只在消息中发布，避免在宿主遮盖前将凭据截成未受保护的标题片段
 		const turn: IEntity = { id, type: "span", kind: "turn", actor, title: input && input.length <= 100 ? input : "请求 " + (row + 1),
-			titleMessage: input && input.length <= 100 ? undefined : { key: "numberedRequest", defaultMessage: "请求 {index}", args: { index: row + 1 } },
+			titleMessage: input && input.length <= 100 ? undefined : { key: "numberedRequest", defaultMessage: translations.numberedRequest.en, args: { index: row + 1 } },
 			start: timestamp(request.timestamp), end: timestamp(modelState?.completedAt), duration: count(request.elapsedMs),
 			sequence: trace.entities.length, outcome: statuses[modelState?.value as number] ?? "unknown", attributes: attrs,
 			evidence: log.evidence(root, projected(attrs)) };
+		localizePreview(turn, [modelId, modeInfo?.kind].filter(Boolean).join(" · "), isSystemInitiated ? phrase("systemInitiated") : undefined, status && phrase(status));
 		trace.entities.push(turn);
 
 		// 系统发起的请求独立标注，避免统计为用户提问
 		const user = id + "/user";
 		trace.entities.push({ id: user, type: "event", kind: isSystemInitiated ? "message.system" : "message.user",
-			title: isSystemInitiated ? "系统发起" : "用户", text: input, start: turn.start, sequence: trace.entities.length,
+			...localized("title", isSystemInitiated ? "systemInitiated" : "user"), text: input, start: turn.start, sequence: trace.entities.length,
 			attributes: { requestId, sourceType: "message", isSystemInitiated,
-				explanation: isSystemInitiated ? "由工作台发起的请求，不计为用户提问" : "本次请求中已提交的用户消息" },
+				...localized("explanation", isSystemInitiated ? "theWorkbenchInitiatedThisRequestIt" : "userMessageSubmittedWithThisRequest") },
 			evidence: log.evidence([...root, "message"], { text: input }) });
 		trace.relations.push({ from: id, to: user, kind: "contains", confidence: "confirmed" });
 		requestEvents(trace, log, row, turn);
@@ -689,8 +716,10 @@ export function conversation(trace: TTrace, log: Replay): void {
 			for (const [i, item] of list(items).entries()) {
 				const child = id + "/" + field + "/" + i;
 				const data = contextFields(record(item), field === "variables");
-				trace.entities.push({ id: child, type: "event", kind: "context", title: data.name ?? data.displayName, attributes: data,
-					sequence: trace.entities.length, evidence: log.evidence([...root, ...keys, i], projected(data)) });
+				const entity: IEntity = { id: child, type: "event", kind: "context", title: data.name ?? data.displayName, attributes: data,
+					sequence: trace.entities.length, evidence: log.evidence([...root, ...keys, i], projected(data)) };
+				if ("availabilityKey" in data && data.availabilityKey) localizePreview(entity, data.previewOriginal, phrase(data.availabilityKey));
+				trace.entities.push(entity);
 				trace.relations.push({ from: id, to: child, kind: "contains", confidence: "confirmed" });
 			}
 		}

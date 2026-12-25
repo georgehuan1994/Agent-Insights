@@ -118,6 +118,9 @@ test("同轮摘要仅在正文、用量和耗时均相同的情况下标记疑�
 	const trace = await replay([{ kind: 0, v: { requests } }]);
 	const items = trace.entities.filter(e => e.kind === "compaction");
 	assert.deepEqual(items.map(e => e.attributes?.preview), ["后台 · 成功", "疑似重复记录", "仅记录摘要位置"]);
+	assert.deepEqual(items.map(e => e.previewMessages?.map(ref => ref.key)), [
+		["background", "success"], ["possibleDuplicate"], ["summaryLocationOnly"],
+	]);
 	assert.equal(JSON.parse(items[0]!.evidence[0]!.raw!).durationMs, 500);
 	assert.equal(trace.relations.filter(r => r.kind === "summarizes").length, 3);
 	assert.equal(trace.relations.filter(r => r.kind === "references" && r.confidence === "inferred").length, 1);

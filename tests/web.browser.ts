@@ -288,8 +288,8 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 	assert.ok(agentBox.y + agentBox.height <= (await bar.boundingBox())!.y + 1);
 	await page.locator(".chart-hint").filter({ hasText: /输入 Token.*主助手.*子代理/ }).waitFor();
 
-	// 默认视窗的输入峰值为 6340，轨道刻度用缩写，悬停时再核对完整读数
-	await frame.locator('[data-visual="input"] small').filter({ hasText: /^0–6\.3k$/ }).waitFor();
+	// 默认视窗的输入峰值为 6340，中文在一万之前保留完整刻度
+	await frame.locator('[data-visual="input"] small').filter({ hasText: /^0–6340$/ }).waitFor();
 
 	// 先标记所选文件读取，再框选一段与当前视窗不同的范围，防止放大面板误触发时间缩放
 	await bookmark.click();
@@ -360,7 +360,7 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 		if (track === "input") {
 			// 同一次调用的缓存读写量仅作明细，点击后仍定位模型活动
 			await canvas.hover({ position });
-			await frame.locator("#tooltip").filter({ hasText: /输入 Token.*5,614 Tokens.*缓存读取 Token 5,320.*缓存写入 Token 240/ }).waitFor();
+			await frame.locator("#tooltip").filter({ hasText: /输入 Token.*5,614 Token.*缓存读取 Token 5,320.*缓存写入 Token 240/ }).waitFor();
 		}
 		await canvas.click({ position });
 		await page.locator("#detail .identity").getByText("#" + sequence, { exact: true }).waitFor();
@@ -1848,7 +1848,7 @@ test("Claude 同次失败保留两份证据，读取不生成修改版本，累�
 	// 标题使用调用至返回的时间跨度，两种计时的毫秒值均可核对
 	await page.locator("#detail .identity").getByText("2 s", { exact: true }).waitFor();
 	await page.locator("#detail").getByText("900 ms", { exact: true }).waitFor();
-	await page.locator("#detail").getByText("2000 ms", { exact: true }).waitFor();
+	await page.locator("#detail").getByText("2,000 ms", { exact: true }).waitFor();
 	await page.getByRole("button", { name: "仅看异常" }).click();
 	await page.locator(".match-count").filter({ hasText: /^2$/ }).waitFor();
 	await page.getByRole("button", { name: "仅看异常" }).click();
@@ -1968,7 +1968,7 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	await page.locator(".commands [cmdk-item]").filter({ hasText: "工作台索引" }).click();
 	await detail.getByText("索引时间 · 本地时间").waitFor();
 	assert.match(await detail.innerText(), /无待处理编辑/);
-	assert.match(await detail.locator('span[title="' + start + '"]').first().innerText(), /2026-01-\d\d \d\d:\d\d:\d\d\.000/);
+	assert.match(await detail.locator('span[title="' + start + '"]').first().innerText(), /2026\/01\/\d\d \d\d:\d\d:\d\d\.000/);
 
 	// 直接跳转至收起组内的历史活动，原行与下一次恢复保持独立
 	await page.keyboard.press("Control+k");
@@ -3068,7 +3068,7 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	assert.deepEqual(errors, []);
 });
 
-test("浏览器语言、扩展词典与旧链接共用会话定位，离线切换时保留原文和筛选", { timeout: 30_000 }, async t => {
+test("浏览器语言、扩展词典与稳定链接共用会话定位，离线切换时保留原文和筛选", { timeout: 30_000 }, async t => {
 	const url = await startWorkbench(t);
 	const browser = await launchBrowser(t);
 	const page = await browser.newPage({ locale: "en-GB", viewport: { width: 1366, height: 768 } });
@@ -3112,12 +3112,12 @@ test("浏览器语言、扩展词典与旧链接共用会话定位，离线切�
 	await page.getByRole("button", { name: "Paramètres", exact: true }).waitFor();
 	await page.getByRole("tab", { name: "Events", selected: true }).waitFor();
 
-	// 刷新后仍使用显式偏好，同时核验旧中文页签映射为同一证据入口
-	const legacy = new URLSearchParams(hash.slice(1));
-	legacy.set("tab", "事件");
-	legacy.set("inspect", "证据");
+	// 刷新后仍使用显式偏好，链接始终以稳定视图标识定位同一条证据
+	const linked = new URLSearchParams(hash.slice(1));
+	assert.equal(linked.get("tab"), "events");
+	linked.set("inspect", "evidence");
 	await page.goto("about:blank");
-	await page.goto(url + "#" + legacy);
+	await page.goto(url + "#" + linked);
 	await page.getByRole("button", { name: "Paramètres", exact: true }).waitFor();
 	await page.getByRole("tab", { name: "Evidence", selected: true }).waitFor();
 	await current.waitFor();
@@ -3210,8 +3210,8 @@ test("并行同名代理在合并、展开和反向定位时保留真实调用�
 	// 在相同的时间区间切换指标，检查悬浮合计和候选读数均未复用另一指标的缓存
 	const dialog = page.getByRole("dialog", { name: /选择活动/ });
 	for (const [mode, tip, main, child, id] of [
-		["input", /输入 Token.*975 Tokens.*654.*321$/, 654, 321, "main"],
-		["output", /输出 Token.*293 Tokens.*249.*44$/, 249, 44, "child"]
+		["input", /输入 Token.*975 Token.*654.*321$/, 654, 321, "main"],
+		["output", /输出 Token.*293 Token.*249.*44$/, 249, 44, "child"]
 	] as const) {
 		if (mode === "output") await frame.locator('[data-visual="input"] select').selectOption(mode);
 		const usage = frame.locator('[data-visual="' + mode + '"]');

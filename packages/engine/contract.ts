@@ -102,6 +102,7 @@ export function validateTrace(trace: TTrace): void {
 	ids(trace.revisions, "版本");
 	for (const row of trace.entities) {
 		validateKeys(row.keys);
+		if (row.previewMessages && row.previewMessages.filter(item => item.primary).length > 1) throw new ContractError("message.duplicatePrimary");
 		if (row.actor !== undefined && !actors.has(row.actor)) throw new Error("活动缺少参与者");
 		if (!["event", "observation", "span"].includes(row.type) || !row.kind || typeof row.title !== "string"
 			|| !Number.isSafeInteger(row.sequence) || !Array.isArray(row.evidence)) throw new Error("执行对象无效");

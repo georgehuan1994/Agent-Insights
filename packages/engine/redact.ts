@@ -1,6 +1,8 @@
 import type { IActor } from "@agent-insights/sdk";
 
-const hidden = "〔内容已遮盖〕";
+/** 写入受保护原文的固定占位符，识别遮盖状态时与界面文案分离 */
+export const redactionMarker = "〔内容已遮盖〕";
+const hidden = redactionMarker;
 const protectedTag = /<(?:system(?:-reminder)?|developer(?:_instructions)?|env(?:ironment)?_variables|env|thinking|reasoning|attachment|input_image)\b/i;
 const credentialLine = /^[ \t]*(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|token|secret)[ \t]*[:=][ \t]*[\w.+/=-]+[ \t]*$/gim;
 const sensitive = /^(?:token|client[-_]?secret|private[-_]?key|env(?:ironment)?|credentials?|session[-_]?token|auth[-_]?token|id[-_]?token)$/i;
@@ -79,10 +81,10 @@ export function visibleRecord<T>(record: T): T {
 }
 
 /**
- * 参与者只允许公开已定义的三个字段，避免把系统参与者当作系统消息而丢失引用
+ * 参与者只公开已定义的身份和名称字段，避免把系统参与者当作系统消息而丢失引用
  * @param actor 经过身份校验的参与者
  */
 export function safeActor(actor: IActor): IActor {
-	const { id, name, role } = actor;
-	return { id, name: safe(name), role };
+	const { id, name, role, nameMessage } = actor;
+	return { id, name: safe(name), role, ...(nameMessage && { nameMessage: visibleRecord(nameMessage) }) };
 }

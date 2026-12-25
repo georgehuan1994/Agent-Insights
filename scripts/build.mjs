@@ -37,6 +37,9 @@ await Promise.all([
 	})),
 ]);
 
+// 使用与本次发行完全相同的插件声明生成离线翻译目录
+await import("./language-catalog.mjs");
+
 // 本地聊天已并入 copilot，增量构建时清除旧版独立插件产物
 rmSync("dist/plugins/vscode-copilot.mjs", { force: true });
 chmodSync("dist/cli.mjs", 0o755);

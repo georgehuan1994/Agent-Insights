@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="zh-CN">
+<html>
 <head>
 	<meta charset="utf-8">
-	<title>执行时间轴</title>
+	<title></title>
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<style>
 		:root {
@@ -31,8 +31,10 @@
 			--danger: #b42318;
 			--current: #b94b0c;
 		}
-		/* 英文轨道名需要为原生下拉箭头留出空间 */
-		:root:not(:lang(zh)):has(.tokens select) { --label-width: clamp(112px, 13vw, 118px) }
+		/* 下拉轨道名为原生箭头留出空间，横向时间与滚动坐标始终向右递增 */
+		:root:has(.tokens select) { --label-width: clamp(112px, 13vw, 118px) }
+		body { direction: ltr }
+		:root[dir=rtl] :is(aside header, aside span, aside button, aside select, #tooltip) { direction: rtl; unicode-bidi: isolate }
 		body { margin: 0; display: flex; height: calc(100vh - var(--scroll-height)); overflow: hidden; background: var(--bg); color: var(--text); font: 12px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif }
 		/* 标签与横线共享轨道行，透明画布覆盖右侧并接收指针事件 */
 		aside { position: absolute; inset: 0 0 var(--scroll-height); overflow: clip; color: var(--muted) }
@@ -51,7 +53,7 @@
 		aside div.hovered::before { content: ""; position: absolute; inset: 0 auto 1px 0; width: 2px; background: var(--accent) }
 		aside .error::after { content: "!"; position: absolute; left: calc(var(--label-width) - 9px); top: var(--title-top); color: var(--danger); font-weight: bold; pointer-events: none }
 		aside span, aside button { display: block; width: var(--label-width); padding: 0 12px 0 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box }
-		aside button { position: absolute; top: var(--title-top); border: 0; color: inherit; font: inherit; background: none; cursor: pointer; text-align: left }
+		aside button { position: absolute; top: var(--title-top); border: 0; color: inherit; font: inherit; background: none; cursor: pointer; text-align: start }
 		aside button::before { content: ""; width: 5px; height: 5px; border-right: 1px solid; border-bottom: 1px solid; position: absolute; top: calc(50% - 4px); left: 6px; transform: rotate(-45deg) }
 		aside button[aria-expanded=true]::before { transform: rotate(45deg) translateY(-1px) }
 		aside button:hover { color: var(--text) }
@@ -97,11 +99,11 @@
 	</style>
 </head>
 <body>
-	<aside aria-label="轨道名称"><section></section><header></header></aside>
+	<aside><section></section><header></header></aside>
 	<main>
 		<div id="chart"><canvas tabindex="0"></canvas></div>
 		<div id="overlays"></div>
-		<div id="scrollbar" role="scrollbar" aria-label="水平平移" aria-controls="chart" aria-orientation="horizontal"
+		<div id="scrollbar" role="scrollbar" aria-controls="chart" aria-orientation="horizontal"
 			aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-disabled="true"><span></span></div>
 		<div id="vertical" hidden><div></div></div>
 	</main>

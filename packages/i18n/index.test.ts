@@ -46,7 +46,7 @@ test("语言包更新拒绝脚本和控制字符，失败后保留旧版，敏�
 	for (const invalid of [
 		{ ...french, entry: "index.js" },
 		{ ...french, dependencies: { demo: "1" } },
-		{ ...french, locale: "zh-CN" },
+		{ ...french, locale: "zh--CN" },
 		{ ...french, messages: { "web.settings": { nested: "text" } } },
 		{ ...french, messages: { "web.settings": "<img src=x>" } },
 		{ ...french, messages: { "web.settings": "\u001b[2J" } },
@@ -58,16 +58,15 @@ test("语言包更新拒绝脚本和控制字符，失败后保留旧版，敏�
 	assert.equal(w("settings"), "Paramètres");
 
 	// 即使模板语法正确，也不允许删除或添加源文案里的参数
-	setLanguagePacks([{ ...french, messages: {
-		"cli.greeting": "Bonjour {unknown}",
-		"web.openOriginalFileInVsCode": "Afficher les détails",
-	} }]);
+	assert.throws(() => setLanguagePacks([{ ...french, messages: { "web.openOriginalFileInVsCode": "Afficher les détails" } }]));
+	setLanguagePacks([{ ...french, messages: { "cli.greeting": "Bonjour {unknown}" } }]);
 	assert.equal(w("openOriginalFileInVsCode"), "Open original file in VS Code");
 	assert.equal(tr("cli.greeting", "你好 {name}", "Hello {name}", { name: "Ada" }), "Hello Ada");
 });
 
 test("语言包可分别限制应用和插件版本，拒绝未知组件、空词典和畸形范围", () => {
-	const targets = { app: "^0.1.0", "plugin.my-agent": ">=2.0.0 <3", "plugin.example.v2": "*" };
+	const targets = { app: "^0.1.0", "plugin.my-agent": ">=2.0.0 <3", "plugin.example.v2": "*", "plugin.example": "*" };
+	assert.throws(() => validateLanguagePack({ ...french, targets: { app: "*" } }));
 	assert.deepEqual(validateLanguagePack({ ...french, targets }).targets, targets);
 	assert.throws(() => validateLanguagePack({ ...french, messages: {} }));
 	for (const invalid of [null, [], {}, "app", { web: "*" }, { "plugin.": "*" }, { app: "" }, { app: "later" }, { app: 2 }]) {

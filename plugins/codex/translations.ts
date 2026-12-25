@@ -1,12 +1,11 @@
-import type { TTranslations } from "@agent-insights/sdk";
+import { pluginLabels, type TTranslations } from "@agent-insights/sdk";
 
 // 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
-export const translations: TTranslations = {
+export const translations = {
 	originalEntry: { zh: "原始日志 · {suffix}", en: "Original log · {suffix}" },
 	historyEntry: { zh: "历史分支 · {suffix}", en: "Historical branch · {suffix}" },
 	numberedTurn: { zh: "轮次 {index}", en: "Turn {index}" },
-	recordSummary: { zh: "{actor} · {count} 条记录", en: "{actor} · {count} records" },
-	singleRecord: { zh: "{actor} · {count} 条记录", en: "{actor} · {count} record" },
+	recordSummary: { zh: "{actor} · {count} 条记录", en: "{actor} · Records: {count}" },
 	originalLog: { zh: "原始日志", en: "Original log" },
 	historicalBranch: { zh: "历史分支", en: "Historical branch" },
 	conflictingPhysicalLogIdsDuplicateEntries: { zh: "物理日志 ID 冲突，已排除重复入口", en: "Conflicting physical log IDs. Duplicate entries excluded." },
@@ -92,6 +91,13 @@ export const translations: TTranslations = {
 	additionalToolsDeclaredToTheModel: { zh: "向模型声明附加工具，不代表已调用或执行", en: "Additional tools declared to the model. No execution is implied." },
 	items: { zh: "项", en: "items" },
 	unknownCount: { zh: "数量未知", en: "Unknown count" },
+	partialTools: { zh: "{summary}，部分条目未提供可识别的名称", en: "{summary} Some entries have no recognizable name." },
+	unknownTools: { zh: "{summary}，清单缺失或格式未识别，数量未知", en: "{summary} The list is missing or unrecognized. Count unknown." },
+	toolCount: { zh: "{count} 项", en: "Items: {count}" },
+	turnConfiguration: { zh: "记录本轮采用的模型和运行环境", en: "Model and environment recorded for this turn." },
+	threadConfiguration: { zh: "记录当前线程的运行设置", en: "Runtime settings recorded for this thread." },
+	missingConfiguration: { zh: "{summary}，此条未提供可识别的公开配置", en: "{summary} No recognizable public settings were provided." },
+	worldWithHint: { zh: "{summary}，正文为本条记录中的多代理使用提示", en: "{summary} The text contains multi-agent guidance from this record." },
 	contextSettings: { zh: "上下文配置", en: "Context settings" },
 	threadSettingsApplied: { zh: "线程设置生效", en: "Thread settings applied" },
 	settingsUpdate: { zh: "配置更新", en: "Settings update" },
@@ -100,6 +106,7 @@ export const translations: TTranslations = {
 	modelAndEnvironmentForThisTurn: { zh: "本轮采用的模型和运行环境", en: "Model and environment for this turn" },
 	runtimeSettingsForThisThread: { zh: "当前线程的运行设置", en: "Runtime settings for this thread" },
 	subagent: { zh: "子代理", en: "Subagent" },
+	subagentActivity: { zh: "子代理 · {kind}", en: "Subagent · {kind}" },
 	records: { zh: "条记录", en: "records" },
 	inheritedBoundaryConflictsWithLocalExecution: { zh: "继承边界与本地执行证据冲突", en: "Inherited boundary conflicts with local execution evidence" },
 	skippedARecordFromAnotherThread: { zh: "跳过其他线程的记录", en: "Skipped a record from another thread" },
@@ -166,6 +173,8 @@ export const translations: TTranslations = {
 	projectInstructionDirectories: { zh: "项目指令目录", en: "Project instruction directories" },
 	localEnvironment: { zh: "本机环境", en: "Local environment" },
 	workspaceRoots2: { zh: "个工作区根目录", en: "workspace roots" },
+	workspaceRootCount: { zh: "{count} 个工作区根目录", en: "Workspace roots: {count}" },
+	fileSystemSummary: { zh: "{access} · {roots}", en: "{access} · {roots}" },
 	fileSystem: { zh: "文件系统", en: "File system" },
 	recorded: { zh: "已记录", en: "Recorded" },
 	subagents: { zh: "子代理列表", en: "Subagents" },
@@ -174,6 +183,18 @@ export const translations: TTranslations = {
 	busy: { zh: "占用中", en: "Busy" },
 	idle: { zh: "未占用", en: "Idle" },
 	commandSession: { zh: "命令会话 #", en: "Command session #" },
+	sessionNumber: { zh: "命令会话 #{id}", en: "Command session #{id}" },
+	sessionTotal: { zh: "{count} 个命令会话", en: "Command sessions: {count}" },
+	sessionStatus: { zh: "{status} · {use}", en: "{status} · {use}" },
+	characterTotal: { zh: "{count} 字符", en: "Characters: {count}" },
+	groupTotal: { zh: "{count} 组", en: "Groups: {count}" },
+	prefixTotal: { zh: "{count} 条", en: "Prefixes: {count}" },
+	worldValue: { zh: "{label} {value}", en: "{label} {value}" },
+	worldChange: { zh: "{label} {before} → {after}", en: "{label} {before} → {after}" },
+	worldRemove: { zh: "移除 {label}", en: "Removed {label}" },
+	worldDelete: { zh: "请求删除 {label}", en: "Deletion requested for {label}" },
+	worldAdd: { zh: "新增 {label} {value}", en: "Added {label} {value}" },
+	changedValue: { zh: "{value}（内容已变更）", en: "{value} (content changed)" },
 	omittedCommandSessions: { zh: "省略的命令会话数", en: "Omitted command sessions" },
 	pollingUnavailable: { zh: "轮询不可用", en: "Polling unavailable" },
 	additionalContext: { zh: "附加上下文", en: "Additional context" },
@@ -197,4 +218,7 @@ export const translations: TTranslations = {
 	noCompleteBaselineAvailableOnlyWrites: { zh: "缺少完整基线，只展示本次写入或请求删除的字段，更新前的值未知", en: "No complete baseline available. Only writes and deletion requests are shown. Prior values are unknown." },
 	changesSinceThePreviousStateOf: { zh: "与该线程更新前的状态对比，列出本次变化", en: "Changes since the previous state of this thread." },
 	noVerifiedPublicFieldChanges: { zh: "本次没有可核实的公开字段变化", en: "No verified public field changes." },
-};
+} satisfies TTranslations;
+
+/** 保持 API 1 索引语言固定，工作台按显式消息键重新渲染 */
+export const localized = pluginLabels(translations, "zh");

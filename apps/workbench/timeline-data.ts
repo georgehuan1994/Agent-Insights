@@ -5,7 +5,7 @@ import { group } from "./display.tsx";
 import type { IFlameEntry, IFlameTrack, TTokenMetric } from "./flame/contract.ts";
 import { groups } from "./icons.ts";
 import { summarize } from "./measurements.ts";
-import { labelText, w } from "./messages.ts";
+import { pluginText, w } from "./messages.ts";
 import type { ILoaded, TInterval } from "./model.ts";
 
 /** 时间轴只读取列表摘要、已核实的包含关系和快照中的计量 */
@@ -161,11 +161,11 @@ function shortLabel(row: IRow, visual: IFlameTrack["visual"]) {
 	if (a?.masked === true) return w("protectedContent");
 	let label: unknown;
 	if (visual === "prompt") label = activityParts(row).preview;
-	if (visual === "agent") label = a?.agentType ?? a?.agentName ?? row.title;
-	if (visual === "file") label = a?.toolName ?? a?.toolId ?? row.title;
+	if (visual === "agent") label = a?.agentType ?? a?.agentName ?? pluginText(row.title, row.titleMessage);
+	if (visual === "file") label = a?.toolName ?? a?.toolId ?? pluginText(row.title, row.titleMessage);
 	if (visual === "command") {
 		// 只在无引号和转义的简单命令链中提取末段，避免把字符串中的分隔符误当成新命令
-		const command = oneLine(typeof a?.command === "string" ? a.command : row.title);
+		const command = oneLine(typeof a?.command === "string" ? a.command : pluginText(row.title, row.titleMessage));
 		const last = /["'\\]/.test(command) ? command : command.split(/\s+&&\s+/).at(-1)!;
 		const program = last.split(/\s+/)[0]!.split(/[\\/]/).at(-1);
 		label = typeof a?.command !== "string" ? command : last.match(/^git\s+[\w-]+/)?.[0] ?? program;
@@ -338,7 +338,7 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 			}
 			const key = !sequence && row.kind === "tool.result" ? "tool" : group(row);
 			const track = parents.size && key === "agent" ? "agent.events" : key;
-			append(track, labelText(groups[key]![0]), entry);
+			append(track, w(groups[key]![0]), entry);
 		}
 	}
 

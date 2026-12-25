@@ -2,6 +2,28 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { WorldState } from "./world.js";
 
+test("环境子项和命令会话详情声明动态消息，保留原生标识且不复制原始正文", () => {
+	const world = new WorldState();
+	const initial = world.read({ full: true, state: {
+		environments: { filesystem: '<file_system type="workspace"><root>hidden-root</root></file_system>', subagents: "hidden-body" },
+		command_sessions: { sessions: { "000000000000000123": { status: "Running" } } }
+	} });
+
+	// 属性值可按设备语言重排，协议访问类型和会话编号仍保留原值
+	const rows = initial.fields?.stateDelta as Record<string, unknown>[];
+	assert.deepEqual(rows.find(row => row.path === "environments.filesystem")?.afterMessage, {
+		key: "fileSystemSummary", args: { access: "workspace", roots: { key: "workspaceRootCount", args: { count: 1 } } }
+	});
+	assert.deepEqual(rows.find(row => row.path === "environments.subagents")?.afterMessage, { key: "recorded" });
+	assert.deepEqual(rows.find(row => row.labelKey === "sessionNumber")?.labelArgs, { id: "000000000000000123" });
+	assert.doesNotMatch(JSON.stringify(initial), /hidden-/);
+
+	// 未记录执行状态时仍需展示独立更新的占用标记
+	world.read({ full: true, state: { command_sessions: { sessions: { 101: { in_use: false } } } } });
+	const changed = world.read({ full: false, state: { command_sessions: { sessions: { 101: { in_use: true } } } } });
+	assert.deepEqual(changed.previewMessages?.[0]?.args?.after, { key: "busy" });
+});
+
 test("命令会话的部分更新保留同级字段，批量变更汇总到一行", () => {
 	const world = new WorldState();
 	world.read({ full: true, state: { cwd: "D:\\demo" } });
@@ -14,7 +36,9 @@ test("命令会话的部分更新保留同级字段，批量变更汇总到一�
 
 	const busy = world.read({ full: false, state: { command_sessions: { sessions: { 101: { in_use: true } } } } });
 	assert.deepEqual(busy.fields?.stateDelta, [{
-		action: "change", label: "命令会话 #101", path: "command_sessions.sessions.101", before: "未占用", after: "占用中"
+		action: "change", label: "命令会话 #101", path: "command_sessions.sessions.101", before: "未占用", after: "占用中",
+		labelKey: "sessionNumber", labelArgs: { id: "101" },
+		beforeMessage: { key: "idle" }, afterMessage: { key: "busy" }
 	}]);
 
 	// 每个命令的占用标记各自保留，状态变化无需重复展示这些未变的值
@@ -23,7 +47,8 @@ test("命令会话的部分更新保留同级字段，批量变更汇总到一�
 	const done = world.read(patch);
 	assert.equal(done.preview, "2 个命令会话 Running → Exited");
 	assert.deepEqual(done.fields?.stateDelta, [101, 102].map(id => ({
-		action: "change", label: "命令会话 #" + id, path: "command_sessions.sessions." + id, before: "Running", after: "Exited"
+		action: "change", label: "命令会话 #" + id, path: "command_sessions.sessions." + id, before: "Running", after: "Exited",
+		labelKey: "sessionNumber", labelArgs: { id: String(id) }
 	})));
 	assert.deepEqual(world.read(patch).fields?.stateDelta, []);
 
@@ -31,7 +56,9 @@ test("命令会话的部分更新保留同级字段，批量变更汇总到一�
 	const remove = world.read({ full: false, state: { command_sessions: { sessions: { 101: null } } } });
 	assert.deepEqual(remove.fields?.state, { "command_sessions.sessions.101": null });
 	assert.deepEqual(remove.fields?.stateDelta, [{
-		action: "remove", label: "命令会话 #101", path: "command_sessions.sessions.101", before: "Exited · 占用中", after: undefined
+		action: "remove", label: "命令会话 #101", path: "command_sessions.sessions.101", before: "Exited · 占用中", after: undefined,
+		labelKey: "sessionNumber", labelArgs: { id: "101" },
+		beforeMessage: { key: "sessionStatus", args: { status: "Exited", use: { key: "busy" } } }
 	}]);
 });
 
@@ -63,7 +90,7 @@ test("缺少完整快照时分别标明写入与请求删除，独立线程和�
 	assert.deepEqual(parent.read(patch).fields?.stateDelta, partial.fields?.stateDelta);
 	parent.read({ full: true, state: { model: "demo" } });
 	const added = parent.read({ full: false, state: { cwd: "D:\\demo" } });
-	assert.deepEqual(added.fields?.stateDelta, [{ path: "cwd", label: "工作目录", before: undefined, after: "D:\\demo", action: "add" }]);
+	assert.deepEqual(added.fields?.stateDelta, [{ path: "cwd", label: "工作目录", labelKey: "workingDirectory", before: undefined, after: "D:\\demo", action: "add" }]);
 });
 
 test("多代理使用提示仅在写入时展示脱敏正文，摘要保留等长变化和删除记录", () => {

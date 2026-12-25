@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
 import { string } from "./activity.js";
-import { phrase } from "./translations.js";
+import { localized, phrase } from "./translations.js";
 
 /** 已通过来源和通知头核验的任务通知，正文、附件及输出地址不进入追踪 */
 interface INotice {
@@ -121,7 +121,8 @@ function connect(trace: Required<ITraceBatch>, event: IEntity, notice: INotice, 
 	event.previewMessages = [phrase(state), ...event.previewMessages ?? []];
 	Object.assign(attrs, {
 		taskId, callId, taskType: agent ? "local_agent" : "local_bash", taskStatus: status, callEntity: call.id,
-		displayName: subject + "通知",
+		...localized("displayName", agent ? "subagentNotification" : "backgroundCommandNotification"),
+		explanationKey: "taskNoticeSummary", explanationArgs: { subject: { key: agent ? "subagent" : "backgroundCommand" }, state: { key: state } },
 		explanation: "已按任务标识核对原调用，通知报告" + subject + labels.get(status) + "，其中的用量不重复统计",
 	});
 
@@ -143,7 +144,7 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
 	const final = events.find(item => item.attributes?.callId) ?? events[0]!;
 	const status = notices.get(final)!.status;
 	if (events.some(item => notices.get(item)!.status !== status) || agent?.outcome === "cancelled" && final.outcome !== "cancelled") {
-		trace.diagnostics.push({ entity: call.id, message: "后台任务终态记录冲突，保留各条通知", candidates: events.map(item => item.id) });
+		trace.diagnostics.push({ entity: call.id, ...localized("message", "conflictingBackgroundTaskOutcomesAllNotifications"), candidates: events.map(item => item.id) });
 		return;
 	}
 
@@ -152,9 +153,11 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
 		const attrs = item.attributes!;
 		attrs.notificationStatus = status;
 		attrs.notificationEntity = final.id;
-		item.evidence.push({ ...final.evidence[0]!, label: "后续任务通知" });
+		item.evidence.push({ ...final.evidence[0]!, ...localized("label", "subsequentTaskNotification") });
 	}
 	call.outcome = final.outcome;
+	const state = { key: status === "killed" ? "terminated" : status };
+	Object.assign(call.attributes!, { explanationKey: "taskEndSummary", explanationArgs: { state } });
 	call.attributes!.explanation = "后台任务" + labels.get(status) + "，结果来自后续通知。调用计时截至收到启动回执";
 	if (agent) {
 		agent.outcome = final.outcome;
@@ -164,8 +167,9 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
 
 	// 子代理流有时只能通过文本启动回执与后续通知核实后台执行
 	result.attributes!.backgroundTask = true;
-	result.attributes!.displayName = agent ? "子代理启动回执" : "后台命令启动回执";
+	Object.assign(result.attributes!, localized("displayName", agent ? "subagentLaunchReceipt" : "backgroundCommandLaunchReceipt"));
 	result.attributes!.explanation = "回执确认后台任务已启动，后续通知报告任务" + labels.get(status);
+	Object.assign(result.attributes!, { explanationKey: "taskReceiptSummary", explanationArgs: { state } });
 }
 
 /**
@@ -234,6 +238,6 @@ export function linkNotifications(trace: Required<ITraceBatch>) {
 	// 只有启动回执的任务仍待确认，不能把日志结束时的等待标记解读为当前仍在运行
 	for (const call of calls.values()) {
 		if (call?.outcome !== "pending" || !call.attributes?.backgroundTask || matched.has(call)) continue;
-		call.attributes.explanation = "已收到后台启动回执，缺少可核实的结束通知，任务结果待确认";
+		Object.assign(call.attributes, localized("explanation", "backgroundLaunchConfirmedNoVerifiedCompletion"));
 	}
 }

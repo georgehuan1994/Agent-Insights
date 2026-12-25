@@ -54,7 +54,7 @@ test("无法完整解析时只采用同次命令的 Agent 说明，不从其他�
 	// 同一条终端卡片可同时携带不同的原始命令和编辑版本，后者的说明不能移给前者
 	const attrs = { command, description, input: { command: "edited", description }, forDisplay: "edited", output: "done" };
 	assert.equal(commandSummary({ kind: "command", title: "终端", attributes: attrs })?.agent, undefined);
-	const card = { command, inputSource: "工作台卡片", input: { command, description } };
+	const card = { command, inputSource: "Host card", inputFromHost: true, input: { command, description } };
 	assert.equal(commandSummary({ kind: "command", title: "终端", attributes: card })?.agent, undefined);
 	assert.equal(commandSummary({ kind: "copilot.toolCall", title: "run_in_terminal", attributes: { input: { command, description } } })?.agent, true);
 	const sdk = { command: "git status", arguments: { command: "pnpm test" } };

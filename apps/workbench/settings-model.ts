@@ -69,7 +69,7 @@ export function settingsGroups(query: string, managed: boolean, remote: boolean)
 	const common = tr("web.settings.common", "常用设置", "Commonly Used");
 	const groups: ISettingsGroup[] = [
 		{ id: "appearance", title: tr("web.settings.appearance", "外观", "Appearance"), items: [theme] },
-		{ id: "language", title: tr("web.manage.languages", "语言", "Language"), items: [language] },
+		{ id: "language", title: tr("web.settings.language", "语言", "Language"), items: [language] },
 		{ id: "layout", title: tr("web.settings.layout", "布局", "Layout"), items: [{
 			key: "reset",
 			label: tr("web.settings.workspaceLayout", "工作区布局", "Workspace layout"),

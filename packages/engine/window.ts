@@ -4,6 +4,12 @@ import type { IQueryDatabase, TBinding } from "./snapshot-reader.js";
 
 /** 大入口的定位、范围和可选轻量行 */
 export interface IWindow {
+	/** 是否仅扫描摘要和快照内行号，不加载邻边 */
+	scan?: boolean;
+
+	/** 按可见文本命中顺序回取的当页行号，从零起严格递增 */
+	positions?: number[];
+
 	/** 需要在结果中揭示的活动 ID */
 	entity?: string;
 
@@ -119,8 +125,8 @@ export function windowRows(db: IQueryDatabase, options: IWindow, offset: number,
  */
 export function decorate(db: IQueryDatabase, page: IPage, options: IWindow) {
 	if (options.compact) {
-		page.items = page.items.map(({ id, sequence, anchor, kind, type, title, actor, start, end, outcome, duration, clock, peerId, attributes }) =>
-			({ id, sequence, anchor, kind, type, title, actor, start, end, outcome, duration, clock, peerId, attributes: {
+		page.items = page.items.map(({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, peerId, attributes }) =>
+			({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, peerId, attributes: {
 				model: attributes?.model, timingEntity: attributes?.timingEntity, timingSource: attributes?.timingSource, callEntity: attributes?.callEntity,
 			} }));
 	} else {

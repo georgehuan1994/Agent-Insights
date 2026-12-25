@@ -84,7 +84,7 @@ test("M0 X1 G15 · 原始命令同文时逐一核对命中端点", { timeout: 35
 	assert.notEqual(execution, request);
 });
 
-test("M0 A2 G19 · 切换日语保留请求与证据，时间轴子文档没有补译资源", { timeout: 35_000 }, async t => {
+test("M4 A2 G19 · 切换日语保留请求与证据，同步更新子文档标题与可访问名称", { timeout: 35_000 }, async t => {
 	const { page, count, events } = await openSample(t, "claude", claudeReadFiles(), {
 		"web.operationList": "操作一覧", "plugin.claude.readFile": "読取検証専用",
 		"web.executionTracks": "実行トラック", "web.executionTimeline": "実行タイムライン", "web.trackNames": "トラック名",
@@ -107,14 +107,15 @@ test("M0 A2 G19 · 切换日语保留请求与证据，时间轴子文档没有�
 	await selected.filter({ hasText: "読取検証専用" }).waitFor();
 	assert.equal(await selected.getAttribute("data-entity"), resultId);
 
-	// 已提供精确译文，子页面却只接收地区，V3 应同时更新标题和读屏标签
+	// 无需重新打开会话，子页面同时接收地区和精确译文
 	const frame = page.frameLocator('iframe[title="実行トラック"]');
 	await frame.locator('html[lang="ja"] #chart canvas').waitFor();
-	assert.equal(await frame.locator("title").textContent(), "Execution timeline");
-	assert.equal(await frame.locator("aside").getAttribute("aria-label"), "Track names");
+	assert.equal(await frame.locator("title").textContent(), "実行タイムライン");
+	assert.equal(await frame.locator("canvas").getAttribute("aria-label"), "実行タイムライン");
+	assert.equal(await frame.locator("aside").getAttribute("aria-label"), "トラック名");
 	assert.deepEqual(requests, []);
 
-	// 原始全文不索引译文，V3 将另提供当前语言的可见摘要查找
+	// 切换后原始全文依然不索引译文
 	await page.locator("#query").fill("読取検証専用");
 	await count.filter({ hasText: /^0$/ }).waitFor();
 });

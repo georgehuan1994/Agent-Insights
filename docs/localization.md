@@ -2,7 +2,9 @@
 
 工作台和命令行都内置英语与简体中文。安装后可以断网切换。网页默认跟随浏览器。点击左下角齿轮，展开「显示语言」子菜单即可立即切换。也可以从「打开设置… → 语言」修改同一项偏好。选择「跟随浏览器」可恢复自动匹配。浏览器按站点保存选择，切换端口或设备后可能需要重新选择。
 
-工作台只翻译界面和插件声明的展示文案。原始对话、命令、日志、文件内容与证据仍然使用原文。数字、日期和复数按显示区域格式化，时间沿用浏览器时区。改变语言会保留已打开的会话、筛选、选中活动和分析区间。时间轴随工作台切换语言，轨道内的命令和消息保留原文。
+工作台只翻译界面和插件声明的展示文案。原始对话、命令、日志、文件内容与证据仍然使用原文。数字使用显示地区的格式，复数使用实际模板语言的规则。时间轴随工作台切换语言，改变语言会保留已打开的会话、筛选、选中活动和分析区间。
+
+普通搜索和字段筛选沿用固定索引。输入 `visible:ファイルの読み取り` 可以查询当前语言下的活动标题、操作说明和回执摘要。冒号之后按一个短语处理，允许外层双引号。切换语言后会按原表达式重新匹配。大入口按需读取已发布的摘要页，首次检索可能需要一些时间。
 
 ## 命令行
 
@@ -27,11 +29,59 @@ ainsights language update ja
 ainsights language remove ja
 ```
 
-应用逐条查找译文。例如 `fr-CA` 会先查找加拿大法语，再查找法语，最后回退到英语。插件未声明翻译的普通字符串保留原文。应用的信任确认对话框使用内置文案。
+同一地区可以安装多个包。管理中心支持导入本机 JSON、查看冲突来源、调整优先级、启停和移除。地区下存在多个包时，操作命令使用 `locale:id`。数值越大越优先，同优先级按包 ID 升序。更新只替换同一地区的同一包。移除或停用上层后，下层译文重新生效。
+
+```sh
+ainsights language install ./my-ja.json
+ainsights language priority ja:my-ja 10
+ainsights language disable ja:my-ja
+ainsights language enable ja:my-ja
+ainsights language remove ja:my-ja
+```
+
+每个键按地区逐层查找。例如 `sr-Latn-RS → sr-Latn → sr → en`。同层先查启用且兼容的外部包，再查内置资源。每个来源按复数类别、`other`、通用模板依次查找。缺少命名参数只跳过该键。脚本、控制字符、越权目标或受保护确认文案会使整个包被拒绝。插件授权和原文件风险提示始终使用审核过的内置资源。
 
 语言包保存在应用配置目录下的 `languages.json`，与可执行插件分开管理。开启 `ainsights settings languages on` 后，自动检查时可更新已安装的语言包。使用 `ainsights settings languages off` 关闭自动安装。语言包不会替用户授权第三方插件。
 
+## 导出目录和检查覆盖
+
+在仓库开发环境先执行 `pnpm build`，下面的 `ainsights` 可以换成 `node dist/cli.mjs`。发行目录只包含组件声明和合成参数示例，无需打开会话。默认导出应用和随发行版提供的插件。指定输出文件时不会覆盖已有文件，省略路径则打印 JSON。
+
+```sh
+ainsights language export catalog.json
+ainsights language check market/ja.json
+ainsights language check market/ja.json --preview
+ainsights language export local.json --installed
+ainsights language check ./my-ja.json --installed
+ainsights language export extended.json --plugin ./declaration.json
+ainsights language check ./my-ja.json --plugin ./declaration.json
+```
+
+`--installed` 合并本机当前已授权并启用的 API 2 声明。`--plugin` 读取作者另行提供的纯数据声明，二者选其一。检查与导出均不执行第三方插件。结果按组件列出必需项、已译项、保护项与版本状态，`--preview` 另列缺译键。预览包允许缺译。`complete: true` 需要覆盖所有目标的普通键，复数可以提供通用模板，按分支提供时要覆盖该地区全部必需类别。CI 同时检查目录冲突和日语预览包。
+
 ## 为插件提供译文
+
+API 2 以 `messages` 声明组件局部键。下面是一份可直接交给 `--plugin` 的示例声明。插件本身在活动中仅引用 `{ key: "matches", args: { count: 3 } }`，外部日语包写入 `"plugin.example.v2.matches.other": "{count} 件一致"`。带点的 ID 作为一个整体匹配。私有词典不能以 `web.`、`core.`、`cli.` 或 `plugin.` 开头。
+
+```json
+{
+  "id": "example.v2",
+  "version": "1.0.0",
+  "messages": {
+    "matches": {
+      "defaultMessage": "{count} matches",
+      "args": { "count": "integer" },
+      "pluralBy": "count",
+      "context": "Search result count",
+      "translations": { "en": { "one": "{count} match", "other": "{count} matches" } }
+    }
+  }
+}
+```
+
+`raw` 原样插值。`integer`、`number`、`durationMs`、`bytes`、`instantMs` 和 `list` 分别交给区域格式器，类型化绝对时间默认使用 UTC。`message` 允许同组件内的嵌套短语，循环、未声明或不合法的参数会得到通用提示。不要把用户给的路径、代码、品牌名和协议 ID 当成本地化键。
+
+### API 1 插件
 
 `@agent-insights/sdk` 的 `IPlugin.translations` 按消息标识和语言标签组织。静态展示项可通过 `titleMessage` 指明消息。活动标题、字段、列、轨道、指标和检查器分组都支持这一形式，诊断使用 `messageRef`。已有的 `title` 或 `message` 仍是默认可读文本。
 
@@ -62,6 +112,9 @@ const issue: IDiagnostic = {
 
 ```json
 {
+  "id": "my-ja",
+  "version": "1.0.0",
+  "targets": { "app": "*" },
   "locale": "ja",
   "name": "日本語",
   "messages": {
@@ -118,25 +171,27 @@ const issue: IDiagnostic = {
 
 ```json
 {
+  "id": "demo-fr",
   "locale": "fr",
   "name": "Français",
   "version": "1.0.0",
   "targets": {
     "app": "^0.1.0",
-    "plugin.my-agent": ">=1.0.0 <2"
+    "plugin.my-agent": "^0.1.0"
   },
   "messages": {
     "web.settings": "Paramètres",
     "web.count.activities.one": "{count} activité",
+    "web.count.activities.many": "{count} activités",
     "web.count.activities.other": "{count} activités",
     "cli.help.title": "Consulter les sessions locales ou démarrer un serveur personnel",
-    "plugin.my-agent.missingFile": "Fichier manquant {name}"
+    "plugin.my-agent.stage": "Étape"
   }
 }
 ```
 
-- `locale` 使用标准语言标签。`name` 用本语言书写。`version` 应与市场条目一致。
-- `targets` 可省略。指定后仅加载列出的组件且版本必须匹配。`app` 同时约束网页与命令行，`plugin.<插件 ID>` 单独约束该插件。示例中插件升级至 2.0 后，它的法语译文就会停用，符合版本条件的工作台和命令行译文仍可使用。省略该字段时沿用不限制组件版本的通用译文。
+- `id` 和 `version` 是本地导入必填项，市场包的值应与市场条目一致。`locale` 使用标准语言标签。`name` 用本语言书写。
+- `targets` 可省略。指定后仅加载列出的兼容组件。`app` 同时约束网页与命令行，`plugin.<插件 ID>` 单独约束该插件。示例中插件升级至 0.2 后，它的法语译文就会停用，符合版本条件的工作台和命令行译文仍可使用。省略该字段时沿用不限制组件版本的通用译文。
 - `messages` 是一层文本映射。应用界面以 `web.` 开头，命令行以 `cli.` 开头，插件以 `plugin.<插件 ID>.` 开头。工作台常用键见源码 `apps/workbench/catalog.ts`。插件词典随插件版本维护。
 - 保留全部命名占位符。涉及数量时，可用 `.one`、`.few`、`.other` 等后缀提供对应的复数形式。缺译按条回退。
 - 每个包最多 2 MiB，最多 10,000 个条目，单条译文最长 4,096 个 UTF-16 码元。禁止脚本、模块入口、依赖声明、嵌套对象、HTML 标签和控制字符。

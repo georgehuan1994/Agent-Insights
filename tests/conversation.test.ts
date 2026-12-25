@@ -52,7 +52,7 @@ test("子代理派发按已确认的包含关系收纳，跨轮次的迟到回�
 	const answer = activity("answer", "message.assistant");
 	const late = activity("late", "message.assistant", { text: "子任务完成" });
 	const rows = [
-		root, ask, dispatch, activity("next", "turn"), answer, late, sub, activity("input", "message.user", { title: "派发输入" }),
+		root, ask, dispatch, activity("next", "turn"), answer, late, sub, activity("input", "message.user", { title: "Task", message: { speaker: "user", stage: "delegatedInput" } }),
 		activity("host", "message.assistant", { type: "observation", phase: "replay" }),
 		activity("system", "message.system", { title: "系统发起" })
 	];
@@ -164,9 +164,9 @@ test("Claude Code 保留图文提问和排队补充，模型内嵌的发言更�
 	const turn = activity("turn", "turn");
 	const question = activity("text", "message.user");
 	const assistant = activity("progress", "message.assistant");
-	const supplement = activity("queue", "message.user", { title: "用户补充" });
+	const supplement = activity("queue", "message.user", { title: "Follow-up", message: { speaker: "user", stage: "followUp" } });
 	const chat = group([
-		turn, question, activity("image", "message.user", { title: "图片输入" }), activity("model", "model"),
+		turn, question, activity("image", "message.user", { title: "Image", attributes: { inputKind: "image" } }), activity("model", "model"),
 		assistant, supplement, activity("invoke", "tool")
 	], [
 		["text", "turn"], ["image", "turn"], ["model", "turn"], ["progress", "model"], ["queue", "turn"], ["invoke", "model"]

@@ -54,5 +54,5 @@ export interface IQueryReply {
 	result?: unknown;
 
 	/** 查询或资源加载失败的原因 */
-	error?: string;
+	error?: "demoSwitched" | "demoWorkerFailed" | "demoLoadFailed" | "demoUpdated" | "demoUnsupported" | "demoNotFound" | "demoQueryFailed";
 }

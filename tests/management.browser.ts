@@ -101,9 +101,32 @@ test("管理中心在真实浏览器中上传、授权、卸载、恢复、切�
 	await button("Marketplace").click();
 	await panel.getByRole("searchbox").fill("日本語");
 	await panel.locator("article").filter({ hasText: "日本語" }).getByText("Install", { exact: true }).click();
-	await panel.getByText(/Installed · 0.1.0/).waitFor();
+	await panel.getByText(/Installed · 0\.2\.0/).waitFor();
 	await button("Languages").click();
 	assert.equal(await panel.getByRole("combobox").count(), 0);
+
+	// 本地导入的第二个包与市场日语并存，优先级、停用及卸载都会更新可核对的生效来源
+	const addon = { id: "addon", locale: "ja", version: "1.0.0", name: "日本語補足", messages: { "web.operationList": "操作リスト" } };
+	await panel.locator('input[type="file"][accept=".json"]').setInputFiles({
+		name: "addon.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(addon)),
+	});
+	const row = panel.locator('[data-pack="ja:addon"]');
+	const base = panel.locator('[data-pack="ja:lang-ja"]');
+	const conflict = panel.locator('[data-conflict="web.operationList"]');
+	await panel.locator(".manage-conflicts summary").click();
+	await conflict.filter({ hasText: "Active source addon" }).waitFor();
+	assert.match(await conflict.innerText(), /Overridden lang-ja/);
+	await base.getByRole("spinbutton").fill("10");
+	await base.getByRole("button", { name: "Apply" }).click();
+	await conflict.filter({ hasText: "Active source lang-ja" }).waitFor();
+	await base.getByRole("button", { name: "Disable" }).click();
+	await conflict.waitFor({ state: "detached" });
+	await base.getByRole("button", { name: "Enable" }).click();
+	await panel.locator(".manage-conflicts summary").click();
+	await conflict.filter({ hasText: "Active source lang-ja" }).waitFor();
+	await row.getByRole("button", { name: "Uninstall" }).click();
+	await row.waitFor({ state: "detached" });
+	await conflict.waitFor({ state: "detached" });
 	await button("Set display language").click();
 	const language = page.locator("#settings-display-language");
 	await language.and(page.locator(":focus")).waitFor();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IFlameEntry, IFlameTrack, TFlameInterval } from "../apps/workbench/flame/contract.ts";
-import { formatTokens, painter } from "../apps/workbench/flame/draw.ts";
+import { formatTime, formatTokens, painter } from "../apps/workbench/flame/draw.ts";
 import { candidates, hitTest, type IRegion } from "../apps/workbench/flame/hit-test.ts";
 import { buckets, failed, firstVisible, layout, step } from "../apps/workbench/flame/layout.ts";
 import { quantity } from "../apps/workbench/messages.ts";
@@ -29,23 +29,28 @@ function region(track: IFlameTrack, item: IFlameEntry, left: number, right: numb
 	return { track, entry: item, left, right, top: 0, bottom: 20, parent };
 }
 
-test("用量标签保留小额读数，按千、百万和十亿截断，不在单位边界提前进位", () => {
+test("英文用量标签保留小额读数，按千、百万和十亿截断，不在单位边界提前进位", t => {
+	const previous = getLocale();
+	t.after(() => setLocale(previous));
+	setLocale("en-US");
+
 	// 千位保留一位小数，达到一万后只留整数，避免相邻柱顶数字挤在一起
 	assert.deepEqual([0, 999, 1_000, 6_340, 9_999, 10_000, 22_578].map(formatTokens),
-		["0", "999", "1k", "6.3k", "9.9k", "10k", "22k"]);
+		["0", "999", "1K", "6.3K", "9.9K", "10K", "22K"]);
 	assert.deepEqual([999_999, 1_000_000, 1_299_999, 999_999_999, 1_000_000_000].map(formatTokens),
-		["999k", "1M", "1.2M", "999M", "1B"]);
+		["999K", "1M", "1.2M", "999M", "1B"]);
 });
 
-test("用量缩写和完整数值固定用英文格式，单位文案跟随界面语言", t => {
+test("用量缩写、完整数值和时间小数点随地区切换，单位文案按模板语言回退", t => {
 	const previous = getLocale();
 	t.after(() => setLocale(previous));
 
-	// 德语通常使用点号分隔千位，可识别完整数值误用当前区域格式的情况
+	// 德语使用点号分隔千位，中文按万缩写，确保切换后格式器同步失效
 	for (const locale of ["zh-CN", "en-US", "de-DE"]) {
 		setLocale(locale);
-		assert.equal(formatTokens(22_578), "22k");
-		assert.equal(quantity("tokens", 22_578), locale === "zh-CN" ? "22,578 Token" : "22,578 tokens");
+		assert.equal(formatTokens(22_578), new Intl.NumberFormat(locale, { notation: "compact", roundingMode: "trunc" }).format(22_578));
+		assert.equal(formatTime(1_250, false), locale === "de-DE" ? "1,25 s" : "1.25 s");
+		assert.equal(quantity("tokens", 22_578), locale === "zh-CN" ? "22,578 Token" : locale === "de-DE" ? "22.578 tokens" : "22,578 tokens");
 	}
 });
 

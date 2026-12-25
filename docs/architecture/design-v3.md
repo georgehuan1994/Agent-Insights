@@ -2,7 +2,7 @@
 
 | 项目 | 说明 |
 | --- | --- |
-| 状态 | 八项产品决策已确认。本文定义目标行为与验收契约，当前进展见 [M0 基线](m0-baseline.md)、[M1 契约和暂存协议](m1-contract.md)、[M2 操作关联、投影与统计](m2-operations.md) 和 [M3 大入口资源控制与验收](m3-resources.md)。后续阶段仍是目标设计 |
+| 状态 | 八项产品决策已确认。本文定义目标行为与验收契约，当前进展见 [M0 基线](m0-baseline.md)、[M1 契约和暂存协议](m1-contract.md)、[M2 操作关联、投影与统计](m2-operations.md)、[M3 大入口资源控制与验收](m3-resources.md) 和 [M4 消息目录与独立语言包](m4-localization.md)。后续阶段仍是目标设计 |
 | 依据 | [真实会话验证与架构审查](real-session-review.md)，基线 `6013d3f`，含 PR #14 |
 | 适用范围 | Plugin SDK、宿主与 CLI、Trace Engine、Workbench、官方与第三方插件、语言包、测试工具、离线演示 |
 | 与 V2 的关系 | 本文替代 [V2](design-v2.md) 中的操作语义、关联、计量、查询、本地化和迁移设计。未涉及的布局、组件选型与部署约束沿用 V2 |

@@ -1,15 +1,45 @@
+import { translations, localized } from "./translations.js";
+import type { IMessageRef } from "@agent-insights/sdk";
 import { visible, type IContext } from "./context.js";
 
 /** 状态对象，键来自日志，只有通过白名单的路径可进入投影 */
 type TState = Record<string, unknown>;
+
+/** 保留原生字段名或静态词典键的状态标签 */
+type TLabel = string | Pick<IFact, "label" | "labelKey" | "labelArgs">;
+
+/**
+ * 固定索引文本和显式词典键共存，工具名等动态值直接使用原文
+ * @param key 状态标签在插件词典中的局部键
+ */
+function field(key: keyof typeof translations) {
+	return { label: localized("label", key).label, labelKey: key };
+}
+
+/**
+ * 命令会话编号是原生标识，按字符串传递以保留前导零和长编号
+ * @param id 已通过格式核验的会话编号，如 `00101`
+ */
+function commandSession(id: string) {
+	return { label: translations.sessionNumber.zh.replace("{id}", id), labelKey: "sessionNumber", labelArgs: { id } };
+}
 
 /** 允许展示和比较的一项状态 */
 interface IFact {
 	/** 界面显示的字段名 */
 	label: string;
 
+	/** 生成的字段标签对应的消息键，原生工具名省略 */
+	labelKey?: string;
+
+	/** 字段标签的动态参数，编号不参与本地化的数值格式化 */
+	labelArgs?: IMessageRef["args"];
+
 	/** 经过筛选的标量或定长摘要 */
 	value: string | number | boolean;
+
+	/** 生成的单位和状态保留原始参数，不根据索引文本反查 */
+	valueMessage?: IMessageRef;
 
 	/** 同一摘要可能对应不同正文，仅在内存中核对是否变化 */
 	original?: unknown;
@@ -23,6 +53,12 @@ interface IDelta {
 	/** 字段的简短含义 */
 	label: string;
 
+	/** 生成的字段标签对应的消息键，原生工具名省略 */
+	labelKey?: string;
+
+	/** 变化详情沿用字段标签的原始动态参数 */
+	labelArgs?: IMessageRef["args"];
+
 	/** 变更类型，record 表示只有本次记录、没有可靠的前值 */
 	action: "add" | "remove" | "change" | "record" | "snapshot";
 
@@ -31,14 +67,20 @@ interface IDelta {
 
 	/** 变更后的可见值，删除时省略 */
 	after?: IFact["value"];
+
+	/** 变更前的生成值，原生状态和路径不声明 */
+	beforeMessage?: IMessageRef;
+
+	/** 变更后的生成值，原生状态和路径不声明 */
+	afterMessage?: IMessageRef;
 }
 
 /** 可在旧版平铺状态和嵌套运行配置中直接读取的字段 */
-const settings = new Map([
-	["cwd", "工作目录"], ["shell", "Shell"], ["current_date", "日期"], ["timezone", "时区"],
-	["os", "操作系统"], ["platform", "平台"], ["model", "模型"], ["effort", "推理强度"],
-	["approval_policy", "审批策略"], ["sandbox_mode", "沙箱模式"], ["network_access", "网络访问"],
-	["working_directory", "工作目录"], ["workspace_root", "工作区根目录"]
+const settings = new Map<string, TLabel>([
+	["cwd", field("workingDirectory")], ["shell", "Shell"], ["current_date", field("date")], ["timezone", field("timeZone")],
+	["os", field("operatingSystem")], ["platform", field("platform")], ["model", field("model")], ["effort", field("reasoningEffort")],
+	["approval_policy", field("approvalPolicy")], ["sandbox_mode", field("sandboxMode")], ["network_access", field("networkAccess")],
+	["working_directory", field("workingDirectory")], ["workspace_root", field("workspaceRoots")]
 ]);
 
 /**
@@ -79,8 +121,8 @@ function toolName(name: string) {
  */
 function tools(state: TState) {
 	return [
-		["tools", "按需工具组", state.tools],
-		["top_level_tools.tools", "已注册的工具及命名空间", object(state.top_level_tools) ? state.top_level_tools.tools : undefined]
+		["tools", field("onDemandToolGroups"), state.tools],
+		["top_level_tools.tools", field("registeredToolsAndNamespaces"), object(state.top_level_tools) ? state.top_level_tools.tools : undefined]
 	] as const;
 }
 
@@ -98,11 +140,12 @@ function facts(state: TState, patch?: TState) {
 	 * @param label 用户可读的名称
 	 * @param value 候选标量
 	 * @param original 用于识别摘要相同但实际内容不同的原值
+	 * @param valueMessage 仅生成的计数和状态需要消息引用
 	 */
-	function put(path: string, label: string, value: unknown, original?: unknown) {
+	function put(path: string, label: TLabel, value: unknown, original?: unknown, valueMessage?: IMessageRef) {
 		if (typeof value === "string" && value && value.length <= 1024 && !/[\r\n<>]/.test(value)) {
-			result.set(path, { label, value: visible(value), original });
-		} else if (typeof value === "number" || typeof value === "boolean") result.set(path, { label, value, original });
+			result.set(path, { ...(typeof label === "string" ? { label } : label), value: visible(value), original, valueMessage });
+		} else if (typeof value === "number" || typeof value === "boolean") result.set(path, { ...(typeof label === "string" ? { label } : label), value, original });
 	}
 
 	/**
@@ -123,65 +166,74 @@ function facts(state: TState, patch?: TState) {
 	config(state);
 
 	// 启动快照中的模型对象混有指令，模式和模型标识单独取值
-	if (object(state.model)) put("model.model", "模型", state.model.model);
+	if (object(state.model)) put("model.model", field("model"), state.model.model);
 	if (object(state.collaboration_mode)) {
-		put("collaboration_mode.mode", "协作模式", state.collaboration_mode.mode);
-		put("collaboration_mode.model", "协作模型", state.collaboration_mode.model);
+		put("collaboration_mode.mode", field("collaborationMode"), state.collaboration_mode.mode);
+		put("collaboration_mode.model", field("collaborationModel"), state.collaboration_mode.model);
 	}
-	if (object(state.multi_agent_mode)) put("multi_agent_mode.mode", "多代理模式", state.multi_agent_mode.mode);
-	if (object(state.realtime)) put("realtime.active", "实时会话", state.realtime.active);
+	if (object(state.multi_agent_mode)) put("multi_agent_mode.mode", field("multiAgentMode2"), state.multi_agent_mode.mode);
+	if (object(state.realtime)) put("realtime.active", field("liveSession"), state.realtime.active);
 	if (object(state.permissions) && Array.isArray(state.permissions.approved_command_prefixes)) {
-		put("permissions.approved_command_prefixes", "已批准的命令前缀", state.permissions.approved_command_prefixes.length + " 条");
+		const count = state.permissions.approved_command_prefixes.length;
+		put("permissions.approved_command_prefixes", field("approvedCommandPrefixes"), count + " 条", undefined, { key: "prefixTotal", args: { count } });
 	}
-	for (const [key, label] of [["host_skills", "宿主技能"], ["cloud_skills", "云端技能"], ["skills", "本地技能"]] as const) {
+	for (const [key, label] of [["host_skills", field("hostSkills2")], ["cloud_skills", field("cloudSkills")], ["skills", field("localSkills")]] as const) {
 		const skills = state[key];
-		if (object(skills) && object(skills.entries)) put(key + ".entries", label, Object.keys(skills.entries).length + " 项");
+		if (object(skills) && object(skills.entries)) {
+			const count = Object.keys(skills.entries).length;
+			put(key + ".entries", label, count + " 项", undefined, { key: "toolCount", args: { count } });
+		}
 	}
 	for (const [path, label, table] of tools(state)) {
 		if (!object(table)) continue;
 		const touched = patch && tools(patch).find(([key]) => key === path)?.[2];
 		if (!object(touched)) {
-			put(path, label, Object.keys(table).length + (path === "tools" ? " 组" : " 项"));
+			const count = Object.keys(table).length;
+			put(path, label, count + (path === "tools" ? " 组" : " 项"), undefined, { key: path === "tools" ? "groupTotal" : "toolCount", args: { count } });
 			continue;
 		}
 
 		// 补丁中值为 null 的工具表示请求删除，不能误统计为新登记的工具
 		for (const name of Object.keys(touched)) {
-			if (toolName(name) && typeof table[name] === "string") put(path + "." + name, name, "已登记", table[name]);
+			if (toolName(name) && typeof table[name] === "string") put(path + "." + name, name, "已登记", table[name], { key: "registered" });
 		}
 	}
 
 	// 前后值只显示长度，原文用于判断等长变更，避免把旧提示带入本次记录
 	const hint = state.multi_agent_usage_hint;
 	if (typeof hint === "string" && (!patch || "multi_agent_usage_hint" in patch)) {
-		put("multi_agent_usage_hint", "多代理使用提示", hint.length.toLocaleString("en-US") + " 字符", hint);
+		put("multi_agent_usage_hint", field("multiAgentGuidance"), hint.length.toLocaleString("en-US") + " 字符", hint, { key: "characterTotal", args: { count: hint.length } });
 	}
 
 	// 项目约定只展示来源和长度，实际可见正文通过同轮消息的独立证据查看
 	if (object(state.agents_md)) {
 		const { text, directory } = state.agents_md;
-		if (typeof text === "string") put("agents_md.text", "AGENTS.md", text.length.toLocaleString("en-US") + " 字符", text);
-		put("agents_md.directory", "项目指令目录", directory);
+		if (typeof text === "string") put("agents_md.text", "AGENTS.md", text.length.toLocaleString("en-US") + " 字符", text, { key: "characterTotal", args: { count: text.length } });
+		put("agents_md.directory", field("projectInstructionDirectories"), directory);
 	}
 	if (object(state.environments)) {
 		const { environments, filesystem, subagents } = state.environments;
 		if (object(environments) && object(environments.local)) {
 			config(environments.local, "environments.environments.local.");
-			put("environments.environments.local.status", "本机环境", environments.local.status);
+			put("environments.environments.local.status", field("localEnvironment"), environments.local.status);
 		}
 		if (typeof filesystem === "string") {
 			const access = /<file_system\s+type="([a-z_-]{1,40})"/i.exec(filesystem)?.[1];
 			const roots = filesystem.match(/<root>/gi)?.length;
-			const summary = [access, roots && roots + " 个工作区根目录"].filter(Boolean).join(" · ");
-			put("environments.filesystem", "文件系统", summary || "已记录", filesystem);
+			const summary = [access, roots && translations.workspaceRootCount.zh.replace("{count}", String(roots))].filter(Boolean).join(" · ");
+			const count = roots ? { key: "workspaceRootCount", args: { count: roots } } : undefined;
+			const message = access && count ? { key: "fileSystemSummary", args: { access, roots: count } }
+				: count ?? (access ? undefined : { key: "recorded" });
+			put("environments.filesystem", field("fileSystem"), summary || translations.recorded.zh, filesystem, message);
 		}
 		if (typeof subagents === "string") {
 			const names = Array.from(subagents.matchAll(/<agent\s+name="(\/[\w/-]{1,120})"/g), m => m[1]!);
-			put("environments.subagents", "子代理列表", names.length ? names.slice(0, 6).join("、") : "已记录", subagents);
+			put("environments.subagents", field("subagents"), names.length ? names.slice(0, 6).join(" · ") : translations.recorded.zh,
+				subagents, names.length ? undefined : { key: "recorded" });
 		}
 	}
 	if (object(state.additional_context) && "codex_apps_open_page" in state.additional_context) {
-		put("additional_context.codex_apps_open_page", "页面上下文", "已附加页面", state.additional_context.codex_apps_open_page);
+		put("additional_context.codex_apps_open_page", field("pageContext"), "已附加页面", state.additional_context.codex_apps_open_page, { key: "attachedPage" });
 	}
 
 	// 命令会话局部更新通常仅含 status 或 in_use，未出现的字段不推断默认值
@@ -190,11 +242,14 @@ function facts(state: TState, patch?: TState) {
 		if (object(commands.sessions)) for (const [id, session] of Object.entries(commands.sessions)) {
 			if (!/^\d{1,18}$/.test(id) || !object(session)) continue;
 			const status = typeof session.status === "string" && /^[A-Za-z_]{1,40}$/.test(session.status) ? session.status : undefined;
-			const use = typeof session.in_use === "boolean" ? session.in_use ? "占用中" : "未占用" : undefined;
-			put("command_sessions.sessions." + id, "命令会话 #" + id, [status, use].filter(Boolean).join(" · "));
+			const key = typeof session.in_use === "boolean" ? session.in_use ? "busy" : "idle" : undefined;
+			const use = key && translations[key].zh;
+			const state = key && { key };
+			put("command_sessions.sessions." + id, commandSession(id), [status, use].filter(Boolean).join(" · "), undefined,
+				status && state ? { key: "sessionStatus", args: { status, use: state } } : state);
 		}
-		put("command_sessions.omitted", "省略的命令会话数", commands.omitted);
-		put("command_sessions.polling_unavailable", "轮询不可用", commands.polling_unavailable);
+		put("command_sessions.omitted", field("omittedCommandSessions"), commands.omitted);
+		put("command_sessions.polling_unavailable", field("pollingUnavailable"), commands.polling_unavailable);
 	}
 	return result;
 }
@@ -204,15 +259,15 @@ function facts(state: TState, patch?: TState) {
  * @param patch 原始合并补丁
  */
 function deletions(patch: TState) {
-	const removed = new Map<string, string>();
+	const removed = new Map<string, TLabel>();
 	for (const [key, label] of settings) if (patch[key] === null) removed.set(key, label);
-	for (const [key, label] of [["additional_context", "附加上下文"], ["agents_md", "AGENTS.md"],
-		["environments", "运行环境"], ["command_sessions", "命令会话"], ["multi_agent_usage_hint", "多代理使用提示"]] as const) {
+	for (const [key, label] of [["additional_context", field("additionalContext")], ["agents_md", "AGENTS.md"],
+		["environments", field("environment")], ["command_sessions", field("commandSessions")], ["multi_agent_usage_hint", field("multiAgentGuidance")]] as const) {
 		if (patch[key] === null) removed.set(key, label);
 	}
 	if (object(patch.command_sessions) && object(patch.command_sessions.sessions)) {
 		for (const [id, value] of Object.entries(patch.command_sessions.sessions)) {
-			if (/^\d{1,18}$/.test(id) && value === null) removed.set("command_sessions.sessions." + id, "命令会话 #" + id);
+			if (/^\d{1,18}$/.test(id) && value === null) removed.set("command_sessions.sessions." + id, commandSession(id));
 		}
 	}
 	for (const [path, label, table] of tools(patch)) {
@@ -238,19 +293,28 @@ function compare(prior: Map<string, IFact>, current: Map<string, IFact>): IDelta
 
 		// 私密文本只比较变化，不将原值放到属性、证据、搜索或剪贴板
 		let before = old?.value, after = next?.value;
-		if (old && next && before === after) after += "（内容已变更）";
+		let beforeMessage = old?.valueMessage, afterMessage = next?.valueMessage;
+		if (old && next && before === after) {
+			afterMessage = { key: "changedValue", args: { value: afterMessage ?? String(after) } };
+			after += "（内容已变更）";
+		}
 		if (old && next && path.startsWith("command_sessions.sessions.")) {
 			const [from, used] = String(before).split(" · ");
 			const [to, now] = String(after).split(" · ");
 			if (used && now && from === to) {
 				before = used;
 				after = now;
-			} else if (used === now) {
+				beforeMessage = beforeMessage?.args?.use as IMessageRef;
+				afterMessage = afterMessage?.args?.use as IMessageRef;
+			} else if (used && used === now) {
 				before = from;
 				after = to;
+				beforeMessage = afterMessage = undefined;
 			}
 		}
-		changes.push({ path, label: (next ?? old)!.label, action: !old ? "add" : !next ? "remove" : "change", before, after });
+		const { label, labelKey, labelArgs } = (next ?? old)!;
+		changes.push({ path, label, ...(labelKey && { labelKey }), ...(labelArgs && { labelArgs }), action: !old ? "add" : !next ? "remove" : "change", before, after,
+			...(beforeMessage && { beforeMessage }), ...(afterMessage && { afterMessage }) });
 	}
 	return changes;
 }
@@ -260,21 +324,46 @@ function compare(prior: Map<string, IFact>, current: Map<string, IFact>): IDelta
  * @param rows 本条记录的有序变化
  * @param full 是否为替换基线的快照
  */
-function summary(rows: IDelta[], full: boolean): string {
-	if (!rows.length) return full ? "没有可展示的快照字段" : "没有可确认的公开字段变化";
-	const sessions = new Map<string, string[]>();
+function summary(rows: IDelta[], full: boolean) {
+	const sessions = new Map<string, {
+		/** 仅合并具有相同前后值和操作类型的命令会话 */
+		row: IDelta;
+
+		/** 保留的状态值或变化区间 */
+		text: string;
+
+		/** 发生相同变化的命令会话编号，如 `#101` */
+		ids: string[];
+	}>();
 	const rest: string[] = [];
+	const descriptions: IMessageRef[] = [];
+
+	/**
+	 * 预览只复用可公开的标量和说明，禁止传入用于比较的原始私密正文
+	 * @param row 已筛选的状态变化
+	 * @param label 单项或合并后的命令会话标题
+	 */
+	function describe(row: IDelta, label: IMessageRef | string): IMessageRef {
+		const { before, after, action, path } = row;
+		if (action === "remove" || after === undefined) return { key: action === "remove" ? "worldRemove" : "worldDelete", args: { label } };
+		if (action === "change") return { key: "worldChange", args: {
+			label, before: row.beforeMessage ?? String(before), after: row.afterMessage ?? String(after)
+		} };
+		const value = path === "agents_md.directory" || path.endsWith(".cwd") ? String(after).split(/[\\/]/).filter(Boolean).at(-1) ?? "" : String(after);
+		return { key: action === "add" ? "worldAdd" : "worldValue", args: { label, value: row.afterMessage ?? value } };
+	}
 	for (const row of rows) {
 		const { path, label, before, after, action } = row;
 		if (path.startsWith("command_sessions.sessions.")) {
-			const key = action === "change" ? before + " → " + after : action === "remove" ? "移除" :
-				action === "add" ? "新增 " + after : after === undefined ? "请求删除" : String(after);
-			if (!sessions.has(key)) sessions.set(key, []);
-			sessions.get(key)!.push("#" + path.split(".").at(-1));
+			const text = action === "change" ? before + " → " + after : after === undefined ? "" : String(after);
+			const key = JSON.stringify([action, before, after]);
+			if (!sessions.has(key)) sessions.set(key, { row, text, ids: [] });
+			sessions.get(key)!.ids.push("#" + path.split(".").at(-1));
 		} else if (rest.length < 4) {
 			// 同一模型或项目路径出现两次时，摘要为其他变更留出位置，详情仍列全字段
 			if (path === "collaboration_mode.model" && rows.some(v => v.path === "model.model" && v.after === after)) continue;
 			if (path === "agents_md.directory" && rows.some(v => v.path.endsWith(".cwd") && v.after === after)) continue;
+			descriptions.push(describe(row, row.labelKey ? { key: row.labelKey } : label));
 			if (action === "remove") rest.push("移除 " + label);
 			else if (action === "change") rest.push(label + " " + before + " → " + after);
 			else if (after === undefined) rest.push("请求删除 " + label);
@@ -282,14 +371,22 @@ function summary(rows: IDelta[], full: boolean): string {
 				String(after).split(/[\\/]/).filter(Boolean).at(-1) : after));
 		}
 	}
-	const messages = Array.from(sessions, ([what, ids]) => {
+	const grouped: IMessageRef[] = [];
+	const messages = Array.from(sessions.values(), ({ row, text, ids }) => {
+		const { action } = row;
+		if (grouped.length < 3) grouped.push(describe(row, ids.length > 1 ? { key: "sessionTotal", args: { count: ids.length } }
+			: { key: "sessionNumber", args: { id: ids[0]!.slice(1) } }));
 		const name = ids.length > 1 ? ids.length + " 个命令会话" : "命令会话 " + ids[0];
-		if (what === "移除" || what === "请求删除") return what + " " + name;
-		return what.startsWith("新增 ") ? "新增 " + name + " " + what.slice(3) : name + " " + what;
+		if (action === "remove") return "移除 " + name;
+		if (action === "record" && !text) return "请求删除 " + name;
+		return (action === "add" ? "新增 " : "") + name + " " + text;
 	});
 	const parts = [...messages, ...rest];
 	const prefix = full ? rows.length + " 项 · " : !sessions.size && rows.every(row => row.action === "add") ? "新增 " : "";
-	return (prefix + parts.slice(0, 3).join("，") + (parts.length > 3 ? " 等" : "")).slice(0, 200);
+	const previewMessages = [...grouped, ...descriptions].slice(0, 3);
+	if (full) previewMessages.unshift({ key: "toolCount", args: { count: rows.length } });
+	if (parts.length > 3) previewMessages.push({ key: "andMore" });
+	return { preview: (prefix + parts.slice(0, 3).join("，") + (parts.length > 3 ? " 等" : "")).slice(0, 200), previewMessages };
 }
 
 /** 在单个线程的读取周期内恢复 world_state，只向工作台发送允许展示的变化 */
@@ -304,42 +401,46 @@ export class WorldState {
 	read(payload: TState): IContext {
 		const full = typeof payload.full === "boolean" ? payload.full : undefined;
 		const patch = payload.state;
-		const title = full === true ? "环境状态快照" : full === false ? "环境状态更新" : "环境状态";
+		const title = localized("title", full === true ? "environmentSnapshot" : full === false ? "environmentUpdate" : "environment2");
 		if (full === undefined || !object(patch)) {
 			this.current = undefined;
 			return {
-				title, masked: true, fields: { full }, preview: "状态格式未识别",
-				explanation: "完整性标记或状态对象无效，后续更新需等待新的完整快照才能核对前值"
+				...title, masked: true, fields: { full }, ...localized("preview", "unknownStateFormat"),
+				...localized("explanation", "invalidCompletenessFlagOrStateWait")
 			};
 		}
 
 		// 只保存本行可核对的投影，推导出的前后值另存，不能当作原始证据
 		const direct = facts(patch, full ? undefined : patch);
 		const state: TState = Object.fromEntries(Array.from(direct, ([path, fact]) => [path, fact.value]));
-		const removed = full ? new Map<string, string>() : deletions(patch);
+		const removed = full ? new Map<string, TLabel>() : deletions(patch);
 		for (const path of removed.keys()) state[path] = null;
 
 		let stateDelta: IDelta[];
-		let explanation: string;
+		let explanation: keyof typeof translations;
 		if (full || !this.current) {
 			stateDelta = Array.from(direct, ([path, fact]) => ({
-				path, label: fact.label, action: full ? "snapshot" : "record", after: fact.value
+				path, label: fact.label, labelKey: fact.labelKey, labelArgs: fact.labelArgs,
+				action: full ? "snapshot" : "record", after: fact.value, afterMessage: fact.valueMessage
 			}));
-			for (const [path, label] of removed) stateDelta.push({ path, label, action: "record" });
+			for (const [path, label] of removed) stateDelta.push({ path, ...(typeof label === "string" ? { label } : label), action: "record" });
 			if (full) this.current = patch;
-			explanation = full ? "完整快照，后续更新从这里开始对照" : "缺少完整基线，只展示本次写入或请求删除的字段，更新前的值未知";
+			explanation = full ? "fullSnapshotSubsequentUpdatesUseThis" : "noCompleteBaselineAvailableOnlyWrites";
 		} else {
 			const next = merge(this.current, patch);
 			stateDelta = compare(facts(this.current, patch), facts(next, patch));
 			this.current = next;
-			explanation = stateDelta.length ? "与该线程更新前的状态对比，列出本次变化" : "本次没有可核实的公开字段变化";
+			explanation = stateDelta.length ? "changesSinceThePreviousStateOf" : "noVerifiedPublicFieldChanges";
 		}
 
 		// 只取本条记录明确写入的提示，摘要使用长度不代表正文被遮盖
 		const text = typeof patch.multi_agent_usage_hint === "string" ? visible(patch.multi_agent_usage_hint) : undefined;
-		if (text !== undefined) explanation += "，正文为本条记录中的多代理使用提示";
+		const description = localized("explanation", explanation);
 		return {
-			title, explanation, text, preview: summary(stateDelta, full), fields: { full, state, stateDelta },
+			...title, ...description, text,
+			...(text !== undefined && { explanation: description.explanation + "，正文为本条记录中的多代理使用提示",
+				explanationKey: "worldWithHint", explanationArgs: { summary: { key: explanation } } }),
+			...(stateDelta.length ? summary(stateDelta, full) : localized("preview", full ? "noSnapshotFieldsToShow" : "noVerifiedChangesToPublicFields")), fields: { full, state, stateDelta },
 			masked: Object.keys(patch).some(key => !Object.keys(state).some(path => path === key || path.startsWith(key + ".")))
 				|| [...direct].some(([path, fact]) => path === "multi_agent_usage_hint" ? text !== fact.original :
 					fact.original !== undefined || fact.value === "〔内容已遮盖〕")

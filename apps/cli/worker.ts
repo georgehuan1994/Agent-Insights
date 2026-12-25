@@ -178,7 +178,7 @@ async function execute(job: IJob, signal: AbortSignal, budget: BuildBudget): Pro
 				}
 				if (!boundary.coherent(report.stamps)) continue;
 				for (const [path, line] of boundary.partial) trace.diagnostics.push({
-					severity: "warning", message: "日志末行尚不完整，已保留此前完整记录", evidence: [{ path, line }],
+					severity: "warning", code: "source.partial", message: "source.partial", evidence: [{ path, line }],
 				});
 			} finally {
 				boundary.close();

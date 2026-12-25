@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { embedded, pagesMode, requestedLanguage } from "./host.ts";
-import { getLocale, matchLocale, setLanguagePacks, setLocale, type ILanguagePack } from "../../packages/i18n/index.ts";
-export { getLocale, number, tr, t, type ILanguagePack } from "../../packages/i18n/index.ts";
+import { direction, getLocale, matchLocale, setLanguagePacks, setLocale, type ILanguagePack } from "../../packages/i18n/index.ts";
+export { getLocale, message, number, tr, t, type ILanguagePack } from "../../packages/i18n/index.ts";
 
 const listeners = new Set<() => void>();
 let generation = 0;
+let loadGeneration = 0;
 let choice = "auto";
 let packs: ILanguagePack[] = [];
 let linkedLanguage = requestedLanguage;
@@ -51,7 +52,7 @@ export function languagePreference() {
 /** 枚举内置语言和本机已安装的语言包，按语言标签去重 */
 export function languages() {
 	const entries = new Map([["en", "English"], ["zh-CN", "简体中文"]]);
-	for (const { locale, name } of packs) entries.set(locale, name);
+	for (const { locale, name } of packs) if (!entries.has(locale)) entries.set(locale, name);
 	return [...entries];
 }
 
@@ -59,6 +60,7 @@ export function languages() {
 function refresh() {
 	setLocale(choice === "auto" ? matchLocale(navigator.languages) : choice);
 	document.documentElement.lang = getLocale();
+	document.documentElement.dir = direction();
 	generation++;
 	for (const notify of listeners) notify();
 }
@@ -84,10 +86,17 @@ export function changeLanguage(value: string) {
 }
 
 /**
- * 替换可用语言资源，已卸载的语言恢复自动匹配
- * @param installed 服务返回的纯数据词典
+ * 仅接纳最新一次读取的语言资源，避免较早的安装或卸载响应覆盖当前选择
+ * @param read 读取服务端已经核验的语言资源
  */
-export function setWebLanguagePacks(installed: ILanguagePack[]) {
+export async function refreshWebLanguages(read: () => Promise<ILanguagePack[]>) {
+	const token = ++loadGeneration;
+	const installed = await read().catch(error => {
+		if (token === loadGeneration) throw error;
+		return [];
+	});
+	if (token !== loadGeneration) return;
+
 	setLanguagePacks(installed);
 	packs = installed;
 	if (choice !== "auto" && !languages().some(([id]) => id === choice)) changeLanguage("auto");

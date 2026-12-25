@@ -119,6 +119,8 @@ test("区分继承片段、同一响应的重复明细、压缩读数和独立�
 		header, usage, event("task_started"), event("task_complete")]);
 	const { trace } = await readPlugin(plugin, root, thread);
 	assert.equal(trace.actors.length, 2);
+	assert.deepEqual(trace.entities.find(e => e.attributes?.activity === "started")?.titleMessage,
+		{ key: "subagentActivity", args: { kind: "started" } });
 	assert.equal(trace.entities.filter(e => e.kind === "model").length, 1);
 	assert.equal(trace.entities.filter(e => e.kind === "turn").length, 2);
 	assert.equal(trace.measurements.filter(m => m.mode === "delta").reduce((s, m) => s + m.value, 0), 10);

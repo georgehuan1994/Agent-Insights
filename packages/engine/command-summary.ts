@@ -535,7 +535,7 @@ export function commandSummary(row: TCommandRow): ICommandSummary | undefined {
 
 	// 只信任同一请求参数里的说明，权限摘要、终端卡片文案及编辑版本都不能替代 Agent 的原意
 	const description = input?.description;
-	if (row.attributes?.inputSource !== "工作台卡片" && (input?.cmd ?? input?.command) === raw &&
+	if (row.attributes?.inputFromHost !== true && (input?.cmd ?? input?.command) === raw &&
 		typeof description === "string" && description.trim() && !description.includes("〔内容已遮盖〕")) {
 		return { ...fields, steps: [], description: shorten(description, 200), agent: true };
 	}

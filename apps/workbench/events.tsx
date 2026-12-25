@@ -1,17 +1,18 @@
 import { getLocale, tr, useLanguageVersion } from "./i18n.ts";
 import { pagesMode } from "./host.ts";
-import { labelText, quantity, w } from "./messages.ts";
+import { quantity, w } from "./messages.ts";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { getCoreRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Checkbox } from "radix-ui";
 import { Check, CaretDown, CaretLeft, CaretRight, CaretUp, Alert, Columns, FlatList, Hierarchy, Search, X, groups } from "./icons.ts";
-import type { IOverview, IPage, IRow } from "../../packages/engine/protocol.ts";
+import type { IOverview, IRow } from "../../packages/engine/protocol.ts";
+import { visibleTerm } from "./visible-search.ts";
 import { duration, elapsed, group, IconButton, Popup, pref, ROW_HEIGHT, save, Status, Tabs, time } from "./display.tsx";
 import { ActivityCaption, Chat, MessageDirectory } from "./chat.tsx";
 import { ActivityBody, activityHeading } from "./activity-summary.tsx";
 import { activityLabel, activityTitle, failureKey, failuresIn, messageRole, type IReadingContext } from "./conversation.ts";
-import { api, browseSearch, changePage, changeQuery, inspect, move, restored, scopeParams, select, switchView, toggleSearchGap,
+import { api, browseSearch, changePage, changeQuery, eventPage, inspect, move, restored, scopeParams, select, switchView, toggleSearchGap,
 	useApp, useMatches, useSummary, views, visibleLimit, type ILoaded } from "./model.ts";
 import { axisFor } from "./timeline-data.ts";
 import { conversationHits, matchingRows } from "./search-results.ts";
@@ -25,8 +26,8 @@ import "./events.css";
 import "./event-activity.css";
 
 const standard = [
-	["title", "名称", 160], ["start", "开始", 112], ["duration", "耗时", 78], ["outcome", "状态", 64],
-	["actor", "执行者", 104], ["kind", "类型", 94], ["sequence", "序号", 64]
+	["title", "name", 160], ["start", "start", 112], ["duration", "duration", 78], ["outcome", "status", 64],
+	["actor", "actor", 104], ["kind", "type", 94], ["sequence", "order", 64]
 ] as const;
 const defaults = ["start", "duration", "outcome"];
 
@@ -67,12 +68,18 @@ export function outline(data: ILoaded, items: IRow[], folded: Set<string>, flat:
 		const sorted = [...ids].map(id => data.byId.get(id)!);
 		const sign = order.startsWith("-") ? -1 : 1;
 		const column = order.replace(/^-/, "");
-		if (order) sorted.sort((a, b) => {
-			if (column === "start" && a.clock !== b.clock) return (a.clock ?? "unix").localeCompare(b.clock ?? "unix");
-			const x = value(a, column), y = value(b, column);
-			if (x === undefined || y === undefined) return +(x === undefined) - +(y === undefined);
-			return sign * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
-		});
+		if (order) {
+			// 按显示语言生成一次排序值，译文重名时以原始活动 ID 打破同序
+			const collator = new Intl.Collator(getLocale());
+			const keys = new Map(sorted.map(row => [row.id, value(row, column)]));
+			sorted.sort((a, b) => {
+				if (column === "start" && a.clock !== b.clock) return collator.compare(a.clock ?? "unix", b.clock ?? "unix");
+				const x = keys.get(a.id), y = keys.get(b.id);
+				if (x === undefined || y === undefined) return +(x === undefined) - +(y === undefined);
+				const delta = typeof x === "number" && typeof y === "number" ? x - y : collator.compare(String(x), String(y));
+				return sign * delta || (column !== "title" || a.id === b.id ? 0 : a.id < b.id ? -1 : 1);
+			});
+		}
 		for (const row of sorted) result.push({ row, level: 0, children: false, closed: false });
 		return result;
 	}
@@ -222,9 +229,9 @@ function useEventTable(rows: IRow[], extensions: IView["extensions"], compact: b
 	// 插件字段使用独立前缀，避免与内置列同名
 	const language = useLanguageVersion();
 	const columns = useMemo<ColumnDef<IRow>[]>(() => {
-		const fields = [...standard, ...(extensions?.columns ?? []).map(c => ["$" + c.field, c.title, 104] as const)];
+		const fields = [...standard.map(([id, key, size]) => [id, w(key), size] as const), ...(extensions?.columns ?? []).map(c => ["$" + c.field, c.title, 104] as const)];
 		return fields.map(([id, header, size]) => ({
-			id, header: id.startsWith("$") ? header : labelText(header), size, accessorFn: row => value(row, id), enableHiding: id !== "title", sortDescFirst: false
+			id, header, size, accessorFn: row => value(row, id), enableHiding: id !== "title", sortDescFirst: false
 		}));
 	}, [extensions, language]);
 	const columnVisibility = Object.fromEntries(columns.map(c => [c.id!, c.id === "title" || visible.includes(c.id!)]));
@@ -334,6 +341,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 	const [commands, setCommands] = useState(() => new Set<string>());
 	const [expanded, setExpanded] = useState(() => new Set<string>());
 	const [auxiliary, setAuxiliary] = useState(() => new Set<string>());
+	const version = useLanguageVersion();
 	const flat = at.eventMode !== "tree";
 	const operations = at.eventMode === "operations";
 	const warnings = useMemo(() => new Set(data.info.diagnostics.filter(d => d.entity && d.severity !== "info").map(d => d.entity!)), [data.info]);
@@ -372,7 +380,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 			return !group || group === forcedGroup || !collapsed.has(group) || !sections.byGroup.has(group);
 		}) : scope;
 		return outline(data, visible, at.folded, flat, at.sort, reveal);
-	}, [data, scope, at.folded, collapsed, flat, at.sort, reveal, forcedGroup, sections, operations, auxiliary, warnings, queryHits, auto]);
+	}, [data, scope, at.folded, collapsed, flat, at.sort, reveal, forcedGroup, sections, operations, auxiliary, warnings, queryHits, auto, version]);
 
 	// 按当前树序或列排序取邻行，再计算含按钮与命中摘录的实际行高
 	const items = useMemo(() => gaps ? focusEvents(tree, hits, data.chat.owner, gaps, flat, show) : tree,
@@ -707,7 +715,9 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 					const sort = column.getIsSorted();
 					const label = String(column.columnDef.header);
 					return <button key={column.id} data-column={column.id} onClick={column.getToggleSortingHandler()}
-						title={w("sortBy") + label + w("inAFlatList")} aria-label={label + (sort ? sort === "asc" ? w("ascending") : w("descending") : "")}>
+						title={tr("web.sortFlatList", "按{field}排序，排序后平铺显示", "Sort by {field} in a flat list", { field: label })}
+						aria-label={!sort ? label : sort === "asc" ? tr("web.sortAscending", "{field}，升序", "{field}, ascending", { field: label }) :
+							tr("web.sortDescending", "{field}，降序", "{field}, descending", { field: label })}>
 						<span className="truncate">{label}</span>{sort && (sort === "asc" ? <CaretUp/> : <CaretDown/>)}
 					</button>;
 				})}
@@ -796,7 +806,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 							selectEvent(row.id);
 						}}
 						onDoubleClick={() => children ? fold(v.index) : inspect()}>
-						<div className="event-name" data-role={messageRole(row)} title={labelText(title) + " · " + label} style={{ marginLeft }}>
+						<div className="event-name" data-role={messageRole(row)} title={w(title) + " · " + label} style={{ marginLeft }}>
 							{children ? <button className="fold" tabIndex={-1} aria-label={closed ? w("expand") : w("collapse")} onClick={e => {
 								e.stopPropagation();
 								scroller.current?.focus({ preventScroll: true });
@@ -879,7 +889,8 @@ function FullScope(props: IView) {
 	const snapshot = data.snap.id;
 	const query = new URLSearchParams(scopeParams(at)).toString();
 	const [ready, setReady] = useState<[string, TScopeData | string]>();
-	const key = JSON.stringify([snapshot, query]);
+	const language = useLanguageVersion();
+	const key = JSON.stringify([snapshot, query, visibleTerm(at.query) === undefined ? 0 : language]);
 	useEffect(() => {
 		const controller = new AbortController();
 		const { signal } = controller;
@@ -889,7 +900,7 @@ function FullScope(props: IView) {
 		async function collect() {
 			const rows: IRow[] = [];
 			while (!signal.aborted) {
-				const batch = await api<IPage>("events", { ...params, snapshot, compact: "1", offset: String(rows.length), limit: "2000" }, signal);
+				const batch = await eventPage(snapshot, params, rows.length, signal, undefined, true);
 				rows.push(...batch.items);
 				if (rows.length >= batch.total || !batch.items.length) break;
 			}
@@ -918,7 +929,7 @@ function FullScope(props: IView) {
 	}) : undefined, [full, axis.name, axis.full[0], axis.full[1]]);
 	if (!full || typeof full === "string" || !fullAxis) return <p className="empty" role="status">
 		{typeof full === "string" ? full : w("pageLoadingScope")}</p>;
-	const View = at.view === "文件" ? Files : Stats;
+	const View = at.view === "files" ? Files : Stats;
 	return <View {...props} rows={full.rows} data={full} axis={fullAxis}/>;
 }
 
@@ -959,7 +970,7 @@ export function Browser(props: Omit<IView, "rows"> & {
 	const issueLabel = data.page ? quantity("issues", issueCount) : failures.label;
 	const hits = useMemo(() => new Set(rows.map(row => row.id)), [rows]);
 	// 日常浏览只统计发起的工具、命令和文件操作，查询时沿用原始命中数及导航位置
-	const countOperations = !data.page && at.view === "事件" && at.eventMode === "operations" && !at.query.trim();
+	const countOperations = !data.page && at.view === "events" && at.eventMode === "operations" && !at.query.trim();
 	const operations = useMemo(() => {
 		if (!countOperations) return 0;
 		let count = 0;
@@ -975,8 +986,8 @@ export function Browser(props: Omit<IView, "rows"> & {
 	// 只为关键词导航重排目标，交叠的邻行和组合命中的请求不占第二个跳转位置
 	const navigation = useMemo(() => {
 		if (!search) return rows;
-		const ordered = at.view === "对话" && data.chat.messages.length ? conversationHits(data.chat, hits) :
-			at.view === "事件" && at.eventMode !== "operations" ? outline(data, rows, new Set(), at.eventMode !== "tree", at.sort)
+		const ordered = at.view === "conversation" && data.chat.messages.length ? conversationHits(data.chat, hits) :
+			at.view === "events" && at.eventMode !== "operations" ? outline(data, rows, new Set(), at.eventMode !== "tree", at.sort)
 				.map(item => item.row).filter(row => hits.has(row.id)) : rows;
 		return ordered.filter(row => {
 			const target = search.matches.get(row.id)?.target;
@@ -1023,7 +1034,7 @@ export function Browser(props: Omit<IView, "rows"> & {
 		// 本页越界时优先跳到全局的相邻代表，只有单页结果才在本地循环
 		const remote = back ? data.page?.issueBefore : data.page?.issueAfter;
 		const id = local?.id ?? remote ?? edge?.id;
-		if (id) select(id, true, { view: at.view === "对话" ? "对话" : "事件" });
+		if (id) select(id, true, { view: at.view === "conversation" ? "conversation" : "events" });
 	}
 
 	/**
@@ -1051,7 +1062,7 @@ export function Browser(props: Omit<IView, "rows"> & {
 		select(navigation[next]!.id, true);
 	}, [jump, searching, navigation, currentMatch, data.page]);
 
-	const targets = ["type:tool", "status:failed", "duration:>2s", "agent:", "model:", "file:", ...(extensions?.fields ?? []).filter(f => f.searchable).map(f => f.id + ":")];
+	const targets = ["type:tool", "status:failed", "duration:>2s", "agent:", "model:", "file:", "visible:", ...(extensions?.fields ?? []).filter(f => f.searchable).map(f => f.id + ":")];
 	// 标记主动滚动的输入来源，程序修正行高或揭示命中时产生的 scroll 不参与判断
 	return <section className="browser" ref={browser} data-compact={pagesMode && compact || undefined}
 		onWheelCapture={event => {if ((event.target as Element).closest("#events")) browseSearch();}}
@@ -1061,7 +1072,7 @@ export function Browser(props: Omit<IView, "rows"> & {
 			if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key) &&
 				(event.target as Element).closest("#events")) browseSearch();
 		}}>
-		<Tabs items={onTarget ? ["事件"] : views} label={w("analysisViews")} value={at.view} onChange={switchView} content={<>
+		<Tabs items={onTarget ? ["events"] : views} renderItem={view => w(view === "stats" ? "statistics" : view)} label={w("analysisViews")} value={at.view} onChange={switchView} content={<>
 			<div className="bar search">
 				<div className="input">
 					<Search/>
@@ -1086,30 +1097,30 @@ export function Browser(props: Omit<IView, "rows"> & {
 					{(data.page?.total ?? navigation.length).toLocaleString(getLocale())}
 					</>}
 				</small>
-				{at.search && (at.view === "对话" || at.view === "事件") && <div className="match-nav">
+				{at.search && (at.view === "conversation" || at.view === "events") && <div className="match-nav">
 					<IconButton label={w("previousMatch")} icon={CaretUp} disabled={searching || !navigation.length} onClick={() => setJump(-1)}/>
 					<IconButton label={w("nextMatch")} icon={CaretDown} disabled={searching || !navigation.length} onClick={() => setJump(1)}/>
 				</div>}
-				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={w("issuesOnlyFailedOrDenied") + issueLabel}
+				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={tr("web.issuesFilter", "仅看异常（失败或拒绝） · {issues}", "Issues only (failed or denied) · {issues}", { issues: issueLabel })}
 					onClick={() => move({ exceptions: !at.exceptions, reveal: false })}>
-					<Alert className={issueCount && !searching ? "failed" : ""}/>{w("issuesLabel")}{searching ? "…" : issueCount.toLocaleString(getLocale())}
+					<Alert className={issueCount && !searching ? "failed" : ""}/>{tr("web.issueCount", "异常 {total}", "Issues {total}", { total: searching ? "…" : issueCount.toLocaleString(getLocale()) })}
 				</button>
 				<IconButton label={w("previousIssue")} icon={CaretUp} disabled={!issueCount || searching} onClick={() => exception(true)}/>
 				<IconButton label={w("nextIssue")} icon={CaretDown} disabled={!issueCount || searching} onClick={() => exception(false)}/>
 			</div>
-			{data.page && (at.view === "对话" || at.view === "事件") && <Pager page={data.page} pending={searching}/>}
-			{data.page && (at.view === "文件" || at.view === "统计") ? <FullScope rows={rows} {...props}/> :
-				at.view === "文件" ? <Files rows={rows} {...props}/> : at.view === "统计" ? <Stats rows={rows} {...props}/> :
-				at.view === "对话" ? data.page || data.chat.messages.length ? <Chat key={data.snap.id + "/" + (data.page?.offset ?? 0)} data={data} hits={hits} searching={searching} search={search}/> :
+			{data.page && (at.view === "conversation" || at.view === "events") && <Pager page={data.page} pending={searching}/>}
+			{data.page && (at.view === "files" || at.view === "stats") ? <FullScope rows={rows} {...props}/> :
+				at.view === "files" ? <Files rows={rows} {...props}/> : at.view === "stats" ? <Stats rows={rows} {...props}/> :
+				at.view === "conversation" ? data.page || data.chat.messages.length ? <Chat key={data.snap.id + "/" + (data.page?.offset ?? 0)} data={data} hits={hits} searching={searching} search={search}/> :
 					<div className="empty">{w("noMainConversationInThisSession")}
-						<button className="view-events" onClick={() => move({ view: "事件", reveal: true }, true)}>{w("showEvents")}</button>
+						<button className="view-events" onClick={() => move({ view: "events", reveal: true }, true)}>{w("showEvents")}</button>
 					</div> :
 				<Grid key={data.snap.id + "/" + (data.page?.offset ?? 0)} data={data} rows={rows} hits={hits} table={table} selectEvent={props.selectEvent}
 					searching={searching} search={search} onTarget={onTarget} firstHit={navigation[0]?.id}/>}
 		</>}>
 			{outside && <small className="outside" title={w("theSelectedActivityIsOutsideTheFilter")}>{w("outsideFilter")}</small>}
-			{at.view === "对话" && (data.page || data.chat.messages.length > 0) && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}
-			{at.view === "事件" && <div className="event-mode" role="group" aria-label={w("eventMode")}>
+			{at.view === "conversation" && (data.page || data.chat.messages.length > 0) && <MessageDirectory key={data.snap.id} messages={data.chat.messages}/>}
+			{at.view === "events" && <div className="event-mode" role="group" aria-label={w("eventMode")}>
 				<button aria-pressed={at.eventMode === "operations"} onClick={() => changeMode("operations")}>{w("operationList")}</button>
 				<button aria-pressed={at.eventMode === "sequence"} onClick={() => changeMode("sequence")}>{w("eventSequence")}</button>
 				<IconButton label={tree ? w("switchToSequence") : w("switchToTreeView")} icon={tree ? FlatList : Hierarchy} active={tree}

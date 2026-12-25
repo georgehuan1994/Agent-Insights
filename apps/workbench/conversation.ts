@@ -1,8 +1,9 @@
-import { pluginText, quantity, w } from "./messages.ts";
+import { pluginField, pluginText, quantity, w } from "./messages.ts";
 import { tr } from "../../packages/i18n/index.ts";
 import { commandText } from "./command-text.ts";
 import { receiptText } from "./receipt-text.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
+import { redactionMarker } from "../../packages/engine/redact.ts";
 
 /** 列表摘要和完整活动提供的标题字段，工具名仅在已核实的结果摘要中提供 */
 type TActivityName = Pick<IRow, "title" | "attributes" | "titleMessage" | "kind" | "toolName">;
@@ -16,7 +17,7 @@ function activityPurpose(row: TActivityName): string {
 	if (typeof name !== "string" || !name.trim()) return row.kind === "command" && !row.titleMessage ? row.title : pluginText(row.title, row.titleMessage);
 
 	// 先翻译工具用途，再由语言包决定结果标题的语序，后台启动有独立的回执标题
-	const title = pluginText(name, row.titleMessage);
+	const title = pluginField(name, row.attributes?.displayNameKey);
 	if (row.kind === "tool.result" && row.attributes?.sourceType === "tool_result" && !row.attributes.backgroundTask)
 		return tr("web.toolResultTitle", "{tool}结果", "{tool} result", { tool: title });
 	if (row.kind === "copilot.toolCall")
@@ -162,7 +163,8 @@ export function pinnedMessages(chat: IConversation, lines: IReadingLine[], heigh
  * @param row 已脱敏的活动摘要
  */
 export function messageRole(row: IRow) {
-	if (row.type === "observation" || row.title === "派发输入") return;
+	if (row.type === "observation" || row.message?.stage === "delegatedInput") return;
+	if (row.message) return row.message.speaker === "user" || row.message.speaker === "assistant" ? row.message.speaker : undefined;
 	if (row.kind === "message.user") return "user";
 	if (row.kind === "message.assistant") return "assistant";
 }
@@ -172,7 +174,7 @@ export function messageRole(row: IRow) {
  * @param row 已确认角色为用户的主线发言
  */
 function isSupplement(row: IRow) {
-	return row.attributes?.delivery === "steering" || row.title === "用户补充";
+	return row.message?.stage === "followUp" || row.attributes?.delivery === "steering";
 }
 
 /**
@@ -183,8 +185,10 @@ export function messageLabel(row: IRow): string {
 	switch (messageRole(row)) {
 		case "user":
 			if (isSupplement(row)) return w("followUp");
-			return row.title === "图片输入" ? w("userImageInput") : w("user");
+			return row.attributes?.inputKind === "image" ? w("userImageInput") : w("user");
 		case "assistant":
+			if (row.message?.stage === "progress") return w("assistantProgress");
+			if (row.message?.stage === "final") return w("assistantFinalAnswer");
 			switch (row.attributes?.phase) {
 				case "commentary": return w("assistantProgress");
 				case "partial_answer": return w("assistantPartialAnswer");
@@ -257,8 +261,8 @@ export function activityParts(row: IRow, chat?: IConversation) {
 	// 环境状态只在详情说明字段遮盖范围，列表为可核对的变更摘要留出空间
 	let protection = "";
 	if (a?.masked === true && source !== "world_state") {
-		protection = preview === "内容受保护" ? w("protectedContent") : w("redacted");
-		if (preview === "内容受保护" || preview === "已遮盖" || preview === "〔内容已遮盖〕") preview = "";
+		protection = a.previewKey === "protectedContent" ? w("protectedContent") : w("redacted");
+		if (a.previewKey === "protectedContent" || preview === redactionMarker) preview = "";
 	}
 	return { source: source === title ? "" : source, title, role, child, preview, protection };
 }
@@ -298,12 +302,12 @@ export function processSummary(rows: IRow[]): string {
 		}
 		else if (row.kind === "agent" || a?.track === "agent") {
 			if (agents.size < 2) agents.add(a?.activity === "started" ? w("delegateToSubagent") : title);
-		} else if (row.kind === "tool" && (row.previewMessages || a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
+		} else if (row.kind === "tool" && (row.previewMessages || a?.preview || row.titleMessage?.key !== "toolCall" && !/^(exec|exec_command)$/.test(row.title))) {
 			// 折叠后优先指出操作对象，展开时再展示调用协议
 			const { preview } = activityParts(row);
 			actions.add(preview ? title + " " + preview : title);
 		} else if (other.size < 3 && !["session", "turn"].includes(row.kind)) {
-			// 有中文用途的队列和状态记录按操作区分，保留 Codex 上下文原有的分组名称
+			// 有明确用途的队列和状态记录按操作区分，保留上下文原有的分组名称
 			const source = a?.sourceType;
 			if (row.kind === "context" && !a?.displayName) other.add(typeof source === "string" && source !== "message" ? oneLine(source) : title);
 			else {
@@ -369,7 +373,7 @@ function readingContext(row: IRow, scope: IScope, latest: Map<IRow | string, IRe
 	else if (role === "user") {
 		if (isSupplement(row)) context = { ...context, supplement: row };
 		else if (!scope.turn) context = { question: row };
-		else if (!context?.question || row.title !== "图片输入") context = { turn: scope.turn, question: row };
+		else if (!context?.question || row.attributes?.inputKind !== "image") context = { turn: scope.turn, question: row };
 	}
 
 	// 无轮次时只让当前提问及其后续发言更新来源前文，旧提问下迟到的记录保留自己的范围

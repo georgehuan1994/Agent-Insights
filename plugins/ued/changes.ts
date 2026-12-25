@@ -1,3 +1,4 @@
+import { localized } from "./translations.js";
 import { createHash } from "node:crypto";
 import type { IEntity, IPluginContext, IResource, ITraceBatch } from "@agent-insights/sdk";
 import { fields, identifier, protectLine, type TFields } from "./payload.js";
@@ -80,7 +81,7 @@ export function patch(hunks: unknown): string | undefined {
  */
 export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext, path: string, session: string): Promise<void> {
 	if (path.endsWith("/manifest.json")) {
-		trace.diagnostics.push({ message: "文件变更清单仍有记录，但实际索引已缺失", evidence: [{ path, pointer: "/manifest/sessions" }] });
+		trace.diagnostics.push({ ...localized("message", "fileManifestReferencesAMissingIndex"), evidence: [{ path, pointer: "/manifest/sessions" }] });
 		return;
 	}
 	const data = (await ctx.json(path))?.data;
@@ -98,7 +99,7 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 	for (const [index, raw] of data.files.entries()) {
 		const file: TFields = fields(raw);
 		if (typeof file.path !== "string" || !file.path) {
-			trace.diagnostics.push({ message: "文件追踪缺少路径", evidence: [{ path, pointer: "/data/files/" + index }] });
+			trace.diagnostics.push({ ...localized("message", "missingTrackingPath"), evidence: [{ path, pointer: "/data/files/" + index }] });
 			continue;
 		}
 		const id = path + "#" + index;
@@ -128,11 +129,11 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 				batches = shard.batches;
 			} catch {
 				ctx.signal.throwIfAborted();
-				trace.diagnostics.push({ entity: id, message: "文件变更分片缺失或身份不符" });
+				trace.diagnostics.push({ entity: id, ...localized("message", "missingOrMismatchedFileChangeShard") });
 				continue;
 			}
 		}
-		if (batchCount !== (Array.isArray(batches) ? batches.length : 0)) trace.diagnostics.push({ entity: id, message: "批次计数不符" });
+		if (batchCount !== (Array.isArray(batches) ? batches.length : 0)) trace.diagnostics.push({ entity: id, ...localized("message", "batchCountMismatch") });
 		if (!Array.isArray(batches)) continue;
 		for (const [batchIndex, batch] of batches.entries()) {
 			const child = id + "/" + batchIndex;
@@ -153,7 +154,7 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 				item.keys = candidates[0]!.keys;
 				trace.relations.push({ from: candidates[0]!.id, to: child, kind: "writes", confidence: "confirmed" });
 			} else if (candidates.length) {
-				trace.diagnostics.push({ entity: child, message: "文件批次有多个实时工具候选", candidates: candidates.map(tool => tool.id) });
+				trace.diagnostics.push({ entity: child, ...localized("message", "multipleLiveToolCandidatesForFile"), candidates: candidates.map(tool => tool.id) });
 			}
 		}
 	}

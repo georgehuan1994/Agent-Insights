@@ -1,8 +1,9 @@
-import { selectPlugin, w } from "./messages.ts";
+import { selectPlugin, sourceError, w } from "./messages.ts";
 import { embedded, pagesMode, scene } from "./host.ts";
-import { languageQuery, tr } from "./i18n.ts";
+import { languageQuery, tr, useLanguageVersion } from "./i18n.ts";
+import { visibleMatch, visiblePage, visibleTerm } from "./visible-search.ts";
 import { create } from "zustand";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
 import { hasSearchText } from "../../packages/engine/search.ts";
 import type { IMeasurement } from "@agent-insights/sdk";
@@ -13,12 +14,9 @@ import type { IScene } from "./static/protocol.ts";
 declare const __PAGES__: boolean;
 
 /** 分析页面的主视图 */
-export const views = ["对话", "事件", "文件", "统计"] as const;
+export const views = ["conversation", "events", "files", "stats"] as const;
 /** 检查器视图 */
-export const inspectors = ["详情", "状态", "关联", "证据"] as const;
-// 新链接使用稳定的英文标识，读取时继续接受已分享的旧版中文标签
-const viewIds = { 对话: "conversation", 事件: "events", 文件: "files", 统计: "stats" };
-const panelIds = { 详情: "details", 状态: "state", 关联: "relations", 证据: "evidence" };
+export const inspectors = ["details", "state", "relations", "evidence"] as const;
 
 /** 绝对毫秒、独立时钟毫秒或顺序轴下标的范围 */
 export type TInterval = [number, number];
@@ -184,8 +182,8 @@ export interface IBaseline {
 
 /** 当前快照的后台提示，关闭后保留至对应状态发生变化 */
 interface ISnapshotNotice {
-	/** 提示文案 */
-	message: string;
+	/** 根据当前词典重新生成的提示文案 */
+	message: () => string;
 
 	/** 服务端确认来源变化时返回的内容版本 */
 	version?: string;
@@ -254,7 +252,7 @@ interface IState {
 	summaryError?: ISnapshotNotice;
 
 	/** 打开失败提示 */
-	error?: string;
+	error?: () => string;
 
 	/** 比较基准 */
 	base?: IBaseline;
@@ -275,7 +273,7 @@ interface IState {
 	settings?: ISettingsTab;
 
 	/** 提示消息 */
-	notice?: string;
+	notice?: () => string;
 }
 
 /**
@@ -283,7 +281,7 @@ interface IState {
  * @param at 定位状态
  */
 export function link(at: ILocation): string {
-	const params = new URLSearchParams({ entry: at.entry, entity: at.selected, tab: viewIds[at.view], inspect: panelIds[at.panel], ref: String(at.record) });
+	const params = new URLSearchParams({ entry: at.entry, entity: at.selected, tab: at.view, inspect: at.panel, ref: String(at.record) });
 	if (at.side === "before") params.set("side", at.side);
 	if (at.anchor) params.set("anchor", at.anchor);
 	return "#" + params;
@@ -296,8 +294,8 @@ function initial(): ILocation {
 	return {
 		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions: false,
 		anchor: params.get("anchor") ?? undefined,
-		panel: inspectors.find(x => x === params.get("inspect") || panelIds[x] === params.get("inspect")) ?? "详情",
-		view: views.find(x => x === params.get("tab") || viewIds[x] === params.get("tab")) ?? "对话",
+		panel: inspectors.find(x => x === params.get("inspect")) ?? "details",
+		view: views.find(x => x === params.get("tab")) ?? "conversation",
 		side: params.get("side") === "before" ? "before" : "after",
 		record: Number(params.get("ref")) || 0, folded: new Set(), expanded: new Map(), sort: "", eventMode: "operations", reveal: true
 	};
@@ -315,7 +313,7 @@ const current = useApp.getState;
  * @param entry 当前会话或跨来源关联的入口，默认为当前会话
  * @param view 目标所在的分析视图，默认为事件列表
  */
-export function demoLink(selected: string, entry = current().at.entry, view: ILocation["view"] = "事件") {
+export function demoLink(selected: string, entry = current().at.entry, view: ILocation["view"] = "events") {
 	const url = location.origin + location.pathname + languageQuery();
 	if (!entry) return url;
 	if (!selected) return url + "#" + new URLSearchParams({ entry });
@@ -324,7 +322,7 @@ export function demoLink(selected: string, entry = current().at.entry, view: ILo
 	const { at, data } = current();
 	const same = entry === at.entry && selected === at.selected;
 	return url + link({ ...at, entry, selected, view, anchor: entry === data?.snap.entry ? data.byId.get(selected)?.anchor : undefined,
-		panel: same && view === "事件" ? at.panel : "详情", record: same ? at.record : 0, side: same ? at.side : "after" });
+		panel: same && view === "events" ? at.panel : "details", record: same ? at.record : 0, side: same ? at.side : "after" });
 }
 
 /**
@@ -345,7 +343,7 @@ useApp.subscribe((next, previous) => {
 	if (next.catalog === previous.catalog && next.at.entry === previous.at.entry) return;
 	const id = next.catalog.sessions.find(row => row.entries.some(entry => entry.id === next.at.entry))?.plugin;
 	const plugin = next.catalog.plugins.find(item => item.id === id);
-	selectPlugin(plugin?.id ?? "", plugin?.translations);
+	selectPlugin(plugin?.id ?? "", plugin?.translations, plugin?.messages, next.catalog.plugins);
 });
 
 // 时间轴平移和缩放不改变筛选区间，只有画布需要逐帧重绘
@@ -432,8 +430,8 @@ export function changeQuery(query: string) {
 	const before = { ...search.before };
 	if (position && !position.header && data) {
 		const group = data.chat.owner.get(position.reading);
-		if (at.view === "对话" && group) before.expanded = new Map(before.expanded).set(group, true);
-		if (at.view === "事件" && at.eventMode === "tree") {
+		if (at.view === "conversation" && group) before.expanded = new Map(before.expanded).set(group, true);
+		if (at.view === "events" && at.eventMode === "tree") {
 			before.folded = new Set(before.folded);
 			for (let id = data.parent.get(position.reading); id; id = data.parent.get(id)) before.folded.delete(id);
 			if (group && before.collapsed?.has(group)) {
@@ -473,7 +471,7 @@ export function switchView(view: ILocation["view"]) {
 	showSession();
 	const at = current().at;
 	if (at.view === view) return;
-	const follow = at.view === "对话" && view === "事件" || at.view === "事件" && view === "对话";
+	const follow = at.view === "conversation" && view === "events" || at.view === "events" && view === "conversation";
 	const position = follow ? readingPosition(at.selected) : undefined;
 	move({ view, reading: position?.reading, reveal: !follow || !!position?.reveal }, true);
 }
@@ -489,7 +487,7 @@ export function move(patch: Partial<ILocation>, push = false) {
 	if (at.entry !== before.entry || at.query !== before.query || at.selected !== before.selected && patch.fact === undefined) at.fact = undefined;
 
 	// 局部组件没有文件视图，保留正在阅读的示例，在完整演示中查看文件证据
-	if (embedded && at.view === "文件") {
+	if (embedded && at.view === "files") {
 		window.open(demoLink(at.selected, at.entry, at.view), "_blank", "noopener");
 		return;
 	}
@@ -503,7 +501,7 @@ export function move(patch: Partial<ILocation>, push = false) {
 		at.anchor = data.byId.get(at.selected)?.anchor ?? (data.page && at.selected === before.selected ? before.anchor : undefined);
 
 		// 明确跳转可打开目标段，普通切页只为屏内选择展开尚未操作过的段
-		const segment = at.view === "对话" && (at.reveal || at.reading === at.selected) && data.chat.owner.get(at.selected);
+		const segment = at.view === "conversation" && (at.reveal || at.reading === at.selected) && data.chat.owner.get(at.selected);
 		if (segment && at.readingOffset === undefined && !at.expanded.get(segment) && (at.reveal || !at.expanded.has(segment))) {
 			at.expanded = new Map(at.expanded).set(segment, true);
 		}
@@ -577,8 +575,23 @@ export function inspect() {
 	if (current().data) update({ drawer: "inspect" });
 }
 
+/** 存储错误分类，保留普通错误接口供即时提示使用 */
+class DisplayError extends Error {
+	/** 按用户最新偏好重绘错误提示 */
+	readonly render: () => string;
+
+	/**
+	 * 保存可重复求值的消息定义
+	 * @param render 从出错时的稳定参数取得当前译文
+	 */
+	constructor(render: () => string) {
+		super(render());
+		this.render = render;
+	}
+}
+
 /** 服务端已无法提供指定快照，需要重新打开入口 */
-class ExpiredSnapshot extends Error {}
+class ExpiredSnapshot extends DisplayError {}
 
 /**
  * 只显示本地已登记的阶段文本，拒绝直接呈现宿主日志和文件路径
@@ -593,24 +606,6 @@ export function progressLabel(stage: string) {
 		case "publish": return w("resourcePublishing");
 		case "ready": return w("resourceReady");
 		default: return w("resourceLoading");
-	}
-}
-
-/**
- * 对外只展示已知分类，不将普通退出、无响应或任意异常判断成内存耗尽
- * @param code 宿主稳定错误码
- */
-function sourceError(code: string) {
-	switch (code) {
-		case "resource.memory": return w("resourceMemory");
-		case "resource.timeout": return w("resourceTimeout");
-		case "resource.limit": return w("resourceLimit");
-		case "source.changed": return w("resourceChanged");
-		case "source.format": return w("resourceFormat");
-		case "worker.cancelled": return w("resourceCancelled");
-		case "worker.unknown": return w("resourceUnknown");
-		default: return /^(plugin|stage|root|serialization|contract|message|source|analysis)\./.test(code) ?
-			w("resourceContract") : w("resourceUnknown");
 	}
 }
 
@@ -630,10 +625,12 @@ export async function api<T>(endpoint: string, params: Record<string, string>, s
 	const response = await fetch("/api/" + endpoint + "?" + new URLSearchParams(params), { signal, headers: { "x-agent-insights": "1" } });
 	if (!response.ok && endpoint === "open") {
 		const failure = await response.json().catch(() => undefined);
-		if (typeof failure?.code === "string") throw new Error(sourceError(failure.code));
+		const code = failure?.code;
+		if (typeof code === "string") throw new DisplayError(() => sourceError(code, failure.args));
 	}
-	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot(w("snapshotExpiredReloadToContinue"));
-	if (!response.ok) throw new Error(w("couldNotReadThisItemCheckThe") + response.status + "）");
+	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot(() => w("snapshotExpiredReloadToContinue"));
+	const status = String(response.status);
+	if (!response.ok) throw new DisplayError(() => tr("web.readStatus", "无法读取此项，请核对数据来源（{status}）", "Could not read this item. Check the source ({status})", { status }));
 	return response.json();
 }
 
@@ -720,7 +717,7 @@ export function cancelLoad() {
 	loadController?.abort();
 	if (current().data) loadController = new AbortController();
 	cancelPage();
-	update({ busy: false, paging: false, stage: undefined, error: w("resourceCancelled") });
+	update({ busy: false, paging: false, stage: undefined, error: () => w("resourceCancelled") });
 }
 
 /**
@@ -758,6 +755,22 @@ export function scopeParams(at: ILocation) {
 }
 
 /**
+ * 从已发布的投影读取操作与统计页，只有可见文字查询依赖本机词典
+ * @param snapshot 固定快照
+ * @param params 查询、区间与异常过滤条件
+ * @param offset 从零开始的页起点
+ * @param signal 取消尚未完成的读取
+ * @param entity 反向定位的目标
+ * @param compact 是否面向统计或文件视图
+ */
+export function eventPage(snapshot: string, params: Record<string, string>, offset: number, signal: AbortSignal, entity?: string, compact = false) {
+	const limit = compact ? 2000 : visibleLimit;
+	const read = (args: Record<string, string>) => api<IPage>("events", { snapshot, ...args }, signal);
+	if (visibleTerm(params.q ?? "") !== undefined) return visiblePage(read, snapshot, params, offset, limit, signal, entity, compact);
+	return read({ ...params, offset: String(offset), limit: String(limit), ...(entity && { entity }), ...(compact && { compact: "1" }) });
+}
+
+/**
  * 按已发布快照取单页，反向定位时由宿主计算实体在结果内的偏移
  * @param snapshot 不可变快照版本
  * @param at 本次查询的完整筛选条件
@@ -766,8 +779,7 @@ export function scopeParams(at: ILocation) {
  * @param entity 需要跨页揭示的原始端点
  */
 function readPage(snapshot: string, at: ILocation, offset: number, signal: AbortSignal, entity?: string) {
-	return api<IPage>("events", { snapshot, ...scopeParams(at), offset: String(offset), limit: String(visibleLimit),
-		...(entity && { entity }) }, signal);
+	return eventPage(snapshot, scopeParams(at), offset, signal, entity);
 }
 
 /**
@@ -847,12 +859,12 @@ export function changePage(offset: number, entity?: string, defer = false, jump?
 			} else if (entity && now.selected === entity && loaded.byId.has(entity)) {
 				if (at.anchor && loaded.byId.get(entity)?.anchor !== at.anchor) {
 					move({ selected: "", record: 0, version: undefined, anchor: undefined });
-					update({ notice: w("thisLinkHasExpiredTheOriginalObject") });
+					update({ notice: () => w("thisLinkHasExpiredTheOriginalObject") });
 				} else move({ selected: entity, reveal: true });
 			}
 		} catch (error) {
 			if (!same()) return;
-			update({ paging: false, notice: error instanceof ExpiredSnapshot ? error.message : w("filterQueryFailed") });
+			update({ paging: false, notice: error instanceof ExpiredSnapshot ? error.render : () => w("filterQueryFailed") });
 		}
 	}
 	if (defer) pageTimer = window.setTimeout(() => void next(), 180);
@@ -891,25 +903,25 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 		// 默认打开时略过会话元数据，避免首条提问前的过程因选中首行而自动展开
 		const data = Array.isArray(result) ? indexRows(snap, result, info) : pageData(snap, info, result, at.query, 0);
 		const { byId, chat, rows } = data;
-		const view = at.view === "对话" && !chat.messages.length ? "事件" : at.view;
+		const view = at.view === "conversation" && !chat.messages.length ? "events" : at.view;
 		// 演示优先打开有回执的文件读取，其他样本从工具或命令切入，保留链接中的明确定位
 		let selected = at.selected;
-		if (!selected && view === "对话" && (pagesMode || document.documentElement.dataset.demo === "true")) {
+		if (!selected && view === "conversation" && (pagesMode || document.documentElement.dataset.demo === "true")) {
 			const read = info.relations.find(r => r.kind === "reads" && r.confidence === "confirmed" && chat.owner.has(r.from));
 			selected = read?.from ?? rows.find(r => (r.kind === "tool" || r.kind === "command") && chat.owner.has(r.id))?.id ?? "";
 		}
-		selected ||= (view === "对话" ? chat.messages[0]?.id : rows[0]?.id) || "";
+		selected ||= (view === "conversation" ? chat.messages[0]?.id : rows[0]?.id) || "";
 		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor !== at.anchor);
 
 		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
 		const drawer = current().drawer;
 		update({ busy: false, stage: undefined, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data, change: undefined,
 			endpointHits: pageHits(data),
-			notice: lost ? w("thisLinkHasExpiredTheOriginalObject") : undefined });
+			notice: lost ? () => w("thisLinkHasExpiredTheOriginalObject") : undefined });
 		move({ ...at, view, window: location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
 			record: lost ? 0 : at.record, version: lost ? undefined : at.version });
 	} catch (e) {
-		if (!signal.aborted) update({ busy: false, stage: undefined, error: String((e as Error).message) });
+		if (!signal.aborted) update({ busy: false, stage: undefined, error: e instanceof DisplayError ? e.render : () => String((e as Error).message) });
 	} finally {
 		clearTimeout(timer);
 		monitor.abort();
@@ -931,7 +943,7 @@ export function open(entry: string, selected = "", checked?: ISnapshot) {
 	showSession();
 	restore = undefined;
 	const next: ILocation = {
-		entry, selected, query: "", exceptions: false, panel: "详情", view: selected ? "事件" : "对话", record: 0, folded: new Set(), expanded: new Map(), sort: "", eventMode: "operations", reveal: true,
+		entry, selected, query: "", exceptions: false, panel: "details", view: selected ? "events" : "conversation", record: 0, folded: new Set(), expanded: new Map(), sort: "", eventMode: "operations", reveal: true,
 		side: "after", version: undefined, collapsed: undefined,
 		range: undefined, window: undefined, clock: undefined
 	};
@@ -950,7 +962,7 @@ function pollFailure(field: "checkError" | "summaryError", cause: unknown) {
 	// 两个后台任务共享快照，任一确认失效后都需重新打开入口
 	if (reload) field = "checkError";
 	if (current()[field]?.reload === reload) return;
-	const message = reload ? cause.message : field === "checkError" ?
+	const message = reload ? cause.render : () => field === "checkError" ?
 		w("unableToCheckForChangesRetrying") : w("unableToUpdateAnalysisRetrying");
 	update({ [field]: { message, reload } });
 }
@@ -1043,7 +1055,7 @@ export async function discover(refresh = false) {
 			}
 		}
 	} catch {
-		if (token === discovery) update({ busy: false, error: w("unableToReadTheDirectoryCheckThe") });
+		if (token === discovery) update({ busy: false, error: () => w("unableToReadTheDirectoryCheckThe") });
 	}
 }
 
@@ -1066,7 +1078,7 @@ export async function startDemo() {
 		const preset = scene && Object.hasOwn(scenes, scene) ? scene : undefined;
 		const target = scenes[preset ?? "taa-read"]!;
 		const at: ILocation = origin.entry ? origin : {
-			...origin, entry: target.entry, selected: target.entity, view: preset ? "事件" : "对话"
+			...origin, entry: target.entry, selected: target.entity, view: preset ? "events" : "conversation"
 		};
 		update({ catalog, at });
 		await load(at.entry, at);
@@ -1074,11 +1086,11 @@ export async function startDemo() {
 		// 等事件树建立索引后再走正常搜索流程，让清空、展开和组合导航使用同一套状态
 		const loaded = current();
 		if (token !== discovery || loaded.data?.snap.entry !== at.entry || loaded.at.selected !== at.selected) return;
-		const searching = preset === "taa-search" && at.entry === target.entry && at.selected === target.entity && at.view === "事件";
+		const searching = preset === "taa-search" && at.entry === target.entry && at.selected === target.entity && at.view === "events";
 		if (searching) changeQuery("command:python3 output:-320");
-		else if (!embedded && at.view === "事件" && at.selected) inspect();
+		else if (!embedded && at.view === "events" && at.selected) inspect();
 	} catch {
-		if (token === discovery) update({ busy: false, error: tr("web.demo.error", "无法加载演示数据，请重试", "Unable to load the demo. Please retry.") });
+		if (token === discovery) update({ busy: false, error: () => tr("web.demo.error", "无法加载演示数据，请重试", "Unable to load the demo. Please retry.") });
 	}
 }
 
@@ -1096,7 +1108,7 @@ export function boot() {
 		useViewport.setState(at.window, true);
 		const data = current().data;
 		if (at.entry === data?.snap.entry && at.anchor && (!data.page || data.byId.has(at.selected)) && data.byId.get(at.selected)?.anchor !== at.anchor) {
-			update({ at: { ...at, selected: "", record: 0, version: undefined, anchor: undefined }, drawer: undefined, notice: w("thisLinkHasExpiredTheOriginalObject") });
+			update({ at: { ...at, selected: "", record: 0, version: undefined, anchor: undefined }, drawer: undefined, notice: () => w("thisLinkHasExpiredTheOriginalObject") });
 			return;
 		}
 		update({ at, drawer: undefined });
@@ -1125,7 +1137,7 @@ export function boot() {
 			const { change, checkError } = current();
 			const version = result.changed ? result.version : undefined;
 			if (change?.version !== version) {
-				update({ checkError: undefined, change: version ? { version, message: w("sourceChangedViewingTheOriginalSnapshot"), reload: true } : undefined });
+				update({ checkError: undefined, change: version ? { version, message: () => w("sourceChangedViewingTheOriginalSnapshot"), reload: true } : undefined });
 			} else if (checkError) update({ checkError: undefined });
 		} catch (cause) {
 			if (!signal.aborted && !current().checkError?.reload) pollFailure("checkError", cause);
@@ -1143,13 +1155,31 @@ export function boot() {
  */
 export function useMatches(snapshot: string, query: string) {
 	const page = useApp(s => s.data?.page && s.data.snap.id === snapshot ? s.data : undefined);
+	const term = visibleTerm(query);
+	const language = useLanguageVersion();
+	const previous = useRef(language);
+	const small = useApp(s => term !== undefined && !page && s.data?.snap.id === snapshot ? s.data.rows : undefined);
+	const visible = useMemo(() => {
+		if (!small || term === undefined) return;
+		const result = new Map<string, IRowMatch>();
+		for (const row of small) {
+			const match = visibleMatch(row, term);
+			if (match) result.set(row.id, match);
+		}
+		return result;
+	}, [small, term, language]);
+	useEffect(() => {
+		// 重新筛选译文时保留可定位的端点，事实查询无需重发请求
+		if (previous.current !== language && page && term !== undefined) changePage(0, current().at.selected);
+		previous.current = language;
+	}, [page, language, term]);
 	const paging = useApp(s => s.paging);
 	const hits = useMemo(() => page && query.trim() && page.page?.query === query ?
 		new Map(page.rows.map(row => [row.id, row.match ?? {}])) : undefined, [page, query]);
 	const [matches, set] = useState<[string, string, Map<string, IRowMatch>]>();
 	useEffect(() => {
 		if (page) return;
-		if (!query.trim()) {
+		if (!query.trim() || term !== undefined) {
 			set(undefined);
 			if (current().endpointHits) update({ endpointHits: undefined });
 			return;
@@ -1165,15 +1195,16 @@ export function useMatches(snapshot: string, query: string) {
 			}).catch(() => {
 				if (!c.signal.aborted) {
 					set([snapshot, query, new Map()]);
-					update({ notice: w("filterQueryFailed"), endpointHits: undefined });
+					update({ notice: () => w("filterQueryFailed"), endpointHits: undefined });
 				}
 			});
 		}, 180);
 		return () => { c.abort(); clearTimeout(timer); };
-	}, [snapshot, query, page]);
+	}, [snapshot, query, page, term]);
 
 	// 同名查询在新快照内也要重新定位，避免沿用上一会话的命中标识
 	if (page) return { matches: hits, searching: !!paging };
+	if (visible) return { matches: visible, searching: false };
 	const active = matches?.[0] === snapshot ? matches : undefined;
 	return { matches: query.trim() ? active?.[2] : undefined, searching: !!query.trim() && active?.[1] !== query };
 }

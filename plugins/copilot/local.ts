@@ -1,3 +1,4 @@
+import { localized, localizePreview, phrase, translations } from "./translations.js";
 import { fileURLToPath } from "node:url";
 import type { IEntryPoint, IPluginContext, IResource, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
@@ -106,8 +107,8 @@ export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessi
 
 			// 文件名只在窗口内唯一，索引或正文身份冲突时禁止关联编辑记录
 			const id = scope + "/" + session;
-			const notice = row?.sessionId && row.sessionId !== session ? "索引键与会话标识不一致"
-				: state?.sessionId && state.sessionId !== session ? "正文会话标识与文件名不符" : undefined;
+			const notice = row?.sessionId && row.sessionId !== session ? localized("notice", "indexKeyAndSessionIdDiffer")
+				: state?.sessionId && state.sessionId !== session ? localized("notice", "sessionIdDiffersFromFileName") : undefined;
 
 			// 沿用工作台标题和最近消息时间，缺失时只用可展示的正文和已知的时间戳
 			const first = requests.find(item => item && !item.isSystemInitiated)?.message;
@@ -117,7 +118,7 @@ export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessi
 				?? (complete ? count(requests.at(-1)?.timestamp) : undefined) ?? file.mtime;
 			const index = row && { sessionId: session, title: indexedTitle, timing: row.timing,
 				lastMessageDate: row.lastMessageDate, hasPendingEdits: row.hasPendingEdits, lastResponseState: row.lastResponseState };
-			yield { id, title, workspace, client: "VS Code", updatedAt, notice,
+			yield { id, title, workspace, client: "VS Code", updatedAt, ...notice,
 				entries: notice ? [] : [{ id, resource: file.key, data: { session, index, database, edit: space.edits.get(session) } }] };
 		}
 	}
@@ -135,12 +136,12 @@ export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): Async
 	const trace: TTrace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	if (log.issue) trace.diagnostics.push(log.issue);
 	if (log.state?.sessionId && log.state.sessionId !== session) {
-		trace.diagnostics.push({ message: "正文会话标识与文件名不符，已停止关联", severity: "error", evidence: log.evidence(["sessionId"]) });
+		trace.diagnostics.push({ ...localized("message", "sessionIdDiffersFromFileName2"), severity: "error", evidence: log.evidence(["sessionId"]) });
 		yield trace;
 		return;
 	}
 	if (!Array.isArray(log.state?.requests)) {
-		trace.diagnostics.push({ message: "工作台快照缺少请求列表", evidence: [{ path }] });
+		trace.diagnostics.push({ ...localized("message", "workbenchSnapshotLacksRequests"), evidence: [{ path }] });
 		yield trace;
 		return;
 	}
@@ -148,15 +149,18 @@ export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): Async
 	// 保留用于发现该会话的索引投影，响应、工具与用量均以重放后的请求为准
 	if (index) {
 		const status = responseStatus(index.lastResponseState);
-		const preview = [status && "索引记录的响应状态为" + status,
+		const preview = [status && "索引记录的响应状态为" + translations[status].zh,
 			index.hasPendingEdits === true ? "有待处理编辑" : index.hasPendingEdits === false ? "无待处理编辑" : undefined];
-		const attributes = { ...index, sourceType: "chat.ChatSessionStore.index", responseStatus: status,
+		const attributes = { ...index, sourceType: "chat.ChatSessionStore.index", ...(status && localized("responseStatus", status)),
 			preview: preview.filter(Boolean).join(" · ") || index.title,
-			explanation: "这是 VS Code 用于排列会话的索引快照。索引中的完成状态不能证明工具全部成功，无待处理编辑也不能证明修改已接受" };
-		trace.entities.push({ id: "index", type: "observation", kind: "copilot.index", title: "工作台索引", attributes, sequence: 0,
-			evidence: [{ path: database, pointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] });
+			...localized("explanation", "vsCodeUsesThisIndexSnapshot") };
+		const entity = { id: "index", type: "observation" as const, kind: "copilot.index", ...localized("title", "workbenchIndex"), attributes, sequence: 0,
+			evidence: [{ path: database, pointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] };
+		localizePreview(entity, undefined, status ? phrase("indexResponse", { status: { key: status } }) : undefined,
+			typeof index.hasPendingEdits === "boolean" ? phrase(index.hasPendingEdits ? "pendingEdits" : "noPendingEdits2") : undefined);
+		trace.entities.push(entity);
 	}
-	if (log.state?.version !== 3) trace.diagnostics.push({ message: "工作台快照版本与已验证格式不同，仅解释已知字段" });
+	if (log.state?.version !== 3) trace.diagnostics.push({ ...localized("message", "unexpectedWorkbenchSnapshotVersionOnlyKnown") });
 	conversation(trace, log);
 
 	// 编辑状态损坏时仍保留对话和工具证据
@@ -165,7 +169,7 @@ export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): Async
 			await edits(trace, ctx, edit, log);
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ message: "无法还原编辑状态", evidence: [{ path: edit }] });
+			trace.diagnostics.push({ ...localized("message", "cannotRestoreEditState"), evidence: [{ path: edit }] });
 		}
 	}
 	yield trace;

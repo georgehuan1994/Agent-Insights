@@ -5,7 +5,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gt } from "semver";
-import { setLocale, tr } from "../../packages/i18n/index.js";
+import { activeLanguages, settings } from "./settings.js";
+import { setLanguagePacks, setLocale, tr } from "../../packages/i18n/index.js";
 import { appVersion, atomicWrite, claim, versionRoot } from "./releases.js";
 import { saveUpdate, updateState, type IRunningApp, type IUpdateState } from "./updates.js";
 
@@ -305,12 +306,25 @@ async function supervise() {
 /** 仅普通工作台和个人服务器参与版本切换，一次性命令不会消费待生效版本 */
 async function launch() {
 	const language = args.indexOf("--lang");
-	setLocale((language >= 0 && args[language + 1]) || process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "zh-CN");
 	const command = args[language === 0 ? 2 : 0];
 	const temporary = args.includes("--bundled");
 	const oneShot = temporary || args.some(v => ["--version", "-v", "--help", "-h", "--demo"].includes(v))
 		|| ["plugin", "language", "settings", "update"].includes(command ?? "");
-	if (!oneShot) return supervise();
+
+	// 正常启动与 CLI 共用已启用的纯文本资源，一次性命令由所选版本在子进程内处理
+	if (!oneShot) {
+		// 安装或回滚中断后，旧配置可能暂时不可读，不能阻止监督进程恢复备份
+		let preferred = "auto";
+		try {
+			preferred = settings(home).locale;
+			setLanguagePacks(activeLanguages(home));
+		} catch {
+			setLanguagePacks([]);
+		}
+		const environment = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale;
+		setLocale((language >= 0 && args[language + 1]) || (preferred === "auto" ? environment : preferred));
+		return supervise();
+	}
 
 	const version = temporary ? appVersion : updateState(home).active;
 	const path = temporary ? bundled : executable(version);

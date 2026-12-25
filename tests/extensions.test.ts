@@ -55,7 +55,8 @@ test("外部来源可独立打开，分析器失败不阻塞其他分析或主�
 			info = await api<IOverview>("summary?snapshot=" + snap.id);
 		}
 		assert.equal(info.pending, false);
-		assert.deepEqual(info.diagnostics.map(d => d.message).sort(), ["broken 分析失败", "计数 16"]);
+		assert.deepEqual(info.diagnostics.map(d => d.message).sort(), ["analysis.failed", "计数 16"]);
+		assert.equal(info.diagnostics.find(d => d.message === "analysis.failed")?.analysisFailure, "broken");
 		assert.doesNotMatch(JSON.stringify(info), /private_failure/);
 	} finally {
 		if (child.connected) {

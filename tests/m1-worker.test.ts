@@ -146,7 +146,9 @@ test("M1 工作区在来源和分析器分别失败时仍可读取纯消息和�
 		const summary = workspace.summary(cached);
 		assert.equal(summary.measurements[0]?.scope, snap.id);
 		assert.equal(summary.measurements[0]?.value, 0);
-		assert.ok(summary.diagnostics.some(d => d.message.includes("forged")));
+		const failure = summary.diagnostics.find(d => d.analysisFailure === "forged");
+		assert.equal(failure?.message, "analysis.failed");
+		assert.equal(failure?.code, "analysis.evidence");
 
 		// 资源版本变化后拒绝跳到旧位置，保留原快照的可读内容
 		writeFileSync(join(sample.history, "events.jsonl"), '{"text":"replacement"}\n');

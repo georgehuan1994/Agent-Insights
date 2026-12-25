@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { after, before, test, type TestContext } from "node:test";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 import { executablePath } from "../chromium.js";
 
@@ -171,6 +171,19 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	}
 });
 
+/**
+ * 按用户当前看到的位置点击吸顶导航，不触发自动定位控件造成的半屏滚动
+ * @param page 已滚动到目标章节的指南页面
+ * @param anchor 切换语言前应保持的示例或章节锚点
+ */
+async function switchGuideLanguage(page: Page, anchor: string) {
+	const link = page.locator('.language[href$="' + anchor + '"]');
+	await link.waitFor();
+	const box = await link.boundingBox();
+	assert.ok(box);
+	await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 test("中文浏览器首次访问默认英文，切换语言保留工具选择、章节链接和旧书签", async t => {
 	const { page } = await visit(t);
 	await page.goto(root);
@@ -195,7 +208,7 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	await page.goto(root + "docs/#分析一段执行时间");
 	await page.locator('aside a[href="#timing"][aria-current="location"]').waitFor();
 	assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
-	await page.locator(".language").click();
+	await switchGuideLanguage(page, "#timing");
 	await page.waitForURL(root + "docs/?lang=en#timing");
 	assert.equal(await page.locator("#timing h2").innerText(), "Analyze a time range");
 	await page.goto(root + "docs/");
@@ -283,7 +296,7 @@ test("手机直达示例时正文占满内容区，换行标题不遮挡示例�
 		return figure.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom
 			&& figure.clientWidth > innerWidth * 0.8 && document.documentElement.scrollWidth <= innerWidth;
 	}));
-	await page.locator(".language").click();
+	await switchGuideLanguage(page, "#taa-search");
 	await page.waitForURL(root + "docs/?lang=zh-CN#taa-search");
 	assert.ok(await example.evaluate(figure => figure.getBoundingClientRect().top < innerHeight / 3));
 	await page.evaluate(() => window.scrollTo(0, 0));

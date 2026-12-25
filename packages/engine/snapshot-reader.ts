@@ -1,4 +1,4 @@
-import type { IEntity, IMeasurement, IRevision } from "@agent-insights/sdk";
+import { ContractError, type IEntity, type IMeasurement, type IRevision } from "@agent-insights/sdk";
 import type { IDetail, IOverview, IPage, IRow } from "./protocol.js";
 import { searchMatch, searchTerms, type ISearchTerm } from "./search.js";
 import { readProjection } from "./projection-reader.js";
@@ -246,9 +246,16 @@ export class SnapshotReader {
 	async page(q: string, offset: number, limit: number, signal?: AbortSignal, options?: IWindow): Promise<IPage> {
 		signal?.throwIfAborted();
 		if (!q && options) {
-			const { rows, ...page } = windowRows(this.db, options, offset, limit);
+			// 可见文本检索在展示层匹配，回取只接受有界、严格递增的快照内行号
+			const positions = options.positions;
+			if (positions && (positions.length > Math.min(limit, 1000) || positions.some((n, i) =>
+				!Number.isSafeInteger(n) || n < 0 || (i > 0 && n <= positions[i - 1]!)))) throw new ContractError("query.range");
+			const { rows, ...page } = positions
+				? { rows: positions, offset: 0, total: positions.length }
+				: windowRows(this.db, options, offset, limit);
 			const items = this.db.prepare("SELECT brief FROM activity WHERE n IN (SELECT value FROM json_each(?)) ORDER BY n")
 				.all(JSON.stringify(rows)).map(r => JSON.parse(String(r.brief)));
+			if (options.scan) return { ...page, items, positions: rows };
 			return decorate(this.db, { ...page, items }, options);
 		}
 		if (!q) return {
@@ -379,7 +386,7 @@ export class SnapshotReader {
 		if (!entity) return;
 		const state = this.state(entity, before);
 		const detail: IDetail = { entity, state, related: [], pending: false };
-		if (supplement && !compact) detail.materials = this.materials(id, state["最近文件版本"].map(row => row.版本));
+		if (supplement && !compact) detail.materials = this.materials(id, state.latestFileVersions.map(row => row.version));
 		const points = this.endpoints(id);
 		if (points?.length) detail.endpoints = points;
 		if (compact) detail.truncated = true;
@@ -420,7 +427,7 @@ export class SnapshotReader {
 	 * @param item 选中对象
 	 * @param before 是否排除当前事件
 	 */
-	state(item: IEntity, before: boolean) {
+	state(item: IEntity, before: boolean): IDetail["state"] {
 		const op = before ? "<" : "<=";
 		const clock = item.clock ?? "unix";
 		const at = before ? item.start : item.end ?? (item.start !== undefined ? item.start + (item.duration ?? 0) : undefined);
@@ -443,11 +450,17 @@ export class SnapshotReader {
 		// 同一活动可携带多条读数，固定按写入顺序倒排，避免不同 SQLite 版本选用不同索引后展示顺序变化
 		const usage = this.db.prepare("SELECT summary FROM usage u CROSS JOIN activity a ON a.n=u.n WHERE a.clock=? AND (actor IS ? OR actor IS NULL) AND " +
 			when + " ORDER BY u.n DESC, u.rowid DESC LIMIT 20").all(clock, item.actor ?? null, ...args).map(r => JSON.parse(String(r.summary)) as IMeasurement);
-		return { "边界": before ? "事件前" : "事件后", "执行者": item.actor ?? "未知", "同期活动": active.map(r => r.title),
-			"活动执行者": [...new Set(active.flatMap(r => r.actor ? [r.actor] : []))],
-			"进行中的工具": active.filter(r => r.kind === "tool" || r.kind === "command").map(r => r.title),
-			"最近读数": usage.map(m => [m.metric, m.value, m.unit, m.mode, m.scope].join(" · ")),
-			"最近文件版本": files,
-			"最近的已知状态": rows.map(r => [r.kind, r.title, r.outcome, r.attributes?.model, r.attributes?.path].filter(Boolean).join(" · ")) };
+
+		// 以稳定字段和语言无关的值跨进程传递，保留插件消息供展示层实时切换语言
+		return {
+			boundary: before ? "before" : "after", actor: item.actor ?? null,
+			concurrentActivities: active.map(({ title, titleMessage }) => ({ title, titleMessage })),
+			activeParticipants: [...new Set(active.flatMap(r => r.actor ? [r.actor] : []))],
+			runningTools: active.filter(r => r.kind === "tool" || r.kind === "command").map(({ title, titleMessage }) => ({ title, titleMessage })),
+			latestReadings: usage, latestFileVersions: files,
+			lastKnownState: rows.map(({ kind, title, titleMessage, outcome, attributes }) => ({
+				kind, title, titleMessage, outcome, model: attributes?.model, path: attributes?.path
+			}))
+		};
 	}
 }

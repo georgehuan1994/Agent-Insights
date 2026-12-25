@@ -44,10 +44,10 @@ test("同一条工具回执切换语言时只需补充语言包，路径与返�
 	assert.equal(receiptText(request), "読み方/{start}.md · 9 行目から · Line limit: 40");
 	assert.equal(receiptText(request, "primary"), undefined);
 
-	// 未载入任何插件的离线快照仍可用随记录附带的模板展示数值
+	// 未载入任何插件的离线快照仍可用随记录附带的英文默认模板展示数值
 	selectPlugin("");
 	setLocale("zh-CN");
-	assert.equal(receiptText(read), "第 1–49 行 · 文件共 49 行");
+	assert.equal(receiptText(read), "Lines 1–49 · Total lines: 49");
 });
 
 test("展示短语随工具摘要进入快照，改变模板不改变证据定位", async t => {

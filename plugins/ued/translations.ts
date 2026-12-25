@@ -1,7 +1,7 @@
-import type { TTranslations } from "@agent-insights/sdk";
+import { pluginLabels, type TTranslations } from "@agent-insights/sdk";
 
 // 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
-export const translations: TTranslations = {
+export const translations = {
 	trackedSession: { zh: "文件追踪 · {session}", en: "File tracking · {session}" },
 	fileManifestReferencesAMissingIndex: { zh: "文件变更清单仍有记录，但实际索引已缺失", en: "File manifest references a missing index" },
 	indexIdentityOrVersionMismatch: { zh: "索引身份或版本不符", en: "Index identity or version mismatch" },
@@ -25,4 +25,7 @@ export const translations: TTranslations = {
 	multipleRequestsCoverThisFrameAll: { zh: "多个请求覆盖此帧，保留所有候选", en: "Multiple requests cover this frame. All candidates retained." },
 	toolDeclarationMissingOrAmbiguous: { zh: "工具声明缺失或不唯一", en: "Tool declaration missing or ambiguous" },
 	noUniqueCompatibleRpcEndpoint: { zh: "未找到唯一兼容的 RPC 端点", en: "No unique compatible RPC endpoint" },
-};
+} satisfies TTranslations;
+
+/** 保持 API 1 索引语言固定，工作台按显式消息键重新渲染 */
+export const localized = pluginLabels(translations, "zh");

@@ -176,7 +176,9 @@ export async function pluginAction(home: string, request: IPluginRequest, cli: b
 		throw new Error(tr("cli.plugin.version", "插件声明与发布版本不匹配", "Plugin version mismatch."));
 	}
 
+	// 只随授权版本提交 Worker 核验过的纯数据目录，新版未声明消息时必须清除旧目录
 	commit(home, current, { ...candidate, root: data, roots: grantsFor(result.meta, current.roots, roots),
+		messages: result.meta.declaration?.messages,
 		enabled: action === "enable" || current.enabled });
 }
 

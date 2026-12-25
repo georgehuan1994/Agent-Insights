@@ -1,8 +1,11 @@
-import { labelText, w } from "./messages.ts";
+import { w } from "./messages.ts";
 import { memo } from "react";
 import { format, Summary } from "./display.tsx";
 import { highlightTokens, sourceFile } from "./inspector-code.tsx";
 import "./inspector-patch.css";
+
+/** 从补丁头或结构化操作中识别的文件变更类型 */
+type TPatchAction = "added" | "deleted" | "changed";
 
 /** 检查器中保留原始行前缀的单行差异 */
 interface IPatchLine {
@@ -28,7 +31,7 @@ interface IPatchFile {
 	move?: string;
 
 	/** 来源明确标注的文件操作 */
-	action?: string;
+	action?: TPatchAction;
 
 	/** 按补丁原顺序排列的差异和上下文 */
 	lines: IPatchLine[];
@@ -48,7 +51,7 @@ interface IPatchFile {
  * @param move 变更后的目标路径
  * @param content 是否为完整文件内容，此时正文内的标记均按普通字符处理
  */
-function parseText(lines: string[], path = "", action?: string, move?: string, content = false) {
+function parseText(lines: string[], path = "", action?: TPatchAction, move?: string, content = false) {
 	const files: IPatchFile[] = [];
 	let file: IPatchFile = { path, move, action, lines: [], added: 0, removed: 0 };
 	let before: number | undefined, after: number | undefined;
@@ -60,7 +63,7 @@ function parseText(lines: string[], path = "", action?: string, move?: string, c
 	 * @param name 新文件的路径
 	 * @param operation 文件操作
 	 */
-	function start(name: string, operation?: string) {
+	function start(name: string, operation?: TPatchAction) {
 		if (headerSeen || file.lines.length) files.push(file);
 		file = { path: name, action: operation, lines: [], added: 0, removed: 0 };
 		before = after = undefined;
@@ -73,8 +76,8 @@ function parseText(lines: string[], path = "", action?: string, move?: string, c
 
 	// 新增和删除记录携带完整正文时，首行从 1 开始
 	if (content) {
-		if (action === "新增") after = 1;
-		if (action === "删除") before = 1;
+		if (action === "added") after = 1;
+		if (action === "deleted") before = 1;
 	}
 
 	for (let i = 0; i < lines.length; i++) {
@@ -83,12 +86,12 @@ function parseText(lines: string[], path = "", action?: string, move?: string, c
 		if (!content && !file.path && !file.lines.length && !line.trim()) continue;
 
 		if (content) {
-			line = (action === "新增" ? "+" : "-") + line;
+			line = (action === "added" ? "+" : "-") + line;
 		} else if (apply) {
 			// apply_patch 的文件标记给出路径和操作，移动目标沿用同一组差异
 			const header = /^\*\*\* (Add|Delete|Update) File: (.+)$/.exec(line);
 			if (header) {
-				start(header[2]!, header[1] === "Add" ? "新增" : header[1] === "Delete" ? "删除" : "修改");
+				start(header[2]!, header[1] === "Add" ? "added" : header[1] === "Delete" ? "deleted" : "changed");
 				headerSeen = true;
 				if (header[1] === "Add") after = 1;
 				continue;
@@ -111,8 +114,8 @@ function parseText(lines: string[], path = "", action?: string, move?: string, c
 			if (headerSeen) start("");
 			headerSeen = true;
 			if (!path || !file.path) file.path = old === "/dev/null" ? next : old;
-			if (old === "/dev/null") file.action = "新增";
-			else if (next === "/dev/null") file.action = "删除";
+			if (old === "/dev/null") file.action = "added";
+			else if (next === "/dev/null") file.action = "deleted";
 			else if (old !== next) file.move ??= next;
 			continue;
 		}
@@ -188,9 +191,9 @@ function preview(value: unknown) {
 		if (entries.length > 100) return;
 		for (const [path, item] of entries) {
 			if (!record(item)) return;
-			const action = item.type === "add" ? "新增" : item.type === "delete" ? "删除" : "修改";
+			const action = item.type === "add" ? "added" : item.type === "delete" ? "deleted" : "changed";
 			const move = typeof item.move_path === "string" ? item.move_path : undefined;
-			const content = action !== "修改" && typeof item.content === "string";
+			const content = action !== "changed" && typeof item.content === "string";
 			const text = content ? item.content : item.unified_diff;
 			const lines = typeof text === "string" ? split(text) : undefined;
 			if (!lines) return;
@@ -224,7 +227,7 @@ export const InspectorPatch = memo(function InspectorPatch({ value }: {
 		return <details open key={index + ":" + address} className="inspector-patch-file">
 			<Summary title={address}>
 				<span className="truncate patch-name">{name}</span>
-				{(file.move || file.action) && <small className="tag">{file.move ? w("moved") : labelText(file.action ?? "")}</small>}
+				{(file.move || file.action) && <small className="tag">{file.move ? w("moved") : file.action && w(file.action)}</small>}
 				<small className="truncate patch-folder">{folder}</small>
 				{file.lines.length > 0 && <>
 					<span className="mono added">+{file.added}</span>

@@ -161,7 +161,8 @@ export async function catalog(ctx: IPluginContext, discover: boolean): Promise<I
 			parent: string(meta?.parent_thread_id) ?? parents.get(id),
 			archived: !!row.archived || group.every(file => file.key.startsWith("archived_sessions/")),
 			keys: [{ namespace: "codex.session", scope: "", value: id }],
-			notice: group.length !== available.length ? "物理日志 ID 冲突，已排除重复入口" : !preferred ? "请选择要分析的历史分支" : undefined
+			...(group.length !== available.length ? localized("notice", "conflictingPhysicalLogIdsDuplicateEntries")
+				: !preferred ? localized("notice", "selectAHistoricalBranchToAnalyze") : {})
 		});
 	}
 	return { files, sessions };
@@ -282,3 +283,4 @@ export async function history(ctx: IPluginContext, files: ICatalog["files"], seg
 	}
 	throw new HistoryError(current ? "历史前缀存在循环" : "历史前缀缺失或有多个候选");
 }
+import { localized } from "./translations.js";

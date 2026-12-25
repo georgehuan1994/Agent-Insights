@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { IPluginV2 } from "@agent-insights/sdk";
 import type { IInstallation } from "../../packages/engine/process.js";
 import { tr } from "../../packages/i18n/index.js";
 import { official } from "./market.js";
@@ -76,6 +77,9 @@ export interface IBuild extends IPluginVersion {
 export interface IRecordEntry extends IBuild {
 	/** 是否启用当前版本 */
 	enabled: boolean;
+
+	/** 已授权版本的纯数据消息声明，待确认的构建不继承此目录 */
+	messages?: IPluginV2["messages"];
 
 	/** 数据根的显式覆盖位置，官方默认路径按每次启动环境解析 */
 	root?: string;

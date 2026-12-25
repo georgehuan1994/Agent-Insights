@@ -1,3 +1,4 @@
+import { indexed, localized, localizePreview, phrase, type translations } from "./translations.js";
 import type { IEntity, IEvidenceRef } from "@agent-insights/sdk";
 import type { TTrace } from "./conversation.js";
 import { resource } from "./edits.js";
@@ -14,11 +15,11 @@ export function historyEvents(log: Replay): IEntity[] {
 		// 工作台保存的是是否仍有待处理编辑，不能从清除标记推断用户选择
 		events.push({
 			id: "hasPendingEdits/" + ref.line, type: "observation", kind: "copilot.hasPendingEdits", sequence: 0,
-			title: "待处理编辑状态变化",
+			...localized("title", "pendingEditsChanged"),
 			attributes: {
 				sourceType: "hasPendingEdits", track: "file", previousValue, currentValue,
-				preview: currentValue ? "出现待处理编辑" : "已无待处理编辑",
-				explanation: "工作台记录了待处理编辑标记的变化，标记消失不能说明修改已接受、已拒绝或已撤销",
+				...localized("preview", currentValue ? "pendingEditsDetected" : "noPendingEdits"),
+				...localized("explanation", "thePendingEditFlagChangedClearing"),
 			},
 			evidence: [{ ...ref, projected: true, raw: JSON.stringify(currentValue) }],
 		});
@@ -30,9 +31,9 @@ export function historyEvents(log: Replay): IEntity[] {
 		const value = ref.pointer === "/k/0" ? "customTitle" : title;
 		events.push({
 			id: "customTitle/" + ref.line, type: "observation", kind: "copilot.customTitle", sequence: 0,
-			title: currentValue === undefined ? "清除会话标题" : "会话标题变更",
+			...localized("title", currentValue === undefined ? "clearSessionTitle" : "sessionTitleChanged"),
 			attributes: { sourceType: "customTitle", track: "event", title, preview: title, masked,
-				explanation: "工作台在这一行更新了会话标题，目录中的标题可能来自较新的索引" },
+				...localized("explanation", "sessionTitleUpdatedTheDirectoryMay") },
 			evidence: [{ ...ref, projected: true, masked, raw: JSON.stringify(value) }],
 		});
 	}
@@ -44,17 +45,19 @@ export function historyEvents(log: Replay): IEntity[] {
  * @param trace 当前会话追踪
  * @param owner 包含该观察的请求或模型轮次
  * @param suffix 相对上级的稳定标识，如 `editedFileEvents/0`
- * @param title 中文名称
+ * @param title 已声明的观察标题键
  * @param attributes 经筛选的工作台字段和说明
  * @param evidence 原始写入及可见字段
  */
-function append(trace: TTrace, owner: IEntity, suffix: string, title: string, attributes: Record<string, unknown>, evidence: IEvidenceRef[]) {
+function append(trace: TTrace, owner: IEntity, suffix: string, title: keyof typeof translations, attributes: Record<string, unknown>, evidence: IEvidenceRef[]) {
 	const id = owner.id + "/" + suffix;
-	trace.entities.push({
+	const entity: IEntity = {
 		id, type: "observation", kind: "copilot." + attributes.sourceType, sequence: trace.entities.length,
-		title, attributes, evidence,
-	});
+		...localized("title", title), attributes, evidence,
+	};
+	trace.entities.push(entity);
 	trace.relations.push({ from: owner.id, to: id, kind: "contains", confidence: "confirmed" });
+	return entity;
 }
 
 /**
@@ -75,11 +78,12 @@ export function requestEvents(trace: TTrace, log: Replay, row: number, turn: IEn
 		// 只公开资源地址和事件编号，不将携带事件的请求视为执行修改的请求
 		const attributes = {
 			sourceType: "editedFileEvents", track: "file", requestId: turn.attributes?.requestId, path, eventKind,
-			preview: [path, eventKind === undefined ? undefined : "事件编号 " + eventKind].filter(Boolean).join(" · "),
-			explanation: "请求携带的文件事件，仅列出原始编号和地址。实际修改及审阅结果需分别核对编辑时间线和文件快照",
+			preview: [path, eventKind === undefined ? undefined : indexed("editEventNumber", { id: eventKind })].filter(Boolean).join(" · "),
+			...localized("explanation", "fileEventReferencesInThisRequest"),
 		};
-		append(trace, turn, "editedFileEvents/" + i, "文件编辑事件", attributes,
+		const entity = append(trace, turn, "editedFileEvents/" + i, "fileEditEvent", attributes,
 			log.evidence(["requests", row, "editedFileEvents", i], { path, eventKind }));
+		if (eventKind !== undefined) localizePreview(entity, path, phrase("editEventNumber", { id: String(eventKind) }));
 	}
 }
 
@@ -96,8 +100,9 @@ export function retryEvent(trace: TTrace, log: Replay, row: number, position: nu
 	if (!Number.isSafeInteger(value) || value <= 0) return;
 	const attributes = {
 		sourceType: "toolInputRetry", track: "event", roundId: model.attributes?.roundId, toolInputRetry: value,
-		preview: value + " 次", explanation: "模型轮次记录的工具输入重试次数，无法据此确认具体工具或执行结果",
+		preview: indexed("retryCount", { count: value }), ...localized("explanation", "retriesReportedByTheModelTurn"),
 	};
-	append(trace, model, "toolInputRetry", "工具输入重试", attributes,
+	const entity = append(trace, model, "toolInputRetry", "toolInputRetries", attributes,
 		log.evidence(["requests", row, "result", "metadata", "toolCallRounds", position, "toolInputRetry"], value));
+	localizePreview(entity, undefined, phrase("retryCount", { count: value }));
 }

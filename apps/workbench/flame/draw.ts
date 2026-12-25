@@ -1,5 +1,5 @@
-import { tr } from "../../../packages/i18n/index.ts";
-import { tokenCount, w } from "../messages.ts";
+import { getLocale, number, tr } from "../../../packages/i18n/index.ts";
+import { quantity, tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameEntry, type IFlameTrack, type TFlameInterval } from "./contract.ts";
 import { buckets, failed, firstVisible, step, type IRowLayout, type ISpan } from "./layout.ts";
 import type { IRegion } from "./hit-test.ts";
@@ -64,15 +64,30 @@ const small = '11px Consolas,"SFMono-Regular",monospace';
 const tokenFont = '10px Consolas,"SFMono-Regular",monospace';
 const sans = '12px "Segoe UI","Microsoft YaHei UI",sans-serif';
 
-// 所有用量柱复用英文紧凑格式，截断到当前精度，避免在单位边界提前进位
-const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", roundingMode: "trunc" });
+// 同一批用量柱复用格式器，避免在单位边界提前进位
+let options: Intl.NumberFormatOptions = { notation: "compact", roundingMode: "trunc" };
+let compactTokens: Intl.NumberFormat | undefined;
+let compactLocale = "";
+
+/**
+ * 切换用量刻度的格式选项并丢弃旧的数字格式器
+ * @param next 主页面使用的紧凑数值格式
+ */
+export function configureScale(next: Intl.NumberFormatOptions) {
+	options = next;
+	compactTokens = undefined;
+}
 
 /**
  * 缩写柱顶和刻度上的 Token 数，悬停明细仍显示完整读数
  * @param value 单次用量或区间合计，如 `22578` 显示为 `22k`
  */
 export function formatTokens(value: number) {
-	return compactTokens.format(value).replace("K", "k");
+	if (!compactTokens || compactLocale !== getLocale()) {
+		compactLocale = getLocale();
+		compactTokens = new Intl.NumberFormat(compactLocale, options);
+	}
+	return compactTokens.format(value);
 }
 
 /**
@@ -81,8 +96,9 @@ export function formatTokens(value: number) {
  * @param sequence 是否按顺序展示
  */
 export function formatTime(value: number, sequence: boolean) {
-	if (sequence) return "#" + Math.round(value);
-	return Math.abs(value) >= 1000 || !value ? +(value / 1000).toFixed(3) + " s" : +value.toFixed(2) + " ms";
+	if (sequence) return "#" + number(Math.round(value));
+	return Math.abs(value) >= 1000 || !value ? tr("web.seconds", "{n} s", "{n} s", { n: +(value / 1000).toFixed(3) }) :
+		tr("web.milliseconds", "{n} ms", "{n} ms", { n: +value.toFixed(2) });
 }
 
 /**
@@ -240,10 +256,10 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 			const { result, peak } = groups;
 
 			// 相邻缩放档位的峰值可能缩写相同，按完整数值更新刻度和悬停提示
-			const rangeLabel = "0–" + tokenCount.format(peak);
+			const rangeLabel = number(0) + "–" + tokenCount.format(peak);
 			if (scale && scale.title !== rangeLabel) {
 				scale.title = rangeLabel;
-				scale.textContent = "0–" + formatTokens(peak);
+				scale.textContent = number(0) + "–" + formatTokens(peak);
 			}
 
 			const bottom = top + h - 2;
@@ -292,16 +308,16 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					ctx.strokeStyle = colors.active;
 					ctx.strokeRect(a - 1.5, bottom - amount - 1.5, bw + 3, amount + 2);
 				}
-				const value = tokenCount.format(total);
+				const value = quantity("tokens", total);
 				drawn.push([a + bw / 2, amount, formatTokens(total), chosen]);
-				const range = sequence ? "#" + bin.start + "–" + Math.min(full[1], bin.start + size - 1) :
+				const range = sequence ? "#" + number(bin.start) + "–" + number(Math.min(full[1], bin.start + size - 1)) :
 					formatTime(bin.start - full[0], false) + "–" + formatTime(bin.end - full[0], false);
 				targets.push({
 					left: a - 2, right: a + bw + 2, top, bottom: top + h, entry, track,
 					candidates: multiple ? () => entries.slice(bin.first, bin.first + bin.count).map(e => e.id) : undefined,
 					detail: track.title + " · " + (multiple ? range + (sequence ? "" : " (" + formatTime(bin.end - bin.start, false) + ")") +
-						" · " + value + " Tokens · " + w("mainAssistant") + " " + tokenCount.format(bin.main) + " · " + w("subagent") + " " + tokenCount.format(bin.child) :
-						(entry.child ? w("subagent") : w("mainAssistant")) + " · " + value + " Tokens")
+						" · " + value + " · " + w("mainAssistant") + " " + tokenCount.format(bin.main) + " · " + w("subagent") + " " + tokenCount.format(bin.child) :
+						(entry.child ? w("subagent") : w("mainAssistant")) + " · " + value)
 				});
 			}
 

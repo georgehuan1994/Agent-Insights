@@ -3,7 +3,7 @@ import type { ILocalizedMessage } from "@agent-insights/sdk";
 import { resource } from "./edits.js";
 import { list, record, type TRecordData } from "./replay.js";
 import { readRange, visible } from "./sdk-display.js";
-import { phrase } from "./translations.js";
+import { type translations, localized, phrase } from "./translations.js";
 
 /**
  * 统一模型与工作台对同一工具的命名，如 `read_file` 和 `copilot_readFile`
@@ -18,34 +18,36 @@ export function toolName(value: unknown): string {
 }
 
 /** 按两侧已核实的工具别名提供统一的动作名称 */
-const names = new Map([
-	["readfile", "读取文件"], ["findtextinfiles", "搜索文本"], ["findfiles", "查找文件"],
-	["listdirectory", "列出目录"], ["applypatch", "应用补丁"], ["fetchwebpage", "读取网页"],
-	["createfile", "创建文件"], ["replacestringinfile", "替换文件内容"], ["multireplacestringinfile", "批量替换文件内容"],
-	["runinterminal", "运行终端命令"], ["runsubagent", "派发子代理"],
-	["runtask", "运行任务"], ["geterrors", "检查错误"], ["managetodolist", "管理待办事项"],
-	["viewimage", "查看图片"], ["memory", "管理记忆"],
-	["vscodeaskquestions", "向用户提问"], ["taskcomplete", "报告任务完成"], ["runtests", "运行测试"],
-	["killterminal", "终止终端"], ["getterminaloutput", "获取终端输出"], ["sendtoterminal", "向终端发送输入"],
-	["terminallastcommand", "查看上一条终端命令"], ["getvscodeapi", "查询 VS Code API"],
-	["vscodefetchwebpageinternal", "读取网页"], ["sessionstoresql", "查询会话存储"],
-	["activatebranchmanagementtools", "启用分支管理工具"], ["activatebasicgitoperations", "启用基础 Git 操作"],
+const names = new Map<string, keyof typeof translations>([
+	["readfile", "readFile"], ["findtextinfiles", "searchText"], ["findfiles", "findFiles"],
+	["listdirectory", "listDirectory"], ["applypatch", "applyPatch"], ["fetchwebpage", "readWebPage"],
+	["createfile", "createFile"], ["replacestringinfile", "replaceFileContents"], ["multireplacestringinfile", "batchReplaceFileContents"],
+	["runinterminal", "runTerminalCommand"], ["runsubagent", "delegateToSubagent"],
+	["runtask", "runTask"], ["geterrors", "checkErrors"], ["managetodolist", "manageToDos"],
+	["viewimage", "viewImage"], ["memory", "manageMemory"],
+	["vscodeaskquestions", "askUser"], ["taskcomplete", "reportTaskCompletion"], ["runtests", "runTests"],
+	["killterminal", "terminateTerminal"], ["getterminaloutput", "getTerminalOutput"], ["sendtoterminal", "sendTerminalInput"],
+	["terminallastcommand", "viewLastTerminalCommand"], ["getvscodeapi", "queryVsCodeApi"],
+	["vscodefetchwebpageinternal", "readWebPage"], ["sessionstoresql", "querySessionStorage"],
+	["activatebranchmanagementtools", "enableBranchManagementTools"], ["activatebasicgitoperations", "enableBasicGitOperations"],
 ]);
 
 /** 只补齐卡片缺失的参数，字段同时用于检验提议与卡片是否冲突 */
 export const parameterFields = ["path", "startLine", "endLine", "query", "includePattern", "isRegexp"] as const;
 
 /** 一侧已遮盖时无法核对参数，不能归入已证实的参数冲突 */
-export const protectedReason = "工具参数已遮盖，无法核对提议与卡片";
+export const protectedReason = "toolArgumentsRedactedProposalAndCard";
 
 /**
  * 说明卡片保存的确认方式，旧版布尔值不提供授权原因
  * @param value 工作台的 isConfirmed 字段，如 `{ type: 4 }`
  */
-export function confirmationLabel(value: unknown): string | undefined {
-	if (typeof value === "boolean") return value ? "已确认" : "已拒绝";
+export function confirmationLabel(value: unknown) {
+	if (typeof value === "boolean") return localized("confirmationLabel", value ? "confirmed" : "rejected");
 	const type = record(value).type;
-	if (Number.isInteger(type)) return ["已拒绝", "无需确认", "由设置批准", "单项工具授权", "用户操作", "已跳过"][type];
+	if (!Number.isInteger(type)) return;
+	const key = (["rejected", "noConfirmationNeeded", "approvedBySettings", "singleToolAuthorization", "userAction", "skipped"] as const)[type];
+	if (key) return localized("confirmationLabel", key);
 }
 
 /**
@@ -86,8 +88,8 @@ function masked(value: unknown): boolean {
  * @param proposal 模型工具提议的属性
  * @returns 不可配对的原因，双方已知参数一致时返回 undefined
  */
-export function mismatch(card: TRecordData, proposal: TRecordData): string | undefined {
-	const conflict = "工具提议与卡片参数冲突";
+export function mismatch(card: TRecordData, proposal: TRecordData): keyof typeof translations | undefined {
+	const conflict = "proposalAndCardArgumentsConflict";
 	const args = record(proposal.input);
 	if (masked(card.input) || masked(proposal.input)) return protectedReason;
 
@@ -214,7 +216,7 @@ export function describeTool(attrs: TRecordData, proposal: boolean, fallback?: s
 	const tool = toolName(original);
 	const name = names.get(tool);
 	attrs.sourceType = original ?? (proposal ? "toolCalls" : "toolInvocationSerialized");
-	attrs.displayName = attrs.track === "command" ? "运行终端命令" : attrs.track === "agent" ? "派发子代理" : name ?? "调用工具";
+	Object.assign(attrs, localized("displayName", attrs.track === "command" ? "runTerminalCommand" : attrs.track === "agent" ? "delegateToSubagent" : name ?? "invokeTool"));
 
 	// 只有明确给出的行号才进入读取范围，行号从 1 开始并包含末行
 	const { startLine, endLine, path, query, includePattern, isRegexp } = attrs;

@@ -4,6 +4,9 @@
 	background: #181818;
 }
 * { box-sizing: border-box; }
+/* 原样展示的路径、命令和标识独立排版，避免周围文字反转分隔符和参数 */
+:root[dir=rtl] :is(pre, code, kbd, .mono, .path, .command-preview, .terminal, #query) { direction:ltr; unicode-bidi:isolate; text-align:start }
+:root[dir=rtl] :is(.markdown, .message-text) { unicode-bidi:plaintext }
 html, body, #root { margin: 0; height: 100%; overflow: hidden; }
 .shell {
 	--bg: #1f1f1f;

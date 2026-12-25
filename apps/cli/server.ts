@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ContractError } from "@agent-insights/sdk";
 import { type ManagementService, message } from "./management.js";
+import { languageLimit } from "./settings.js";
 import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
 import { BuildError } from "../../packages/engine/process.js";
@@ -122,12 +123,15 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 			return statistics(projection, { history, actors, sources, streams, window, subtree });
 		}
 		case "events": {
+			const scan = params.get("scan") === "1";
+			const positions = params.get("positions")?.split(",").map(Number);
 			const request = new AbortController();
 			response.once("close", () => request.abort());
 			cached.readers++;
 			try {
 				return await store.page(params.get("q") ?? "", size(params.get("offset"), 0, 1e9), size(params.get("limit"), 500, 2000),
-					request.signal, cached.snap.count > 2000 || compact || window.issues || window.clock || window.entity ? window : undefined);
+					request.signal, cached.snap.count > 2000 || compact || window.issues || window.clock || window.entity || scan || positions
+						? { ...window, scan, positions } : undefined);
 			} finally {
 				cached.readers--;
 			}
@@ -160,12 +164,13 @@ interface IServerOptions {
 /**
  * 逐块限制管理请求大小，不依赖客户端声明的长度
  * @param req 已核验来源的 HTTP 请求
- * @param upload 是否接收压缩包字节
+ * @param route 管理接口，只有两个上传入口允许直接传递原始字节
  */
-async function body(req: IncomingMessage, upload: boolean): Promise<unknown> {
+async function body(req: IncomingMessage, route: string): Promise<unknown> {
+	const upload = route === "upload" || route === "language-upload";
 	const type = req.headers["content-type"]?.split(";")[0]?.trim();
 	if (type !== (upload ? "application/octet-stream" : "application/json")) throw new Error(tr("cli.server.type", "不支持此请求格式", "Unsupported content type."));
-	const limit = upload ? 16 * 1024 * 1024 : 16 * 1024;
+	const limit = route === "language-upload" ? languageLimit : upload ? 16 * 1024 * 1024 : 16 * 1024;
 	const chunks: Buffer[] = [];
 	let size = 0;
 	for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -229,8 +234,8 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 			const route = url.pathname.slice(5);
 			let data: unknown;
 			if (write) {
-				if (!service || !/^\/api\/(visible|plugin|upload|language|settings|update)$/.test(url.pathname)) return res.writeHead(403).end();
-				const input = await body(req, route === "upload");
+				if (!service || !/^\/api\/(visible|plugin|upload|language|language-upload|settings|update)$/.test(url.pathname)) return res.writeHead(403).end();
+				const input = await body(req, route);
 				if (route === "visible") data = service.pulse();
 				else {
 					await service.execute(route, input);

@@ -1,13 +1,10 @@
 /** 插件声明的展示文案，未声明的旧插件仍沿用原有字符串 */
-export interface ILocalizedMessage {
-	/** 插件作用域内稳定的消息标识，如 `readFile` */
-	key: string;
-
+export interface ILocalizedMessage extends IMessageRef {
 	/** 所有语言均缺译时使用的模板，如 `Read {count} files`，省略时沿用原文 */
 	defaultMessage?: string;
 
-	/** 由宿主按区域格式化的命名参数 */
-	args?: Record<string, string | number>;
+	/** 由宿主为附加诊断绑定的词典所属插件，其他消息沿用当前入口 */
+	plugin?: string;
 }
 
 /** 活动预览中的本地化短语，完整预览沿用声明顺序 */
@@ -18,6 +15,46 @@ export interface IPreviewMessage extends ILocalizedMessage {
 
 /** 按消息键、语言标签依次索引的纯文本模板，如 `{ readFile: { en: "Read file", zh: "读取文件" } }` */
 export type TTranslations = Record<string, Record<string, string>>;
+
+/** API 1 的索引字符串与显示时使用的局部消息标识，属性摘要仅保留标量 */
+type TLabel<F extends string> = Record<F, string> & (F extends "message"
+	? Record<"messageRef", ILocalizedMessage>
+	: F extends "title" | "notice" | "name" | "label"
+		? Record<`${F}Message`, ILocalizedMessage>
+		: Record<`${F}Key`, string>);
+
+/**
+ * 将 API 1 的静态标签绑定到词典键，索引文本固定使用声明的语言，展示语言由宿主选择
+ * @param translations 随插件发布的词典，每项应提供英文默认模板
+ * @param indexLocale 与浏览器无关的固定索引语言
+ */
+export function pluginLabels<T extends TTranslations>(translations: T, indexLocale = "en") {
+	/**
+	 * 生成可展开到活动或属性中的静态标签，动态原文不应调用此函数
+	 * @param field 需要本地化的展示字段
+	 * @param key 插件词典中未插值的静态消息键
+	 */
+	return function label<F extends string>(field: F, key: keyof T & string): TLabel<F> {
+		const entry = translations[key]!;
+		const value = entry[indexLocale] ?? entry.en ?? key;
+		const message = field === "message" ? "messageRef" : ["title", "notice", "name", "label"].includes(field) ? field + "Message" : undefined;
+		return { [field]: value, [message ?? field + "Key"]: message ? { key } : key } as TLabel<F>;
+	};
+}
+
+/**
+ * 把 API 1 可翻译短语与原文预览分开，固定索引文本不重复拼进展示结果
+ * @param item 已建立属性的活动
+ * @param original 不进入翻译模板的原生名称、命令或用户输入
+ * @param parts 来自已核对的枚举和读数，保留缺失值与零值的差别
+ */
+export function localizePreview(item: IEntity, original: unknown, ...parts: (IPreviewMessage | undefined)[]) {
+	const messages = parts.filter(p => p !== undefined);
+	if (!messages.length || !item.attributes) return;
+	item.previewMessages = messages;
+	item.attributes.previewGenerated = true;
+	if (typeof original === "string" && original) item.attributes.previewOriginal = original;
+}
 
 /** 插件向工作台注册的展示与统计规则 */
 export interface IContributions {
@@ -153,6 +190,9 @@ export interface IEvidenceRef {
 	/** 证据名称，如 `工具返回` */
 	label?: string;
 
+	/** 插件生成的证据名称，未声明时保留原始标签 */
+	labelMessage?: ILocalizedMessage;
+
 	/** 可展示的原文或片段，省略时仅记录位置 */
 	raw?: string;
 
@@ -242,6 +282,9 @@ export interface ISessionDescriptor {
 
 	/** 入口状态或分支选择提示 */
 	notice?: string;
+
+	/** 由插件生成的入口状态或分支选择提示 */
+	noticeMessage?: ILocalizedMessage;
 }
 
 /** 会话参与者，如用户、主代理或子代理 */
@@ -251,6 +294,9 @@ export interface IActor {
 
 	/** 参与者名称 */
 	name: string;
+
+	/** 由插件生成的参与者名称，真实用户名不提供此项 */
+	nameMessage?: ILocalizedMessage;
 
 	/** 参与者角色，如 `subagent` */
 	role?: string;
@@ -269,6 +315,9 @@ export interface IEntity {
 
 	/** 活动标题 */
 	title: string;
+
+	/** 来源确认的发言角色与阶段，标题不参与业务判断 */
+	message?: IMessageRole;
 
 	/** 可翻译的展示标题，缺省时保留原始标题 */
 	titleMessage?: ILocalizedMessage;
@@ -402,6 +451,9 @@ export interface IMeasurement {
 
 /** 会话还原或分析中发现的数据缺失、歧义等问题 */
 export interface IDiagnostic {
+	/** 诊断原因码，宿主生成的部分读取提示使用 `source.partial` */
+	code?: string;
+
 	/** 问题描述 */
 	message: string;
 
@@ -688,7 +740,7 @@ export type TDisplayText = {
 };
 
 /** 标注读取来源和资源版本的证据，位置沿用解压后的字节与物理行 */
-export interface IEvidenceRefV2 extends Omit<IEvidenceRef, "label"> {
+export interface IEvidenceRefV2 extends Omit<IEvidenceRef, "label" | "labelMessage"> {
 	/** 已授权的逻辑根，如 `default` */
 	root: string;
 
@@ -1115,7 +1167,7 @@ export interface IEntryPointV2 extends Omit<IEntryPoint, "title" | "titleMessage
 }
 
 /** 支持多入口与多授权根的 API 2 会话目录 */
-export interface ISessionDescriptorV2 extends Omit<ISessionDescriptor, "title" | "titleMessage" | "entries" | "notice"> {
+export interface ISessionDescriptorV2 extends Omit<ISessionDescriptor, "title" | "titleMessage" | "entries" | "notice" | "noticeMessage"> {
 	/** 用户提供的标题或插件的生成名称 */
 	label: TDisplayText;
 
@@ -1587,7 +1639,7 @@ function validateTemplate(template: unknown, args: IMessageDefinition["args"]) {
  * 校验插件局部目录的声明、参数、语言与复数分支，不依赖当前显示语言
  * @param messages 由插件注册的消息目录
  */
-function validateMessages(messages: IPluginV2["messages"]) {
+export function validateMessages(messages: IPluginV2["messages"]) {
 	if (messages === undefined) return;
 	requireContract(isRecord(messages), "message.catalog");
 	for (const [key, definition] of Object.entries(messages)) {

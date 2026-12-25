@@ -160,7 +160,7 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
 				count ? quantity("activities", count) : w("outsideFilter")}</small>
 		</button>
 		{next && <button className="process-error" title={activityLabel(next, chat)} onClick={() => {
-			select(next.id, true, { panel: "详情" });
+			select(next.id, true, { panel: "details" });
 			inspect();
 		}}>
 			<Alert weight="fill"/><ActivityCaption row={next} chat={chat}/>
@@ -223,7 +223,7 @@ function Operation({ row, result, chat, selected, search, stripe, outside, expan
 	 */
 	function open(id: string) {
 		if (!window.getSelection()?.isCollapsed) return;
-		select(id, false, { panel: "详情" });
+		select(id, false, { panel: "details" });
 		inspect();
 	}
 
@@ -564,7 +564,7 @@ export function MessageDirectory({ messages }: {
 		void directoryMessages(snapshot, signal).then(rows => {
 			if (!signal.aborted) setDirectory(rows);
 		}).catch(() => {
-			if (!signal.aborted) update({ notice: w("filterQueryFailed") });
+			if (!signal.aborted) update({ notice: () => w("filterQueryFailed") });
 		});
 		return () => controller.abort();
 	}, [open, snapshot]);
@@ -588,7 +588,7 @@ export function MessageDirectory({ messages }: {
 				{matched.slice(0, limit).map(row => <button key={row.id} data-message={row.id} className="stretch" aria-current={row.id === selected}
 					data-role={messageRole(row)} title={activityLabel(row)} onClick={() => {
 						setOpen(false);
-						select(row.id, true, { view: "对话", panel: "详情" });
+						select(row.id, true, { view: "conversation", panel: "details" });
 					}}>
 					<b>{messageLabel(row)}</b><span className="truncate">{oneLine(row.text ?? row.title)}</span>
 					<i/><small className="mono">{time(row)}</small>

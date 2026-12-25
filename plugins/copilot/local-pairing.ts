@@ -3,7 +3,7 @@ import type { TTrace } from "./conversation.js";
 import { describeTool, mismatch, parameterFields, protectedReason, toolName } from "./local-tools.js";
 import { list, type Replay } from "./replay.js";
 import { visible } from "./sdk-display.js";
-import { phrase } from "./translations.js";
+import { extendExplanation, indexed, localized, phrase } from "./translations.js";
 
 /** 一个已提交请求中可核对的模型工具提议、响应卡片与末尾确认提示 */
 export interface IRequestTools {
@@ -55,8 +55,9 @@ function continuation(trace: TTrace, log: Replay, row: number, prompt: IEntity, 
 	// 只提供匹配位置，不把下一请求的原始按钮文字或消息正文复制到确认活动
 	const number = position + 1;
 	prompt.attributes!.matchedButton = number;
-	prompt.attributes!.preview += " · 后续请求对应第 " + number + " 项";
-	prompt.evidence.push(...log.evidence(["requests", row + 1, "confirmation"]).map(ref => ({ ...ref, label: "后续请求的确认回复" })));
+	prompt.attributes!.preview += " · " + indexed("matchedOption", { index: number });
+	(prompt.previewMessages ??= []).push(phrase("matchedOption", { index: number }));
+	prompt.evidence.push(...log.evidence(["requests", row + 1, "confirmation"]).map(ref => ({ ...ref, ...localized("label", "confirmationInSubsequentRequest") })));
 	trace.relations.push({ from: next.id, to: prompt.id, kind: "references", confidence: "inferred" });
 
 	// 只有上一请求的末轮提议可能延续到确认后的请求，不能扫描整个会话寻找同名调用
@@ -95,19 +96,19 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 			if (target && !problem) {
 				trace.relations.push({ from: target.id, to: proposal.id, kind: "observes", confidence: "inferred" });
 				const attrs = target.attributes!;
-				const nativeParameters = attrs.parameterSource === "工作台卡片";
+				const nativeParameters = attrs.parameterSourceKey === "workbenchCard";
 				if (cross) {
-					attrs.explanation += "。提议来自确认回复之前的请求，关联按会话、工具名称和调用标识推断";
-					proposed.explanation += "。对应卡片保存在确认回复所在的下一请求中";
+					extendExplanation(attrs, "proposalInPreviousRequest");
+					extendExplanation(proposed, "cardInNextRequest");
 				}
 
 				// 卡片专用字段和完整输入可能来自不同记录，混合来源不能统一归到模型提议
 				for (const field of ["input", "output", ...parameterFields]) {
 					if (attrs[field] != null || proposed[field] == null) continue;
 					attrs[field] = proposed[field];
-					if (field === "output") attrs.outputSource = "模型工具结果";
-					else if (field === "input") attrs.inputSource = "模型工具提议";
-					else attrs.parameterSource = nativeParameters ? "工作台卡片与模型工具提议" : "模型工具提议";
+					if (field === "output") Object.assign(attrs, localized("outputSource", "modelToolResult"));
+					else if (field === "input") Object.assign(attrs, localized("inputSource", "modelToolProposal"));
+					else Object.assign(attrs, localized("parameterSource", nativeParameters ? "workbenchCardAndModelProposal" : "modelToolProposal"));
 				}
 				target.previewMessages = describeTool(attrs, false, target.title);
 
@@ -122,7 +123,8 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 					const path = ["requests", cross ? row + 1 : row, "response", target.attributes!.responseIndex as number];
 					for (const [field, time] of [["startedAt", target.start], ["completedAt", target.end]] as const) {
 						if (time === undefined) continue;
-						proposal.evidence.push({ ...log.evidence([...path, field], time)[0]!, label: "工具卡片计时 · " + field });
+						proposal.evidence.push({ ...log.evidence([...path, field], time)[0]!,
+							label: indexed("cardTimer", { field }), labelMessage: phrase("cardTimer", { field }) });
 					}
 				}
 			} else {
@@ -133,9 +135,9 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 
 				// 错误文字不提供工具执行的起止和结果枚举，仍把提议与卡片分开
 				const errorText = typeof proposed.output === "string" && /^\s*(?:error\b|failed\b|错误|失败)/i.test(proposed.output);
-				const message = problem ?? (candidates.length ? "候选卡片不唯一或记录冲突"
-					: errorText ? "模型工具结果含错误文本，未找到对应工具卡片" : "未找到对应工具卡片");
-				trace.diagnostics.push({ entity: proposal.id, message,
+				const key = problem ?? (candidates.length ? "ambiguousCardOrConflictingRecord"
+					: errorText ? "modelReportedAnErrorNoMatching" : "noMatchingToolCard");
+				trace.diagnostics.push({ entity: proposal.id, ...localized("message", key),
 					candidates: candidates.map(item => item.id) });
 			}
 		}

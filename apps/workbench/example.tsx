@@ -60,10 +60,10 @@ export function Example() {
 					tr("web.demo.reset", "恢复示例", "Reset example")}</button>
 				<a href={demoLink(selected)} target="_blank" rel="noopener">{tr("web.demo.open", "打开完整演示", "Open full demo")}<ExternalLink/></a>
 			</div>
-			{!data ? <div className="empty" role="status">{error || w("loading")}</div> :
+			{!data ? <div className="empty" role="status">{error?.() || w("loading")}</div> :
 				axis ? <Browser data={data} axis={axis} extensions={extensions} selectEvent={select} onTarget={setTarget}/> : inspector}
 			{notice && <div className="notice row" role="status">
-				<span>{notice}</span><IconButton label={w("dismiss")} icon={X} onClick={() => update({ notice: undefined })}/>
+				<span>{notice()}</span><IconButton label={w("dismiss")} icon={X} onClick={() => update({ notice: undefined })}/>
 			</div>}
 			{search && drawer === "inspect" && <Dialog title={w("inspector")} onClose={() => update({ drawer: undefined })}>
 				{inspector}

@@ -1,15 +1,9 @@
-import { getLocale, setLocale, tr } from "../../../packages/i18n/index.ts";
+import { setLocale, setLanguagePacks, tr } from "../../../packages/i18n/index.ts";
 import { tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameApi, type IFlameCallbacks, type IFlameData, type TFlameInterval, type IFlameState } from "./contract.ts";
-import { formatTime, painter, type IStrip } from "./draw.ts";
+import { configureScale, formatTime, painter, type IStrip } from "./draw.ts";
 import { candidates, hitTest, type IRegion } from "./hit-test.ts";
 import { layout } from "./layout.ts";
-
-setLocale(window.parent.document.documentElement.lang || navigator.language);
-document.documentElement.lang = getLocale();
-document.title = w("executionTimeline");
-document.querySelector("aside")!.setAttribute("aria-label", w("trackNames"));
-document.querySelector("#scrollbar")!.setAttribute("aria-label", w("panHorizontally"));
 
 const host = document.querySelector<HTMLElement>("#chart")!;
 const labels = document.querySelector<HTMLElement>("aside section")!;
@@ -17,8 +11,25 @@ const overlays = document.querySelector<HTMLElement>("#overlays")!;
 const canvas = host.querySelector("canvas")!;
 const tooltip = document.querySelector<HTMLElement>("#tooltip")!;
 const vertical = document.querySelector<HTMLElement>("#vertical")!;
-canvas.setAttribute("aria-label", w("executionTimeline"));
-canvas.setAttribute("aria-description", w("scrollVerticallyShiftWheelToPanCtrl"));
+let languageRevision = -1;
+
+/**
+ * 在重绘前同步主文档的词典、数值格式、书写方向和无障碍名称
+ * @param language 同源工作台传入的资源版本
+ */
+function applyLanguage(language: NonNullable<IFlameData["language"]>) {
+	setLanguagePacks(language.packs);
+	setLocale(language.locale);
+	configureScale(language.compact);
+	document.documentElement.lang = language.locale;
+	document.documentElement.dir = language.dir;
+	document.title = w("executionTimeline");
+	document.querySelector("aside")!.setAttribute("aria-label", w("trackNames"));
+	document.querySelector("#scrollbar")!.setAttribute("aria-label", w("panHorizontally"));
+	canvas.setAttribute("aria-label", w("executionTimeline"));
+	canvas.setAttribute("aria-description", w("scrollVerticallyShiftWheelToPanCtrl"));
+	languageRevision = language.revision;
+}
 
 /**
  * 将底部滑块与画布的可见区间双向同步，拖动和按键仅改变区间起点
@@ -507,10 +518,11 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 
 	return {
 		/**
-		 * 仅将同一时钟内的手动指标切换视为原位更新
+		 * 保留同一时钟内切换指标或语言时的展开状态与滚动位置
 		 * @param fullRange 新轨道投影使用的完整时钟区间
+		 * @param updating 是否仅更新显示语言
 		 */
-		metricView: (fullRange: TFlameInterval) => switching && fullRange === full ?
+		metricView: (fullRange: TFlameInterval, updating: boolean) => (switching || updating) && fullRange === full ?
 			{ folded, scroll, state, focus: document.activeElement?.tagName === "SELECT" } : undefined,
 
 		setState: (next: IFlameState) => {
@@ -549,7 +561,11 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 let active: ReturnType<typeof mount> | undefined;
 const api: IFlameApi = {
 	mount: (data, callbacks) => {
-		const previous = active?.metricView(data.full);
+		const next = data.language;
+		if (next && next.revision < languageRevision) return;
+		const updating = !!next && next.revision !== languageRevision;
+		if (next && updating) applyLanguage(next);
+		const previous = active?.metricView(data.full, updating);
 		api.dispose();
 		active = mount(data, callbacks, previous);
 	},

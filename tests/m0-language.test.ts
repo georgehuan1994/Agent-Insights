@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { activeLanguages, languages, manageLanguage } from "../apps/cli/settings.ts";
+import { activeLanguages, languageProjection, languages, manageLanguage } from "../apps/cli/settings.ts";
 import { pluginText, selectPlugin, w } from "../apps/workbench/messages.ts";
 import { getLocale, setLanguagePacks, setLocale } from "../packages/i18n/index.ts";
 import claude from "../plugins/claude-code/index.ts";
 
-test("M0 G19 同地区离线补译在基线替换原包，错误占位符逐键回退且不能改写原文件确认", async t => {
+test("M4 G19 同地区离线补译保留原包，错误占位符逐键回退且不能改写原文件确认", async t => {
 	const root = mkdtempSync(join(tmpdir(), "ainsights-m0-lang-"));
 	const home = join(root, "home");
 	const catalog = join(root, "market.json");
@@ -33,12 +33,12 @@ test("M0 G19 同地区离线补译在基线替换原包，错误占位符逐键�
 
 	/**
 	 * 让两个独立发布者依次成为本地目录中唯一的日语来源，走正式摘要校验和落盘流程
-	 * @param id 合成市场条目标识，当前安装器只按地区选择条目
+	 * @param id 同时作为市场和语言包身份的合成标识
 	 * @param version 市场和语言包一致的版本号
 	 * @param messages 覆盖工作台与 Claude 回执的独立消息
 	 */
 	async function install(id: string, version: string, messages: Record<string, string>) {
-		const pack = { locale: "ja", name: id, version, messages };
+		const pack = { id, locale: "ja", name: id, version, messages };
 		const data = JSON.stringify(pack);
 		const url = id + ".json";
 		writeFileSync(join(root, url), data);
@@ -62,19 +62,34 @@ test("M0 G19 同地区离线补译在基线替换原包，错误占位符逐键�
 	await install("demo-addon", "2.0.0", {
 		"web.operationList": "操作リスト",
 		"plugin.claude.matchedItems.other": "一致",
-		"plugin.claude.matchedFiles.other": "{count} ファイル",
-		"web.openOriginalFileInVsCode": "外部の確認",
-		"web.theOriginalFileMayContainInformationRedacted": "外部の説明"
+		"plugin.claude.matchedFiles.other": "{count} ファイル"
 	});
-	assert.deepEqual(languages(home).map(pack => pack.name), ["demo-addon"]);
+	assert.deepEqual(languages(home).map(pack => pack.name), ["demo-addon", "demo-base"]);
+	assert.deepEqual(languageProjection(home, languages(home))[0]?.rejected, ["plugin.claude.matchedItems.other"]);
 	assert.equal(w("operationList"), "操作リスト");
-	assert.equal(w("settings"), "Settings");
-	assert.equal(pluginText("", items), "Matches: 3");
+	assert.equal(w("settings"), "設定");
+	assert.equal(pluginText("", items), "3 件一致");
 	assert.equal(pluginText("", { key: "matchedFiles", args: { count: 2 } }), "2 ファイル");
+
+	// 带有受保护键的升级会整体失败，原始清单与正在使用的普通译文不变
+	const path = join(home, "languages.json");
+	const baseline = readFileSync(path);
+	await assert.rejects(install("demo-addon", "2.0.1", {
+		"web.operationList": "変更",
+		"web.openOriginalFileInVsCode": "外部の確認",
+		"web.theOriginalFileMayContainInformationRedacted": "外部の説明",
+	}));
+	assert.deepEqual(readFileSync(path), baseline);
+	assert.equal(w("operationList"), "操作リスト");
 	assert.equal(w("openOriginalFileInVsCode"), prompt);
 	assert.equal(w("theOriginalFileMayContainInformationRedacted"), warning);
 
-	// 当前只能移除整个地区，V3 应支持单独移除补译包并恢复原有译文
+	// 有歧义时拒绝只指定地区，单独移除补译包会恢复下层译文
+	await assert.rejects(manageLanguage(home, "remove", "ja"));
+	await manageLanguage(home, "remove", "ja:demo-addon");
+	setLanguagePacks(activeLanguages(home));
+	assert.equal(w("operationList"), "操作一覧");
+	assert.deepEqual(languages(home).map(pack => pack.id), ["demo-base"]);
 	await manageLanguage(home, "remove", "ja");
 	setLanguagePacks(activeLanguages(home));
 	assert.deepEqual(languages(home), []);

@@ -377,7 +377,7 @@ test("M2 G11 文件状态与读数默认排除失效尾段，协议表可单独�
 	assert.equal(store.operations({ q: "agent:other input:foo.ts" })?.total, 0);
 	assert.deepEqual(store.summary().revisions.map(row => row.id), ["v0"]);
 	assert.deepEqual(store.summary().measurements.map(row => row.value), [1]);
-	assert.deepEqual(store.state(store.entity("row2")!, false)["最近文件版本"].map(file => file["版本"]), ["v0"]);
+	assert.deepEqual(store.state(store.entity("row2")!, false).latestFileVersions.map(file => file.version), ["v0"]);
 	assert.equal((await view.page("revisions", 0, 10)).length, 2);
 	assert.equal((await view.page("measurements", 0, 10)).length, 2);
 	assert.equal(store.statistics({ history: ["superseded"] })?.files.revisions[0]?.id, "v1");

@@ -36,6 +36,7 @@ jobs:
           node -p "'CHROME_PATH=' + require('playwright-core').chromium.executablePath()" >> "$GITHUB_ENV"
       - run: pnpm check
       - run: pnpm test
+      - run: node dist/cli.mjs language check market/ja.json
       - run: pnpm test:web
         timeout-minutes: 5
       - run: pnpm test:pages

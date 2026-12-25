@@ -134,7 +134,10 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 
 			// 若宿主进一步遮盖了正文，不能沿用插件提前截取的片段，尤其是被截断的凭据
 			if (row.text !== values.text) {
-				if (row.attributes) delete row.attributes.preview;
+				if (row.attributes) {
+					delete row.attributes.preview;
+					delete row.attributes.previewOriginal;
+				}
 				delete row.previewMessages;
 			}
 			const activity = activitySummary(row);
@@ -195,8 +198,8 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 		for (const item of trace.revisions) {
 			add.run(item.id, JSON.stringify(visibleRecord(item)));
 			remember.run(item.artifact, item.entity, JSON.stringify(safe({
-				路径: paths.get(item.artifact), 版本: item.id, 检查点: item.checkpoint, 生效: item.active,
-				材料: item.after !== undefined ? "修改后内容" : item.patch !== undefined ? "局部差异" : "仅有记录",
+				path: paths.get(item.artifact), version: item.id, checkpoint: item.checkpoint, active: item.active,
+				material: item.after !== undefined ? "updatedContents" : item.patch !== undefined ? "partialDiff" : "recordOnly",
 			})));
 		}
 		const measurements = readings(trace.measurements);
@@ -224,7 +227,8 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 		const compact: IOverview = { actors: visible.actors, artifacts: [], revisions: [], measurements: [], relations: [],
 			issues: Number(db.prepare("SELECT count(DISTINCT issue) AS count FROM points WHERE issue IS NOT NULL").get()!.count),
 			diagnosticCount: visible.diagnostics.length, noteCount: visible.diagnostics.filter(row => row.severity === "info").length,
-			diagnostics: visible.diagnostics.slice(0, 20).map(({ message, severity, entity }) => ({ message: message.slice(0, 240), severity, entity })) };
+			diagnostics: visible.diagnostics.slice(0, 20).map(({ message, severity, entity, messageRef, code, args }) =>
+				({ message: message.slice(0, 240), severity, entity, messageRef, code, args })) };
 		db.prepare("INSERT INTO compact VALUES(?)").run(JSON.stringify(compact));
 		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(visible));
 		extra?.(db);

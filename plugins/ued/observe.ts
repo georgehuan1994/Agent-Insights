@@ -1,3 +1,4 @@
+import { localized } from "./translations.js";
 import type { IEntity, IEvidenceRef, ITraceBatch } from "@agent-insights/sdk";
 import { patch } from "./changes.js";
 import { fields, identifier, type TFields } from "./payload.js";
@@ -131,7 +132,7 @@ export function observe(trace: Required<ITraceBatch>, path: string, raw: string,
 		const id = idAt(frame.line);
 		const ref = evidence(path, frame);
 		if (frame.type === "Gap") {
-			trace.diagnostics.push({ message: frame.gap === "elided" ? "窗口省略了大帧" : "无法解码协议帧", evidence: [ref] });
+			trace.diagnostics.push({ ...localized("message", frame.gap === "elided" ? "windowSkippedLargeFrames" : "cannotDecodeProtocolFrame"), evidence: [ref] });
 			continue;
 		}
 
@@ -210,7 +211,7 @@ export function observe(trace: Required<ITraceBatch>, path: string, raw: string,
 			entity.keys = [{ namespace: frame.backend + ".message", scope, value: messageId }];
 		}
 		if (frame.phaseCandidates) {
-			trace.diagnostics.push({ entity: id, message: "多个请求覆盖此帧，保留所有候选", candidates: frame.phaseCandidates.map(idAt) });
+			trace.diagnostics.push({ entity: id, ...localized("message", "multipleRequestsCoverThisFrameAll"), candidates: frame.phaseCandidates.map(idAt) });
 		} else if (frame.phaseStart && frame.phaseStart !== frame.line) {
 			trace.relations.push({ from: idAt(frame.phaseStart), to: id, kind: "contains", confidence: frame.phaseCandidate ? "inferred" : "confirmed" });
 		}
@@ -219,10 +220,10 @@ export function observe(trace: Required<ITraceBatch>, path: string, raw: string,
 		}
 		if (permission || event === "tool_call_update") {
 			if (declarations.length === 1) trace.relations.push({ from: declarations[0]!.id, to: id, kind: "requires", confidence: "confirmed" });
-			else trace.diagnostics.push({ entity: id, message: "工具声明缺失或不唯一", candidates: declarations.map(item => item.id) });
+			else trace.diagnostics.push({ entity: id, ...localized("message", "toolDeclarationMissingOrAmbiguous"), candidates: declarations.map(item => item.id) });
 		}
 		if (frame.type === "Response" || frame.type === "Request" && !reply) {
-			trace.diagnostics.push({ entity: id, message: "未找到唯一兼容的 RPC 端点" });
+			trace.diagnostics.push({ entity: id, ...localized("message", "noUniqueCompatibleRpcEndpoint") });
 		}
 	}
 }

@@ -126,7 +126,7 @@ function verifyCli(read, manifest, stage) {
 	assert.ok(read("CHANGELOG.md").equals(readFileSync(join(root, "CHANGELOG.md"))), "随包更新日志与当前发行记录不一致");
 	assert.match(read(manifest.bin.ainsights).toString(), /^#!\/usr\/bin\/env node\r?\n/);
 	for (const path of [
-		"cli.mjs", "worker.mjs", "sdk.mjs", "demo.mjs", "plugins/my-agent.mjs", "example/index.ts", "example/fixtures/demo.log",
+		"cli.mjs", "worker.mjs", "sdk.mjs", "demo.mjs", "language-catalog.json", "plugins/my-agent.mjs", "example/index.ts", "example/fixtures/demo.log",
 		"web/THIRD_PARTY_LICENSES.md", "web/LOBE-ICONS-LICENSE.txt", "web/flame/index.html", "web/flame/frame.js",
 	]) read("dist/" + path);
 

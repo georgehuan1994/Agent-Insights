@@ -391,7 +391,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	assert.ok(fresh.related.every(item => item.entity.title.includes("new-version")));
 	const stale = await detail(first.snapshot, first.entity);
 	assert.equal(stale.related.length, 0);
-	assert.match(stale.notice ?? "", /快照/);
+	assert.equal(stale.notice, "snapshot.stale");
 	assert.equal(stale.entity.attributes?.output, "主会话v1");
 	assert.doesNotMatch(JSON.stringify(stale), /new-version/);
 });

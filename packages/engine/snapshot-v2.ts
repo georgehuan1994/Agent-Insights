@@ -18,7 +18,7 @@ const tables: (keyof ISnapshotTables)[] = [
 ];
 
 /**
- * 在旧工作台上提供可读的缺省标题，完整的带类型消息始终保存在独立协议表
+ * 生成固定的英文索引文本，展示层另用结构化消息，切换地区不会改动查询成员
  * @param plugin 消息所属的插件
  * @param text 原文或已核验的消息引用
  */
@@ -34,7 +34,7 @@ function display(plugin: IPluginV2, text: TDisplayText): string {
 }
 
 /**
- * 保留原生声明供开发工具检查，当前工作台只使用已经支持的声明式展示项
+ * 保留完整声明供开发工具和词典加载器使用，展示项另附局部消息引用
  * @param plugin 通过 API 2 运行校验的插件
  */
 export function manifestV2(plugin: IPluginV2): IManifest {
@@ -49,7 +49,7 @@ export function manifestV2(plugin: IPluginV2): IManifest {
 		/** 已登记的声明标题 */
 		label: IMessageRef;
 	}>(items?: T[]) {
-		return items?.map(({ label, ...fields }) => ({ ...fields, title: display(plugin, { message: label }) }));
+		return items?.map(({ label, ...fields }) => ({ ...fields, title: display(plugin, { message: label }), titleMessage: label }));
 	}
 
 	return {
@@ -71,8 +71,10 @@ export function manifestV2(plugin: IPluginV2): IManifest {
 export function sessionV2(plugin: IPluginV2, session: ISessionDescriptorV2): ISessionDescriptor {
 	const { label, notice, entries, ...fields } = session;
 	return {
-		...fields, title: display(plugin, label), notice: notice && display(plugin, notice),
-		entries: entries.map(entry => entry.label ? { ...entry, title: display(plugin, entry.label) } : entry),
+		...fields, title: display(plugin, label), titleMessage: "message" in label ? label.message : undefined,
+		notice: notice && display(plugin, notice), noticeMessage: notice && "message" in notice ? notice.message : undefined,
+		entries: entries.map(entry => entry.label ? { ...entry, title: display(plugin, entry.label),
+			titleMessage: "message" in entry.label ? entry.label.message : undefined } : entry),
 	};
 }
 
@@ -82,7 +84,8 @@ export function sessionV2(plugin: IPluginV2, session: ISessionDescriptorV2): ISe
  * @param refs 属于同一对象的全部证据
  */
 function evidence(plugin: IPluginV2 | undefined, refs: IEvidenceRefV2[]) {
-	return refs.map(({ label, ...ref }) => ({ ...ref, label: label && ("raw" in label ? label.raw : plugin && display(plugin, label)) }));
+	return refs.map(({ label, ...ref }) => ({ ...ref, label: label && ("raw" in label ? label.raw : plugin && display(plugin, label)),
+		labelMessage: label && "message" in label ? label.message : undefined }));
 }
 
 /**
@@ -101,7 +104,7 @@ export function analysisV2(plugin: IPluginV2, batch: IAnalysisBatch, source = fa
 			...row, evidence: refs && evidence(owner, refs),
 		})),
 		diagnostics: (batch.diagnostics ?? []).map(({ message, evidence: refs, ...row }: IDiagnosticV2) => ({
-			...row, message: display(plugin, { message }), evidence: refs && evidence(owner, refs),
+			...row, message: display(plugin, { message }), messageRef: message, evidence: refs && evidence(owner, refs),
 		})),
 	};
 }
@@ -128,11 +131,20 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 		const invoked = facts?.filter(f => f.role === "invocation") ?? [];
 		const response = invoked.length === 1 ? requests.get(graph.canonical.get(invoked[0]!.id)!) : undefined;
 		const outcome = response?.outcome;
+
+		// 同一载体可同时上报多个独立结果，各自的主结果不能被误读为整个载体的唯一主结果
+		const summaries = facts?.flatMap(fact => "result" in fact ? fact.result?.summaries ?? [] : []);
+		const unique = summaries?.filter(item => item.primary).length === 1;
+		const previewMessages = summaries?.length ? summaries.map(({ message, primary }) =>
+			({ ...message, ...(primary && unique && { primary: true }) })) : undefined;
+
 		// 保持来源的暂存引用，发布当前行时才取出正文和证据，不把全量原文重新装回堆中
 		return { id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliary, attributes, keys,
-			title: label ? display(plugin, label) : kind,
+			title: label ? display(plugin, label) : kind, titleMessage: label && "message" in label ? label.message : undefined, previewMessages,
+
 			/** 仅在写入当前活动时读取暂存正文 */
 			get text() { return entity.text; },
+
 			/** 仅在写入当前活动时生成展示证据 */
 			get evidence() { return evidence(plugin, entity.evidence); },
 			...(response && { duration: response.durationMs, outcome: outcome === "conflict" ? "unknown" as const : outcome }) };
@@ -143,7 +155,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 	}));
 	Object.assign(trace, analysisV2(plugin, { diagnostics: staged.diagnostics,
 		measurements: staged.measurements.filter(row => current.has(row.subject)) }, true));
-	for (const ref of partial) trace.diagnostics.push({ message: "source.partial", severity: "warning", evidence: evidence(plugin, [ref]) });
+	for (const ref of partial) trace.diagnostics.push({ code: "source.partial", message: "source.partial", severity: "warning", evidence: evidence(plugin, [ref]) });
 
 	// 单端点界面只能跳转唯一终回执，内联与多请求载体由检查器按事实定位
 	for (const request of requests.values()) {

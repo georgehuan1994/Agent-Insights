@@ -1,4 +1,4 @@
-import type { IActor, TTranslations, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
+import type { IActor, TTranslations, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IPluginV2, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
 import type { ICommandSummary } from "./command-summary.js";
 import type { IEndpoint } from "./operation-query.js";
 
@@ -42,6 +42,9 @@ export interface IPluginInfo {
 
 	/** 随本次插件声明一并加载的文案，旧版插件可省略 */
 	translations?: TTranslations;
+
+	/** API 2 插件校验过的消息目录，键为组件内的局部名称 */
+	messages?: IPluginV2["messages"];
 
 	/** 耗时，毫秒 */
 	elapsed?: number;
@@ -149,6 +152,9 @@ export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 
 /** 查询结果 */
 export interface IPage {
+	/** 可见文本扫描时与轻量行一一对应的快照内零基行号，供按页回取邻边 */
+	positions?: number[];
+
 	/** 当前页实际起点，按实体定位时可能与请求的偏移不同 */
 	offset?: number;
 
@@ -230,7 +236,13 @@ export interface IOverview {
 	measurements: IMeasurement[];
 
 	/** 提示 */
-	diagnostics: IDiagnostic[];
+	diagnostics: (IDiagnostic & {
+		/** 未能完成分析的插件标识，仅宿主生成的失败记录提供 */
+		analysisFailure?: string;
+
+		/** 宿主校验失败的结构化参数，不包含异常堆栈或未审核的错误文本 */
+		args?: Record<string, string | number>;
+	})[];
 }
 
 /** 跨来源的已核对对象或候选 */
@@ -278,7 +290,52 @@ export interface IDetail {
 	};
 
 	/** 执行状态 */
-	state: Record<string, unknown>;
+	state: {
+		/** 选中事件的采样边界 */
+		boundary: "before" | "after";
+
+		/** 当前执行者标识，未提供时为 null */
+		actor: string | null;
+
+		/** 采样时间点正在进行的活动 */
+		concurrentActivities: Pick<IRow, "title" | "titleMessage">[];
+
+		/** 正在活动的执行者标识 */
+		activeParticipants: string[];
+
+		/** 在采样边界内尚未完成的工具 */
+		runningTools: Pick<IRow, "title" | "titleMessage">[];
+
+		/** 最近的原始计量值 */
+		latestReadings: IMeasurement[];
+
+		/** 最近可见的文件版本及材料种类 */
+		latestFileVersions: {
+			/** 文件路径 */
+			path?: string;
+
+			/** 文件版本标识 */
+			version: string;
+
+			/** 版本检查点 */
+			checkpoint?: string;
+
+			/** 是否处于生效状态 */
+			active?: boolean;
+
+			/** 本版本可用的内容范围 */
+			material: "updatedContents" | "partialDiff" | "recordOnly";
+		}[];
+
+		/** 同一时钟域内最近可确认的活动 */
+		lastKnownState: (Pick<IRow, "kind" | "title" | "titleMessage" | "outcome"> & {
+			/** 模型原名 */
+			model?: unknown;
+
+			/** 原始文件路径 */
+			path?: unknown;
+		})[];
+	};
 
 	/** 跨来源关联 */
 	related: IRelated[];
@@ -287,7 +344,7 @@ export interface IDetail {
 	pending: boolean;
 
 	/** 关联说明 */
-	notice?: string;
+	notice?: "snapshot.stale" | "association.partial";
 }
 
 /** 从装载到发布的阶段；解压与读取在同一个流中交错发生 */

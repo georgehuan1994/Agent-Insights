@@ -149,12 +149,12 @@ test("查询投影、时钟域、文件边界和敏感信息覆盖缓存与全�
 	assert.equal(db.summary().revisions[0]?.artifact, "cart");
 	assert.ok(!("after" in db.summary().revisions[0]!));
 	assert.equal(db.revision("saved")?.before, "before");
-	assert.deepEqual(db.state(row, true)["同期活动"], ["重叠区间"]);
-	assert.deepEqual(db.state(row, false)["同期活动"], []);
-	assert.equal(db.state(db.entity("id1")!, true)["最近文件版本"].length, 0);
-	assert.equal(db.state(db.entity("id1")!, false)["最近文件版本"].length, 1);
-	assert.equal(db.state(db.entity("id0")!, false)["最近文件版本"].length, 1);
-	assert.equal(db.state(db.entity("id3")!, false)["最近文件版本"].length, 0);
+	assert.deepEqual(db.state(row, true).concurrentActivities.map(row => row.title), ["重叠区间"]);
+	assert.deepEqual(db.state(row, false).concurrentActivities, []);
+	assert.equal(db.state(db.entity("id1")!, true).latestFileVersions.length, 0);
+	assert.equal(db.state(db.entity("id1")!, false).latestFileVersions.length, 1);
+	assert.equal(db.state(db.entity("id0")!, false).latestFileVersions.length, 1);
+	assert.equal(db.state(db.entity("id3")!, false).latestFileVersions.length, 0);
 	assert.equal(safe({ authorization: "abc" }).authorization, "〔内容已遮盖〕");
 	const secrets = safe({
 		input: { token: "secret_input", client_secret: "secret_client", env: { PATH: "secret_env" } },

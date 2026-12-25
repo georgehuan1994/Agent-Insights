@@ -1,6 +1,6 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { translations } from "./translations.js";
-import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ISourceLine, type ITraceBatch } from "@agent-insights/sdk";
+import { localized, translations } from "./translations.js";
+import { definePlugin, localizePreview, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ISourceLine, type ITraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, HistoryError, string, type ISegment } from "./catalog.js";
 import { messageParts, settingsContext, toolContext, type IContext } from "./context.js";
 import { WorldState } from "./world.js";
@@ -234,8 +234,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 	const { rows, header } = data;
 	const thread = segment.thread;
 	const meta = header.payload;
-	const actor = string(meta.agent_path) ?? (parent ? "子代理" : "Codex");
-	trace.actors.push({ id: thread, name: actor, role: meta.agent_role ?? "agent" });
+	const actor = string(meta.agent_path) ?? (parent ? translations.subagent.zh : "Codex");
+	trace.actors.push({ id: thread, name: actor, nameMessage: parent && !string(meta.agent_path) ? { key: "subagent" } : undefined, role: meta.agent_role ?? "agent" });
 
 	// 第一遍只收集轮次、消息标识和相邻候选，旧日志的继承边界与本地活动相斥时才重新核验
 	const declared = number(meta.subagent_history_start_ordinal) ?? 0;
@@ -252,7 +252,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 	const root: IEntity = {
 		id: thread, actor: thread, type: "event", kind: parent ? "agent" : "session",
 		title: actor + " · " + count + " 条记录", sequence: first,
-		titleMessage: { key: count === 1 ? "singleRecord" : "recordSummary", defaultMessage: "{actor} · {count} 条记录", args: { actor, count } },
+		titleMessage: { key: "recordSummary", defaultMessage: translations.recordSummary.en,
+			args: { actor: parent && !string(meta.agent_path) ? { key: "subagent" } : actor, count } },
 		attributes, evidence: [project(header.ref, attributes)]
 	};
 	trace.entities.push(root);
@@ -260,7 +261,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 
 	// 旧子代理可能把边界写到文件末尾之后，遇到明确的本线程活动时保留冲突提示
 	if (scan.conflict) {
-		trace.diagnostics.push({ message: "继承边界与本地执行证据冲突", entity: root.id, evidence: root.evidence });
+		trace.diagnostics.push({ ...localized("message", "inheritedBoundaryConflictsWithLocalExecution"), entity: root.id, evidence: root.evidence });
 	}
 
 	const calls: TCandidates = new Map();
@@ -295,7 +296,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		const turn = turnId && starts.get(turnId) === 1 ? turns.get(turnId)?.[0] : undefined;
 		const id = thread + "/" + (value?.ordinal ?? ref.line ?? first + trace.entities.length);
 		if (p.thread_id && p.thread_id !== thread) {
-			trace.diagnostics.push({ entity: root.id, message: "跳过其他线程的记录", evidence: [project(ref, { thread: p.thread_id })] });
+			trace.diagnostics.push({ entity: root.id, ...localized("message", "skippedARecordFromAnotherThread"), evidence: [project(ref, { thread: p.thread_id })] });
 			continue;
 		}
 
@@ -306,8 +307,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		 * @param extra 来源提供的可见内容、关联键与证据
 		 * @param owner 已确认的上级，缺省使用当前轮次或线程
 		 */
-		function emit(kind: string, title: string, extra: Partial<IEntity> = {}, owner = turn ?? root): IEntity {
-			const entity: IEntity = { id, sequence: first + trace.entities.length, actor: thread, type: "event", kind, title, start: time, evidence: [ref], ...extra };
+		function emit(kind: string, title: string | Pick<IEntity, "title" | "titleMessage">, extra: Partial<IEntity> = {}, owner = turn ?? root): IEntity {
+			const entity: IEntity = { id, sequence: first + trace.entities.length, actor: thread, type: "event", kind, ...(typeof title === "string" ? { title } : title), start: time, evidence: [ref], ...extra };
 			ctx.stage?.(entity);
 			trace.entities.push(entity);
 			owners.set(entity, owner);
@@ -331,7 +332,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			const nativeRole = messageRole(value) ?? p.role;
 			const sourceRole = ["user", "assistant", "developer", "system"].includes(nativeRole) ? nativeRole : undefined;
 			const fields = { sourceType, sourceRole, ...entry.fields };
-			const attributes = { ...fields, explanation: entry.explanation, preview: entry.preview, masked: entry.masked || undefined };
+			const attributes = { ...fields, explanation: entry.explanation, explanationKey: entry.explanationKey, explanationArgs: entry.explanationArgs,
+				preview: entry.preview, previewKey: entry.previewKey, masked: entry.masked || undefined };
 
 			// 证据只对应当前物理行，排除从前一次状态推导出的变化及工具用途说明
 			const projection: Record<string, unknown> = { ...fields, text: entry.text };
@@ -340,17 +342,20 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			const evidence = project(ref, projection);
 			if (entry.masked) evidence.masked = true;
 			if (entry.index !== undefined) evidence.pointer = (item ? "/payload/item/content/" : "/payload/content/") + entry.index;
-			emit("context", entry.title, { id: separate ? id + "/context/" + (entry.index ?? 0) : id, text: entry.text, attributes, evidence: [evidence] });
+			const entity = emit("context", entry.title, { id: separate ? id + "/context/" + (entry.index ?? 0) : id, titleMessage: entry.titleMessage,
+				previewMessages: typeof entry.fields?.toolCount === "number" ? [{ key: "toolCount", args: { count: entry.fields.toolCount } }] : undefined,
+				text: entry.text, attributes, evidence: [evidence] });
+			if (entry.previewMessages) localizePreview(entity, undefined, ...entry.previewMessages);
 		}
 
 		if (event === "task_started" || event === "turn_started") {
 			const seconds = number(p.started_at);
 			const entity = emit("turn", "轮次 " + (turns.size + 1), {
-				titleMessage: { key: "numberedTurn", defaultMessage: "轮次 {index}", args: { index: turns.size + 1 } },
+				titleMessage: { key: "numberedTurn", defaultMessage: translations.numberedTurn.en, args: { index: turns.size + 1 } },
 				type: "span", start: seconds === undefined ? time : seconds * 1000, outcome: "pending",
 				attributes: { turn: explicit, rootTurn: p.root_turn_id, contextWindow: p.model_context_window }
 			}, root);
-			if (!explicit || starts.get(explicit) !== 1) trace.diagnostics.push({ entity: id, message: "轮次开始标识缺失或重复" });
+			if (!explicit || starts.get(explicit) !== 1) trace.diagnostics.push({ entity: id, ...localized("message", "missingOrDuplicateTurnStartId") });
 			if (explicit) {
 				add(turns, explicit, entity);
 				open.add(explicit);
@@ -366,8 +371,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		if (["task_complete", "turn_complete", "turn_aborted"].includes(event)) {
 			if (explicit) open.delete(explicit);
 			if (!explicit || !turn || ends.get(explicit) !== 1) {
-				emit("codex.turnEnd", "未配对的轮次结束", { evidence: [project(ref, { event, turn: explicit })] });
-				trace.diagnostics.push({ message: "轮次结束记录缺少唯一匹配", entity: id });
+				emit("codex.turnEnd", localized("title", "unmatchedTurnEnd"), { evidence: [project(ref, { event, turn: explicit })] });
+				trace.diagnostics.push({ ...localized("message", "noUniqueMatchForTheTurn"), entity: id });
 				continue;
 			}
 			const seconds = number(p.completed_at);
@@ -399,27 +404,27 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			const attributes = { model: p.model ?? turn?.attributes?.model, responseId, usage: p.usage,
 				threadTotal: p.thread_token_usage?.total_tokens, turnTotal: p.turn_token_usage?.total_tokens };
 			if (!responseId) {
-				emit("codex.usage", "未标识响应的用量", { attributes });
-				trace.diagnostics.push({ message: "缺少响应 ID，用量未计入增量", entity: id });
+				emit("codex.usage", localized("title", "usageWithoutAResponseId"), { attributes });
+				trace.diagnostics.push({ ...localized("message", "missingResponseIdUsageExcludedFrom"), entity: id });
 				continue;
 			}
 			const model = models.get(responseId);
 			if (model) {
 				model.evidence.push(ref);
 				if (JSON.stringify(model.attributes?.usage) !== JSON.stringify(p.usage)) {
-					trace.diagnostics.push({ entity: model.id, message: "同一响应出现冲突的用量读数，已排除" });
+					trace.diagnostics.push({ entity: model.id, ...localized("message", "conflictingUsageForOneResponseReadings") });
 					usage.delete(responseId);
 				}
 				continue;
 			}
-			const entity = emit("model", attributes.model ?? "模型响应", { attributes });
+			const entity = emit("model", attributes.model ?? localized("title", "modelResponse"), { attributes });
 			models.set(responseId, entity);
 			usage.set(responseId, entity);
 			continue;
 		}
 		if (event === "token_count") {
 			const last = p.info?.last_token_usage;
-			const entity = emit("context", "上下文读数", { attributes: { last, total: p.info?.total_token_usage, window: p.info?.model_context_window } });
+			const entity = emit("context", localized("title", "contextReading"), { attributes: { last, total: p.info?.total_token_usage, window: p.info?.model_context_window } });
 			if (number(last?.total_tokens) !== undefined) trace.measurements.push({
 				metric: "context.tokens", mode: "gauge", subject: entity.id, scope: thread, unit: "token", value: last.total_tokens, evidence: [ref]
 			});
@@ -428,7 +433,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		if (value?.type === "compacted" || item?.type === "ContextCompaction") {
 			const attributes = { window: p.window_id, previousWindow: p.previous_window_id, responseId: p.compaction_response_id,
 				replacementCount: Array.isArray(p.replacement_history) ? p.replacement_history.length : undefined };
-			const entity = emit(item ? "codex.compactionNotice" : "compaction", item ? "压缩完成通知" : "上下文压缩",
+			const entity = emit(item ? "codex.compactionNotice" : "compaction", localized("title", item ? "compactionCompleted" : "contextCompaction"),
 				{ attributes, evidence: [project(ref, attributes)], keys: keys("item", item?.id) });
 			const model = models.get(p.compaction_response_id);
 			if (model) trace.relations.push({ from: entity.id, to: model.id, kind: "uses", confidence: "confirmed" });
@@ -473,7 +478,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 				if (human) match.attributes!.human = true;
 				if (phase) match.attributes!.phase = phase;
 			} else {
-				const entity = emit("message." + role, role === "user" ? "用户" : "助手", {
+				const entity = emit("message." + role, localized("title", role === "user" ? "user" : "assistant"), {
 					text: body, keys: ids, attributes: { phase, human: human || undefined, sourceType, sourceRole: role }, evidence: [evidence]
 				});
 				if (key && !image) messages.set((item ? "item/" : "response/") + key, entity);
@@ -485,8 +490,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			const result = response.endsWith("_output");
 			const evidence = p.encrypted_content ? [project(ref, { type: response, name: p.name, call_id: p.call_id,
 				arguments: p.arguments, input: p.input, output: p.output })] : [ref];
-			const entity = result ? emit("tool.result", "工具返回", { attributes: { output: p.output }, evidence })
-				: emit("tool", string(p.name) ?? "工具调用", { type: "span", outcome: "pending", keys: keys("tool", p.call_id), evidence,
+			const entity = result ? emit("tool.result", localized("title", "toolResult"), { attributes: { output: p.output }, evidence })
+				: emit("tool", string(p.name) ?? localized("title", "toolCall"), { type: "span", outcome: "pending", keys: keys("tool", p.call_id), evidence,
 					attributes: { input: args(p.arguments ?? p.input), callId: p.call_id, protocol: response } });
 			if (string(p.call_id)) {
 				const key = response.replace(/_output$/, "") + "/" + p.call_id;
@@ -497,13 +502,18 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 					else active.add(id);
 					pending.set(turn, active);
 				}
-			} else trace.diagnostics.push({ message: "工具记录缺少调用 ID", entity: id });
+			} else trace.diagnostics.push({ ...localized("message", "toolRecordLacksACallId"), entity: id });
 			continue;
 		}
 		if (item) {
 			const ids = keys("item", item.id);
 			if (item.type === "SubAgentActivity") {
-				const entity = emit("agent", [item.agent_path ?? "子代理", item.kind].join(" · "), {
+				// 保留协议中的路径和活动类型，只有缺失路径时才使用产品的默认角色名称
+				const path = string(item.agent_path);
+				const activity = string(item.kind);
+				const title = [path ?? translations.subagent.zh, activity].filter(Boolean).join(" · ");
+				const entity = emit("agent", title, {
+					titleMessage: path ? undefined : activity ? { key: "subagentActivity", args: { kind: activity } } : { key: "subagent" },
 					keys: ids, attributes: { thread: item.agent_thread_id, activity: item.kind }
 				});
 				if (string(item.agent_thread_id)) add(children, item.agent_thread_id, entity);
@@ -514,9 +524,10 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 
 				// 文件名作为原文单独展示，数量交给语言包处理，避免把整条路径拼入动作名称
 				const title = command ? (Array.isArray(item.command) ? item.command.join(" ") : string(item.command)) :
-					file ? "文件变更" : item.tool ?? item.type;
+					file ? translations.fileChanges.zh : item.tool ?? item.type;
 				const entity = emit(file ? "file" : command ? "command" : "codex.execution", String(title || item.type).slice(0, 180), {
-					titleMessage: file && paths.length > 1 ? { key: "filesChanged", defaultMessage: "变更 {count} 个文件", args: { count: paths.length } } : undefined,
+					titleMessage: file && paths.length > 1 ? { key: "filesChanged", defaultMessage: translations.filesChanged.en, args: { count: paths.length } }
+						: file ? { key: "fileChanges" } : undefined,
 					...execution(p), keys: ids, attributes: {
 						command: command ? title : undefined, exitCode: item.exit_code, output: item.aggregated_output ?? item.result,
 						cwd: item.cwd, path: paths[0], preview: file ? paths.join(", ") : undefined, changes: item.changes, input: item.arguments, itemId: item.id
@@ -526,16 +537,16 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 
 				// 执行项 ID 与调用 ID 是不同标识，不能按时间重叠或命令文本配对
 				const candidates = turn && pending.get(turn);
-				if (candidates?.size) trace.diagnostics.push({ message: "执行条目没有直接调用键，保留同期候选", entity: id, candidates: [...candidates], severity: "info" });
+				if (candidates?.size) trace.diagnostics.push({ ...localized("message", "noDirectCallKeyConcurrentCandidates"), entity: id, candidates: [...candidates], severity: "info" });
 			} else {
-				emit(/approval|permission/i.test(item.type) ? "permission" : "codex.item", string(item.type) ?? "执行条目", {
+				emit(/approval|permission/i.test(item.type) ? "permission" : "codex.item", string(item.type) ?? localized("title", "executionEntry"), {
 					evidence: [project(ref, { id: item.id, type: item.type, status: item.status })], keys: ids
 				});
 			}
 			continue;
 		}
-		const label = string(event) ?? string(response) ?? string(value?.type) ?? "无效记录";
-		emit(/approval|permission/i.test(label) ? "permission" : "codex.record", label, {
+		const label = string(event) ?? string(response) ?? string(value?.type);
+		emit(label && /approval|permission/i.test(label) ? "permission" : "codex.record", label ?? localized("title", "invalidRecord"), {
 			evidence: [project(ref, { type: value?.type, event: label, ordinal: value?.ordinal })]
 		});
 	}
@@ -547,7 +558,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		const call = candidates[0];
 		const owner = call && owners.get(call);
 		if (!call || candidates.length !== 1 || owner === root || outputs.some(output => output.sequence <= call.sequence || owners.get(output) !== owner)) {
-			for (const output of outputs) trace.diagnostics.push({ entity: output.id, message: "工具返回缺少同轮唯一调用", candidates: candidates.map(e => e.id) });
+			for (const output of outputs) trace.diagnostics.push({ entity: output.id, ...localized("message", "noUniqueCallInThisTurn"), candidates: candidates.map(e => e.id) });
 			continue;
 		}
 		for (const output of outputs) {
@@ -563,7 +574,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 	for (const [entity, owner] of owners) trace.relations.push({ from: owner.id, to: entity.id, kind: "contains", confidence: "confirmed" });
 	for (const [turn, ids] of roots) {
 		if (ids.size === 1) turn.attributes!.rootTurn = ids.values().next().value;
-		else trace.diagnostics.push({ message: "同一轮次出现多个根轮次", entity: turn.id });
+		else trace.diagnostics.push({ ...localized("message", "multipleRootTurnsInOneTurn"), entity: turn.id });
 	}
 	for (const [responseId, model] of usage) {
 		ctx.signal.throwIfAborted();
@@ -667,7 +678,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint) {
 					ctx.signal.throwIfAborted();
 				}
 				if (child) yield* visit(child, root, start);
-				if (!visited.has(peer)) yield { diagnostics: [{ message: "子代理日志缺失、冲突或父级不匹配", entity: start.id }] };
+				if (!visited.has(peer)) yield { diagnostics: [{ ...localized("message", "subagentLogMissingConflictingOrLinked"), entity: start.id }] };
 			}
 			const target = visited.get(peer);
 			if (target) {
@@ -695,21 +706,21 @@ export default definePlugin({
 	translations,
 	contributes: {
 		fields: [
-			{ id: "model", type: "string", title: "模型", searchable: true },
-			{ id: "exitCode", type: "integer", title: "退出码", sortable: true },
-			{ id: "command", type: "string", title: "命令", searchable: true },
-			{ id: "rootTurn", type: "string", title: "根轮次" },
-			{ id: "approval", type: "string", title: "审批策略" },
-			{ id: "sandbox", type: "string", title: "沙箱" }
+			{ id: "model", type: "string", ...localized("title", "model"), searchable: true },
+			{ id: "exitCode", type: "integer", ...localized("title", "exitCode"), sortable: true },
+			{ id: "command", type: "string", ...localized("title", "command"), searchable: true },
+			{ id: "rootTurn", type: "string", ...localized("title", "rootTurn") },
+			{ id: "approval", type: "string", ...localized("title", "approvalPolicy") },
+			{ id: "sandbox", type: "string", ...localized("title", "sandbox") }
 		],
-		tracks: [{ id: "commands", title: "命令执行", type: "span", kind: "command" }],
-		columns: [{ id: "exit", field: "exitCode", title: "退出码" }],
-		inspectors: [{ id: "policy", type: "properties", title: "执行环境", fields: ["rootTurn", "approval", "sandbox"] }],
+		tracks: [{ id: "commands", ...localized("title", "runCommand"), type: "span", kind: "command" }],
+		columns: [{ id: "exit", field: "exitCode", ...localized("title", "exitCode") }],
+		inspectors: [{ id: "policy", type: "properties", ...localized("title", "executionEnvironment"), fields: ["rootTurn", "approval", "sandbox"] }],
 		metrics: [
-			{ id: "tokens.input", title: "输入", unit: "token", aggregation: "sum", mode: "delta" },
-			{ id: "tokens.output", title: "输出", unit: "token", aggregation: "sum", mode: "delta" },
-			{ id: "tokens.cached", title: "缓存命中", unit: "token", aggregation: "sum", mode: "delta" },
-			{ id: "context.tokens", title: "上下文读数", unit: "token", aggregation: "last", mode: "gauge" }
+			{ id: "tokens.input", ...localized("title", "input"), unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "tokens.output", ...localized("title", "output"), unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "tokens.cached", ...localized("title", "cacheHits"), unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "context.tokens", ...localized("title", "contextReading"), unit: "token", aggregation: "last", mode: "gauge" }
 		]
 	}
 });

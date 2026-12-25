@@ -1,5 +1,5 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { translations } from "./translations.js";
+import { localized, translations } from "./translations.js";
 import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { open as openSdk, string } from "./events.js";
@@ -24,7 +24,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 				if (!verified) {
 					if (event?.type !== "session.start") break;
 					if (event.data?.sessionId !== id) {
-						notice = "会话标识与 SDK 目录不符";
+						notice = localized("notice", "sessionIdDiffersFromTheSdk");
 						break;
 					}
 					verified = true;
@@ -46,7 +46,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 		// 通用 SDK 生产者无法证明启动界面，只有显式标记才细分客户端
 		const client = producer === "vscode-copilot-migration" ? "VS Code" : producer === "copilot-cli" ? "Copilot CLI" : "GitHub Copilot";
 		yield { id, title: title ?? prompt ?? id, workspace, client, updatedAt: file.mtime,
-			entries: verified ? [{ id, resource: file.key }] : [], notice: verified ? undefined : notice ?? "无法核验 Copilot 事件日志头" };
+			entries: verified ? [{ id, resource: file.key }] : [], ...(verified ? {} : notice ?? localized("notice", "unableToVerifyTheCopilotEvent")) };
 	}
 
 	// 工作台本地聊天使用快照操作日志，不能按 SDK 事件解读
@@ -76,25 +76,25 @@ export default definePlugin({
 	translations,
 	contributes: {
 		fields: Object.entries({
-			toolName: "工具名称", toolCallId: "工具调用 ID", model: "模型", turnId: "轮次 ID", requestId: "请求 ID",
-			eventId: "事件 ID", endEventId: "结束事件 ID", agentId: "代理 ID", parentId: "父代理 ID",
-			messageId: "消息 ID", apiCallId: "API 调用 ID", producer: "写入来源", toolId: "工具标识", roundId: "模型轮次 ID",
-			responseKind: "响应类型", subAgentInvocationId: "子代理调用 ID", mode: "模式"
-		}).map(([id, title]) => ({ id, title, type: "string", searchable: true })),
-		columns: [{ id: "tool", title: "工具", field: "toolName" }],
+			toolName: "toolName", toolCallId: "toolCallId", model: "model", turnId: "turnId", requestId: "requestId",
+			eventId: "eventId", endEventId: "endEventId", agentId: "agentId", parentId: "parentAgentId",
+			messageId: "messageId", apiCallId: "apiCallId", producer: "producer", toolId: "toolId", roundId: "modelTurnId",
+			responseKind: "responseType", subAgentInvocationId: "subagentCallId", mode: "mode"
+		} as const).map(([id, title]) => ({ id, ...localized("title", title), type: "string", searchable: true })),
+		columns: [{ id: "tool", ...localized("title", "tool"), field: "toolName" }],
 		inspectors: [
-			{ id: "source", title: "Copilot 标识", type: "properties",
+			{ id: "source", ...localized("title", "copilotIds"), type: "properties",
 				fields: ["eventId", "endEventId", "turnId", "toolCallId", "requestId", "agentId", "parentId", "messageId", "apiCallId"] },
-			{ id: "local", title: "VS Code 工作台", type: "properties", fields: ["toolId", "responseKind", "roundId", "subAgentInvocationId"] },
+			{ id: "local", ...localized("title", "vsCodeWorkbench"), type: "properties", fields: ["toolId", "responseKind", "roundId", "subAgentInvocationId"] },
 		],
 		metrics: [
-			{ id: "tokens.input", title: "输入", unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "tokens.output", title: "输出", unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "tokens.cached", title: "缓存读取", unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "copilot.contextOutput", title: "上下文输出", unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "copilot.lastOutput", title: "末次输出", unit: "token", mode: "gauge", aggregation: "last" },
+			{ id: "tokens.input", ...localized("title", "input"), unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "tokens.output", ...localized("title", "output"), unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "tokens.cached", ...localized("title", "cacheRead"), unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "copilot.contextOutput", ...localized("title", "contextOutput"), unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "copilot.lastOutput", ...localized("title", "finalOutput"), unit: "token", mode: "gauge", aggregation: "last" },
 		],
-		tracks: [{ id: "output", title: "输出 Token", type: "counter", metric: "tokens.output" },
-			{ id: "context", title: "上下文输出", type: "counter", metric: "copilot.contextOutput" }],
+		tracks: [{ id: "output", ...localized("title", "outputTokens"), type: "counter", metric: "tokens.output" },
+			{ id: "context", ...localized("title", "contextOutput"), type: "counter", metric: "copilot.contextOutput" }],
 	},
 });

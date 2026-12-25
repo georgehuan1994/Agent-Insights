@@ -1,103 +1,70 @@
-import validRange from "semver/ranges/valid.js";
+import type { IMessageDefinition, IMessageRef, TArgKind, TPlural } from "@agent-insights/sdk";
+import { canonical, comparePacks, isProtected, marker, matches, parsePack, type ILanguagePack } from "./packs.js";
+export { canonical, comparePacks, componentOf, isProtected, matches, packConflicts, protectedKeys, validTemplate,
+	type ILanguagePack, type IPackConflict } from "./packs.js";
 
-/** 模板只接受原始文本和可按区域格式化的数值 */
+/** 旧版纯文本接口接收未插值的原文或数值 */
 export type TArguments = Readonly<Record<string, string | number>>;
 
-/** 市场分发的纯文本词典，安装器另行核对来源、大小和适用版本 */
-export interface ILanguagePack {
-	/** BCP 47 语言标签，如 `fr-CA` */
-	locale: string;
+/** 组件自带的地区模板，复数语法属于模板语言 */
+type TDictionary = Readonly<NonNullable<IMessageDefinition["translations"]>>;
 
-	/** 以目标语言书写的语言名称，如 `Français` */
-	name: string;
+/** 只向开发者报告模板标识和原因，禁止记录参数原值 */
+export interface ILanguageIssue {
+	/** 消息完整键 */
+	key: string;
 
-	/** 资源发行版本，省略时沿用安装记录 */
-	version?: string;
+	/** 校验未通过的原因 */
+	code: "argument" | "unknown" | "parameters" | "cycle";
 
-	/** 适用组件及语义化版本范围，如 `{ "app": "^1.0.0", "plugin.my-agent": ">=2 <3" }`，省略时不限制版本 */
-	targets?: Record<string, string>;
-
-	/** 以组件和消息标识组成的模板，如 `web.settings` */
-	messages: Record<string, string>;
+	/** 可选的资源包来源 */
+	source?: string;
 }
 
-const marker = /\{([A-Za-z][\w]*)\}/g;
-const forbidden = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|<\/?[A-Za-z][^>]*>|\$t\(/;
 let current = localeContext("zh-CN");
 let provider: (() => ReturnType<typeof localeContext> | undefined) | undefined;
-let resources = new Map<string, Map<string, string>>();
+let revision = 0;
+let resources = new Map<string, ILanguagePack[]>();
+const diagnostics = new Map<string, ILanguageIssue>();
 
 /**
- * 规范化语言标签，忽略终端字符集后缀
- * @param value 语言标签或环境变量值，如 `fr_CA.UTF-8`
- * @returns 合法标签或空字符串
+ * 收集单键错误，避免同一问题随每一条活动重复出现
+ * @param key 组件限定的键名
+ * @param code 稳定诊断代码
+ * @param source 可选的资源包 ID
  */
-function canonical(value: string): string {
-	try {
-		return new Intl.Locale(value.split(/[.@]/)[0]!.replaceAll("_", "-")).baseName;
-	} catch {
-		return "";
-	}
+function report(key: string, code: ILanguageIssue["code"], source?: string) {
+	if (diagnostics.size < 1000) diagnostics.set(JSON.stringify([key, code, source]), { key, code, source });
+}
+
+/** 当前词典代际内出现的消息诊断 */
+export function languageIssues() {
+	return [...diagnostics.values()];
+}
+
+/** 返回单调递增的资源与显示设置版本 */
+export function getLocaleRevision() {
+	return revision;
+}
+
+/** 为同源子窗口提供启用的词典副本，资源不含可执行模块 */
+export function getLanguagePacks() {
+	return structuredClone([...resources.values()].flat());
 }
 
 /**
- * 校验受限的语言资源，拒绝入口、嵌套对象、控制字符和可执行模板
- * @param raw 由安装器按体积限制读取的 JSON 值
- * @returns 经过校验的资源副本，格式错误时抛出异常
+ * 规范化后逐层删除地域、文字及其他变体，最后查英语
+ * @param locale 规范化后的区域名称
  */
-export function validateLanguagePack(raw: unknown): ILanguagePack {
-	const pack = raw as ILanguagePack;
-	const invalid = getLocale().startsWith("zh") ? "语言包格式无效" : "Invalid language pack";
-	if (!pack || typeof pack !== "object" || Object.keys(pack).some(k => !["name", "locale", "version", "targets", "messages"].includes(k)) ||
-		typeof pack.locale !== "string" || !/^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$/.test(pack.locale) ||
-		typeof pack.name !== "string" || !pack.name.trim() || pack.name.length > 100 || forbidden.test(pack.name) ||
-		pack.version !== undefined && (typeof pack.version !== "string" || !/^[\w.+-]{1,64}$/.test(pack.version)) ||
-		!pack.messages || typeof pack.messages !== "object" || Array.isArray(pack.messages)) throw new Error(invalid);
-
-	// 指定适用范围时只接受宿主或插件标识，实际版本由服务端按当前安装状态核对
-	if (pack.targets !== undefined) {
-		if (!pack.targets || typeof pack.targets !== "object" || Array.isArray(pack.targets)) throw new Error(invalid);
-		const targets = Object.entries(pack.targets);
-		if (!targets.length || targets.length > 1000) throw new Error(invalid);
-		for (const [id, range] of targets) {
-			if ((id !== "app" && !/^plugin\.[a-z][a-z0-9.-]*$/.test(id)) || id.length > 180 ||
-				typeof range !== "string" || !range.trim() || range.length > 256 || forbidden.test(range) || !validRange(range)) throw new Error(invalid);
-		}
+function candidates(locale: string) {
+	const tags = [locale];
+	let tag = locale;
+	while (tag.includes("-")) {
+		tag = tag.slice(0, tag.lastIndexOf("-"));
+		tags.push(tag);
 	}
-
-	// 官方内置语种由应用和插件发布，市场资源只能扩充其他语言
-	const tag = canonical(pack.locale);
-	const entries = Object.entries(pack.messages);
-	if (!tag || tag === "en" || tag === "zh-CN" || tag === "zh" || !entries.length || entries.length > 10000) throw new Error(invalid);
-	for (const [key, value] of entries) {
-		if (!/^[a-zA-Z][\w-]*(\.[a-zA-Z0-9][\w-]*)+$/.test(key) || key.length > 180 ||
-			typeof value !== "string" || !value.trim() || value.length > 4096 || forbidden.test(value) ||
-			/[{}]/.test(value.replace(marker, ""))) throw new Error(getLocale().startsWith("zh") ? "译文格式无效" : "Invalid translation");
-	}
-	return { ...pack, locale: tag, messages: Object.fromEntries(entries) };
-}
-
-/**
- * 在全部词典校验成功后统一切换，失败时继续使用旧版
- * @param packs 当前启用的纯翻译资源
- */
-export function setLanguagePacks(packs: ILanguagePack[]) {
-	const next = new Map<string, Map<string, string>>();
-	for (const pack of packs) {
-		const { locale, messages } = validateLanguagePack(pack);
-		const target = next.get(locale) ?? new Map<string, string>();
-		for (const [key, message] of Object.entries(messages)) target.set(key, message);
-		next.set(locale, target);
-	}
-	resources = next;
-}
-
-/**
- * 切换当前进程或浏览器的显示语言，不改变时区或原始数据
- * @param value 浏览器或终端的区域标签，如 `en-GB`
- */
-export function setLocale(value: string) {
-	current = localeContext(value);
+	if (!tags.includes("en")) tags.push("en");
+	return tags;
 }
 
 /**
@@ -106,13 +73,53 @@ export function setLocale(value: string) {
  */
 export function localeContext(value: string) {
 	const locale = canonical(value) || "en";
-	const { language, script } = new Intl.Locale(locale);
-
-	// 先找地区和文字变体，再按通用语言与英语逐条回退
-	const fallback = [...new Set([locale, ...(script ? [language + "-" + script] : []), language, "en"])];
 	const numbers = new Intl.NumberFormat(locale, { maximumFractionDigits: 6 });
 	const plurals = new Intl.PluralRules(locale);
-	return { locale, fallback, numbers, plurals };
+	return { locale, fallback: candidates(locale), numbers, plurals, dir: direction(locale) };
+}
+
+/**
+ * 切换显示语言，不改变快照、原始内容与用户选择
+ * @param value 语言标签或环境变量值
+ */
+export function setLocale(value: string) {
+	current = localeContext(value);
+	diagnostics.clear();
+	revision++;
+}
+
+/**
+ * 依次校验离线翻译资源的结构、模板安全及命名空间
+ * @param raw 未附带安装配置的资源包
+ */
+export function validateLanguagePack(raw: unknown): ILanguagePack {
+	try {
+		return parsePack(raw);
+	} catch (error) {
+		if (error instanceof Error && error.message === "language.protected") {
+			throw new Error(tr("cli.language.protected", "语言包不能覆盖受保护的确认文案", "Language packs cannot replace protected confirmations."));
+		}
+		throw new Error(tr("cli.language.invalidResource", "语言包格式无效", "Invalid language pack"));
+	}
+}
+
+/**
+ * 校验整个新批次后原子替换词典，保留每一个候选供失配时向下回退
+ * @param packs 安装端按组件版本过滤后的词典
+ */
+export function setLanguagePacks(packs: ILanguagePack[]) {
+	const next = new Map<string, ILanguagePack[]>();
+	for (const { enabled, priority, ...source } of packs.toSorted(comparePacks)) {
+		if (enabled === false) continue;
+		const pack = validateLanguagePack(source);
+		const group = next.get(pack.locale) ?? [];
+		if (priority !== undefined) pack.priority = priority;
+		group.push(pack);
+		next.set(pack.locale, group);
+	}
+	resources = next;
+	diagnostics.clear();
+	revision++;
 }
 
 /**
@@ -134,15 +141,26 @@ export function getLocale() {
 }
 
 /**
- * 选择浏览器偏好列表中首个有对应资源的语言
+ * 基于文字系统判断主文档和嵌入式视图的书写方向
+ * @param locale 当前语言或显式指定的标签
+ */
+export function direction(locale?: string): "ltr" | "rtl" {
+	if (locale === undefined) return context().dir;
+	const script = new Intl.Locale(canonical(locale) || "en").maximize().script;
+	return script && /^(Arab|Hebr|Syrc|Thaa|Nkoo|Adlm|Rohg|Mand|Samr|Yezi)$/.test(script) ? "rtl" : "ltr";
+}
+
+/**
+ * 选择浏览器偏好列表中首个有对应资源的地区，保留所选区域的数值格式
  * @param preferred 按优先级排列的浏览器语言
  */
 export function matchLocale(preferred: readonly string[]) {
-	for (const candidate of preferred) {
-		const tag = canonical(candidate);
-		if (!tag) continue;
-		const { language } = new Intl.Locale(tag);
-		if (language === "zh" || language === "en" || resources.has(tag) || resources.has(language)) return tag;
+	for (const value of preferred) {
+		const locale = canonical(value);
+		if (!locale) continue;
+		if (new Intl.Locale(locale).language === "en" || candidates(locale).some(tag => tag === "zh" || tag !== "en" && resources.has(tag))) {
+			return locale;
+		}
 	}
 	return "en";
 }
@@ -155,51 +173,92 @@ export function number(value: number) {
 	return context().numbers.format(value);
 }
 
-/**
- * 检查译文是否保留原模板中的全部参数，防止遗漏或引入未声明的值
- * @param source 作者声明的原始模板
- * @param translation 市场或插件提供的候选译文
- */
-function matches(source: string, translation: string) {
-	if (source === translation || !source.includes("{") && !translation.includes("{")) return true;
-	const expected = new Set(source.match(marker));
-	const found = new Set(translation.match(marker));
-	return expected.size === found.size && [...expected].every(token => found.has(token));
-}
+const rules = new Map<string, Intl.PluralRules>();
 
 /**
- * 在宿主指定的模板中替换参数，插入的内容不会再次作为模板解析
- * @param template 包含命名参数的纯文本，如 `{count} items`
- * @param args 本次提示对应的参数
+ * 以候选模板的实际语种决定复数，显示区域只负责格式化
+ * @param tag 本次候选语种
+ * @param count 原始数值
  */
-function fill(template: string, args?: TArguments) {
-	return args ? template.replace(marker, (token, key: string) => {
-		const value = args[key];
-		return !Object.hasOwn(args, key) ? token : typeof value === "number" ? number(value) : String(value);
-	}) : template;
-}
-
-/**
- * 合并市场语言包与作者词典，单条翻译缺失时回退到作者默认文案
- * @param key 带作用域的消息标识，如 `plugin.codex.openFile`
- * @param original 默认模板
- * @param translations 按区域标签组织的作者译文
- * @param args 消息参数，其中 `count` 触发对应语言的复数规则
- */
-export function message(key: string, original: string, translations: Readonly<Record<string, string>>, args?: TArguments): string {
-	const { fallback, plurals } = context();
-	const count = args?.count;
-	for (const tag of fallback) {
-		const dict = resources.get(tag);
-		if (dict) {
-			const form = typeof count === "number" ? dict.get(key + "." + plurals.select(count)) : undefined;
-			const value = form ?? dict.get(key);
-			if (value && matches(original, value)) return fill(value, args);
-		}
-		const text = translations[tag];
-		if (typeof text === "string" && matches(original, text)) return fill(text, args);
+function category(tag: string, count: number) {
+	let rule = rules.get(tag);
+	if (!rule) {
+		rule = new Intl.PluralRules(tag);
+		rules.set(tag, rule);
 	}
-	return fill(original, args);
+	return rule.select(count) as TPlural;
+}
+
+/**
+ * 查找经过占位符核验的模板，复数按具体分支、其他分支、通用值逐层回退
+ * @param key 完整消息键
+ * @param original 默认模板，独立资源查询可省略
+ * @param translations 组件自带词典
+ * @param count 用于选择复数的原始数值
+ */
+function template(key: string, original: string | undefined, translations: TDictionary, count?: number) {
+	const external = !isProtected(key);
+	for (const tag of context().fallback) {
+		const form = typeof count === "number" ? category(tag, count) : undefined;
+		for (const pack of external ? resources.get(tag) ?? [] : []) {
+			const keys = form ? [key + "." + form, key + ".other", key] : [key];
+			for (const candidate of keys) {
+				const value = pack.messages[candidate];
+				if (!value) continue;
+				if (original === undefined || matches(original, value)) return value;
+				report(candidate, "parameters", pack.id);
+			}
+		}
+		const item = translations[tag];
+		const value = typeof item === "string" ? item : form && (item?.[form] ?? item?.other);
+		if (value !== undefined && (original === undefined || matches(original, value))) return value;
+	}
+	return original;
+}
+
+/**
+ * 隔离 RTL 段落中嵌入的路径及未知方向的原始文本
+ * @param text 传入的原文或预格式化结果
+ */
+function isolate(text: string) {
+	return direction() === "rtl" ? "\u2068" + text + "\u2069" : text;
+}
+
+/**
+ * 只对模板做一轮替换，原始参数中的占位符保持字面内容
+ * @param source 未插值的文本
+ * @param args 直接声明的标量参数
+ */
+function fill(source: string, args?: TArguments) {
+	if (!args) return source;
+	return source.replace(marker, (token, key: string) => {
+		if (!Object.hasOwn(args, key)) return token;
+		const value = args[key];
+		return typeof value === "number" ? number(value) : isolate(String(value));
+	});
+}
+
+/**
+ * 查找已有标量消息，允许逐键覆盖原模板
+ * @param key 组件限定的消息标识
+ * @param original 英文默认模板
+ * @param translations 按地区组织的组件自带模板
+ * @param args 原始命名参数
+ * @param pluralBy 复数选择参数，缺省使用 count
+ */
+export function message(key: string, original: string, translations: TDictionary, args?: TArguments, pluralBy = "count") {
+	// 旧版标量调用同样不可输出未替换的参数或无效数值
+	if (original.includes("{")) {
+		for (const match of original.matchAll(marker)) {
+			const value = args && Object.hasOwn(args, match[1]!) ? args[match[1]!] : undefined;
+			if (typeof value !== "string" && !Number.isFinite(value)) {
+				report(key, "argument");
+				return tr("core.message.unavailable", "无法显示此消息", "Message unavailable");
+			}
+		}
+	}
+	const count = args?.[pluralBy];
+	return fill(template(key, original, translations, typeof count === "number" ? count : undefined)!, args);
 }
 
 /**
@@ -214,14 +273,117 @@ export function tr(key: string, zh: string, en: string, args?: TArguments): stri
 }
 
 /**
- * 查询独立资源中的消息，缺失时保留键名作为诊断线索
- * @param key 完整的消息标识
+ * 只从经审核的内置资源选择授权文案
+ * @param zh 官方简体中文
+ * @param en 官方英语
+ * @param args 受保护模板使用的参数
+ */
+export function protectedText(zh: string, en: string, args?: TArguments) {
+	return fill(context().fallback.includes("zh") ? zh : en, args);
+}
+
+/**
+ * 查询独立资源中的消息，缺失时保留键名供诊断
+ * @param key 完整消息标识
  * @param args 由宿主提供的参数
  */
 export function t(key: string, args?: TArguments): string {
-	for (const tag of context().fallback) {
-		const value = resources.get(tag)?.get(key);
-		if (value) return fill(value, args);
+	const count = args?.count;
+	return fill(template(key, undefined, {}, typeof count === "number" ? count : undefined) ?? key, args);
+}
+
+/**
+ * 将声明过的原始量转换为当前区域的显示值
+ * @param kind 组件定义的参数类型
+ * @param value 未格式化的宿主值
+ * @param zone 明确的显示时区
+ */
+function format(kind: TArgKind, value: unknown, zone: string) {
+	const locale = getLocale();
+	if (kind === "raw" && typeof value === "string") return isolate(value);
+	if (kind === "list" && Array.isArray(value) && value.every(item => typeof item === "string")) {
+		return new Intl.ListFormat(locale, { type: "conjunction" }).format(value.map(isolate));
 	}
-	return key;
+	if (typeof value !== "number" || !Number.isFinite(value)) return;
+	if (kind === "number" || kind === "integer" && Number.isSafeInteger(value)) return number(value);
+	if (kind === "instantMs" && Number.isFinite(new Date(value).getTime())) {
+		return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium", timeZone: zone }).format(value);
+	}
+	if ((kind === "durationMs" || kind === "bytes") && value >= 0) {
+		return new Intl.NumberFormat(locale, { style: "unit", unit: kind === "bytes" ? "byte" : "millisecond",
+			unitDisplay: "short", maximumFractionDigits: 6 }).format(value);
+	}
+}
+
+/**
+ * 解析带类型的消息引用，子句与父消息共享组件作用域并限制最大深度
+ * @param prefix 组件限定前缀，末尾带点，如 `plugin.demo.agent.`
+ * @param ref 当前引用
+ * @param definitions 组件声明的局部消息目录
+ * @param timeZone 绝对时间使用的明确时区
+ */
+export function renderMessage(prefix: string, ref: IMessageRef, definitions: Readonly<Record<string, IMessageDefinition>>, timeZone = "UTC"): string {
+	const stack = new Set<IMessageRef>();
+	let remaining = 1024;
+
+	/**
+	 * 在单个根引用内解析全部子句，任何参数无效均不插入未经核验的文本
+	 * @param item 同一组件下的消息
+	 */
+	function resolve(item: IMessageRef): string | undefined {
+		const key = prefix + item.key;
+		if (stack.has(item) || stack.size >= 16 || --remaining < 0) {
+			report(key, "cycle");
+			return;
+		}
+		const def = Object.hasOwn(definitions, item.key) ? definitions[item.key] : undefined;
+		if (!def) {
+			report(key, "unknown");
+			return;
+		}
+		const args = item.args ?? {};
+		if (Object.keys(args).length !== Object.keys(def.args).length) {
+			report(key, "argument");
+			return;
+		}
+		stack.add(item);
+		try {
+			const values = new Map<string, string>();
+			for (const [name, kind] of Object.entries(def.args)) {
+				const value = Object.hasOwn(args, name) ? args[name] : undefined;
+				const result = kind === "message" && value && typeof value === "object" && "key" in value
+					? resolve(value) : format(kind, value, timeZone);
+				if (result === undefined) {
+					report(key, "argument");
+					return;
+				}
+				values.set(name, result);
+			}
+			const count = def.pluralBy ? args[def.pluralBy] : undefined;
+			const text = template(key, def.defaultMessage, def.translations ?? {}, typeof count === "number" ? count : undefined)!;
+			// 在实际拼接前限制嵌套模板重复引用造成的输出放大
+			let length = text.length;
+			for (const match of text.matchAll(marker)) {
+				const value = values.get(match[1]!);
+				if (value === undefined || (length += value.length - match[0].length) > 256 * 1024) {
+					report(key, "argument");
+					return;
+				}
+			}
+			return text.replace(marker, (_, name: string) => values.get(name)!);
+		} finally {
+			stack.delete(item);
+		}
+	}
+	return resolve(ref) ?? tr("core.message.unavailable", "无法显示此消息", "Message unavailable");
+}
+
+/**
+ * 只在已选插件的局部目录中查词，完整 ID 直接作为命名空间
+ * @param id 已登记的插件标识，可含点
+ * @param ref 插件声明的引用
+ * @param definitions 插件随版本声明的消息
+ */
+export function pluginMessage(id: string, ref: IMessageRef, definitions: Readonly<Record<string, IMessageDefinition>>) {
+	return renderMessage("plugin." + id + ".", ref, definitions);
 }

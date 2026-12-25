@@ -256,8 +256,9 @@ export class Workspace {
 				source.meta = meta;
 				const unavailable = new Set(available.flatMap(item => item.report.unavailable ?? []));
 				source.info = { id, name, version, diagnostic, contributes, translations, status: missing ? "missing" : "ready",
+					messages: meta.declaration?.messages,
 					unavailable: unavailable.size ? [...unavailable] : undefined,
-					message: partial ? "部分数据根读取失败" : undefined,
+					message: partial ? "source.partial" : undefined,
 					count: source.sessions.size, elapsed: Math.round(performance.now() - start) };
 				this.project();
 			}).catch(error => {
@@ -267,7 +268,7 @@ export class Workspace {
 					source.info.code = error.code;
 					source.info.args = error.args;
 				}
-				source.info.message = "目录读取失败，请检查数据根或运行 plugin check";
+				source.info.message = "source.directory";
 				source.sessions.clear();
 				this.project();
 			});
@@ -506,10 +507,19 @@ export class Workspace {
 				void run({ ...config, input: cached.file, snapshotId: cached.snap.id }, this.controller.signal, this.worker).then(report => {
 					if (!current()) return;
 					const analysis = report.analysis ?? {};
+					// 同名诊断键由实际运行的分析器提供，不能沿用来源插件的词典
+					for (const item of analysis.diagnostics ?? []) {
+						if (item.messageRef) item.messageRef = { ...item.messageRef, plugin: meta.id };
+					}
 					if (analysis.measurements) analysis.measurements = readings(analysis.measurements);
 					cached.analyses.set(meta.id, analysis);
-				}).catch(() => {
-					if (current()) cached.analyses.set(meta.id, { diagnostics: [{ message: meta.id + " 分析失败", severity: "warning" }] });
+				}).catch(error => {
+					const failure: IOverview["diagnostics"][number] = { message: "analysis.failed", analysisFailure: meta.id, severity: "warning" };
+					if (error instanceof ContractError) {
+						failure.code = error.code;
+						failure.args = error.args;
+					}
+					if (current()) cached.analyses.set(meta.id, { diagnostics: [failure] });
 				}).finally(() => { cached.readers--; });
 			}
 			return this.sources.some(s => s.info.status === "loading") || [...cached.analyses.values()].some(item => !item);
@@ -577,7 +587,7 @@ export class Workspace {
 		const local = this.targets.get(cached.snap.entry);
 		const keys = cached.store.keys(id);
 		if (!keys.length) return result;
-		if (!local || this.stale(cached)) return { ...result, notice: "已保留原快照，请刷新后核对关联" };
+		if (!local || this.stale(cached)) return { ...result, notice: "snapshot.stale" };
 		result.pending ||= this.sources.some(s => s.info.status === "loading");
 		const candidates = new Set((local.session.keys ?? []).flatMap(k => this.peers.get(identity(k)) ?? []));
 		let executions = 0;
@@ -586,7 +596,7 @@ export class Workspace {
 			const usable = keys.filter(k => supports(local.source.meta!, peer.source.meta!, JSON.parse(k)[0]));
 			if (!usable.length) continue;
 			if (this.failures.has(peer.key)) {
-				result.notice = "部分关联来源读取失败，可刷新目录重试";
+				result.notice = "association.partial";
 				continue;
 			}
 			const other = this.latest.get(peer.key);
