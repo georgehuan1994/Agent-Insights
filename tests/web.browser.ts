@@ -50,7 +50,7 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	const screenshot = process.env.INSIGHTS_SCREENSHOT;
 
 	// 文档截图沿用工作台的面板尺寸偏好，保证代码和完整路径能在同一行读完
-	const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1680, height: 940 },
+	const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1680, height: screenshot ? 948 : 940 },
 		deviceScaleFactor: screenshot ? 2 : 1,
 		storageState: screenshot ? { cookies: [], origins: [{ origin: new URL(url).origin, localStorage: [
 			{ name: "ai.layout", value: JSON.stringify({ left: 244, right: 492, height: 296 }) }
@@ -67,7 +67,9 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	await selected.filter({ hasText: "读取文件" }).waitFor();
 	await chat.locator('.process-toggle[aria-expanded="true"]').first().waitFor();
 	await chat.locator(".process-activity").filter({ hasText: "nested_memory" }).waitFor();
-	assert.equal(await chat.locator(".process-activity").count(), 7);
+	// 七条原始活动中的两份回执与请求同行，仍有各自的定位入口
+	assert.equal(await chat.locator(".process-activity").count(), 5);
+	assert.equal(await chat.locator(".operation-result").count(), 2);
 	const detail = page.locator("#detail");
 	await detail.locator('.inspector-code[data-kind="json"]').filter({ hasText: "src/TAAHistory.hlsli" }).first().waitFor();
 	const output = detail.locator('.inspector-code[data-kind="source"]');
@@ -89,6 +91,15 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 		assert.deepEqual((await rows.locator(".client-badge").allTextContents()).sort(), clients);
 	}
 	if (screenshot) {
+		// 置顶演示会话，保留对话中的提问、助手进度和展开的搜索与读取结果
+		const current = page.locator("#catalog .session:has(.session-action[aria-current=true])");
+		await current.hover();
+		await current.locator(".pin").click();
+		await current.getByRole("button", { name: "取消置顶" }).waitFor();
+		await page.getByRole("tab", { name: "对话", exact: true, selected: true }).waitFor();
+		await selected.locator(".file-path").click();
+		await selected.locator(".operation-result").filter({ hasText: "第 1–12 行" }).waitFor();
+		await page.mouse.move(0, 0);
 		await page.evaluate(() => document.fonts.ready);
 		await page.screenshot({ path: screenshot });
 	}
@@ -359,8 +370,9 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 		["input", 42967, 31, "模型响应"],
 		["file", 42967, 33, "Edit"],
 		["agent", 12300, 50, "Grep"],
-		["agent", 14800, 53, "TAA.cpp"],
-		["agent", 17000, 56, "ViewState.cpp"],
+		["agent", 13095, 51, "Grep"],
+		["agent", 14600, 53, "TAA.cpp"],
+		["agent", 16720, 56, "ViewState.cpp"],
 		["agent", 18000, 13, "Explore"],
 	] as const) {
 		// 演示会话的两轮从首条指令到末次回答共 59425 毫秒，定位时使用各轨道自身的中线
@@ -604,7 +616,7 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 	};
 
 	/**
-	 * 验证收藏与书签同时更新按下状态和图形，再次点击恢复原状
+	 * 验证置顶与书签同时更新按下状态和图形，再次点击恢复原状
 	 * @param off 未按下时的操作名称
 	 * @param on 按下时的操作名称
 	 */
@@ -641,6 +653,7 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 
 	// 对话和事件使用同一条用户消息，回到树根后再检查各级参考线
 	await tab("事件").click();
+	await button("切换到层级视图").click();
 	await entity("ask").and(page.locator('[aria-selected="true"]')).waitFor();
 	assert.match(await entity("ask").innerText(), /关卡编辑器在负坐标区域/);
 	await page.locator("#events").press("Home");
@@ -819,7 +832,7 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 	await button("自定义列").and(page.locator(":focus")).waitFor();
 
 	// 从列选择器启用序号，核对升降序和切回层级后的活动身份
-	const flatIcon = await glyph(button("切换到平铺视图"));
+	const flatIcon = await glyph(button("切换到逐条时序"));
 	await button("自定义列").click();
 	await page.getByRole("checkbox", { name: "序号", exact: true }).click();
 	await page.keyboard.press("Escape");
@@ -936,6 +949,7 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 	await page.keyboard.press("Control+p");
 	await page.locator("#findSession:focus").waitFor();
 	await tab("事件").click();
+	await button("切换到层级视图").click();
 	await page.locator(".folder").first().click();
 	assert.equal(await page.locator(".session").count(), 0);
 	assert.equal(await page.locator(".library-head small").textContent(), "1");
@@ -946,7 +960,7 @@ test("SDK 示例插件从一次失败定位证据、比较复测并查看文件�
 	await page.locator(".folder").first().click();
 	await page.locator(".session").first().waitFor();
 	await page.locator(".session").first().hover();
-	await checkToggle("收藏", "取消收藏");
+	await checkToggle("置顶", "取消置顶");
 	await button("关闭会话浏览器").click();
 	await button("收起时间轴").click();
 	await page.waitForFunction(() => document.querySelector("#overview")!.clientHeight <= 33);
@@ -1011,6 +1025,7 @@ test("时间轴和顺序轴同步滚动轨道、平移和指针缩放，保留�
 	await page.addInitScript(() => localStorage.setItem("ai.layout", JSON.stringify({ height: 150 })));
 	await page.goto(url);
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	const frame = page.frameLocator('iframe[title="执行轨道"]');
 	const canvas = frame.locator("canvas").first();
 	const labels = frame.locator("aside section");
@@ -1332,6 +1347,77 @@ test("检查器高亮命令、输出与补丁，查看和复制原文时保留�
 	assert.equal(await detail.locator("pre.raw-value").filter({ hasText: "unified_diff" }).textContent(), original);
 });
 
+test("会话目录按项目每次显示五条，悬停预览只隐藏本行日期，刷新后保留置顶会话", { timeout: 30_000 }, async t => {
+	assert.ok(executablePath);
+	const url = await startWorkbench(t);
+	const browser = await chromium.launch({ executablePath, headless: true });
+	t.after(() => browser.close());
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1600, height: 1280 } });
+	page.setDefaultTimeout(6000);
+
+	// 两个项目分别有 12 和 6 条会话，保留首条的真实入口以核对置顶前后的选择
+	const title = "地图编辑器在负坐标区域的拾取偏移修复与回归验证";
+	await page.route("**/api/catalog*", async route => {
+		const response = await route.fetch();
+		const catalog: ICatalog = await response.json();
+		const first = catalog.sessions[0];
+		if (first) {
+			first.title = title;
+			first.updatedAt = Date.UTC(2026, 0, 2);
+			for (let i = 1; i < 18; i++) catalog.sessions.push({
+				...first, id: "sample-" + i, title: (i < 12 ? "地图" : "材质") + i,
+				workspace: i < 12 ? first.workspace : "Materials", updatedAt: first.updatedAt - i, entries: []
+			});
+		}
+		await route.fulfill({ response, json: catalog });
+	});
+	await page.goto(url);
+	const list = page.locator(".sessions");
+	const rows = list.locator(".session");
+	const current = rows.filter({ has: page.locator('[aria-current="true"]') });
+	const folders = list.locator(".folder");
+	const more = list.getByRole("button", { name: "展开显示" });
+	await current.waitFor();
+
+	// 展开一个项目时保留另一个项目的显示条数，最后一批不足五条时移除该项目的按钮
+	assert.deepEqual(await folders.locator("small").allTextContents(), ["12", "6"]);
+	for (const count of [5, 10, 12]) {
+		if (count > 5) await more.first().click();
+		assert.equal(await rows.filter({ hasText: "地图" }).count(), count);
+		assert.equal(await rows.filter({ hasText: "材质" }).count(), 5);
+	}
+	await more.click();
+	assert.equal(await rows.count(), 18);
+	assert.equal(await more.count(), 0);
+
+	// 悬停后能读到完整标题、项目和客户端，移出会话后恢复日期
+	const date = current.locator(".session-date");
+	const preview = page.locator(".session-preview");
+	await date.waitFor();
+	await current.hover();
+	await preview.filter({ hasText: title }).waitFor();
+	assert.match(await preview.innerText(), /MapEditor/);
+	assert.match(await preview.innerText(), /My Agent CLI/);
+	assert.ok(await date.isHidden());
+	assert.ok(await rows.nth(1).locator(".session-date").isVisible());
+	await folders.first().hover();
+	await preview.waitFor({ state: "hidden" });
+	await date.waitFor();
+
+	// 刷新后置顶会话仍在首组，取消置顶后回到原项目
+	const entry = await current.locator(".session-action").getAttribute("data-entry");
+	await current.hover();
+	await current.getByRole("button", { name: "置顶", exact: true }).click();
+	assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("ai.pins")!)), [entry]);
+	await page.reload();
+	await folders.first().filter({ hasText: "置顶" }).waitFor();
+	assert.deepEqual(await folders.locator("small").allTextContents(), ["1", "11", "6"]);
+	await current.hover();
+	await current.getByRole("button", { name: "取消置顶" }).click();
+	assert.deepEqual(await folders.locator("small").allTextContents(), ["12", "6"]);
+	assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("ai.pins")!)), []);
+});
+
 test("左侧窄栏在载入和重扫时保留插件面板，切回目录恢复原滚动位置", { timeout: 30_000 }, async t => {
 	assert.ok(executablePath);
 	const url = await startWorkbench(t);
@@ -1348,12 +1434,14 @@ test("左侧窄栏在载入和重扫时保留插件面板，切回目录恢复�
 		await route.continue();
 	});
 
-	// 沿用演示插件的真实数据并追加不可打开的目录条目，保证滚动距离超出虚拟列表的预加载范围
+	// 每个项目放四条样本，无需展开就能滚过虚拟列表的预加载范围
 	await page.route("**/api/catalog*", async route => {
 		const response = await route.fetch();
 		const catalog: ICatalog = await response.json();
 		const first = catalog.sessions[0];
-		if(first) for(let i = 0; i < 64; i++) catalog.sessions.push({ ...first, id: "sample-" + i, title: "目录样本 " + i, entries: [] });
+		if (first) for (let i = 0; i < 64; i++) catalog.sessions.push({
+			...first, id: "sample-" + i, title: "目录样本 " + i, workspace: "Project-" + Math.floor(i / 4), entries: []
+		});
 		await route.fulfill({ response, json: catalog });
 	});
 	const sidebar = page.getByRole("navigation", { name: "工作台导航" });
@@ -1515,6 +1603,7 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await page.locator("#detail .proof-address").filter({ hasText: /\.jsonl:2\b/ }).waitFor();
 	await page.getByRole("tab", { name: "详情", exact: true }).click();
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
 	const read = page.getByRole("treeitem").filter({ hasText: "Read" });
 	const toolId = await read.getAttribute("data-entity");
 	assert.ok(toolId);
@@ -1547,8 +1636,10 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await rows.filter({ hasText: "GitHub Copilot" }).locator(".session-action").click();
 
 	// 旧详情请求应被取消，旧时间轴销毁后目录、目标事件、详情和新画布都应可用
-	await page.getByRole("treeitem").filter({ hasText: "会话开始" }).waitFor();
 	await newTitle.waitFor();
+	await page.getByRole("button", { name: "操作清单", pressed: true }).waitFor();
+	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
+	await page.getByRole("treeitem").filter({ hasText: "会话开始" }).waitFor();
 	await page.evaluate(() => document.dispatchEvent(new Event("release-detail")));
 	assert.equal(await page.evaluate(() => document.documentElement.dataset.oldDetail), "aborted");
 	await canvas.waitFor();
@@ -1595,6 +1686,7 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await rows.locator('.session-action[aria-current=true]').waitFor();
 	await conversation.getByText(/检查配置/).first().waitFor();
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
 	await page.getByRole("treeitem").filter({ hasText: "Read" }).click();
 	await page.getByRole("tab", { name: "关联" }).click();
 	await page.locator("#detail .relation").filter({ hasText: "宿主读取配置" }).click();
@@ -1728,12 +1820,14 @@ test("Claude 搜索保留对话和事件上下文，组合命中只定位到同�
 	await page.getByRole("button", { name: "下一处命中", exact: true }).click();
 	await result.filter({ hasText: "needle-result" }).waitFor();
 
-	// 两个视图都保留匹配两端，清空后还原行高并继续显示主动定位的结果
+	// 操作清单、层级视图和逐条时序保留匹配两端，清空后继续显示主动定位的结果
 	await page.keyboard.press("Alt+2");
 	await page.locator(".event[data-search=hit]").last().waitFor();
+	assert.deepEqual(await list.locator(".match-excerpt mark").allTextContents(), ["needle-request", "needle-result"]);
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["needle-request", "needle-result"]);
 	assert.equal(await count.innerText(), "1");
-	await page.getByRole("button", { name: "切换到平铺视图" }).click();
+	await page.getByRole("button", { name: "切换到逐条时序" }).click();
 	await page.getByRole("button", { name: "切换到层级视图" }).waitFor();
 	await gap.click();
 	await page.locator("#events .search-gap[aria-expanded=true]").first().click();
@@ -1933,12 +2027,13 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	await page.getByRole("tab", { name: "证据", exact: true }).click();
 	await detail.locator(".proof-address").filter({ hasText: /demo\.jsonl:2\b/ }).waitFor();
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
 	await page.locator('[role=treeitem][aria-selected=true][data-entity="' + id + '"]').waitFor();
 	await page.getByRole("tab", { name: "详情", exact: true }).click();
 	await page.getByRole("treeitem").filter({ hasText: "mcpServersStarting" }).click();
 	await detail.locator("h2").filter({ hasText: "正在启动 MCP 服务器" }).waitFor();
 	await page.getByRole("treeitem").filter({ hasText: "copilot_readFile" }).click();
-	await detail.locator(".context-preview").filter({ hasText: "src/price.ts 第 1–40 行" }).waitFor();
+	await detail.locator(".context-preview").filter({ hasText: "src/price.ts · 第 1–40 行" }).waitFor();
 	assert.match(await detail.innerText(), /模型工具提议/);
 	assert.doesNotMatch(await page.locator("#events").innerText(), /未发送的草稿|private-image|private-content|private-answer/);
 
@@ -2016,6 +2111,7 @@ test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型�
 	await page.goto(url);
 	await page.getByRole("list", { name: "对话内容" }).getByText(/检查配置/).first().waitFor();
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
 	const frame = page.frameLocator('iframe[title="执行轨道"]');
 	const canvas = frame.locator("canvas").first();
 	await canvas.waitFor();
@@ -2343,6 +2439,7 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 
 	// 事件树中协议原名、语义标题和本次更新的预览分别展示
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	const item = page.locator('#events [data-entity="' + ids.update + '"][aria-selected=true]');
 	assert.equal(await item.locator(".activity-source").innerText(), "world_state");
 	assert.equal(await item.locator(".activity-title").innerText(), "环境状态更新");
@@ -2487,6 +2584,7 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 
 	// 第二段批处理的计数排除前一段失败，手动收起时不改变原提问与异常总数
 	await page.keyboard.press("Alt+2");
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	const events = page.getByRole("tree", { name: "事件列表" });
 	const context = page.locator(".reading-context").filter({ hasText: "接下来核对全部文本" });
 	await events.evaluate(el => {el.scrollTop = 1400;});
@@ -2716,8 +2814,9 @@ test("两轮对话切页跟随正在阅读的正文，保留离屏的第一轮�
 	await page.goto(url);
 	await chat.locator(".process-toggle").filter({ hasText: "verify-2" }).click();
 	await chat.evaluate(el => {el.scrollTop = 750;});
-	await chat.locator('[data-entity="' + result + '"]').click();
+	await chat.locator('[data-result="' + result + '"]').click();
 	await page.keyboard.press("Alt+2");
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	const parent = events.locator('[data-entity="' + call + '"]');
 	const child = events.locator('[data-entity="' + result + '"][aria-selected=true]');
 	await child.waitFor();
@@ -2871,6 +2970,10 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	await page.goto(url);
 	await page.locator("#detail h2").filter({ hasText: /^检查 0$/ }).waitFor();
 	assert.equal(pages, 50);
+	await page.getByRole("button", { name: "操作清单", pressed: true }).waitFor();
+	const mounted = await page.getByRole("treeitem").count();
+	assert.ok(mounted > 0 && mounted < 80);
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	assert.ok(await page.getByRole("treeitem").count() < 80);
 
 	// 指针停在同一位置，滚动后应从根分支切到子分支，移出后恢复选中根项的参考线
@@ -2941,13 +3044,13 @@ test("十万条活动的真实分页、虚拟列表与时间轴交互", { timeou
 	await list.evaluate((el, y) => {el.scrollTop = y;}, 1000 * height);
 	await sticky.waitFor({ state: "detached" });
 
-	// 平铺模式在相同位置不固定祖先，返回树顶时根项也应是普通行
-	await page.getByRole("button", { name: "切换到平铺视图" }).click();
+	// 逐条时序不固定祖先，先选中首条再切回层级，避免跟随离屏的第 200 项
+	await page.getByRole("button", { name: "切换到逐条时序" }).click();
 	await list.evaluate((el, h) => {el.scrollTop = 250 * h;}, height);
 	await list.locator('[data-entity="e254"]').waitFor();
 	assert.equal(await sticky.count(), 0);
-	await list.evaluate(el => {el.scrollTop = 0;});
-	await first.waitFor();
+	await list.press("Home");
+	await first.and(page.locator('[aria-selected="true"]')).waitFor();
 	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	await first.getByRole("button", { name: "折叠" }).waitFor();
 	assert.equal(await sticky.count(), 0);

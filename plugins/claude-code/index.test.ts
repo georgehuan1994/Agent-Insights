@@ -200,9 +200,12 @@ test("读取范围取自回执，多次读取仅关联文件，只有真实修�
 		assert.equal(e?.attributes?.readStartLine, 3);
 		assert.equal(e?.attributes?.readLineCount, 3);
 		assert.equal(e?.attributes?.totalLines, 5);
-		assert.match(String(e?.attributes?.preview), /第 3–5 行/);
 	}
-	assert.equal(results[1]?.attributes?.preview, "读取 0 行 · 文件共 5 行");
+
+	// 请求上限和实际读取分别留在各自的记录中，空读也要保留文件总行数
+	assert.deepEqual(tools[0]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readStart", { start: 3 }], ["readLimit", { count: 10 }]]);
+	assert.deepEqual(results[0]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readRange", { start: 3, end: 5 }], ["fileTotalLines", { count: 5 }]]);
+	assert.deepEqual(results[1]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readCount", { count: 0 }], ["fileTotalLines", { count: 5 }]]);
 	assert.doesNotMatch(JSON.stringify(trace), /private-file/);
 	assert.equal(trace.artifacts.length, 1);
 	assert.deepEqual(trace.relations.filter(r => r.kind === "reads").map(r => [r.from, r.to]),
@@ -225,6 +228,11 @@ test("检索和网络回执只补充可核实的计数、截断标记和 HTTP �
 		assert.deepEqual([fields[2]?.httpStatus, fields[2]?.bytes, fields[3]?.searchCount], [200, 128, 0]);
 		assert.deepEqual([fields[4]?.httpStatus, fields[4]?.bytes], [undefined, undefined]);
 	}
+
+	// 截断时不把局部计数当成完整结果，内容搜索优先返回行数，缺少可靠读数时不补造摘要
+	const results = trace.entities.filter(e => e.kind === "tool.result");
+	assert.deepEqual(results.map(e => e.previewMessages?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
+		[["truncated"], ["returnedLineCount"], ["httpCode"], ["searchCount"], []]);
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
 });
 
@@ -530,7 +538,8 @@ test("工具按用途展示范围、搜索和命令，区分拒绝、取消、�
 	const { trace } = await readPlugin(plugin, root);
 	const calls = trace.entities.filter(e => e.kind === "tool");
 	assert.deepEqual(calls.map(e => e.attributes?.preview),
-		["demo.ts · 从第 3 行开始 · 最多 40 行", "runTests · src · *.ts", "pnpm check", "核对配置", "*.ts", "测试框架"]);
+		["demo.ts", "runTests · src · *.ts", "pnpm check", "核对配置", "*.ts", "测试框架"]);
+	assert.deepEqual(calls[0]?.previewMessages?.map(ref => ref.args), [{ start: 3 }, { count: 40 }]);
 	assert.deepEqual(calls.map(e => e.outcome), ["success", "denied", "cancelled", "pending", "success", "success"]);
 	assert.equal(calls[1]?.attributes?.denialKind, "user-rejected");
 	assert.equal(calls[2]?.attributes?.interrupted, true);

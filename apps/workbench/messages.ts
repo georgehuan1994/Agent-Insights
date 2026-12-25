@@ -31,6 +31,7 @@ export const tokenCount = new Intl.NumberFormat("en-US");
 
 const quantities = {
 	activities: ["项活动", "activity", "activities"],
+	operations: ["次操作", "operation", "operations"],
 	actors: ["位执行者", "actor", "actors"],
 	issues: ["项异常", "issue", "issues"],
 	issuesGrouped: ["次异常", "issue", "issues"],
@@ -141,13 +142,17 @@ export function selectPlugin(id: string, dictionary?: TTranslations) {
 }
 
 /**
- * 按插件消息标识或官方插件声明的固定名称翻译展示标签，旧插件保留原文
- * @param original 插件提供的默认标题或说明，不传入消息正文、命令和证据
+ * 按插件消息标识或固定名称翻译展示标签，缺失译文时仍格式化默认模板
+ * @param original 插件提供的默认标题或说明，纯消息引用可传空串，不传入消息正文、命令和证据
  * @param ref 可选的显式消息标识及参数
  */
 export function pluginText(original: string, ref?: ILocalizedMessage): string {
 	const key = ref?.key ?? declared.get(original);
-	if (!key || !currentPlugin) return original;
-	const source = ref?.defaultMessage ?? original;
-	return message("plugin." + currentPlugin + "." + key, source, translations?.[key] ?? {}, ref?.args);
+	if (!key) return original;
+
+	// 预览短语可以仅提供词典键，仍需用插件原模板核对第三方译文的命名参数
+	const entry = translations?.[key];
+	const source = ref?.defaultMessage ?? (original || entry?.en || entry?.zh || "");
+	if (!source) return original;
+	return message("plugin." + currentPlugin + "." + key, source, entry ?? {}, ref?.args);
 }

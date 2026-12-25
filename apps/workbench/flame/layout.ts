@@ -53,7 +53,7 @@ export interface ILocation {
  * @param entry 当前活动
  */
 export function failed(entry: IFlameEntry): boolean {
-	return entry.outcome === "failed" || entry.outcome === "denied" || !!entry.children?.some(failed);
+	return entry.outcome === "failed" || entry.outcome === "denied" || (entry.result && failed(entry.result)) || !!entry.children?.some(failed);
 }
 
 /**
@@ -83,6 +83,9 @@ export function layout(data: IFlameData) {
 				if (!locations.has(entry.id)) order.push(entry);
 				locations.set(entry.id, { entry, root, row, level });
 			}
+
+			// 末端点与调用共用轨道和层号，键盘导航、游标和书签仍指向各自的真实时刻
+			if (entry.result) remember(entry.result, root, level);
 			for (const child of entry.children ?? []) remember(child, root, level);
 		}
 

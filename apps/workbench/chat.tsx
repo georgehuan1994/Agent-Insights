@@ -1,10 +1,13 @@
 import { tr, useLanguageVersion } from "./i18n.ts";
-import { quantity, w } from "./messages.ts";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { quantity, tokenCount, w } from "./messages.ts";
+import { Fragment, memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { GapButton, MatchExcerpt, type ISearchContext } from "./search.tsx";
 import { searchLines, type TChatLine } from "./search-results.ts";
+import { compactLines } from "./chat-lines.ts";
+import { eventExcerpt } from "./event-search.ts";
+import { ActivityBody, activityHeading } from "./activity-summary.tsx";
 import { activityLabel, activityParts, failureKey, failuresIn, messageLabel, messageRole, oneLine, pinnedMessages, processSummary, readingRows, visibleLines, type IConversation, type IProcessGroup, type IReadingContext } from "./conversation.ts";
 import { Dialog, duration, elapsed, group, Markdown, ROW_HEIGHT, Status, time } from "./display.tsx";
 import { ReadingBar } from "./reading.tsx";
@@ -17,20 +20,33 @@ import "./chat.css";
  * 分栏显示协议原名、语义名称和安全预览，发言阶段只拆分工作台生成的角色标签
  * @param props 当前活动和子代理归属
  */
-export function ActivityCaption({ row, chat }: {
+export function ActivityCaption({ row, chat, heading, compact }: {
 	/** 已脱敏的列表活动 */
 	row: IRow;
 
 	/** 当前快照中的主线与子代理归属 */
 	chat: IConversation;
+
+	/** 多行布局的操作与目标，传入时预览由下方的正文展示 */
+	heading?: string;
+
+	/** 是否在操作清单中省略已有语义说明的协议名 */
+	compact?: boolean;
 }) {
-	const { source, title, role, child, preview, protection } = activityParts(row, chat);
-	const [name, phase] = role ? title.split(" · ") : [title];
-	return <span className="activity-caption" data-role={role} data-kind={row.kind} data-source={source || undefined}
+	const { source, title, role, child, preview: raw, protection } = activityParts(row, chat);
+	const preview = heading ? undefined : raw;
+	const showSource = !compact || !(heading || role || preview);
+	const [name, phase] = role ? title.split(" · ") : [heading ?? title];
+
+	// 优先在搜索表达式的分支之间换行，避免长标识符把整个模式挤到标题下一行
+	const pattern = compact && !!row.activity?.pattern;
+	return <span className="activity-caption" data-role={role} data-kind={row.kind} data-source={source || undefined} data-summary={heading ? true : undefined}
 		data-command={row.kind === "command" && name === w("runCommand") && !!preview || undefined}>
-		{source && <span className="activity-source truncate">{source}</span>}
+		{showSource && source && <span className="activity-source truncate">{source}</span>}
 		{child && <span className="activity-child">{w("subagent")}</span>}
-		<span className="activity-title truncate">{name}</span>
+		<span className="activity-title truncate" data-pattern={pattern || undefined}>
+			{pattern ? name?.split(/(?<=\|)/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr/>}{part}</Fragment>) : name}
+		</span>
 		{phase && <span className="activity-phase">{phase}</span>}
 		{preview && <span className="activity-preview truncate">{preview}</span>}
 		{protection && <span className="activity-protection">{protection}</span>}
@@ -151,6 +167,90 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
 }
 
 /**
+ * 在同一虚拟行内展示操作和回执，保留独立的证据、搜索命中和键盘入口
+ * @param props 发起活动、可见回执及当前阅读状态
+ */
+function Operation({ row, result, chat, selected, search, stripe, outside, expanded, onToggle }: {
+	/** 操作或没有可见调用的独立结果 */
+	row: IRow;
+
+	/** 可与当前调用唯一配对的返回活动 */
+	result?: IRow;
+
+	/** 当前会话的主线和代理归属 */
+	chat: IConversation;
+
+	/** 当前检查器选中的原始记录 */
+	selected: string;
+
+	/** 当前搜索命中的字段与摘录 */
+	search?: ISearchContext;
+
+	/** 是否使用交替行背景色 */
+	stripe: boolean;
+
+	/** 是否临时揭示了筛选外的操作 */
+	outside: boolean;
+
+	/** 是否就地展示完整命令 */
+	expanded: boolean;
+
+	/** 切换命令预览 */
+	onToggle: () => void;
+}) {
+	const heading = activityHeading(row);
+	const match = search?.matches.get(row.id);
+	const response = result && search?.matches.get(result.id);
+	const active = selected === row.id;
+	const returned = selected === result?.id;
+	const receipt = result && activityParts(result, chat);
+	const preview = receipt?.preview || receipt?.protection;
+	const state = match ? "hit" : search ? "near" : undefined;
+	const caption = <>{groups[group(row)]![1]}<ActivityCaption row={row} chat={chat} heading={heading}/>
+		{outside && <small className="outside">{w("outsideFilter")}</small>}
+		{elapsed(row) !== undefined && <small className="mono">{duration(elapsed(row))}</small>}
+		{row.outcome && <Status value={row.outcome}/>}
+		<small className="mono">{time(row)}</small>
+	</>;
+
+	/**
+	 * 展示本次点击的原始记录，避免仅复制路径时改变检查器
+	 * @param id 调用或回执的原始活动标识
+	 */
+	function open(id: string) {
+		if (!window.getSelection()?.isCollapsed) return;
+		select(id, false, { panel: "详情" });
+		inspect();
+	}
+
+	// 普通协议行沿用紧凑的单行排版
+	if (!result && !heading) return <button className="process-activity" data-entity={row.id} aria-current={active}
+		title={activityLabel(row, chat)} data-search={state} data-stripe={stripe} data-child={chat.delegated.has(row.id)}
+		onClick={() => open(row.id)}>{caption}<MatchExcerpt match={match}/></button>;
+
+	// 标题、命令展开控件和回执各自接收焦点，不在按钮中嵌套按钮
+	return <div className="process-activity operation" data-entity={returned ? selected : row.id} aria-current={active || returned}
+		data-stripe={stripe} data-child={chat.delegated.has(row.id)} data-search={result ? undefined : state}>
+		<div className="operation-main" data-search={result ? state : undefined} aria-current={active} onClick={() => open(row.id)}>
+			<button className="operation-title" title={activityLabel(row, chat)} data-request={row.id}>{caption}</button>
+			<ActivityBody row={row} match={match} expanded={expanded} onToggle={onToggle}/>
+			<MatchExcerpt match={eventExcerpt(row, match)}/>
+		</div>
+		{result && <button className="operation-result" data-result={result.id} aria-current={returned}
+			title={activityLabel(result, chat)} data-search={response ? "hit" : search ? "near" : undefined} onClick={() => open(result.id)}>
+			<span className="operation-return" data-outcome={result.outcome}>
+				<span>{w("result")}</span>
+				{preview && <span className="activity-preview truncate">{preview}</span>}
+				{typeof result.attributes?.exitCode === "number" && <span>{tr("web.commandExit", "退出码 {code}", "Exit {code}", { code: result.attributes.exitCode })}</span>}
+				<small className="mono">{time(result)}</small>
+			</span>
+			{/* 回执中再次出现同一路径时保留命中状态，原文只在调用侧高亮一次 */}
+			<MatchExcerpt match={match && response?.field === "receipt" ? eventExcerpt(row, response) : response}/>
+		</button>}
+	</div>;
+}
+
+/**
  * 在对话中逐条展示执行记录，可通过鼠标或键盘查看对应证据
  * @param props 当前快照及筛选范围
  */
@@ -174,9 +274,27 @@ export function Chat({ data, hits, searching, search }: {
 	const filter = hits.size === data.rows.length ? undefined : hits;
 	const scope = search?.scope;
 	const allowed = useMemo(() => scope && scope !== data.rows ? new Set(scope.map(row => row.id)) : undefined, [scope, data.rows]);
-	const { items, opened } = useMemo(() => search ? searchLines(chat, allowed, hits, at.expanded, search.gaps, show) :
+	const { items: lines, opened } = useMemo(() => search ? searchLines(chat, allowed, hits, at.expanded, search.gaps, show) :
 		{ items: visibleLines(chat, at.expanded, filter, show) as TChatLine[], opened: undefined }, [search, chat, allowed, hits, at.expanded, filter, show]);
 	const selected = at.selected;
+	const [auxiliary, setAuxiliary] = useState<ReadonlySet<string>>(new Set());
+	const [commands, setCommands] = useState<ReadonlySet<string>>(new Set());
+	const warnings = useMemo(() => new Set(data.info.diagnostics.filter(d => d.entity && d.severity !== "info").map(d => d.entity!)), [data.info]);
+	const reveal = at.reveal ? selected : at.reading;
+	const queryHits = at.query.trim() ? hits : undefined;
+	const { items, results, owners } = useMemo(() => compactLines(lines, auxiliary, warnings, queryHits, reveal),
+		[lines, auxiliary, warnings, queryHits, reveal]);
+
+	/**
+	 * 只改变当前视图的展开状态，虚拟行离屏后再次挂载仍保持用户的选择
+	 * @param previous 已展开的活动或辅助组
+	 * @param id 当前操作的活动标识
+	 */
+	function toggled(previous: ReadonlySet<string>, id: string) {
+		const next = new Set(previous);
+		if (!next.delete(id)) next.add(id);
+		return next;
+	}
 
 	/**
 	 * 读取搜索自动展开与常规手动展开合并后的组状态
@@ -189,7 +307,8 @@ export function Chat({ data, hits, searching, search }: {
 	// 筛选隐藏选中项时不标记同段的其他命中，收起后键盘导航从组头继续
 	const currentGroup = at.reveal || hits.has(selected) || search && at.search?.browsed ? chat.owner.get(selected) : undefined;
 	const current = useMemo(() => items.findIndex(item => "activities" in item ?
-		item.id === currentGroup && !isOpen(item.id) : item.id === selected), [items, selected, currentGroup, at.expanded, opened]);
+		item.id === currentGroup && !isOpen(item.id) : "auxiliary" in item ? !item.open && item.auxiliary.some(row => row.id === selected) :
+			item.id === (owners.get(selected) ?? selected)), [items, owners, selected, currentGroup, at.expanded, opened]);
 
 	// 普通切页优先找真实活动，目标所在段仍收起时只滚到摘要
 	const reading = at.reading;
@@ -197,8 +316,9 @@ export function Chat({ data, hits, searching, search }: {
 		if (!reading) return -1;
 		const group = chat.owner.get(reading);
 		return items.findIndex(item => "activities" in item ?
-			item.id === group && !isOpen(item.id) : item.id === reading);
-	}, [items, reading, chat, at.expanded, opened]);
+			item.id === group && !isOpen(item.id) : "auxiliary" in item ? !item.open && item.auxiliary.some(row => row.id === reading) :
+				item.id === (owners.get(reading) ?? reading));
+	}, [items, owners, reading, chat, at.expanded, opened]);
 
 	/**
 	 * 为目标行保留已滚出视口或被筛选隐藏的主线发言
@@ -220,11 +340,13 @@ export function Chat({ data, hits, searching, search }: {
 			const item = items[i]!;
 			if ("count" in item) return 24;
 			if ("activities" in item) return 33;
-			return (chat.owner.has(item.id) ? 28 : 82) + (search?.matches.get(item.id)?.text ? 18 : 0);
+			if ("auxiliary" in item) return 26;
+			const body = item.activity?.command || item.activity?.path ? 24 : 0;
+			return (chat.owner.has(item.id) ? 28 + body + (results.has(item.id) ? 24 : 0) : 82) + (search?.matches.get(item.id)?.text ? 18 : 0);
 		},
 		getItemKey: useMemo(() => (i: number) => {
 			const item = items[i]!;
-			return ("activities" in item ? "group:" : "count" in item ? "gap:" :
+			return ("activities" in item ? "group:" : "count" in item ? "gap:" : "auxiliary" in item ? "aux:" :
 				search?.matches.get(item.id)?.text ? "match:" : "activity:") + item.id;
 		}, [items, search?.matches])
 	});
@@ -253,10 +375,12 @@ export function Chat({ data, hits, searching, search }: {
 	// 后退使用各自的滚动位置，筛选尚未稳定时不抢先定位到旧选择
 	const last = useRef<typeof at | undefined>(undefined);
 	const pendingScroll = useRef<number | undefined>(undefined);
+	const pendingPart = useRef<string | undefined>(undefined);
 	useLayoutEffect(() => {
 		if (searching) return;
 		const pos = restored("scroll");
 		pendingScroll.current = undefined;
+		if (last.current?.selected !== selected || last.current.jump !== at.jump) pendingPart.current = undefined;
 		if (pos !== undefined) {
 			// 长消息可能只剩预览，先挂载原消息，待正文重新测高后再恢复历史中的像素位置
 			if (current >= 0 && !chat.owner.has(selected) && data.byId.get(selected)?.text?.length === 240 &&
@@ -273,17 +397,33 @@ export function Chat({ data, hits, searching, search }: {
 		} else if (search && at.query !== last.current?.query) {
 			// 输入只定位到第一处可见命中，保持现有详情选择，回车后再切换
 			const first = current >= 0 && hits.has(selected) ? current :
-				items.findIndex(item => !("activities" in item) && !("count" in item) && hits.has(item.id));
+				items.findIndex(item => "kind" in item && (hits.has(item.id) || hits.has(results.get(item.id)?.id ?? "")));
 			if (first >= 0) list.scrollToIndex(first, { align: "auto" });
 		} else if (last.current?.selected !== selected || last.current.jump !== at.jump) {
 			// 长消息可能已占满视口，主动跳转时仍需回到消息标题
-			if (current >= 0) list.scrollToIndex(current, { align: at.reveal && !chat.owner.has(selected) ? "start" : "auto" });
-			else list.scrollToOffset(0);
+			if (current >= 0) {
+				if (owners.has(selected) || results.has(selected)) pendingPart.current = selected;
+				list.scrollToIndex(current, { align: at.reveal && !chat.owner.has(selected) ? "start" : "auto" });
+			} else list.scrollToOffset(0);
 		}
 		last.current = at;
 	}, [selected, current, at.jump, at.query, at.readingOffset, list, destination, reading, searching, search, hits, items]);
 
 	useLayoutEffect(() => {
+		// 展开的长命令可能超过整个视口，定位回执时等虚拟行挂载后只滚动到实际选中的一端
+		const node = scroller.current;
+		if (node && pendingPart.current === selected) {
+			const part = node.querySelector<HTMLElement>(".operation-result[aria-current=true],.operation-main[aria-current=true] .operation-title");
+			if (part) {
+				pendingPart.current = undefined;
+				const bounds = node.getBoundingClientRect();
+				const rect = part.getBoundingClientRect();
+				const top = bounds.top + inset(current);
+				if (rect.bottom > bounds.bottom) node.scrollTop += rect.bottom - bounds.bottom;
+				else if (rect.top < top) node.scrollTop -= top - rect.top;
+			}
+		}
+
 		// 虚拟列表收到正文实测高度后再定位，避免滚动距离被预览阶段的最大值截断
 		if (pendingScroll.current !== undefined) {
 			const message = scroller.current?.querySelector<HTMLElement>('.message[aria-current="true"]:not([aria-busy])');
@@ -324,14 +464,20 @@ export function Chat({ data, hits, searching, search }: {
 			if (isOpen(item.id) !== (event.key === "ArrowRight")) toggle(item.id);
 			return;
 		}
+		if (item && "kind" in item && results.has(item.id) && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+			event.preventDefault();
+			scroller.current?.focus({ preventScroll: true });
+			select(event.key === "ArrowLeft" ? item.id : results.get(item.id)!.id);
+			return;
+		}
 		if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
 		event.preventDefault();
 		const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : index + (event.key === "ArrowUp" ? -1 : 1);
 		const n = Math.max(0, Math.min(next, items.length - 1));
 		const line = items[n]!;
-		if ("activities" in line || "count" in line) {
+		if ("activities" in line || "count" in line || "auxiliary" in line) {
 			list.scrollToIndex(n, { align: "auto" });
-			requestAnimationFrame(() => scroller.current?.querySelector<HTMLElement>('[data-index="' + n + '"] :is(.process-toggle,.search-gap)')?.focus({ preventScroll: true }));
+			requestAnimationFrame(() => scroller.current?.querySelector<HTMLElement>('[data-index="' + n + '"] :is(.process-toggle,.search-gap,.auxiliary-toggle)')?.focus({ preventScroll: true }));
 		} else {
 			scroller.current?.focus({ preventScroll: true });
 			select(line.id);
@@ -354,13 +500,26 @@ export function Chat({ data, hits, searching, search }: {
 					style={{ transform: "translateY(" + v.start + "px)" }} className="virtual" role="listitem">
 					<GapButton count={item.count} open={item.open} onToggle={() => search?.toggleGap(item.id)}/>
 				</div>;
+				if ("auxiliary" in item) {
+					const auto = item.auxiliary.some(row => reveal === row.id || queryHits?.has(row.id));
+					return <div key={v.key} ref={list.measureElement} data-index={v.index} data-reading={item.id}
+						style={{ transform: "translateY(" + v.start + "px)" }} className="virtual" role="listitem">
+						<button className="auxiliary-toggle" aria-expanded={item.open} aria-current={v.index === current}
+							aria-disabled={auto} onClick={() => { if (!auto) setAuxiliary(toggled(auxiliary, item.id)); }}>
+							{item.open ? <CaretDown/> : <CaretRight/>}
+							{tr("web.auxiliaryCount", "辅助记录 {count} 条", "{count} auxiliary records", { count: item.auxiliary.length })}
+							{item.remaining !== undefined && <small className="truncate">{tr("web.tokensRemaining", "剩余 {count} Token",
+								"{count} tokens remaining", { count: tokenCount.format(item.remaining) })}</small>}
+						</button>
+					</div>;
+				}
 				const active = item.id === selected;
 				const match = search?.matches.get(item.id);
-				const label = "activities" in item ? "" : activityLabel(item, chat);
+				const result = results.get(item.id);
 
 				// 执行段本身没有实体，用当前收起的选中项或首条真实活动关联事件页
 				const anchor = "activities" in item ?
-					v.index === current ? selected : item.activities[0]?.id : item.id;
+					v.index === current ? selected : item.activities[0]?.id : result?.id === selected ? selected : item.id;
 
 				// 按可见序列的实际行号交替底色，避免虚拟滚动回收前面的行时整屏变色
 				const stripe = v.index % 2 === 1;
@@ -370,17 +529,9 @@ export function Chat({ data, hits, searching, search }: {
 						<Process block={item} hits={hits} chat={chat} matches={search?.matches} open={isOpen(item.id)} toggle={() => toggle(item.id)}
 							selected={item.id === currentGroup ? selected : undefined}/> :
 						!chat.owner.has(item.id) ? <Message row={item} current={active} snapshot={data.snap.id} match={match} nearby={!!search && !match}/> :
-						<button className="process-activity" data-entity={item.id} aria-current={active} title={label}
-							data-search={match ? "hit" : search ? "near" : undefined}
-							data-stripe={stripe} data-child={chat.delegated.has(item.id)}
-							onClick={() => {select(item.id, false, { panel: "详情" }); inspect();}}>
-							{groups[group(item)]![1]}<ActivityCaption row={item} chat={chat}/>
-							{!hits.has(item.id) && (!search || allowed && !allowed.has(item.id)) && <small className="outside">{w("outsideFilter")}</small>}
-							{elapsed(item) !== undefined && <small className="mono">{duration(elapsed(item))}</small>}
-							{item.outcome && <Status value={item.outcome}/>}
-							<small className="mono">{time(item)}</small>
-							<MatchExcerpt match={match}/>
-						</button>}
+						<Operation row={item} result={result} selected={selected} chat={chat} stripe={stripe} search={search}
+							outside={!hits.has(item.id) && (!search || !!allowed && !allowed.has(item.id))}
+							expanded={commands.has(item.id)} onToggle={() => setCommands(toggled(commands, item.id))}/>}
 				</div>;
 			})}
 		</div>

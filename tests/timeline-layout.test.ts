@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IFlameEntry, IFlameTrack, TFlameInterval } from "../apps/workbench/flame/contract.ts";
-import { formatTokens } from "../apps/workbench/flame/draw.ts";
+import { formatTokens, painter } from "../apps/workbench/flame/draw.ts";
 import { candidates, hitTest, type IRegion } from "../apps/workbench/flame/hit-test.ts";
 import { buckets, failed, firstVisible, layout, step } from "../apps/workbench/flame/layout.ts";
 import { quantity } from "../apps/workbench/messages.ts";
@@ -167,4 +167,80 @@ test("同刻消息跨层合并，其他活动仅取本层同轨候选并按原�
 	assert.equal(hitTest(regions, 10, 5), ask);
 	assert.deepEqual(candidates(regions, ask, 10, 5), ["ask", "reply", "next", "last"]);
 	assert.deepEqual(candidates(regions, dense, 10, 5), ["ask", "next", "last"]);
+});
+
+test("执行条末端按真实坐标绘制和拾取，短条与密集条保留候选，离屏回执不吸附边缘", t => {
+	// 在等宽的模拟画布上使用真实排版和绘制逻辑，只记录圆点横坐标
+	const dots: number[] = [];
+	const noop = () => undefined;
+	const context = {
+		setTransform: noop, clearRect: noop, fillRect: noop, strokeRect: noop, roundRect: noop, rect: noop,
+		beginPath: noop, save: noop, clip: noop, fill: noop, stroke: noop, restore: noop, fillText: noop,
+		measureText: (text: string) => ({ width: 6 * text.length }), arc: (x: number) => dots.push(x)
+	};
+	Object.defineProperty(globalThis, "devicePixelRatio", { configurable: true, value: 1 });
+	t.after(() => { Reflect.deleteProperty(globalThis, "devicePixelRatio"); });
+	const canvas = { clientWidth: 100, clientHeight: 220, getContext: () => context } as unknown as HTMLCanvasElement;
+	const paint = painter(canvas, [0, 200], false);
+
+	/**
+	 * 为单次调用生成在明确终点到达的独立结果
+	 * @param id 调用标识
+	 * @param start 调用起点，单位为毫秒
+	 * @param end 实际回执时刻，单位为毫秒
+	 */
+	const pair = (id: string, start: number, end: number) => ({ ...entry(id, start, end), result: entry(id + "-result", end) });
+
+	/**
+	 * 绘制每毫秒对应一像素的视窗，首层中心在画布纵坐标 30 处
+	 * @param entries 按开始时刻排列的调用
+	 * @param start 可见区间起点，单位为毫秒
+	 */
+	function render(entries: IFlameEntry[], start = 0) {
+		dots.length = 0;
+		const track: IFlameTrack = { key: "file", title: "文件", visual: "file", entries };
+		const row = layout({ tracks: [track], full: [0, 200], sequence: false }).rows[0]!;
+		return paint({ ruler: 20, scroll: 0, view: [start, start + 100], light: false, selected: "",
+			strips: [{ row, top: 0, height: 20, count: row.lanes.length }] });
+	}
+
+	/**
+	 * 模拟画布点击后回传的原始活动标识
+	 * @param regions 当前帧的可见命中区
+	 * @param x 画布横坐标，单位为像素
+	 * @param y 画布纵坐标，默认为首层中心
+	 */
+	function pick(regions: IRegion[], x: number, y = 30) {
+		const hit = hitTest(regions, x, y);
+		return hit && candidates(regions, hit, x, y);
+	}
+
+	const simple = render([pair("read", 10, 50), pair("next", 98, 120)]);
+	assert.deepEqual(dots, [50]);
+	assert.deepEqual(pick(simple, 30), ["read"]);
+	assert.deepEqual(pick(simple, 50), ["read-result"]);
+	assert.equal(hitTest(simple, 50, 30)?.entry.start, 50);
+	assert.deepEqual(pick(simple, 99), ["next"]);
+	const edge = render([pair("edge", 10, 100)]);
+	assert.deepEqual(dots, [100]);
+	assert.deepEqual(pick(edge, 99), ["edge-result"]);
+
+	// 最小条宽为五像素，回执仍落在真实终点，点击外部文字只选调用
+	const short = render([pair("read", 10, 11)]);
+	assert.deepEqual(dots, [11]);
+	assert.deepEqual(pick(short, 11), ["read", "read-result"]);
+	assert.deepEqual(pick(short, 25), ["read"]);
+
+	// 两次极短调用落在同一列，合并绘制后仍能访问四个原始活动
+	const dense = render([pair("a", 10, 10.2), pair("b", 10.4, 10.6)]);
+	assert.deepEqual(pick(dense, 10), ["a", "a-result", "b", "b-result"]);
+	assert.deepEqual(pick(dense, 10, 22), ["a", "b"]);
+
+	// 第八层合并了三个重叠条，两个离屏结果都在命中容差内，不能混入可见候选
+	const busy = Array.from({ length: 7 }, (_, i) => entry("task" + i, 0, 200));
+	const overflow = render([...busy, pair("early", 1, 49), pair("late", 2, 151), pair("middle", 3, 100)], 50);
+	assert.deepEqual(dots, [50]);
+	assert.deepEqual(pick(overflow, 1, 170), ["late", "middle"]);
+	assert.deepEqual(pick(overflow, 50, 170), ["late", "middle", "middle-result"]);
+	assert.deepEqual(pick(overflow, 99, 170), ["late"]);
 });

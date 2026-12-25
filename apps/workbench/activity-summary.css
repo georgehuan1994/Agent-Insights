@@ -1,0 +1,50 @@
+/* 路径保留空格并允许长目录名内部换行，避免把文件名挤出侧栏 */
+.activity-body {
+	min-width:0;
+	color:var(--muted);
+	font:12px/20px var(--mono);
+	white-space:pre-wrap;
+	overflow-wrap:anywhere;
+	text-align:left;
+}
+.activity-body mark {
+	background:color-mix(in srgb,var(--warm) 30%,transparent);
+	color:var(--bright);
+}
+.activity-body .path-tail {
+	color:var(--text);
+}
+.command-body {
+	display:flex;
+	align-items:flex-start;
+	gap:6px;
+}
+.command-body .activity-preview {
+	font:inherit;
+	color:inherit;
+	flex:1;
+	min-width:0;
+	white-space:pre-wrap;
+	overflow-wrap:anywhere;
+}
+.command-body[data-expanded=false] .activity-preview {
+	white-space:nowrap;
+	overflow:hidden;
+	text-overflow:ellipsis;
+}
+.command-body .expand-command {
+	flex:none;
+	color:var(--accent);
+	font-size:11px;
+	padding:0 3px;
+	gap:2px;
+	height:20px;
+}
+.expand-command svg {
+	width:11px;
+	height:11px;
+}
+.command-warning {
+	font-size:11px;
+	color:var(--warm);
+}

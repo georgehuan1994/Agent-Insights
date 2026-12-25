@@ -1,4 +1,7 @@
 import { pluginText, quantity, w } from "./messages.ts";
+import { tr } from "../../packages/i18n/index.ts";
+import { commandText } from "./command-text.ts";
+import { receiptText } from "./receipt-text.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
 
 /** 列表摘要和完整活动提供的标题字段，工具名仅在已核实的结果摘要中提供 */
@@ -12,13 +15,12 @@ function activityPurpose(row: TActivityName): string {
 	const name = row.attributes?.displayName;
 	if (typeof name !== "string" || !name.trim()) return row.kind === "command" && !row.titleMessage ? row.title : pluginText(row.title, row.titleMessage);
 
-	// Claude Code 用调用用途拼接结果标题，词典中有完整译文或专属启动回执时优先保留
+	// 先翻译工具用途，再由语言包决定结果标题的语序，后台启动有独立的回执标题
 	const title = pluginText(name, row.titleMessage);
-	if (!row.titleMessage && title === name && row.kind === "tool.result" && row.attributes?.sourceType === "tool_result" && name.endsWith("结果")) {
-		const prefix = name.slice(0, -2);
-		const operation = pluginText(prefix);
-		if (operation !== prefix) return operation + " · " + w("result");
-	}
+	if (row.kind === "tool.result" && row.attributes?.sourceType === "tool_result" && !row.attributes.backgroundTask)
+		return tr("web.toolResultTitle", "{tool}结果", "{tool} result", { tool: title });
+	if (row.kind === "copilot.toolCall")
+		return tr("web.toolProposalTitle", "提议{tool}", "Proposed: {tool}", { tool: title });
 	return title;
 }
 
@@ -202,6 +204,36 @@ export function oneLine(text: string): string {
 }
 
 /**
+ * 将操作目的与可区分的目标放在首行，路径和命令原文由两种列表分别换行展示
+ * @param row 已脱敏的活动摘要，缺少结构化信息时保留原有活动标题
+ */
+export function activityHeading(row: IRow): string | undefined {
+	const { path, pattern, glob, command } = row.activity ?? {};
+	if (command) {
+		const action = commandText(command);
+		const source = command.agent ? tr("web.agentDescription", "Agent 说明", "Agent description") : undefined;
+		const proposal = row.kind === "copilot.toolCall" ? tr("web.commandProposal", "提议", "Proposed") : undefined;
+		return [proposal, source, action].filter(Boolean).join(" · ");
+	}
+	if (!path && !pattern && !glob) return;
+
+	// 保留原始路径中的空格，在标题中仅使用末段区分相邻的文件
+	const name = path?.split(/[\\/]/).filter(Boolean).at(-1);
+	const target = [pattern, glob].filter(Boolean).join(" · ") || name;
+	const label = activityPurpose(row);
+	const a = row.attributes;
+	const start = a?.offset ?? a?.startLine;
+	const end = a?.endLine;
+	const range = typeof start === "number" && typeof end === "number" && end >= start
+		? tr("web.requestLines", "第 {start}–{end} 行", "lines {start}–{end}", { start, end })
+		: typeof start === "number" ? tr("web.requestStart", "从第 {start} 行", "from line {start}", { start }) : undefined;
+	const limit = typeof a?.limit === "number" ? tr("web.requestLimit", "最多 {limit} 行", "up to {limit} lines", { limit: a.limit }) : undefined;
+	const action = target && !label.includes(target) ?
+		tr("web.activityTarget", "{action} {target}", "{action} {target}", { action: label, target: oneLine(target) }) : label;
+	return [action, range, limit].filter(Boolean).join(" · ");
+}
+
+/**
  * 分离协议原名、语义标题、可见预览和保护提示，供列表按可用宽度分别排版
  * @param row 只有短标量和脱敏文本预览的活动
  * @param chat 当前对话的归属索引，消息目录中仅有主线发言，可省略
@@ -215,7 +247,7 @@ export function activityParts(row: IRow, chat?: IConversation) {
 	const protocol = row.toolName ?? a?.sourceType ?? (row.kind === "tool" ? a?.protocol : undefined);
 	const source = typeof protocol === "string" ? oneLine(protocol) : "";
 	let title = oneLine(row.toolName ? activityPurpose(row) : messageLabel(row));
-	const value = a?.preview ?? a?.command ?? a?.path ?? row.text ?? a?.cwd;
+	const value = receiptText(row) ?? a?.preview ?? a?.command ?? a?.path ?? row.text ?? a?.cwd;
 	let preview = typeof value === "string" ? oneLine(value) : "";
 
 	// 命令常同时用作标题和参数，保留更完整的那份文本，避免重复占用有限的列宽
@@ -238,7 +270,8 @@ export function activityParts(row: IRow, chat?: IConversation) {
  */
 export function activityLabel(row: IRow, chat?: IConversation): string {
 	const { source, title, child, preview, protection } = activityParts(row, chat);
-	return [source, child && w("subagent"), title, preview, protection].filter(Boolean).join(" · ");
+	const heading = activityHeading(row);
+	return [source, child && w("subagent"), heading ?? title, heading ? row.activity?.path ?? row.activity?.command?.preview : preview, protection].filter(Boolean).join(" · ");
 }
 
 /**
@@ -254,7 +287,10 @@ export function processSummary(rows: IRow[]): string {
 		if (row.kind === "tool.result" || row.kind === "copilot.editBoundary" || row.kind === "copilot.messageFragment") continue;
 		const title = oneLine(activityTitle(row));
 		const a = row.attributes;
-		if (row.kind === "command" || a?.track === "command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
+		const heading = activityHeading(row);
+		if (heading && row.activity?.command) actions.add(heading + " · " + row.activity.command.preview);
+		else if (heading) actions.add(heading);
+		else if (row.kind === "command" || a?.track === "command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
 		else if (row.kind === "file") actions.add(a?.path ? w("file") + oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);
 		else if (row.kind === "copilot.textEditGroup" || row.kind === "copilot.notebookEditGroup") {
 			const file = typeof a?.resource === "string" ? oneLine(a.resource).split(/[\\/]/).at(-1) : undefined;
@@ -262,7 +298,7 @@ export function processSummary(rows: IRow[]): string {
 		}
 		else if (row.kind === "agent" || a?.track === "agent") {
 			if (agents.size < 2) agents.add(a?.activity === "started" ? w("delegateToSubagent") : title);
-		} else if (row.kind === "tool" && (a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
+		} else if (row.kind === "tool" && (row.previewMessages || a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
 			// 折叠后优先指出操作对象，展开时再展示调用协议
 			const { preview } = activityParts(row);
 			actions.add(preview ? title + " " + preview : title);
@@ -271,7 +307,7 @@ export function processSummary(rows: IRow[]): string {
 			const source = a?.sourceType;
 			if (row.kind === "context" && !a?.displayName) other.add(typeof source === "string" && source !== "message" ? oneLine(source) : title);
 			else {
-				const preview = typeof a?.preview === "string" ? oneLine(a.preview) : "";
+				const preview = oneLine(receiptText(row) ?? (typeof a?.preview === "string" ? a.preview : ""));
 				other.add(preview && !title.includes(preview) ? title + " · " + preview : title);
 			}
 		}

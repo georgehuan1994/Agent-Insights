@@ -1,4 +1,5 @@
 import type { IActor, TTranslations, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
+import type { ICommandSummary } from "./command-summary.js";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
 export interface ISessionRow extends Omit<ISessionDescriptor, "keys" | "origin" | "originKeys"> {
@@ -97,13 +98,34 @@ export interface IRowMatch {
 	terms?: string[];
 }
 
+/** 从已脱敏的操作参数提取的列表信息，不参与原始活动定位 */
+export interface IActivitySummary {
+	/** 日志给出的完整文件或查找目录路径，如 `D:\demo\src\main.ts` */
+	path?: string;
+
+	/** 要查找的文件名模式或内容表达式 */
+	pattern?: string;
+
+	/** 进一步约束内容搜索的文件范围，如 `src/*.ts` */
+	glob?: string;
+
+	/** 命令用途、原文预览及是否需要补读详情 */
+	command?: ICommandSummary;
+}
+
 /** 摘要视图，text 截断，attributes 仅含短标量 */
 export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 	/** 脱敏内容和证据的校验值，防止同一行号后来被其他对象复用 */
 	anchor: string;
 
-	/** 已唯一配对的 Claude 工具回执所对应的工具原名，如 `Bash` */
+	/** 已唯一配对的工具回执所对应的工具原名，如 `Bash` */
 	toolName?: string;
+
+	/** 唯一配对的另一端活动 ID，调用与回执互指，缺失或有歧义时省略 */
+	peerId?: string;
+
+	/** 列表专用的操作摘要，独立于可能已经缩短的通用预览 */
+	activity?: IActivitySummary;
 
 	/** 仅当前筛选使用的命中信息，未筛选的列表省略 */
 	match?: IRowMatch;

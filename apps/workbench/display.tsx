@@ -100,7 +100,7 @@ export const ROW_HEIGHT = 24;
 /** 在工具栏与命令列表中统一显示当前平台的快捷键前缀 */
 export const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl ";
 
-/** 图标继承按钮颜色，收藏和书签根据激活状态切换字重 */
+/** 图标继承按钮颜色，置顶和书签根据激活状态切换字重 */
 interface IButton extends ComponentPropsWithRef<"button"> {
 	/** 无障碍名称及悬浮提示 */
 	label: string;

@@ -1,4 +1,5 @@
-import type { IEntity } from "@agent-insights/sdk";
+import type { IEntity, ILocalizedMessage } from "@agent-insights/sdk";
+import { phrase } from "./translations.js";
 
 const hidden = "〔内容已遮盖〕";
 const protectedText = /<(?:system(?:-reminder)?|developer|thinking|reasoning|attachment|input_image|env(?:ironment)?_variables)\b|-----BEGIN [\w ]*PRIVATE KEY-----|data:[\w.+/-]+;base64,|"(?:thinking|reasoningText|transformedContent|attachments?|inputState|encrypted_content|signature)"\s*:|"(?:role|type)"\s*:\s*"(?:system|developer|thinking|redacted_thinking|image|document|base64)"/i;
@@ -63,6 +64,18 @@ const tools = new Map([
 ]);
 
 /**
+ * 生成已校验行号对应的范围消息，缺少一侧边界时不补造另一侧
+ * @param start 从 1 开始的首行
+ * @param end 从 1 开始的末行，包含该行
+ */
+export function readRange(start?: number, end?: number) {
+	if (start && end) {
+		if (end >= start) return start === end ? phrase("readLine", { line: start }) : phrase("readRange", { start, end });
+	} else if (start) return phrase("readStart", { start });
+	else if (end) return phrase("readEnd", { end });
+}
+
+/**
  * 根据原生工具和输入字段说明操作，保留工具原名用于查询与统计
  * @param item 已核对执行结果和文件变化的工具活动
  */
@@ -76,20 +89,26 @@ function tool(item: IEntity) {
 	const range = Array.isArray(input?.view_range) ? input.view_range : [input?.startLine, input?.endLine];
 
 	// 只有读取工具的成对行号可以解释为行范围，其他工具保留参数原值
-	let lines: string | undefined;
+	const messages: ILocalizedMessage[] = [];
 	if (["view", "read_file", "readfile", "copilot_readfile"].includes(name) &&
-		range.length === 2 && range.every(Number.isInteger) && range[0] > 0) {
-		if (name === "view" && range[1] === -1) lines = "从第 " + range[0] + " 行至末尾";
-		else if (range[1] >= range[0]) lines = "第 " + range[0] + "–" + range[1] + " 行";
+		range.length === 2 && range.every(Number.isSafeInteger) && range[0] > 0) {
+		const throughEnd = name === "view" && range[1] === -1;
+		const lines = throughEnd ? phrase("readThroughEnd", { start: range[0] }) : range[1] > 0 ? readRange(range[0], range[1]) : undefined;
+		if (lines) {
+			messages.push(lines);
+			a.startLine = range[0];
+			if (!throughEnd) a.endLine = range[1];
+		}
 	}
 
 	// 文件变更由完成事件直接报告，失败时也可能已经写入部分文件
 	a.path = path ?? changes[0]?.path;
 	a.cwd = visible(input?.cwd ?? input?.workingDirectory);
 	a.displayName = item.kind === "command" ? "执行命令" : tools.get(name) ?? "调用工具";
-	a.preview = preview(item.kind === "command" ? a.command ?? item.title : a.toolName ?? item.title, search,
-		a.path, lines, a.exitCode !== undefined ? "退出码 " + a.exitCode : undefined,
-		changes.length ? changes.length + " 项文件变更" : undefined);
+	a.preview = preview(item.kind === "command" ? a.command ?? item.title : a.toolName ?? item.title, search, a.path);
+	if (typeof a.exitCode === "number") messages.push(phrase("commandExit", { code: String(a.exitCode) }));
+	if (changes.length) messages.push(phrase("fileChanges", { count: changes.length }));
+	if (messages.length) item.previewMessages = messages;
 	a.explanation = item.kind === "command" ? "命令取自工具调用，非零退出码表示命令失败" :
 		"SDK 记录了工具执行请求，结果根据同一执行者和调用标识核对";
 }
@@ -172,7 +191,8 @@ export function describe(item: IEntity): void {
 			tool(item);
 			break;
 		case "tool.execution_complete":
-			a.preview = preview(a.toolCallId, a.exitCode !== undefined ? "退出码 " + a.exitCode : undefined);
+			a.preview = preview(a.toolCallId);
+			if (typeof a.exitCode === "number") item.previewMessages = [phrase("commandExit", { code: String(a.exitCode) })];
 			a.explanation = "记录工具返回的结果";
 			break;
 	}

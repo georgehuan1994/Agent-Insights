@@ -1,4 +1,6 @@
+import type { VirtualItem } from "@tanstack/react-virtual";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
+import { auxiliary, compactLines } from "./chat-lines.ts";
 
 /** 搜索时可原地展开的一段连续省略内容 */
 interface IEventGap {
@@ -16,6 +18,12 @@ interface IEventGap {
 export interface IOutlineItem {
 	/** 原始活动摘要，省略按钮借用区段首项确定位置，不参与选择 */
 	row: IRow;
+
+	/** 操作清单中与当前请求唯一配对的可见回执 */
+	result?: IRow;
+
+	/** 辅助组标题包含的原始活动，组内各行独立参与选择 */
+	auxiliary?: IRow[];
 
 	/** 实际深度，从根节点的 0 开始，不受名称列宽度限制 */
 	level: number;
@@ -40,6 +48,75 @@ export interface IOutlineItem {
 
 	/** 无关分支的临时展开键，用户手动折叠的节点仍使用原有状态 */
 	branch?: string;
+}
+
+/**
+ * 标记被发言或操作直接说明的结构记录，保留异常、诊断和单独出现的模型事件
+ * @param row 可能重复会话或发言信息的活动
+ * @param warnings 应单列显示的诊断对象
+ */
+function structural(row: IRow, warnings: ReadonlySet<string>) {
+	if (warnings.has(row.id) || row.outcome && row.outcome !== "success" && row.outcome !== "unknown") return false;
+	if (row.kind === "session" || row.kind === "turn") return true;
+	return row.kind === "model" && row.attributes?.sourceType === "assistant" && !row.text &&
+		[undefined, "end_turn", "tool_use", "stop_sequence"].includes(row.attributes.stopReason as string | undefined);
+}
+
+/**
+ * 仅在定位到可收纳的记录时重新展开操作列表，普通点击不重建整份投影
+ * @param row 当前选中或跨页定位的活动
+ * @param warnings 应单列显示的诊断对象
+ */
+export function operationAnchor(row: IRow | undefined, warnings: ReadonlySet<string>) {
+	return row && (structural(row, warnings) || auxiliary(row, warnings)) ? row.id : undefined;
+}
+
+/**
+ * 按请求位置归并操作，范围外的回执不参与摘要，原始事件及其时间保持独立
+ * @param rows 经过时钟、异常和结构化筛选的真实活动
+ * @param expanded 手动展开的辅助组
+ * @param warnings 警告或错误涉及的活动
+ * @param hits 查询命中的活动，未查询时省略
+ * @param reveal 需要临时展开的定位目标
+ */
+export function operationOutline(rows: IRow[], expanded: ReadonlySet<string>, warnings: ReadonlySet<string>,
+	hits?: ReadonlySet<string>, reveal?: string) {
+	const { items, results } = compactLines(rows, expanded, warnings, hits, reveal);
+	const outline: IOutlineItem[] = [];
+	const hasMessages = rows.some(row => row.kind === "message.user" || row.kind === "message.assistant");
+	for (const [index, item] of items.entries()) {
+		if ("kind" in item) {
+			// 主会话与工作台标题重复，轮次和模型仅在紧邻同一执行者的发言或工具时省略
+			if (hasMessages && structural(item, warnings) && !hits?.has(item.id) && item.id !== reveal) {
+				const next = items[index + 1];
+				if (item.kind === "session" || next && "kind" in next && next.actor === item.actor &&
+					(item.kind === "turn" ? next.kind === "message.user" : next.kind === "message.assistant" || next.kind === "tool")) continue;
+			}
+			const result = results.get(item.id);
+			outline.push({ row: item, result, level: 0, children: false, closed: false });
+		} else if ("auxiliary" in item) {
+			outline.push({ row: item.auxiliary[0]!, auxiliary: item.auxiliary, level: 0, children: false, closed: !item.open });
+		}
+	}
+	return outline;
+}
+
+/**
+ * 用两端的原始标识定位同一操作，区段按钮不能代替可选择的活动
+ * @param item 虚拟列表中的一项
+ * @param id 选择或跳转的原始活动标识
+ */
+export function containsEvent(item: IOutlineItem, id?: string) {
+	return !!id && !item.gap && !item.auxiliary && (item.row.id === id || item.result?.id === id);
+}
+
+/**
+ * 判断行的任一端是否命中当前条件
+ * @param item 当前操作或原始活动
+ * @param hits 参与查询命中的活动标识
+ */
+export function eventHit(item: IOutlineItem, hits: ReadonlySet<string>) {
+	return hits.has(item.row.id) || !!item.result && hits.has(item.result.id);
 }
 
 /**
@@ -75,7 +152,7 @@ export function focusEvents(items: IOutlineItem[], hits: ReadonlySet<string>, ow
 			const visible = section ? open.has("grid:section:" + section) : owner.size > 0 || item.children && !item.level;
 			if (visible || item.closed) keep[i] = 1;
 		}
-		if (!hits.has(id) && id !== show) continue;
+		if (!eventHit(item, hits) && !containsEvent(item, show)) continue;
 		for (let n = Math.max(0, i - 2); n <= Math.min(items.length - 1, i + 2); n++) {
 			if (flat || owner.get(items[n]!.row.id) === section) keep[n] = 1;
 		}
@@ -101,7 +178,7 @@ export function focusEvents(items: IOutlineItem[], hits: ReadonlySet<string>, ow
 		const index = result.length;
 		if (parent !== undefined) result[parent]!.lastChild = index;
 		if (!gap) parents[item.level] = index;
-		result.push({ row: item.row, level: item.level, children: !gap && item.children, parent, gap, branch,
+		result.push({ row: item.row, result: item.result, auxiliary: item.auxiliary, level: item.level, children: !gap && item.children, parent, gap, branch,
 			closed: branch ? !open.has(branch) : item.closed });
 	}
 
@@ -137,26 +214,53 @@ export function focusEvents(items: IOutlineItem[], hits: ReadonlySet<string>, ow
 }
 
 /**
- * 按命中摘录预留第二行，虚拟列表、鼠标定位和树形参考线共用同一套像素坐标
- * @param items 当前可见投影，含省略按钮
- * @param unit 单行像素高度
- * @param matches 各活动的命中说明，未搜索关键词时使用等高快速路径
+ * 判断事件首行下方是否需要显示完整路径或命令预览
+ * @param row 当前事件的脱敏摘要
  */
-export function eventLayout(items: IOutlineItem[], unit: number, matches?: ReadonlyMap<string, IRowMatch>) {
-	const offsets = matches && new Float64Array(items.length + 1);
-	if (offsets && matches) {
-		for (const [i, item] of items.entries()) {
-			const double = !item.gap && matches.get(item.row.id)?.text;
-			offsets[i + 1] = offsets[i]! + (double ? 2 : 1) * unit;
-		}
+export function hasEventBody(row: IRow) {
+	return !!(row.activity?.path || row.activity?.command?.preview);
+}
+
+/**
+ * 保留额外的命中上下文，完整路径中已直接高亮的片段无需另占一行
+ * @param row 当前事件的脱敏摘要
+ * @param match 当前查询返回的字段与命中片段
+ */
+export function eventExcerpt(row: IRow, match?: IRowMatch) {
+	if (!match?.text) return;
+	const path = row.activity?.path;
+	if (path && (match.field === "path" || match.field === "input" || match.field === "receipt") && match.terms?.length) {
+		const fragment = match.text.replace(/^…|…$/g, "");
+		if (fragment && path.includes(fragment)) return;
 	}
+	return match;
+}
+
+/**
+ * 估算未挂载的事件高度，较长路径及展开的命令在进入虚拟窗口后按实际高度校正
+ * @param item 可见投影中的活动或省略按钮
+ * @param unit 单行像素高度
+ * @param match 当前活动的搜索命中
+ */
+export function eventHeight(item: IOutlineItem, unit: number, match?: IRowMatch) {
+	if (item.gap) return unit;
+	return unit * (1 + Number(hasEventBody(item.row)) + Number(!!eventExcerpt(item.row, match)));
+}
+
+/**
+ * 复用虚拟列表的实测坐标，滚动定位、鼠标命中和树形参考线在路径换行后仍然对齐
+ * @param rows 当前投影的所有虚拟行，离屏未测量的行使用估算高度
+ */
+export function eventLayout(rows: readonly Pick<VirtualItem, "start" | "size">[]) {
+	const last = rows[rows.length - 1];
+	const end = last ? last.start + last.size : 0;
 
 	/**
 	 * 取当前行上缘距列表起点的像素数
 	 * @param index 从 0 开始的行号，列表长度表示内容终点
 	 */
 	function top(index: number) {
-		return offsets ? offsets[index]! : index * unit;
+		return rows[index]?.start ?? end;
 	}
 
 	/**
@@ -166,15 +270,14 @@ export function eventLayout(items: IOutlineItem[], unit: number, matches?: Reado
 	 */
 	function indexAt(offset: number) {
 		if (offset <= 0) return 0;
-		if (!offsets) return Math.min(items.length, Math.floor(offset / unit));
-		let low = 0, high = items.length;
+		let low = 0, high = rows.length;
 		while (low < high) {
 			const mid = (low + high + 1) >>> 1;
-			if (offsets[mid]! <= offset) low = mid;
+			if (top(mid) <= offset) low = mid;
 			else high = mid - 1;
 		}
 		return low;
 	}
 
-	return { top, indexAt, size: (i: number) => top(i + 1) - top(i) };
+	return { top, indexAt, size: (i: number) => rows[i]!.size };
 }

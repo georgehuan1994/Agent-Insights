@@ -122,6 +122,9 @@ test("区分继承片段、同一响应的重复明细、压缩读数和独立�
 	assert.equal(trace.entities.filter(e => e.kind === "turn").length, 2);
 	assert.equal(trace.measurements.filter(m => m.mode === "delta").reduce((s, m) => s + m.value, 0), 10);
 	assert.equal(trace.measurements.find(m => m.mode === "gauge")?.value, 21);
+	const change = trace.entities.find(e => e.kind === "file")!;
+	assert.equal(change.title, "文件变更");
+	assert.equal(change.attributes?.preview, "src/demo.ts");
 	assert.equal(trace.revisions[0]?.patch, "@@\n-A\n+B");
 	assert.equal(trace.revisions[0]?.evidence?.[0]?.pointer, "/payload/item/changes/src~1demo.ts");
 	assert.ok(!JSON.stringify(trace).includes("私有历史"));

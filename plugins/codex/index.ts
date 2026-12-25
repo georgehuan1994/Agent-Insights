@@ -492,12 +492,15 @@ function parse(trace: TTrace, segment: ISegment, data: Awaited<ReturnType<typeof
 				const file = item.type === "FileChange";
 				const command = item.type === "CommandExecution";
 				const paths = Object.keys(item.changes ?? {});
+
+				// 文件名作为原文单独展示，数量交给语言包处理，避免把整条路径拼入动作名称
 				const title = command ? (Array.isArray(item.command) ? item.command.join(" ") : string(item.command)) :
-					file ? "文件变更 · " + paths.join(", ") : item.tool ?? item.type;
+					file ? "文件变更" : item.tool ?? item.type;
 				const entity = emit(file ? "file" : command ? "command" : "codex.execution", String(title || item.type).slice(0, 180), {
+					titleMessage: file && paths.length > 1 ? { key: "filesChanged", defaultMessage: "变更 {count} 个文件", args: { count: paths.length } } : undefined,
 					...execution(p), keys: ids, attributes: {
 						command: command ? title : undefined, exitCode: item.exit_code, output: item.aggregated_output ?? item.result,
-						cwd: item.cwd, path: paths[0], changes: item.changes, input: item.arguments, itemId: item.id
+						cwd: item.cwd, path: paths[0], preview: file ? paths.join(", ") : undefined, changes: item.changes, input: item.arguments, itemId: item.id
 					}
 				});
 				if (file) revisions(trace, entity, item.changes, artifacts);

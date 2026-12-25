@@ -1,7 +1,7 @@
-import type { TTranslations } from "@agent-insights/sdk";
+import type { ILocalizedMessage, TTranslations } from "@agent-insights/sdk";
 
 // 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
-export const translations: TTranslations = {
+export const translations = {
 	queueInput: { zh: "输入入队", en: "Queue input" },
 	theClientQueuedInputSendTime: { zh: "客户端将输入加入等待队列，尚不能确认发送时间", en: "The client queued input. Send time is unknown." },
 	dequeueInput: { zh: "输入出队", en: "Dequeue input" },
@@ -14,7 +14,8 @@ export const translations: TTranslations = {
 	theQueueChangedItsPurposeIs: { zh: "记录了一次队列变化，具体用途尚未确认", en: "The queue changed. Its purpose is unknown." },
 	queuedTaskNotification: { zh: "排队任务通知", en: "Queued task notification" },
 	theBackgroundTaskSentAQueued: { zh: "后台任务通过队列交付通知，其中的读数不重复计入会话用量", en: "The background task sent a queued notification. Its readings are excluded from session totals." },
-	toolCalls: { zh: "次工具调用", en: "tool calls" },
+	toolCalls: { zh: "{count} 次工具调用", en: "Tool calls: {count}" },
+	notificationTokens: { zh: "{count} Token", en: "Tokens: {count}" },
 	subagentHandoff: { zh: "子代理交回消息", en: "Subagent handoff" },
 	queuedPeerMessage: { zh: "排队同伴消息", en: "Queued peer message" },
 	aSubagentReturnedWorkViaThe: { zh: "子代理通过队列交回工作，任务状态仍以回执或通知为准", en: "A subagent returned work via the queue. Check the receipt or notification for the task status." },
@@ -36,24 +37,22 @@ export const translations: TTranslations = {
 	theClientRecordedWorkspaceDetailsPaths: { zh: "客户端记录了工作区环境，目录和环境正文不展示", en: "The client recorded workspace details. Paths and environment contents are omitted." },
 	gitRepository: { zh: "Git 仓库", en: "Git repository" },
 	outsideGit: { zh: "非 Git 仓库", en: "Outside Git" },
-	changes: { zh: "项变化", en: "changes" },
+	environmentChangeCount: { zh: "{count} 项变化", en: "Changes: {count}" },
 	modelInformation: { zh: "模型信息", en: "Model information" },
 	sessionContextDescribesTheModelCheck: { zh: "记录会话上下文中的模型说明，实际响应模型以各次调用为准", en: "Session context describes the model. Check the individual call for the model that responded." },
 	agentListUpdate: { zh: "代理清单更新", en: "Agent list update" },
 	availableAgentTypesChangedCheckAgent: { zh: "列出可用代理类型的变化，是否实际派发需核对代理调用", en: "Available agent types changed. Check agent calls for dispatches." },
-	added: { zh: "新增", en: "Added" },
-	types: { zh: "类", en: "types" },
-	removed: { zh: "移除", en: "Removed" },
+	addedTypes: { zh: "新增 {count} 类", en: "Types added: {count}" },
+	removedTypes: { zh: "移除 {count} 类", en: "Types removed: {count}" },
 	skills: { zh: "技能清单", en: "Skills" },
 	availableSkillCountUsageIsUnknown: { zh: "说明当前可用的技能数量，不能据此判断哪些技能已经使用", en: "Available skill count. Usage is unknown." },
-	skills2: { zh: "项技能", en: "skills" },
+	skillTotal: { zh: "{count} 项技能", en: "Skills: {count}" },
 	tokenUsageReminder: { zh: "Token 用量提醒", en: "Token usage reminder" },
 	remainingTokensAreForReferenceAnd: { zh: "客户端报告的剩余 Token 仅供对照，不计入模型用量", en: "Remaining tokens are for reference and excluded from model usage." },
-	remaining: { zh: "剩余", en: "Remaining" },
 	instructionFileUpdate: { zh: "指令文件更新", en: "Instruction file update" },
 	instructionFiles: { zh: "指令文件", en: "Instruction files" },
 	numberOfInstructionFilesAddedTo: { zh: "记录附加到上下文的指令文件数量，文件路径和指令内容不展示", en: "Number of instruction files added to the context. Names and contents are omitted." },
-	files: { zh: "份文件", en: "files" },
+	fileCount: { zh: "{count} 份文件", en: "Files: {count}" },
 	sessionContext: { zh: "会话上下文", en: "Session context" },
 	theClientAddedSessionContextWorkspace: { zh: "客户端补充的会话背景，不展开工作区状态正文", en: "The client added session context. Workspace state is omitted." },
 	includesGitStatus: { zh: "包含 Git 状态", en: "Includes Git status" },
@@ -68,14 +67,13 @@ export const translations: TTranslations = {
 	unmanagedPullRequests: { zh: "未托管拉取请求", en: "Unmanaged pull requests" },
 	promptSnapshot: { zh: "提示词快照", en: "Prompt snapshot" },
 	systemPromptComponentCountsOnlyInternal: { zh: "仅统计系统提示的组成部分，不展示内部指令", en: "System prompt component counts only. Internal instructions are omitted." },
-	fragments: { zh: "个片段", en: "fragments" },
-	tools: { zh: "项工具", en: "tools" },
+	fragments: { zh: "{count} 个片段", en: "Fragments: {count}" },
+	tools: { zh: "{count} 项工具", en: "Tools: {count}" },
 	taskReminder: { zh: "任务提醒", en: "Task reminder" },
 	numberOfTasksInThisReminder: { zh: "本次提醒中包含的任务条目数，任务正文不展示", en: "Number of tasks in this reminder. Task contents are omitted." },
-	tasks: { zh: "项任务", en: "tasks" },
 	commandPermissions: { zh: "命令权限配置", en: "Command permissions" },
 	permissionsAddedByTheClientVerify: { zh: "客户端附加的工具许可范围，不能据此确认具体调用已获授权", en: "Permissions added by the client. Verify individual approval decisions separately." },
-	permissions: { zh: "项许可", en: "permissions" },
+	permissions: { zh: "{count} 项许可", en: "Permissions: {count}" },
 	permissionHookDecision: { zh: "权限钩子决定", en: "Permission hook decision" },
 	theHookAdvisedOnAPermission: { zh: "钩子对授权请求给出处理意见，工具执行结果以对应回执为准", en: "The hook advised on a permission request. See the tool receipt for execution results." },
 	deny: { zh: "拒绝", en: "Deny" },
@@ -97,19 +95,15 @@ export const translations: TTranslations = {
 	theClientTruncatedThisReadThe: { zh: "客户端提示读取内容已截断，工具回执可能只包含部分内容", en: "The client truncated this read. The tool receipt may be incomplete." },
 	droppedThinkingBlocks: { zh: "思考块丢弃提示", en: "Dropped thinking blocks" },
 	numberOfDroppedThinkingBlocksAnd: { zh: "客户端报告本次丢弃的思考块数量与涉及的轮次，不展示思考内容或指纹", en: "Number of dropped thinking blocks and affected turns. Contents and fingerprints are omitted." },
-	dropped: { zh: "丢弃", en: "Dropped" },
-	thinkingBlocks: { zh: "个思考块", en: "thinking blocks" },
-	affected: { zh: "涉及", en: "Affected" },
-	turns: { zh: "轮", en: "turns" },
+	droppedBlockCount: { zh: "丢弃 {count} 个思考块", en: "Thinking blocks dropped: {count}" },
+	affectedTurnCount: { zh: "涉及 {count} 轮", en: "Turns affected: {count}" },
 	planFileReference: { zh: "计划文件引用", en: "Plan file reference" },
 	contextReferencesAPlanFileIts: { zh: "上下文引用了一份计划文件，省略计划正文与文件位置", en: "Context references a plan file. Its contents and location are omitted." },
 	fileReferenceAfterCompaction: { zh: "压缩后文件引用", en: "File reference after compaction" },
 	aFileReferenceSurvivedCompactionNo: { zh: "上下文压缩后保留的文件引用，不额外计为一次读取", en: "A file reference survived compaction. No additional read is counted." },
 	fileAttachment: { zh: "文件附件", en: "File attachment" },
 	theClientAddedFileContentTo: { zh: "客户端为上下文补充文件内容，仅记录行号和行数，不生成文件版本", en: "The client added file content to the context. Only line numbers and counts are recorded." },
-	startingAtLine: { zh: "从第", en: "Starting at line" },
-	onward: { zh: "行开始", en: "onward" },
-	lines: { zh: "行", en: "lines" },
+	lineCount: { zh: "{count} 行", en: "Lines: {count}" },
 	fileChangeHint: { zh: "文件变化提示", en: "File change hint" },
 	theClientProvidedAChangeSnippet: { zh: "客户端提供了文本文件的变化提示，不根据片段推断完整文件版本", en: "The client provided a change snippet. Verify the complete file version separately." },
 	directoryMemory: { zh: "目录记忆", en: "Directory memory" },
@@ -131,7 +125,14 @@ export const translations: TTranslations = {
 	requestedANewTaskTheReceipt: { zh: "请求向任务清单添加条目，新任务的编号以回执为准", en: "Requested a new task. The receipt provides the assigned task number." },
 	viewTask: { zh: "查看清单任务", en: "View task" },
 	requestedTheTaskDescriptionStatusAnd: { zh: "请求查看所选任务的说明、状态和依赖关系", en: "Requested the task description, status, and dependencies." },
-	setTo: { zh: "设为", en: "Set to" },
+	setPending: { zh: "设为待处理", en: "Set to pending" },
+	setInProgress: { zh: "设为进行中", en: "Set to in progress" },
+	setCompleted: { zh: "设为已完成", en: "Mark as completed" },
+	setDeleted: { zh: "设为已删除", en: "Mark as deleted" },
+	wasPending: { zh: "原状态为待处理", en: "Previously pending" },
+	wasInProgress: { zh: "原状态为进行中", en: "Previously in progress" },
+	wasCompleted: { zh: "原状态为已完成", en: "Previously completed" },
+	wasDeleted: { zh: "原状态为已删除", en: "Previously deleted" },
 	updateDescription: { zh: "更新说明", en: "Update description" },
 	updateProgressText: { zh: "更新进行中提示", en: "Update progress text" },
 	addPrerequisite: { zh: "添加前置任务", en: "Add prerequisite" },
@@ -140,7 +141,10 @@ export const translations: TTranslations = {
 	requestedATaskStatusDescriptionOr: { zh: "请求修改任务状态、内容或依赖关系，是否生效以回执为准", en: "Requested a task status, description, or dependency change. See the receipt for the outcome." },
 	readFile: { zh: "读取文件", en: "Read file" },
 	theRequestSpecifiesARangeSee: { zh: "请求参数限定读取范围，实际读取的行数以工具回执为准", en: "The request specifies a range. See the receipt for the actual line count." },
-	atMost: { zh: "最多", en: "At most" },
+	readStart: { zh: "从第 {start} 行开始", en: "From line {start}" },
+	readLimit: { zh: "最多 {count} 行", en: "Line limit: {count}" },
+	askedQuestions: { zh: "提出 {count} 个问题", en: "Questions asked: {count}" },
+	tokenBalance: { zh: "剩余 {count} Token", en: "Remaining tokens: {count}" },
 	searchContent: { zh: "搜索内容", en: "Search content" },
 	findFiles: { zh: "查找文件", en: "Find files" },
 	findMatchingTextInTheSelected: { zh: "按搜索表达式在指定范围内查找文本", en: "Find matching text in the selected scope." },
@@ -380,29 +384,28 @@ export const translations: TTranslations = {
 	peerMessage: { zh: "同伴消息", en: "Peer message" },
 	matchedByCommandIdAndDelivery: { zh: "通过命令标识和交付批次确认此操作对应一条", en: "Matched by command ID and delivery batch" },
 	queueRemoval: { zh: "队列移除", en: "Queue removal" },
-	savedOutput: { zh: "另存输出", en: "Saved output" },
-	bytes: { zh: "字节", en: "bytes" },
+	savedOutputSize: { zh: "另存输出 {count} 字节", en: "Bytes saved: {count}" },
 	fileDiffUnavailable: { zh: "文件差异不可用", en: "File diff unavailable" },
-	changes2: { zh: "变更", en: "Changes" },
-	files2: { zh: "个文件", en: "files" },
-	task: { zh: "任务", en: "Task" },
-	update: { zh: "更新", en: "Update" },
-	fields: { zh: "个字段", en: "fields" },
+	filesChanged: { zh: "变更 {count} 个文件", en: "Files changed: {count}" },
+	taskItem: { zh: "任务 {id}", en: "Task {id}" },
+	taskCount: { zh: "{count} 项任务", en: "Tasks: {count}" },
+	updatedFields: { zh: "更新 {count} 个字段", en: "Fields updated: {count}" },
 	createFile: { zh: "创建文件", en: "Create file" },
 	updateFile: { zh: "更新文件", en: "Update file" },
 	fileUnchangedContentsOmittedFromThe: { zh: "文件未变化，回执未重复返回文件内容", en: "File unchanged. Contents omitted from the receipt." },
-	no: { zh: "第", en: "No." },
-	read: { zh: "读取", en: "Read" },
-	totalLines2: { zh: "文件共", en: "Total lines" },
-	returned: { zh: "返回", en: "Returned" },
-	matches2: { zh: "匹配", en: "Matches" },
-	items: { zh: "项", en: "items" },
+	readLine: { zh: "第 {line} 行", en: "Line {line}" },
+	readRange: { zh: "第 {start}–{end} 行", en: "Lines {start}–{end}" },
+	readCount: { zh: "读取 {count} 行", en: "Lines read: {count}" },
+	fileTotalLines: { zh: "文件共 {count} 行", en: "Total lines: {count}" },
+	returnedLineCount: { zh: "返回 {count} 行", en: "Lines returned: {count}" },
+	matchedFiles: { zh: "{count} 个文件", en: "Files: {count}" },
+	matchedItems: { zh: "匹配 {count} 项", en: "Matches: {count}" },
 	truncated: { zh: "已截断", en: "Truncated" },
 	incompleteCount: { zh: "计数不完整", en: "Incomplete count" },
-	receiptRecord: { zh: "回执记录", en: "Receipt record" },
-	searches: { zh: "次搜索", en: "searches" },
-	received: { zh: "收到", en: "Received" },
-	responses: { zh: "项答复", en: "responses" },
+	httpCode: { zh: "HTTP {code}", en: "HTTP {code}" },
+	bytesReceived: { zh: "{count} 字节", en: "Bytes: {count}" },
+	searchCount: { zh: "回执记录 {count} 次搜索", en: "Searches reported: {count}" },
+	answerCount: { zh: "收到 {count} 项答复", en: "Answers received: {count}" },
 	readingAtStop: { zh: "停止时读数", en: "Reading at stop" },
 	latestChangingReading: { zh: "变化中的末次读数", en: "Latest changing reading" },
 	localReading: { zh: "本地读数", en: "Local reading" },
@@ -484,14 +487,43 @@ export const translations: TTranslations = {
 	clientCostEstimate: { zh: "客户端费用估算", en: "Client cost estimate" },
 	terminated: { zh: "已终止", en: "Terminated" },
 	backgroundCommand: { zh: "后台命令", en: "Background command" },
-	notification: { zh: "通知", en: "Notification" },
+	subagentNotification: { zh: "子代理通知", en: "Subagent notification" },
+	backgroundCommandNotification: { zh: "后台命令通知", en: "Background command notification" },
 	originalCallVerifiedByTaskId: { zh: "已按任务标识核对原调用，通知报告", en: "Original call verified by task ID. Notification reports" },
 	conflictingBackgroundTaskOutcomesAllNotifications: { zh: "后台任务终态记录冲突，保留各条通知", en: "Conflicting background task outcomes. All notifications retained." },
 	subsequentTaskNotification: { zh: "后续任务通知", en: "Subsequent task notification" },
 	backgroundTask: { zh: "后台任务", en: "Background task" },
 	subagentLaunchReceipt: { zh: "子代理启动回执", en: "Subagent launch receipt" },
 	backgroundCommandLaunchReceipt: { zh: "后台命令启动回执", en: "Background command launch receipt" },
+	backgroundTaskLaunchReceipt: { zh: "后台任务启动回执", en: "Background task launch receipt" },
 	backgroundLaunchConfirmedALaterNotification: { zh: "回执确认后台任务已启动，后续通知报告任务", en: "Background launch confirmed. A later notification reports" },
 	backgroundLaunchConfirmedNoVerifiedCompletion: { zh: "已收到后台启动回执，缺少可核实的结束通知，任务结果待确认", en: "Background launch confirmed. No verified completion notice is available." },
 	senderRecipientAndDeliveredMessageMatch: { zh: "已核对发送方、接收方和交付内容，可定位接收记录，无法据此确认已读", en: "Sender, recipient, and delivered message match. Read status is unknown." },
-};
+} satisfies TTranslations;
+
+/**
+ * 声明一条由工作台在当前语言下格式化的预览短语
+ * @param key 插件词典键，第三方语言包需加 `plugin.claude.` 前缀
+ * @param args 与源模板占位符对应的可公开参数
+ */
+export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
+	return { key, defaultMessage: translations[key].zh, args };
+}
+
+/**
+ * 记录真实计数，缺少读数时不使用零值或补造结论
+ * @param key 接受 `{count}` 参数的模板键
+ * @param count 非负整数读数
+ */
+export function tally(key: keyof typeof translations, count?: number) {
+	return count === undefined ? undefined : phrase(key, { count });
+}
+
+/**
+ * 仅在存在有效短语时为请求或结果附加预览消息
+ * @param parts 按展示顺序排列的消息，未观测到的字段留空
+ */
+export function phrases(...parts: (ILocalizedMessage | undefined)[]) {
+	const refs = parts.filter(part => part !== undefined);
+	return refs.length ? refs : undefined;
+}

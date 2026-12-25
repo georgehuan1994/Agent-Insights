@@ -33,6 +33,9 @@ export interface IFlameEntry {
 	/** 确认归属于本次派发的子调用，空数组表示未观测到调用 */
 	children?: IFlameEntry[];
 
+	/** 与执行条在同一时钟上同时结束的工具回执，保留可独立定位的原始活动标识 */
+	result?: IFlameEntry;
+
 	/** 消息发言者，仅用于区分用户和助手标记，其他活动及计量读数省略 */
 	role?: "user" | "assistant";
 

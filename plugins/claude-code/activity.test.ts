@@ -10,8 +10,10 @@ test("任务清单保留请求编号、变更意图和依赖方向，不提前�
 	const stop = toolActivity("TaskStop", { task_id: "job-1" });
 	assert.equal(add.preview, "核对索引");
 	assert.equal(get.preview, "#7");
-	assert.equal(update.preview, "#7 · 设为进行中、添加前置任务");
-	assert.equal(edit.preview, "#3 · 更新进行中提示、添加后续任务");
+	assert.equal(update.preview, "#7");
+	assert.equal(edit.preview, "#3");
+	assert.deepEqual(update.previewMessages?.map(ref => ref.key), ["setInProgress", "addPrerequisite"]);
+	assert.deepEqual(edit.previewMessages?.map(ref => ref.key), ["updateProgressText", "addDependentTask"]);
 	assert.deepEqual([update.taskItemId, update.requestedTaskStatus, update.taskStatus], ["7", "in_progress", undefined]);
 	assert.deepEqual([stop.targetTaskId, stop.taskItemId], ["job-1", undefined]);
 	assert.equal(toolActivity("TaskList", {}).displayName, "查看任务清单");
@@ -43,7 +45,8 @@ test("代理工具和排队协作消息保留明确的来源，不把正文作�
 test("区分请求后台运行、实际启动和任务状态，拒绝不可信的后台标识", () => {
 	const dispatch = toolActivity("Agent", { run_in_background: true, description: "核对依赖" });
 	const command = toolActivity("Bash", { run_in_background: false, command: "pnpm check" });
-	assert.equal(dispatch.preview, "请求后台运行 · 核对依赖");
+	assert.equal(dispatch.preview, "核对依赖");
+	assert.equal(dispatch.previewMessages?.[0]?.key, "requestedBackgroundExecution");
 	assert.deepEqual([dispatch.requestBackground, dispatch.backgroundTask, command.requestBackground, command.backgroundTask],
 		[true, undefined, false, undefined]);
 	const status = { type: "task_status", taskType: "local_bash", status: "running" };
@@ -55,12 +58,13 @@ test("区分请求后台运行、实际启动和任务状态，拒绝不可信�
 
 test("剩余 Token 只取完整提醒中的安全整数，模型附件只识别受支持的型号格式", () => {
 	const remaining = attachmentActivity({ type: "total_tokens_reminder", text: "<total_tokens>0 tokens left</total_tokens>" });
-	assert.equal(remaining.preview, "剩余 0 Token");
+	assert.equal(remaining.previewMessages?.[0]?.key, "tokenBalance");
+	assert.deepEqual(remaining.previewMessages?.[0]?.args, { count: 0 });
 	assert.deepEqual(remaining.facts, { remainingTokens: 0 });
 	for (const text of ["<total_tokens>8 tokens left</total_tokens>private", "<total_tokens>999999999999999999 tokens left</total_tokens>",
 		"<total_tokens>-1 tokens left</total_tokens>", "9 tokens left", { value: "private" }]) {
 		const invalid = attachmentActivity({ type: "total_tokens_reminder", text });
-		assert.equal(invalid.preview, undefined);
+		assert.equal(invalid.previewMessages, undefined);
 		assert.doesNotMatch(JSON.stringify(invalid), /private/);
 	}
 	for (const modelId of ["gpt-1.0-demo[1m]", "deepseek-v1.0-demo[32k]", "claude-demo"]) {
@@ -79,8 +83,8 @@ test("截断与思考块丢弃只保留关联和计数，不携带指纹、内�
 	assert.equal(notice.displayName, "读取截断提示");
 	assert.deepEqual(notice.facts, { callId: "read-1" });
 	assert.deepEqual(drop.facts, { droppedBlocks: 5, droppedTurns: 2, sentThinkingBlocks: 0, sentThinkingTurns: 0 });
-	assert.equal(drop.preview, "丢弃 5 个思考块 · 涉及 2 轮");
-	assert.equal(prompt.preview, "1 个片段 · 1 项工具");
+	assert.deepEqual(drop.previewMessages?.map(ref => [ref.key, ref.args?.count]), [["droppedBlockCount", 5], ["affectedTurnCount", 2]]);
+	assert.deepEqual(prompt.previewMessages?.map(ref => [ref.key, ref.args?.count]), [["fragments", 1], ["tools", 1]]);
 	assert.doesNotMatch(JSON.stringify([notice, drop, prompt]), /private/);
 });
 
@@ -89,12 +93,13 @@ test("附件区分环境与日期更新、已有计划和文件范围，缺少�
 	const date = attachmentActivity({ type: "date", changed: true, date: "2026-02-01" });
 	const plan = attachmentActivity({ type: "plan_mode", isSubAgent: true, planExists: false, planFilePath: "private-plan" });
 	const file = attachmentActivity({ type: "file", content: { file: { startLine: 7, numLines: 2, totalLines: 20, content: "private-file" } } });
-	assert.equal(environment.preview, "linux · 1 项变化");
+	assert.equal(environment.preview, "linux");
+	assert.deepEqual(environment.previewMessages?.map(ref => [ref.key, ref.args?.count]), [["environmentChangeCount", 1]]);
 	assert.equal(date.displayName, "日期更新");
-	assert.equal(plan.preview, "子代理 · 尚无计划");
-	assert.equal(file.preview, "从第 7 行开始 · 2 行");
-	assert.equal(attachmentActivity({ type: "remote_session_change", managedCommit: false }).preview, "未托管提交");
-	assert.equal(attachmentActivity({ type: "plan_mode" }).preview, undefined);
+	assert.deepEqual(plan.previewMessages?.map(ref => ref.key), ["subagent", "noPlanYet"]);
+	assert.deepEqual(file.previewMessages?.map(ref => [ref.key, ref.args]), [["readStart", { start: 7 }], ["lineCount", { count: 2 }]]);
+	assert.equal(attachmentActivity({ type: "remote_session_change", managedCommit: false }).previewMessages?.[0]?.key, "unmanagedCommits");
+	assert.equal(attachmentActivity({ type: "plan_mode" }).previewMessages, undefined);
 	assert.doesNotMatch(JSON.stringify([environment, plan, file]), /private/);
 });
 

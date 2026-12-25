@@ -10,6 +10,7 @@ import { InspectorPatch } from "./inspector-patch.tsx";
 import { records, ToolDeclarations, WorldChanges } from "./context-details.tsx";
 import { activityBlocks, activityFields, ActivityValue, IndexTiming } from "./activity-details.tsx";
 import { activityTitle, oneLine } from "./conversation.ts";
+import { receiptText } from "./receipt-text.ts";
 import type { IContributions, IEntity, IEvidenceRef, IInspector as Component, IMeasurement } from "@agent-insights/sdk";
 import type { IDetail, IRelated, ISnapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
@@ -333,7 +334,7 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	const index = entity.kind === "copilot.index";
 	const described = context || index || typeof extra.sourceType === "string" || typeof extra.displayName === "string";
 	const explanation = described && typeof extra.explanation === "string" ? extra.explanation : undefined;
-	const preview = described && typeof extra.preview === "string" ? extra.preview : undefined;
+	const preview = receiptText(entity) ?? (described && typeof extra.preview === "string" ? extra.preview : undefined);
 	const declarations = context ? records(extra.toolGroups) : undefined;
 	const changes = context && extra.sourceType === "world_state" ? records(extra.stateDelta) : undefined;
 
