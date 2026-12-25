@@ -5,8 +5,10 @@
     "name": "Codex",
     "description": "Codex CLI & Desktop",
     "package": "@agent-insights/plugin-codex",
-    "version": "1.0.2",
-    "apiVersion": 2
+    "version": "1.1.0",
+    "apiVersion": 2,
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-codex/-/plugin-codex-1.1.0.tgz",
+    "sha256": "ff5124eb4c4f6f4c27002ae5f45a7864f40915765f17ba87b796d1a33c724377"
   },
   {
     "kind": "official",
@@ -14,8 +16,10 @@
     "name": "Claude Code",
     "description": "Claude Code",
     "package": "@agent-insights/plugin-claude-code",
-    "version": "1.0.2",
-    "apiVersion": 2
+    "version": "1.1.0",
+    "apiVersion": 2,
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-claude-code/-/plugin-claude-code-1.1.0.tgz",
+    "sha256": "ea04deb000ce7c9c894a4d6fc3aa3ea3053fe61c08f2c19a190b858a90ac3e33"
   },
   {
     "kind": "official",
@@ -23,8 +27,10 @@
     "name": "GitHub Copilot",
     "description": "Copilot CLI & VS Code",
     "package": "@agent-insights/plugin-copilot",
-    "version": "1.0.2",
-    "apiVersion": 2
+    "version": "1.1.0",
+    "apiVersion": 2,
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-copilot/-/plugin-copilot-1.1.0.tgz",
+    "sha256": "878c6c5c44063bfa5870e1af175222054f8fa77c6fb08fbca1bb7e3323af95a4"
   },
   {
     "kind": "official",
@@ -32,8 +38,10 @@
     "name": "Universe Editor",
     "description": "Universe Editor (ACP)",
     "package": "@agent-insights/plugin-ued",
-    "version": "1.0.2",
-    "apiVersion": 2
+    "version": "1.1.0",
+    "apiVersion": 2,
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-ued/-/plugin-ued-1.1.0.tgz",
+    "sha256": "7021d54e0606faf939104584f58a5a3ea85912f0b0366c6e667c4802e78b9ecb"
   },
   {
     "kind": "language",
