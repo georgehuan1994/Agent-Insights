@@ -6,6 +6,7 @@ import { Checkbox, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Maximize, Minus, Plus, Restore, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
 import type { IContributions } from "@agent-insights/sdk";
 import { ActivityCaption } from "./chat.tsx";
+import { roleLabels } from "./operation-members.ts";
 import { axisFor, timelineLabel, tracks, type IAxis } from "./timeline-data.ts";
 import { Dialog, duration, IconButton, Popup, pref, save, Status, Tabs } from "./display.tsx";
 import { api, indexRows, move, select, update, useApp, useViewport, type TInterval, type ILoaded } from "./model.ts";
@@ -21,9 +22,15 @@ export { axisFor, type IAxis } from "./timeline-data.ts";
  * @param collapsed 是否已折叠概览，折叠后不再补读新层
  */
 export function useTimelinePage(data: ILoaded, clock: string | undefined, collapsed: boolean) {
-	const [layer, setLayer] = useState<ITimelinePage>();
+	const history = useApp(s => s.at.history) ?? "current";
+	const actor = useApp(s => s.at.actor);
+	const selected = useApp(s => s.at.selected);
 	const snapshot = data.snap.id;
 	const paged = !!data.page;
+	const target = paged && !data.byId.has(selected) ? selected : undefined;
+	const scope = JSON.stringify([snapshot, clock, history, actor]);
+	const [loaded, setLayer] = useState<[string, ITimelinePage]>();
+	const layer = loaded?.[0] === scope ? loaded[1] : undefined;
 	useEffect(() => {
 		if (!paged || collapsed) return;
 		let pending: AbortController | undefined;
@@ -39,14 +46,16 @@ export function useTimelinePage(data: ILoaded, clock: string | undefined, collap
 			pending?.abort();
 			const { signal } = pending = new AbortController();
 			timer = window.setTimeout(() => {
-				const params: Record<string, string> = { snapshot, limit: "1000" };
+				const params: Record<string, string> = { snapshot, history, limit: "1000" };
+				if (actor) params.actor = actor;
+				if (target) params.entity = target;
 				if (clock) params.clock = clock;
 				if (viewport) {
 					params.start = String(viewport[0]);
 					params.end = String(viewport[1]);
 				}
 				void api<ITimelinePage>("timeline", params, signal).then(next => {
-					if (!signal.aborted) setLayer(next);
+					if (!signal.aborted) setLayer([scope, next]);
 				}).catch(() => {
 					if (!signal.aborted) update({ notice: () => w("timelineUnavailableReloadTheWorkbench") });
 				});
@@ -55,26 +64,49 @@ export function useTimelinePage(data: ILoaded, clock: string | undefined, collap
 		request(useViewport.getState());
 		const unsubscribe = useViewport.subscribe(next => request(next, true));
 		return () => { unsubscribe(); clearTimeout(timer); pending?.abort(); };
-	}, [snapshot, clock, paged, collapsed]);
+	}, [snapshot, clock, paged, collapsed, scope, actor, history, target]);
 
 	return useMemo(() => {
-		if (!layer || !paged || clock && layer.clock !== clock) return { data, axis: axisFor(data, clock) };
-		const visible = new Map(layer.items.map(row => [row.id, row]));
-		for (const row of data.rows) visible.set(row.id, row);
+		// 当前列表可能额外携带跨范围上下文，不将这些记录误计入选定的泳道
+		const local = data.rows.filter(row => (history === "all" || (row.scope?.history ?? "current") === history) && (!actor || row.actor === actor));
+		if ((!layer || !paged) && local.length === data.rows.length) return { data, axis: axisFor(data, clock) };
+		const visible = new Map(layer?.items.map(row => [row.id, row]));
+		for (const row of local) visible.set(row.id, row);
 		const rows = [...visible.values()].sort((a, b) => a.sequence - b.sequence);
 		const chart = indexRows(data.snap, rows, { ...data.info,
-			measurements: layer.measurements, relations: [...data.info.relations, ...layer.relations] });
+			measurements: layer?.measurements ?? data.info.measurements, relations: [...data.info.relations, ...layer?.relations ?? []] });
 		return { data: chart, axis: axisFor(chart, clock, layer) };
-	}, [data, clock, paged, layer]);
+	}, [data, clock, paged, layer, actor, history]);
 }
 
 /**
  * 从时间轴定位真实活动，阅读对话时就地展开目标所在段，其他视图沿用事件表定位
- * @param id 单击轨道或从密集候选中选择的活动标识
+ * @param axis 当前图表的精确端点映射
+ * @param id 单击轨道或从密集候选中选择的图形标识
  */
-function locateActivity(id: string) {
+function locateActivity(axis: IAxis, id: string) {
 	// 图表挂载后仍可切换页签，命中时读取当前视图，避免切换页签重建时间轴
-	select(id, true, { view: useApp.getState().at.view === "conversation" ? "conversation" : "events" });
+	const target = axis.targets.get(id);
+	if (!target) return;
+	const { row, endpoint } = target;
+	const { at } = useApp.getState();
+	const conversation = at.view === "conversation";
+	select(row.id, true, {
+		view: conversation ? "conversation" : "events",
+		...(!conversation && at.eventMode === "execution" && endpoint?.role !== "execution" && { eventMode: "sequence" as const }),
+		...(endpoint && { fact: endpoint.fact, record: endpoint.evidence[0] ?? 0 }),
+	});
+}
+
+/**
+ * 将书签或选择还原为当前时钟上的图形，不借用同一载体中其他事实的坐标
+ * @param axis 当前时钟与端点索引
+ * @param entity 原始记录标识
+ * @param fact 指定的事实标识，无事实时定位原始行
+ */
+function targetKey(axis: IAxis, entity: string, fact?: string) {
+	if (!fact || axis.name === "sequence") return entity;
+	return axis.facts.get(fact) ?? (axis.targets.get(entity)?.endpoint ? "" : entity);
 }
 
 /**
@@ -171,10 +203,13 @@ interface ITimeline {
  */
 export function Timeline({ data, axis, extensions, light, collapsed, expanded, locate, toggle, expand, shortcut }: ITimeline) {
 	const selected = useApp(s => s.at.selected);
+	const fact = useApp(s => s.at.fact);
+	const target = targetKey(axis, selected, fact);
 	const range = useApp(s => s.at.range);
 	const [api, setApi] = useState<IFlameApi>();
 	const [error, setError] = useState(false);
-	const [marks, setMarks] = useState<string[]>([]);
+	const [marks, setMarks] = useState<Map<string, [string, string | undefined]>>(new Map());
+	const bookmark = JSON.stringify([selected, fact]);
 	const [hide, setHide] = useState(() => pref<string[]>("hide", []));
 	const [order, setOrder] = useState(() => trackOrder(pref<string[]>("order", [])));
 	const [metric, setMetric] = useState<TTokenMetric>(() => hide.includes(inputKey) && !hide.includes(outputKey) ? "output" : "input");
@@ -242,7 +277,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 		if(!api) return;
 		setHovered(undefined);
 		api.mount(source, {
-			select: locateActivity,
+			select: id => locateActivity(axis, id),
 			expand: () => actions.current.expand(!actions.current.expanded),
 			metric: next => {
 				// 仅显式切换可重新启用旧版曾单独隐藏的指标
@@ -260,7 +295,8 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 				// 候选可能超过一页，先列出异常，组内保留命中顺序
 				const errors: TCandidate[] = [], others: TCandidate[] = [];
 				for (const choice of choices.values()) {
-					const outcome = data.byId.get(choice.id)?.outcome;
+					const point = axis.targets.get(choice.id);
+					const outcome = point?.endpoint?.outcome ?? point?.row.outcome;
 					if (outcome === "failed" || outcome === "denied") errors.push(choice);
 					else others.push(choice);
 				}
@@ -272,14 +308,13 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 			key: key => actions.current.shortcut(key),
 			hover: setHovered,
 		});
-	}, [api, source, sequence, axis.name, data, tokens, hide, input, output]);
+	}, [api, source, sequence, axis, data, tokens, hide, input, output]);
 
 	useLayoutEffect(() => {
 		if(!api) return;
 
-		// 在时间轴共用卡片坐标时，列表选择、详情与书签仍保留各自的原始标识
-		const target = axis.timingSources.get(selected) ?? selected;
-		const markers = marks.map(id => axis.timingSources.get(id) ?? id);
+		// 切换时钟后根据原始事实定位，内部图形键不会跨层复用
+		const markers = [...marks.values()].map(([id, fact]) => targetKey(axis, id, fact)).filter(Boolean);
 
 		/**
 		 * 直接同步视窗，连续滚轮操作无需每帧重新渲染整组工具栏和选项
@@ -288,13 +323,13 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 		const sync = (viewport?: TInterval) => api.setState({ light, expanded, selected: target, window: viewport, range, marks: markers, locate });
 		sync(useViewport.getState());
 		return useViewport.subscribe(sync);
-	}, [api, source, light, expanded, selected, range, marks, axis, locate]);
+	}, [api, source, light, expanded, target, range, marks, axis, locate]);
 
 	// 在 React 移除 iframe 前通过原窗口取消动画帧并释放监听
 	useLayoutEffect(() => () => api?.dispose(), [api]);
 
-	const point = axis.points.get(selected);
-	const hover = hovered ? data.byId.get(hovered) : undefined;
+	const point = axis.targets.get(target)?.point;
+	const hover = hovered ? axis.targets.get(hovered)?.row : undefined;
 
 	/**
 	 * 显示分析区间端点，时间轴以首个活动为原点
@@ -364,8 +399,13 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 				</button>
 			</div>}
 			<Toolbar.Root className="row chart-tools" aria-label={w("timelineTools")}>
-				<Toolbar.Button asChild><IconButton label={w("bookmarkActivity")} icon={Bookmark} active={marks.includes(selected)} disabled={!point}
-					onClick={() => setMarks(marks.includes(selected) ? marks.filter(x => x !== selected) : [...marks, selected])}/></Toolbar.Button>
+				<Toolbar.Button asChild><IconButton label={w("bookmarkActivity")} icon={Bookmark} active={marks.has(bookmark)} disabled={!point}
+					onClick={() => {
+						const next = new Map(marks);
+						if (next.has(bookmark)) next.delete(bookmark);
+						else next.set(bookmark, [selected, fact]);
+						setMarks(next);
+					}}/></Toolbar.Button>
 				<Popup label={w("manageTracks")} icon={SlidersHorizontal} open={menu} onOpenChange={setMenu}>
 					{all.map((t, i) => <div className="row" key={t.key}>
 						<label><Checkbox.Root className="checkbox" checked={!hide.includes(t.key)} onCheckedChange={visible => toggleTrack(t, visible === true)}>
@@ -374,9 +414,11 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 						<IconButton label={tr("web.moveTrackUp", "上移{name}", "Move up {name}", { name: t.title })} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
 						<IconButton label={tr("web.moveTrackDown", "下移{name}", "Move down {name}", { name: t.title })} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
 					</div>)}
-					{marks.map(id => {
+					{[...marks].map(([key, [id, fact]]) => {
 						const row = data.byId.get(id);
-						return row && <button key={id} className="stretch" title={timelineLabel(data, row, true)} onClick={() => {select(id, true); setMenu(false);}}>
+						const endpoint = row?.endpoints?.find(item => item.fact === fact);
+						return row && <button key={key} className="stretch" title={timelineLabel(data, row, true)}
+							onClick={() => {select(id, true, { fact, record: endpoint?.evidence[0] ?? 0 }); setMenu(false);}}>
 							{bookmarkIcon}<ActivityCaption row={row} chat={data.chat}/>
 						</button>;
 					})}
@@ -399,9 +441,11 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 				{" · " + gestures}</>}</div>
 		{cluster.length > 0 && <Dialog title={tr("web.activityPicker", "选择活动 · {items}", "Select activity · {items}", { items: quantity("items", cluster.length) })} onClose={() => setCluster([])}>
 			<div className="scroll">{cluster.slice(0, limit).map(({ id, value, child, cached, created }) => {
-				const row = data.byId.get(id);
-				return row && <button key={id} className="stretch" title={timelineLabel(data, row, true)} onClick={() => {locateActivity(id); setCluster([]);}}>
+				const target = axis.targets.get(id);
+				const row = target?.row;
+				return row && <button key={id} className="stretch" title={timelineLabel(data, row, true)} onClick={() => {locateActivity(axis, id); setCluster([]);}}>
 					<small>#{row.sequence}</small>
+					{target.endpoint && <small>{w(roleLabels[target.endpoint.role])}</small>}
 					{value !== undefined && <small className={"output-key" + (child ? " child" : "")}>
 						{child ? w("subagent") : w("mainAssistant")} {quantity("tokens", value)}
 					</small>}

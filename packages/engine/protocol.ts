@@ -67,6 +67,9 @@ export interface ICatalog {
 
 /** 已发布的不可变分析结果 */
 export interface ISnapshot {
+	/** 是否已发布带有规范操作身份的 V3 快照 */
+	v3?: boolean;
+
 	/** 本地构建的阶段计量，不含原始路径和记录内容 */
 	metrics?: IBuildMetrics;
 
@@ -101,6 +104,9 @@ export type TChanges = {
 };
 /** 当前查询下的可见命中信息，不参与活动定位校验 */
 export interface IRowMatch {
+	/** 平铺尝试时与该命中直接关联的独立执行身份 */
+	executions?: string[];
+
 	/** 跨调用和结果才满足全部条件时共用的导航目标，取结果活动 ID */
 	target?: string;
 
@@ -129,8 +135,53 @@ export interface IActivitySummary {
 	command?: ICommandSummary;
 }
 
+/** 一个原始事实在当前操作中的轻量位置，详情和长内容按需读取 */
+export interface IRowEndpoint extends Pick<IEndpoint, "operation" | "entity" | "fact" | "canonical" | "role" | "evidence" | "outcome" | "durationMs" | "executionMs"> {
+	/** 是否为本次阅读操作的规范锚点 */
+	anchor: boolean;
+
+	/** 该事实在原始载体中的零基下标，筛选和换页后保持不变 */
+	ordinal?: number;
+
+	/** 是否仅作为当前时间窗外的证据上下文 */
+	context?: boolean;
+
+	/** 本端标准动作 */
+	action?: string;
+
+	/** 事实时点，保留原时钟 */
+	at?: import("@agent-insights/sdk").ITime;
+
+	/** 独立尝试的开始时点 */
+	start?: import("@agent-insights/sdk").ITime;
+
+	/** 独立尝试的结束时点 */
+	end?: import("@agent-insights/sdk").ITime;
+
+	/** 独立尝试的来源阶段 */
+	lifecycle?: "started" | "running" | "ended" | "unknown";
+
+	/** 只有关联两端在完整图上均唯一时，才允许按此提议身份并列展示 */
+	inferredProposal?: string;
+
+	/** 回执直接响应的规范请求或提议 */
+	respondsTo?: string;
+
+	/** 是否为主通道的唯一终回执 */
+	terminal?: boolean;
+
+	/** 是否有未解决的状态或身份冲突 */
+	conflict?: boolean;
+
+	/** 仅用于展示的推断提议规范身份 */
+	candidates?: string[];
+}
+
 /** 摘要视图，text 截断，attributes 仅含短标量 */
 export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
+	/** 是否仅为补全所选操作而附带的窗外上下文 */
+	context?: boolean;
+
 	/** 插件标记的辅助性质，区别于展示组本身的成员集合 */
 	auxiliaryKind?: import("@agent-insights/sdk").IEntityV2["auxiliary"];
 
@@ -158,8 +209,14 @@ export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 	/** 已唯一配对的工具回执所对应的工具原名，如 `Bash` */
 	toolName?: string;
 
-	/** 唯一配对的另一端活动 ID，调用与回执互指，缺失或有歧义时省略 */
-	peerId?: string;
+	/** 当前原始记录提供的全部操作端点，空数组表示该记录不含操作事实 */
+	endpoints?: IRowEndpoint[];
+
+	/** 仅旧来源使用的直接邻接活动，不能据此推断 V3 端点 */
+	companions?: string[];
+
+	/** 已确认的父派发实体，多个父级存在争议时省略 */
+	delegatedBy?: string;
 
 	/** 列表专用的操作摘要，独立于可能已经缩短的通用预览 */
 	activity?: IActivitySummary;
@@ -170,6 +227,30 @@ export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 
 /** 查询结果 */
 export interface IPage {
+	/** 是否所有原始行与操作分页一一对应，可以安全复用当前页 */
+	aligned?: boolean;
+
+	/** 完整查询中各角色的独立身份数，与分页和推断分组开关无关 */
+	counts?: {
+		/** 模型提议 */
+		proposal: number;
+
+		/** 已提交请求 */
+		invocation: number;
+
+		/** 独立尝试 */
+		execution: number;
+
+		/** 宿主观察 */
+		observation: number;
+
+		/** 两端均可见的推断对 */
+		inferredPairs: number;
+	};
+
+	/** 当前页的执行尝试身份，顺序对应平铺列表 */
+	executions?: string[];
+
 	/** 可见文本扫描时与轻量行一一对应的快照内零基行号，供按页回取邻边 */
 	positions?: number[];
 
@@ -194,7 +275,7 @@ export interface IPage {
 	/** 当前页 */
 	items: IRow[];
 
-	/** 所有分页的活动行数，跨端共同命中的两条记录分开计数 */
+	/** 完整范围内按所选阅读单位计数的总量，逐条时序按原始行计 */
 	total: number;
 }
 

@@ -41,9 +41,11 @@ async function sample(t: TestContext, padding = 0) {
 
 	// 只计切换之后的请求，允许大快照按需加载已发布的行
 	const reads: URL[] = [];
+	const matched: number[][] = [];
 	page.on("request", request => {
 		const target = new URL(request.url());
 		if (target.pathname.startsWith("/api/")) reads.push(target);
+		if (target.pathname === "/api/events" && request.method() === "POST") matched.push(request.postDataJSON());
 	});
 
 	/**
@@ -58,7 +60,7 @@ async function sample(t: TestContext, padding = 0) {
 		await page.locator("html[lang='" + locale + "']").waitFor();
 		await page.frameLocator("iframe").locator("html[lang='" + locale + "'] canvas").waitFor();
 	}
-	return { language, reads, query: page.locator("#query"), count: page.locator(".match-count"),
+	return { language, reads, matched, query: page.locator("#query"), count: page.locator(".match-count"),
 		selected: page.locator("#events .event").filter({ hasText: "src/demo.ts" }) };
 }
 
@@ -93,13 +95,14 @@ test("M4 G19 · 日语发行包与原文查询共存，切换四次保留入口�
 });
 
 test("M4 G19 · 从前两千条之外定位可见译文，切换后作废上个地区的结果", { timeout: 50_000 }, async t => {
-	const { language, reads, query, count, selected } = await sample(t, 2030);
+	const { language, reads, matched, query, count, selected } = await sample(t, 2030);
 	await language("日本語", "ja");
 	await query.fill("visible:ファイルの読み取り");
 	await selected.filter({ hasText: "ファイルの読み取り" }).waitFor();
 	const scans = reads.filter(item => item.searchParams.has("scan"));
 	assert.ok(scans.some(item => Number(item.searchParams.get("offset")) >= 2000));
-	assert.ok(reads.some(item => item.searchParams.has("positions")));
+	assert.ok(matched.some(batch => batch.some(n => n >= 2000)));
+	assert.ok(reads.every(item => !item.searchParams.has("positions")));
 	await language("English", "en");
 	await count.filter({ hasText: /^0$/ }).waitFor();
 	assert.equal(await query.inputValue(), "visible:ファイルの読み取り");

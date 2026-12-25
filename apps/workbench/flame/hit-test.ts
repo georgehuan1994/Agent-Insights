@@ -20,8 +20,8 @@ export interface IRegion {
 	/** 所在轨道 */
 	track: IFlameTrack;
 
-	/** 执行条上单独可选的结果标记，指针落在此处时替代条身 */
-	endpoint?: IRegion;
+	/** 请求或执行阶段的独立标记，重叠时逐端保留候选 */
+	endpoints?: IRegion[];
 
 	/** 仅在点选密集区域时按画布坐标还原候选列表 */
 	candidates?: (x: number, y: number) => string[];
@@ -43,8 +43,7 @@ export interface IRegion {
  * @param y 指针纵坐标，单位为 CSS 像素
  */
 function partAt(region: IRegion, x: number, y: number) {
-	const point = region.endpoint;
-	return point && x >= point.left && x <= point.right && y >= point.top && y < point.bottom ? point : region;
+	return region.endpoints?.find(point => x >= point.left && x <= point.right && y >= point.top && y < point.bottom) ?? region;
 }
 
 /**
@@ -73,13 +72,18 @@ export function hitTest(regions: IRegion[], x: number, y: number) {
  * @param y 指针在画布中的纵坐标，单位为 CSS 像素
  */
 export function candidates(regions: IRegion[], target: IRegion, x: number, y: number) {
-	if (target.track.visual === "agent" && !target.parent) return target.candidates?.(x, y) ?? [target.entry.id];
 	const ids = new Set<string>();
 	for (const region of regions) {
 		const r = partAt(region, x, y);
 		if (r.track !== target.track || r.parent !== target.parent || x < r.left || x > r.right) continue;
 		if ((y < r.top || y >= r.bottom) && !(target.entry.role && r.entry.role)) continue;
-		if (r.candidates) for (const id of r.candidates(x, y)) ids.add(id);
+		if (r !== region) {
+			// 多个分片可以共享同一毫秒，不能只返回首先绘制的端点
+			for (const point of region.endpoints!) {
+				if (x < point.left || x > point.right || y < point.top || y >= point.bottom) continue;
+				for (const id of point.candidates?.(x, y) ?? [point.entry.id]) ids.add(id);
+			}
+		} else if (r.candidates) for (const id of r.candidates(x, y)) ids.add(id);
 		else ids.add(r.entry.id);
 	}
 	return [...ids];

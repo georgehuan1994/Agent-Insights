@@ -1,7 +1,7 @@
 import { selectPlugin, sourceError, w } from "./messages.ts";
 import { embedded, pagesMode, scene } from "./host.ts";
 import { languageQuery, tr, useLanguageVersion } from "./i18n.ts";
-import { visibleMatch, visiblePage, visibleTerm } from "./visible-search.ts";
+import { visibleHits, visibleMatch, visiblePage, visibleTerm } from "./visible-search.ts";
 import { create } from "zustand";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
@@ -39,7 +39,7 @@ interface ISearchSession {
 	gaps: ReadonlySet<string>;
 }
 
-/** 一次可回到的定位，除对象标识外均只在浏览器内存中保留 */
+/** 一次可回到的定位，查询、原始事实键和参与者标识仅保留在浏览器内存中 */
 interface ILocation {
 	/** 稳定入口 */
 	entry: string;
@@ -61,6 +61,9 @@ interface ILocation {
 
 	/** 当前实体内选中的事实，随页面历史保存，不把插件原始标识写入地址栏 */
 	fact?: string;
+
+	/** 原始载体内的零基事实位置，深链通过实体内容锚点核验后才恢复事实键 */
+	ordinal?: number;
 
 	/** 检查执行状态时采用的事件边界 */
 	side: "before" | "after";
@@ -108,7 +111,16 @@ interface ILocation {
 	sort: string;
 
 	/** 操作清单按调用归并，逐条时序保留原始记录，层级视图保留包含关系 */
-	eventMode: "operations" | "sequence" | "tree";
+	eventMode: "operations" | "sequence" | "tree" | "execution";
+
+	/** 是否将推断关联的观察与提议并列，缺省开启 */
+	inferred?: boolean;
+
+	/** 分支范围，缺省仅当前历史 */
+	history?: "current" | "inherited" | "superseded" | "unknown" | "all";
+
+	/** 参与者标识，省略时包含全部参与者 */
+	actor?: string;
 
 	/** 仅在跳转时临时显示隐藏目标 */
 	reveal?: boolean;
@@ -116,6 +128,15 @@ interface ILocation {
 
 /** 大入口只保留当前页及其局部关系，全局计数来自服务端完整快照 */
 interface IVisiblePage {
+	/** 是否可以在操作和时序间直接复用该页 */
+	aligned?: boolean;
+
+	/** 服务端按整个范围去重的各角色计数 */
+	counts?: IPage["counts"];
+
+	/** 本页应展示的执行身份 */
+	executions?: string[];
+
 	/** 当前结果中第一行的下标，从 0 起 */
 	offset: number;
 
@@ -284,6 +305,8 @@ export function link(at: ILocation): string {
 	const params = new URLSearchParams({ entry: at.entry, entity: at.selected, tab: at.view, inspect: at.panel, ref: String(at.record) });
 	if (at.side === "before") params.set("side", at.side);
 	if (at.anchor) params.set("anchor", at.anchor);
+	if (at.anchor && at.ordinal !== undefined) params.set("point", String(at.ordinal));
+	if (at.history && at.history !== "current") params.set("history", at.history);
 	return "#" + params;
 }
 
@@ -291,9 +314,13 @@ export function link(at: ILocation): string {
 function initial(): ILocation {
 	// 组件起点由文档的场景名决定，不继承地址中的完整工作台状态
 	const params = new URLSearchParams(embedded ? "" : location.hash.slice(1));
+	const history = params.get("history");
+	const ordinal = params.get("point");
 	return {
 		entry: params.get("entry") ?? "", selected: params.get("entity") ?? "", query: "", exceptions: false,
 		anchor: params.get("anchor") ?? undefined,
+		ordinal: ordinal === null ? undefined : /^\d+$/.test(ordinal) && Number.isSafeInteger(Number(ordinal)) ? Number(ordinal) : -1,
+		history: history === "inherited" || history === "superseded" || history === "unknown" || history === "all" ? history : undefined,
 		panel: inspectors.find(x => x === params.get("inspect")) ?? "details",
 		view: views.find(x => x === params.get("tab")) ?? "conversation",
 		side: params.get("side") === "before" ? "before" : "after",
@@ -322,6 +349,7 @@ export function demoLink(selected: string, entry = current().at.entry, view: ILo
 	const { at, data } = current();
 	const same = entry === at.entry && selected === at.selected;
 	return url + link({ ...at, entry, selected, view, anchor: entry === data?.snap.entry ? data.byId.get(selected)?.anchor : undefined,
+		ordinal: same ? at.ordinal : undefined, history: entry === at.entry ? at.history : undefined,
 		panel: same && view === "events" ? at.panel : "details", record: same ? at.record : 0, side: same ? at.side : "after" });
 }
 
@@ -484,7 +512,7 @@ export function switchView(view: ILocation["view"]) {
 export function move(patch: Partial<ILocation>, push = false) {
 	const before = current().at;
 	const at = { ...before, reading: undefined, readingOffset: undefined, ...patch };
-	if (at.entry !== before.entry || at.query !== before.query || at.selected !== before.selected && patch.fact === undefined) at.fact = undefined;
+	if (at.entry !== before.entry || at.selected !== before.selected && patch.fact === undefined) at.fact = undefined;
 
 	// 局部组件没有文件视图，保留正在阅读的示例，在完整演示中查看文件证据
 	if (embedded && at.view === "files") {
@@ -497,8 +525,16 @@ export function move(patch: Partial<ILocation>, push = false) {
 			browsed: at.search.browsed || patch.jump !== undefined };
 	}
 	const data = current().data;
+	if (!at.fact || at.selected !== before.selected || at.fact !== before.fact) at.ordinal = undefined;
 	if (data && at.entry === data.snap.entry) {
-		at.anchor = data.byId.get(at.selected)?.anchor ?? (data.page && at.selected === before.selected ? before.anchor : undefined);
+		const selected = data.byId.get(at.selected);
+		at.anchor = selected?.anchor ?? (data.page && at.selected === before.selected ? before.anchor : undefined);
+
+		// 操作或执行页可能只含部分事实，地址始终指向未裁剪载体中的位置
+		if (at.fact && selected?.endpoints) {
+			const index = selected.endpoints.findIndex(point => point.fact === at.fact);
+			if (index >= 0) at.ordinal = selected.endpoints[index]!.ordinal ?? index;
+		}
 
 		// 明确跳转可打开目标段，普通切页只为屏内选择展开尚未操作过的段
 		const segment = at.view === "conversation" && (at.reveal || at.reading === at.selected) && data.chat.owner.get(at.selected);
@@ -528,7 +564,11 @@ export function move(patch: Partial<ILocation>, push = false) {
 	if (data?.page && at.entry === data.snap.entry && !current().busy) {
 		// 关键词和范围变化后重新从服务端统计，普通选择命中当前页时只读取检查器
 		const query = at.query !== before.query;
-		if (query || at.exceptions !== before.exceptions || at.range !== before.range) {
+		const aligned = data.page.aligned && pageUnit(at) !== "execution" && pageUnit(before) !== "execution";
+		if (data.snap.v3 && (at.actor !== before.actor || at.history !== before.history ||
+			pageUnit(at) !== pageUnit(before) && !aligned && !["stats", "files"].includes(at.view))) {
+			void changePage(0, at.selected);
+		} else if (query || at.exceptions !== before.exceptions || at.range !== before.range) {
 			void changePage(0, !at.query && !at.range && !at.exceptions ? at.reading ?? at.selected : undefined, query);
 		} else if (at.selected && at.reveal && !data.byId.has(at.selected) && (at.selected !== before.selected || at.jump !== before.jump)) {
 			void changePage(0, at.selected);
@@ -622,7 +662,12 @@ export async function api<T>(endpoint: string, params: Record<string, string>, s
 		return staticApi<T>(endpoint, params, signal);
 	}
 
-	const response = await fetch("/api/" + endpoint + "?" + new URLSearchParams(params), { signal, headers: { "x-agent-insights": "1" } });
+	// 显示语言命中可以跨越几千页，只把有序位置作为同源请求体交给只读查询
+	const { visibleRows, ...query } = params;
+	const response = await fetch("/api/" + endpoint + "?" + new URLSearchParams(query), {
+		signal, headers: { "x-agent-insights": "1", ...(visibleRows && { "content-type": "application/json" }) },
+		...(visibleRows && { method: "POST", body: visibleRows }),
+	});
 	if (!response.ok && endpoint === "open") {
 		const failure = await response.json().catch(() => undefined);
 		const code = failure?.code;
@@ -642,10 +687,21 @@ export async function api<T>(endpoint: string, params: Record<string, string>, s
  */
 async function pages(snapshot: string, q: string, signal: AbortSignal) {
 	const rows: IRow[] = [];
+	const { at, data } = current();
+	const filtered = !!q && !pagesMode && data?.snap.id === snapshot && data.snap.v3;
+	const params: Record<string, string> = filtered ? { workbench: "1", unit: pageUnit(at) === "execution" ? "execution" : "entity",
+		...(at.actor && { actor: at.actor }), ...(at.history && { history: at.history }) } : {};
+	let offset = 0;
 	while (!signal.aborted) {
-		const batch = await api<IPage>("events", { snapshot, q, offset: String(rows.length), limit: "2000" }, signal);
+		const batch = await api<IPage>("events", { snapshot, q, offset: String(offset), limit: "2000", ...params }, signal);
+		if (batch.executions) {
+			const allowed = new Set(batch.executions);
+			for (const row of batch.items) row.match = { ...row.match,
+				executions: row.endpoints?.filter(p => allowed.has(p.canonical)).map(p => p.canonical) };
+		}
 		rows.push(...batch.items);
-		if (!batch.items.length || rows.length >= batch.total) break;
+		offset += 2000;
+		if (!batch.items.length || offset >= batch.total) break;
 	}
 	return rows;
 }
@@ -745,6 +801,8 @@ async function progress(entry: string, signal: AbortSignal) {
  */
 export function scopeParams(at: ILocation) {
 	const params: Record<string, string> = { q: at.query.trim() };
+	if (at.actor) params.actor = at.actor;
+	if (at.history) params.history = at.history;
 	if (at.exceptions) params.issues = "1";
 	if (at.range) {
 		params.clock = at.clock ?? "unix";
@@ -752,6 +810,30 @@ export function scopeParams(at: ILocation) {
 		params.end = String(at.range[1]);
 	}
 	return params;
+}
+
+/**
+ * 按视图选择分页单位，树和对话保留原始行及发言顺序
+ * @param at 当前浏览位置
+ */
+export function pageUnit(at: ILocation) {
+	if (at.view !== "events") return "entity";
+	return at.eventMode === "operations" ? "operation" : at.eventMode === "execution" ? "execution" : "entity";
+}
+
+/**
+ * 将展示文字匹配解析为当前快照内的位置集合，统计和活动分页共享同一语言版本
+ * @param snapshot 快照身份
+ * @param params 查询及历史、时间、参与者范围
+ * @param signal 切换语言或查询时终止扫描
+ */
+export async function workbenchParams(snapshot: string, params: Record<string, string>, signal: AbortSignal): Promise<Record<string, string>> {
+	const scope = { ...params, workbench: "1" };
+	if (visibleTerm(params.q ?? "") === undefined) return scope;
+	const { q, actor, history } = params;
+	const hits = await visibleHits(args => api<IPage>("events", { snapshot, ...args }, signal), snapshot,
+		{ q: q!, unit: "entity", workbench: "1", ...(actor && { actor }), ...(history && { history }) }, signal);
+	return { ...scope, q: "", visibleRows: JSON.stringify(hits.map(row => row.n)) };
 }
 
 /**
@@ -778,8 +860,17 @@ export function eventPage(snapshot: string, params: Record<string, string>, offs
  * @param signal 新查询或切入口时取消
  * @param entity 需要跨页揭示的原始端点
  */
-function readPage(snapshot: string, at: ILocation, offset: number, signal: AbortSignal, entity?: string) {
-	return eventPage(snapshot, scopeParams(at), offset, signal, entity);
+async function readPage(snap: ISnapshot, at: ILocation, offset: number, signal: AbortSignal, entity?: string) {
+	const snapshot = snap.id;
+	if (!snap.v3) return eventPage(snapshot, scopeParams(at), offset, signal, entity);
+	const params = await workbenchParams(snapshot, scopeParams(at), signal);
+	const ordinal = entity && entity === at.selected && at.anchor ? at.ordinal : undefined;
+	const page = await api<IPage>("events", { snapshot, ...params, unit: pageUnit(at), offset: String(offset), limit: String(visibleLimit),
+		...(entity && { entity }), ...(ordinal !== undefined && ordinal >= 0 ? { ordinal: String(ordinal) } :
+			entity && entity === at.selected && at.fact && { fact: at.fact }) }, signal);
+	const term = visibleTerm(at.query);
+	if (term !== undefined) for (const row of page.items) row.match = visibleMatch(row, term);
+	return page;
 }
 
 /**
@@ -799,7 +890,8 @@ function pageData(snap: ISnapshot, info: IOverview, result: IPage, query: string
 		for (const row of data.rows) data.chat.owner.set(row.id, head.id);
 	}
 	const { total, issues, issueTargets, issueBefore, issueAfter } = result;
-	data.page = { query, total, offset: result.offset ?? offset, issues, issueTargets, issueBefore, issueAfter };
+	data.page = { query, total, offset: result.offset ?? offset, issues, issueTargets, issueBefore, issueAfter,
+		counts: result.counts, executions: result.executions, aligned: result.aligned };
 	return data;
 }
 
@@ -833,7 +925,7 @@ export function changePage(offset: number, entity?: string, defer = false, jump?
 	/** 仅将尚未失效的这一页呈现给工作台，避免迟到的命中改变选择 */
 	async function next() {
 		try {
-			const result = await readPage(data!.snap.id, at, offset, signal, entity);
+			const result = await readPage(data!.snap, at, offset, signal, entity);
 			if (!same()) return;
 			const loaded = pageData(data!.snap, current().data!.info, result, at.query, offset);
 			// 搜索保留已知活动的真实前文，不用命中列表里的上一条消息推断上下文
@@ -855,7 +947,13 @@ export function changePage(offset: number, entity?: string, defer = false, jump?
 			update({ data: loaded, paging: false, endpointHits: pageHits(loaded), notice: undefined });
 			const now = current().at;
 			if (jump && result.items.length && now.selected === at.selected && now.jump === at.jump) {
-				select(result.items.at(jump === 1 ? 0 : -1)!.id, true);
+				// 同一载体可含多个执行，跨页时按尝试顺序而非原始实体下标定位
+				const id = result.executions?.at(jump === 1 ? 0 : -1);
+				const edge = jump === 1 ? 0 : -1;
+				const point = id ? result.items.flatMap(row => row.endpoints ?? []).find(p => p.canonical === id) :
+					result.items.at(edge)?.hits?.at(edge);
+				if (point) select(point.entity, true, { fact: point.fact, record: point.evidence[0] ?? 0 });
+				else select(result.items.at(edge)!.id, true);
 			} else if (entity && now.selected === entity && loaded.byId.has(entity)) {
 				if (at.anchor && loaded.byId.get(entity)?.anchor !== at.anchor) {
 					move({ selected: "", record: 0, version: undefined, anchor: undefined });
@@ -895,7 +993,7 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 		const at = location ?? current().at;
 		const paged = !pagesMode && snap.count > 2000;
 		const [result, info] = await Promise.all([
-			paged ? readPage(snap.id, at, 0, signal, at.selected) : pages(snap.id, "", signal),
+			paged ? readPage(snap, at, 0, signal, at.selected) : pages(snap.id, "", signal),
 			api<IOverview>("summary", { snapshot: snap.id, ...(paged && { compact: "1" }) }, signal),
 		]);
 		if (signal.aborted || entry !== current().at.entry) return;
@@ -911,7 +1009,12 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 			selected = read?.from ?? rows.find(r => (r.kind === "tool" || r.kind === "command") && chat.owner.has(r.id))?.id ?? "";
 		}
 		selected ||= (view === "conversation" ? chat.messages[0]?.id : rows[0]?.id) || "";
-		const lost = !!selected && (!byId.has(selected) || !!at.anchor && byId.get(selected)?.anchor !== at.anchor);
+		// 历史分支与行内位置独立于显示模式，实体内容变更或原位置消失时不得改选第一条事实
+		const row = byId.get(selected);
+		const point = at.ordinal === undefined ? undefined :
+			row?.endpoints?.find((item, index) => (item.ordinal ?? index) === at.ordinal);
+		const lost = !!selected && (!row || !!at.anchor && row.anchor !== at.anchor ||
+			at.ordinal !== undefined && (!at.anchor || !at.selected || !point || at.fact !== undefined && point.fact !== at.fact));
 
 		// 仅在主动切换会话成功后收起原抽屉，后台载入和重扫不打断插件浏览
 		const drawer = current().drawer;
@@ -919,7 +1022,7 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 			endpointHits: pageHits(data),
 			notice: lost ? () => w("thisLinkHasExpiredTheOriginalObject") : undefined });
 		move({ ...at, view, window: location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
-			record: lost ? 0 : at.record, version: lost ? undefined : at.version });
+			fact: lost ? undefined : point?.fact ?? at.fact, record: lost ? 0 : at.record, version: lost ? undefined : at.version });
 	} catch (e) {
 		if (!signal.aborted) update({ busy: false, stage: undefined, error: e instanceof DisplayError ? e.render : () => String((e as Error).message) });
 	} finally {
@@ -945,7 +1048,7 @@ export function open(entry: string, selected = "", checked?: ISnapshot) {
 	const next: ILocation = {
 		entry, selected, query: "", exceptions: false, panel: "details", view: selected ? "events" : "conversation", record: 0, folded: new Set(), expanded: new Map(), sort: "", eventMode: "operations", reveal: true,
 		side: "after", version: undefined, collapsed: undefined,
-		range: undefined, window: undefined, clock: undefined
+		range: undefined, window: undefined, clock: undefined, history: undefined, actor: undefined, fact: undefined
 	};
 	move(next, true);
 	void load(entry, next, checked);
@@ -1108,11 +1211,13 @@ export function boot() {
 		useViewport.setState(at.window, true);
 		const data = current().data;
 		if (at.entry === data?.snap.entry && at.anchor && (!data.page || data.byId.has(at.selected)) && data.byId.get(at.selected)?.anchor !== at.anchor) {
-			update({ at: { ...at, selected: "", record: 0, version: undefined, anchor: undefined }, drawer: undefined, notice: () => w("thisLinkHasExpiredTheOriginalObject") });
+			update({ at: { ...at, selected: "", fact: undefined, ordinal: undefined, record: 0, version: undefined, anchor: undefined },
+				drawer: undefined, notice: () => w("thisLinkHasExpiredTheOriginalObject") });
 			return;
 		}
 		update({ at, drawer: undefined });
 		if (at.entry !== data?.snap.entry) void load(at.entry, at);
+		else if (!target && at.ordinal !== undefined) void load(at.entry, at, data.snap);
 		else if (data?.page) changePage(0, at.selected);
 	});
 	if (pagesMode) return void startDemo();
@@ -1154,6 +1259,7 @@ export function boot() {
  * @param query 搜索词
  */
 export function useMatches(snapshot: string, query: string) {
+	const scope = useApp(s => JSON.stringify([s.at.history, s.at.actor, pageUnit(s.at) === "execution"]));
 	const page = useApp(s => s.data?.page && s.data.snap.id === snapshot ? s.data : undefined);
 	const term = visibleTerm(query);
 	const language = useLanguageVersion();
@@ -1200,7 +1306,7 @@ export function useMatches(snapshot: string, query: string) {
 			});
 		}, 180);
 		return () => { c.abort(); clearTimeout(timer); };
-	}, [snapshot, query, page, term]);
+	}, [snapshot, query, page, term, scope]);
 
 	// 同名查询在新快照内也要重新定位，避免沿用上一会话的命中标识
 	if (page) return { matches: hits, searching: !!paging };

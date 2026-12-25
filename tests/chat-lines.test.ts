@@ -15,11 +15,12 @@ import type { IRow } from "../packages/engine/protocol.ts";
  */
 function event(sequence: number, fields: Partial<IRow> = {}): IRow {
 	return { id: String(sequence), anchor: "test", type: "event", title: "记录", sequence, actor: "main",
-		kind: "claude.record", attributes: { sourceType: "last-prompt" }, ...fields };
+		kind: "sample.record", auxiliaryKind: fields.kind ? undefined : "metadata",
+		attributes: { sourceType: "last-prompt" }, ...fields };
 }
 
 test("辅助组按原始相邻关系和执行者划分，提醒的零余量与临时揭示不丢失", () => {
-	const reminder = event(2, { kind: "claude.attachment", attributes: { sourceType: "total_tokens_reminder", remainingTokens: 0 } });
+	const reminder = event(2, { kind: "sample.reminder", auxiliaryKind: "metadata", attributes: { remainingTokens: 0 } });
 	const lines = [event(0), event(1, { attributes: { sourceType: "atis-latch" } }), reminder, event(3, { actor: "child" }),
 		event(4, { outcome: "failed" }), event(5, { outcome: "cancelled" }), event(6), event(7), event(9)];
 	const warnings = new Set(["6"]);
@@ -37,11 +38,11 @@ test("辅助组按原始相邻关系和执行者划分，提醒的零余量与�
 });
 
 test("并行调用逆序返回保留原始定位，单端命中和非互指记录独立展示", () => {
-	const a = event(0, { kind: "tool", peerId: "3" });
-	const b = event(1, { kind: "tool", peerId: "2" });
-	const second = event(2, { kind: "tool.result", peerId: "1", outcome: "failed" });
-	const first = event(3, { kind: "tool.result", peerId: "0" });
-	const orphan = event(4, { kind: "tool.result", peerId: "0" });
+	const a = event(0, { kind: "tool", companions: ["3"] });
+	const b = event(1, { kind: "tool", companions: ["2"] });
+	const second = event(2, { kind: "tool.result", companions: ["1"], outcome: "failed" });
+	const first = event(3, { kind: "tool.result", companions: ["0"] });
+	const orphan = event(4, { kind: "tool.result", companions: ["0"] });
 	const view = compactLines([a, b, second, first, orphan], new Set(), new Set());
 	assert.deepEqual(view.items, [a, b, orphan]);
 	assert.equal(view.owners.get("2"), b.id);
@@ -73,7 +74,7 @@ test("Codex 列表只关联唯一返回，独立执行项、重复输出与遮�
 	publish(path, trace);
 	db = new IndexStore(path);
 	const { items } = await db.page("", 0, calls.length);
-	assert.deepEqual(items.map(row => row.peerId), ["2", undefined, "0", undefined, undefined, undefined]);
+	assert.deepEqual(items.map(row => row.companions), [["2"], undefined, ["0"], undefined, undefined, undefined]);
 	assert.equal(items[0]?.activity?.command?.description, "核对配置");
 	assert.equal(items[1]?.activity?.command?.agent, undefined);
 	assert.doesNotMatch(JSON.stringify(items), /hidden_sample/);

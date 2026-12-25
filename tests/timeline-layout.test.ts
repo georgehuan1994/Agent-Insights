@@ -226,6 +226,14 @@ test("执行条末端按真实坐标绘制和拾取，短条与密集条保留�
 	assert.deepEqual(pick(simple, 50), ["read-result"]);
 	assert.equal(hitTest(simple, 50, 30)?.entry.start, 50);
 	assert.deepEqual(pick(simple, 99), ["next"]);
+
+	// 中间回执在同一毫秒到达时保留双方候选，终回执仍可单独反查
+	const progress = render([{ ...pair("submit", 10, 90), markers: [entry("part1", 50), entry("part2", 50), entry("part3", 65)] }]);
+	assert.deepEqual(dots, [50, 50, 65, 90]);
+	assert.deepEqual(pick(progress, 50), ["part1", "part2"]);
+	assert.deepEqual(pick(progress, 65), ["part3"]);
+	assert.deepEqual(pick(progress, 90), ["submit-result"]);
+
 	const edge = render([pair("edge", 10, 100)]);
 	assert.deepEqual(dots, [100]);
 	assert.deepEqual(pick(edge, 99), ["edge-result"]);

@@ -123,7 +123,7 @@ test("M2 G02 多片段和重复交付只产生一个主结果，原始证据均�
 	assert.equal((await view.page("links", 0, 10)).filter(link => link.kind === "respondsTo").length, 3);
 });
 
-test("M2 G05/G20 只在直接提交和同一次尝试内联查，独立子请求保留层级", t => {
+test("M2 G05/G20 只在直接提交和同一次尝试内联查，独立子请求保留层级", async t => {
 	const first: TFact = { role: "execution", id: "first", lifecycle: "ended", unit: "command", evidence: [0],
 		start: clock(11), end: clock(13), action: { kind: "command.run", input: "first.ts" }, result: { outcome: "failed", output: "error_1" } };
 	const last: TFact = { ...first, id: "last", start: clock(14), end: clock(25),
@@ -145,6 +145,16 @@ test("M2 G05/G20 只在直接提交和同一次尝试内联查，独立子请求
 	assert.equal(store.operations({ q: "executionDuration:>10ms", unit: "execution" })?.items[0]?.id, "last");
 	assert.equal(store.operations({ q: "requestStatus:success executionStatus:failed" })?.total, 1);
 	assert.deepEqual(store.operations({ q: "output:error_1" })?.items[0]?.endpoints.map(row => [row.fact, row.evidence]), [["first", [0]]]);
+
+	// 工作台的平铺执行只展开真正匹配的尝试，反向定位以执行身份和原始事实为准
+	const conditions = await store.readingFilter("input:batch executionStatus:failed", {});
+	const failed = await store.readingPage({ ...conditions, unit: "execution" }, {}, 0, 1);
+	assert.deepEqual([failed.total, failed.executions, failed.items[0]?.id], [1, ["first"], "row1"]);
+	const all = await store.readingFilter("input:batch", {});
+	const lastPage = await store.readingPage({ ...all, unit: "execution" }, { entity: "row2" }, 0, 1, undefined, "last");
+	assert.deepEqual([lastPage.total, lastPage.offset, lastPage.executions], [2, 1, ["last"]]);
+	const disjoint = await store.readingFilter("input:last.ts executionStatus:failed", {});
+	assert.equal((await store.readingPage({ ...disjoint, unit: "execution" }, {}, 0, 1)).total, 0);
 
 	// 外层容器再明确提交两次，归属改为各自对应的子请求，父操作不继承任一子结果
 	const children = snapshot(t, staged([[call], [request("a", "one")], [request("b", "two")], [first], [last]], [
@@ -228,8 +238,8 @@ test("M2 G01/G13/G15 Claude 与替换 ID 的等价插件跨页保留逆序定位
 				assert.equal(a.total, 2);
 				assert.equal(a.items[0]?.hits?.[0]?.role, "invocation");
 				assert.equal(b.items[0]?.hits?.[0]?.role, "receipt");
-				assert.equal(a.items[0]?.peerId, b.items[0]?.id);
-				assert.equal(b.items[0]?.peerId, a.items[0]?.id);
+				assert.equal(a.items[0]?.endpoints?.[0]?.canonical, b.items[0]?.endpoints?.[0]?.respondsTo);
+				assert.equal(b.items[0]?.endpoints?.[0]?.terminal, true);
 				assert.deepEqual(store.endpoints(a.items[0]!.id), store.endpoints(b.items[0]!.id));
 			} else {
 				assert.equal(operations.length, 1);
@@ -250,7 +260,7 @@ test("M2 G01/G13/G15 Claude 与替换 ID 的等价插件跨页保留逆序定位
 	}
 });
 
-test("M2 G06/G13/G17 主请求排序不借用轮询，零耗时有效，异钟和逆序不补值，窗口不重配", t => {
+test("M2 G06/G13/G17 主请求排序不借用轮询，零耗时有效，异钟和逆序不补值，窗口不重配", async t => {
 	const poll = { ...request("poll", "probe"), mode: "poll" as const, at: clock(30) };
 	const other = { ...receipt("different"), at: { clock: "other", ms: 80 } };
 	const { store } = snapshot(t, staged([
@@ -267,6 +277,11 @@ test("M2 G06/G13/G17 主请求排序不借用轮询，零耗时有效，异钟�
 	assert.equal(store.operations({ q: "input:probe duration:28ms" })?.total, 1);
 	const window = { clock: "unix", start: 10, end: 20 };
 	const hit = store.operations({ q: "duration:10ms output:success_value", window })!.items[0]!;
+	const filter = await store.readingFilter("duration:10ms output:success_value", window);
+	const operations = await store.readingPage({ ...filter, unit: "operation" }, {}, 0, 1);
+	assert.equal(operations.total, 1);
+	assert.deepEqual(operations.items.map(item => [item.id, !!item.context]), [["row0", false], ["row1", true]]);
+	assert.deepEqual((await store.readingPage(filter, {}, 0, 2)).items.map(item => item.id), ["row0"]);
 	assert.deepEqual(hit.endpoints.map(row => [row.fact, row.context]), [["start", false], ["end", true]]);
 	assert.equal(store.operations({ q: "duration:10ms output:success_value", window, unit: "entity" })!.total, 1);
 	assert.equal(store.statistics({ window })?.facts.receipt, 1);

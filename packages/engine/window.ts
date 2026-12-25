@@ -4,6 +4,15 @@ import type { IQueryDatabase, TBinding } from "./snapshot-reader.js";
 
 /** 大入口的定位、范围和可选轻量行 */
 export interface IWindow {
+	/** 反向定位的实体内端点下标，从零开始 */
+	ordinal?: number;
+
+	/** 所选历史类别，all 包含全部历史 */
+	history?: string;
+
+	/** 指定的参与者，省略时包含全部 */
+	actor?: string;
+
 	/** 是否仅扫描摘要和快照内行号，不加载邻边 */
 	scan?: boolean;
 
@@ -125,8 +134,8 @@ export function windowRows(db: IQueryDatabase, options: IWindow, offset: number,
  */
 export function decorate(db: IQueryDatabase, page: IPage, options: IWindow) {
 	if (options.compact) {
-		page.items = page.items.map(({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, peerId, attributes }) =>
-			({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, peerId, attributes: {
+		page.items = page.items.map(({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, companions, endpoints, delegatedBy, scope, attributes }) =>
+			({ id, sequence, anchor, kind, type, title, titleMessage, actor, start, end, outcome, duration, clock, companions, endpoints, delegatedBy, scope, attributes: {
 				model: attributes?.model, timingEntity: attributes?.timingEntity, timingSource: attributes?.timingSource, callEntity: attributes?.callEntity,
 			} }));
 	} else {
@@ -145,19 +154,35 @@ export function decorate(db: IQueryDatabase, page: IPage, options: IWindow) {
  */
 export function timelinePage(db: IQueryDatabase, options: IWindow, limit: number): ITimelinePage {
 	if (!limit) throw new ContractError("query.range");
-	const clocks = db.prepare("SELECT DISTINCT clock FROM points WHERE start IS NOT NULL ORDER BY clock").all().map(row => String(row.clock));
+	// 先限制授权快照中的历史与参与者，计时层与顺序层共享同一筛选范围
+	const filters: string[] = [];
+	const bindings: TBinding[] = [];
+	if (options.history !== "all") {
+		filters.push("history=?");
+		bindings.push(options.history ?? "current");
+	}
+	if (options.actor) {
+		filters.push("actor=?");
+		bindings.push(options.actor);
+	}
+	const scope = filters.join(" AND ") || "1";
+	const timed = "(SELECT t.n,t.clock,t.start,t.end FROM timeline_points t JOIN points p USING(n) WHERE " + scope + ")";
+	const clocks = db.prepare("SELECT DISTINCT clock FROM " + timed + " ORDER BY clock").all(...bindings).map(row => String(row.clock));
 	if (!clocks.includes("sequence")) clocks.push("sequence");
-	const clock = options.clock ?? (clocks.includes("unix") ? "unix" : clocks[0]!);
+	const clock = options.clock && clocks.includes(options.clock) ? options.clock : clocks.includes("unix") ? "unix" : clocks[0]!;
 	const sequence = clock === "sequence";
-	const range = sequence ? db.prepare("SELECT min(seq) AS a,max(seq) AS b FROM points").get()!
-		: db.prepare("SELECT min(start) AS a,max(end) AS b FROM points WHERE clock=?").get(clock)!;
+	const table = sequence ? "(SELECT n,seq FROM points WHERE " + scope + ")" : timed;
+	const range = sequence ? db.prepare("SELECT min(seq) AS a,max(seq) AS b FROM " + table).get(...bindings)!
+		: db.prepare("SELECT min(start) AS a,max(end) AS b FROM " + table + " WHERE clock=?").get(...bindings, clock)!;
 	const start = Number(range.a), end = Number(range.b);
-	const left = options.start ?? start, right = options.end ?? end;
+	const changed = options.clock !== undefined && options.clock !== clock;
+	const left = changed ? start : options.start ?? start, right = changed ? end : options.end ?? end;
 	const { where, args } = bounds({ clock, start: left, end: right });
+	args.unshift(...bindings);
 	const column = sequence ? "seq" : "start";
 
 	// 稠密区域按时间分箱，范围变窄后自动切换到逐条坐标
-	const count = Number(db.prepare("SELECT count(*) AS total FROM points WHERE " + where).get(...args)!.total);
+	const visible = db.prepare("SELECT DISTINCT n FROM " + table + " WHERE " + where + " LIMIT ?").all(...args, limit + 1);
 
 	/**
 	 * 为携带读数的活动单独留出少量代表，避免固定节奏的输入恰好跳过整条指标轨
@@ -166,16 +191,17 @@ export function timelinePage(db: IQueryDatabase, options: IWindow, limit: number
 	 */
 	function sample(size: number, measured = false) {
 		const filter = measured ? " AND n IN (SELECT n FROM usage)" : "";
-		return db.prepare("SELECT min(n) AS n FROM points WHERE " + where + filter +
+		return db.prepare("SELECT min(n) AS n FROM " + table + " WHERE " + where + filter +
 			" GROUP BY CAST((max(" + column + ",?)-?)/? AS INTEGER) ORDER BY n LIMIT ?")
 			.all(...args, left, left, Math.max(Number.EPSILON, (right - left) / Math.max(1, size - 1)), size);
 	}
-	const measured = count > limit && limit >= 4 && db.prepare("SELECT 1 FROM usage LIMIT 1").get()
+	const measured = visible.length > limit && limit >= 4 && db.prepare("SELECT 1 FROM usage LIMIT 1").get()
 		? sample(Math.floor(limit / 4), true) : [];
-	const indices = count <= limit
-		? db.prepare("SELECT n FROM points WHERE " + where + " ORDER BY n").all(...args)
+	const indices = visible.length <= limit
+		? visible
 		: [...sample(limit - measured.length), ...measured];
-	const selected = options.entity && db.prepare("SELECT n FROM activity WHERE id=?").get(options.entity);
+	const selected = options.entity && db.prepare("SELECT n FROM points WHERE n=(SELECT n FROM activity WHERE id=?) AND " + scope)
+		.get(options.entity, ...bindings);
 	if (selected && !indices.some(row => row.n === selected.n)) {
 		if (indices.length === limit) indices.pop();
 		indices.push(selected);

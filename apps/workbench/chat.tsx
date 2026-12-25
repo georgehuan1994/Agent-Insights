@@ -6,6 +6,8 @@ import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { GapButton, MatchExcerpt, type ISearchContext } from "./search.tsx";
 import { searchLines, type TChatLine } from "./search-results.ts";
 import { compactLines } from "./chat-lines.ts";
+import { operationStep, expandableOperation, primaryPoint, resultPoint, type IReadingOperation } from "./operation-members.ts";
+import { InferredNotice, ReadingPoints, WindowContext } from "./reading-points.tsx";
 import { eventExcerpt } from "./event-search.ts";
 import { ActivityBody, activityHeading } from "./activity-summary.tsx";
 import { activityLabel, activityParts, failureKey, failuresIn, messageLabel, messageRole, oneLine, pinnedMessages, processSummary, readingRows, visibleLines, type IConversation, type IProcessGroup, type IReadingContext } from "./conversation.ts";
@@ -82,13 +84,13 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 	const [, full, error] = useDetail(snapshot, reading ? row.id : "");
 	const body = full?.entity.text ?? row.text;
 	const user = messageRole(row) === "user";
-	const phase = row.attributes?.phase;
+	const stage = row.message?.stage;
 	const { imageCount, documentCount } = row.attributes ?? {};
 	const attachments = [
 		typeof imageCount === "number" && imageCount > 0 && quantity("images", imageCount),
 		typeof documentCount === "number" && documentCount > 0 && quantity("documents", documentCount)
 	].filter(Boolean).join("、");
-	const tone = user ? "user" : phase === "final_answer" ? "final" : phase === "commentary" ? "commentary" : "assistant";
+	const tone = user ? "user" : stage === "final" ? "final" : stage === "progress" ? "commentary" : "assistant";
 	return <article className={"message " + tone} aria-current={current} data-entity={row.id} data-search={match ? "hit" : nearby ? "near" : undefined}
 		aria-busy={reading && !full && !error || undefined} onClick={e => {
 		// 复制正文时不移动焦点，也不切换右侧详情
@@ -174,12 +176,12 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
  * 在同一虚拟行内展示操作和回执，保留独立的证据、搜索命中和键盘入口
  * @param props 发起活动、可见回执及当前阅读状态
  */
-function Operation({ row, result, chat, selected, search, stripe, outside, expanded, onToggle }: {
-	/** 操作或没有可见调用的独立结果 */
-	row: IRow;
+function Operation({ row, result, members, chat, selected, search, stripe, outside, expanded, onToggle, details, onDetails }: IReadingOperation & {
+	/** 是否展开本次操作的其他端点 */
+	details: boolean;
 
-	/** 可与当前调用唯一配对的返回活动 */
-	result?: IRow;
+	/** 切换操作内的控制请求、尝试及其他证据 */
+	onDetails: () => void;
 
 	/** 当前会话的主线和代理归属 */
 	chat: IConversation;
@@ -202,38 +204,49 @@ function Operation({ row, result, chat, selected, search, stripe, outside, expan
 	/** 切换命令预览 */
 	onToggle: () => void;
 }) {
+	const fact = useApp(s => s.at.fact);
+	const operation = { row, result, members };
+	const primary = primaryPoint(row);
+	const terminal = resultPoint(operation);
 	const heading = activityHeading(row);
 	const match = search?.matches.get(row.id);
-	const response = result && search?.matches.get(result.id);
-	const active = selected === row.id;
-	const returned = selected === result?.id;
+	const response = result && result !== row ? search?.matches.get(result.id) : undefined;
+	const active = selected === row.id && (!fact || fact === primary?.fact);
+	const returned = selected === result?.id && (fact ? fact === terminal?.fact : result !== row);
+	const inside = !active && !returned && (row.id === selected || members?.some(child => child.id === selected));
+	const extras = [row, ...members ?? []].reduce((sum, child) => sum + (child.endpoints?.length || 1), 0) - (result ? 2 : 1);
+	const opened = details || !!inside || !!members?.some(child => child !== result && search?.matches.has(child.id));
+	const length = primary ? primary.durationMs ?? primary.executionMs : elapsed(row);
+	const outcome = primary?.outcome ?? row.outcome;
 	const receipt = result && activityParts(result, chat);
 	const preview = receipt?.preview || receipt?.protection;
 	const state = match ? "hit" : search ? "near" : undefined;
 	const caption = <>{groups[group(row)]![1]}<ActivityCaption row={row} chat={chat} heading={heading}/>
-		{outside && <small className="outside">{w("outsideFilter")}</small>}
-		{elapsed(row) !== undefined && <small className="mono">{duration(elapsed(row))}</small>}
-		{row.outcome && <Status value={row.outcome}/>}
+		{primary?.context || row.context ? <WindowContext/> : outside && <small className="outside">{w("outsideFilter")}</small>}
+		{length !== undefined && <small className="mono">{duration(length)}</small>}
+		{primary?.conflict || outcome === "conflict" ? <small>{w("resultConflict")}</small> : outcome && <Status value={outcome}/>}
 		<small className="mono">{time(row)}</small>
 	</>;
 
 	/**
 	 * 展示本次点击的原始记录，避免仅复制路径时改变检查器
 	 * @param id 调用或回执的原始活动标识
+	 * @param response 是否选择当前请求独立或内联的终回执
 	 */
-	function open(id: string) {
+	function open(id: string, response = false) {
 		if (!window.getSelection()?.isCollapsed) return;
-		select(id, false, { panel: "details" });
+		const point = response ? terminal : primary;
+		select(id, false, { panel: "details", ...(point && { fact: point.fact, record: point.evidence[0] ?? 0 }) });
 		inspect();
 	}
 
 	// 普通协议行沿用紧凑的单行排版
-	if (!result && !heading) return <button className="process-activity" data-entity={row.id} aria-current={active}
+	if (!result && !heading && !extras) return <button className="process-activity" data-entity={row.id} aria-current={active}
 		title={activityLabel(row, chat)} data-search={state} data-stripe={stripe} data-child={chat.delegated.has(row.id)}
 		onClick={() => open(row.id)}>{caption}<MatchExcerpt match={match}/></button>;
 
 	// 标题、命令展开控件和回执各自接收焦点，不在按钮中嵌套按钮
-	return <div className="process-activity operation" data-entity={returned ? selected : row.id} aria-current={active || returned}
+	return <div className="process-activity operation" data-entity={returned || inside ? selected : row.id} aria-current={active || returned || !!inside}
 		data-stripe={stripe} data-child={chat.delegated.has(row.id)} data-search={result ? undefined : state}>
 		<div className="operation-main" data-search={result ? state : undefined} aria-current={active} onClick={() => open(row.id)}>
 			<button className="operation-title" title={activityLabel(row, chat)} data-request={row.id}>{caption}</button>
@@ -241,8 +254,9 @@ function Operation({ row, result, chat, selected, search, stripe, outside, expan
 			<MatchExcerpt match={eventExcerpt(row, match)}/>
 		</div>
 		{result && <button className="operation-result" data-result={result.id} aria-current={returned}
-			title={activityLabel(result, chat)} data-search={response ? "hit" : search ? "near" : undefined} onClick={() => open(result.id)}>
-			<span className="operation-return" data-outcome={result.outcome}>
+			title={activityLabel(result, chat)} data-search={response ? "hit" : search ? "near" : undefined} onClick={() => open(result.id, true)}>
+			<span className="operation-return" data-outcome={terminal?.outcome ?? result.outcome}>
+				{(terminal?.context || result.context) && <WindowContext/>}
 				<span>{w("result")}</span>
 				{preview && <span className="activity-preview truncate">{preview}</span>}
 				{typeof result.attributes?.exitCode === "number" && <span>{tr("web.commandExit", "退出码 {code}", "Exit {code}", { code: result.attributes.exitCode })}</span>}
@@ -251,6 +265,14 @@ function Operation({ row, result, chat, selected, search, stripe, outside, expan
 			{/* 回执中再次出现同一路径时保留命中状态，原文只在调用侧高亮一次 */}
 			<MatchExcerpt match={match && response?.field === "receipt" ? eventExcerpt(row, response) : response}/>
 		</button>}
+		<InferredNotice {...operation}/>
+		{extras > 0 && <>
+			<button type="button" className="operation-more" aria-expanded={opened} aria-disabled={opened && !details || undefined}
+				onClick={() => { if (!opened || details) onDetails(); }}>
+				{opened ? <CaretDown/> : <CaretRight/>}{tr("web.extraOperationPoints", "其他端点 · {count}", "Other endpoints · {count}", { count: extras })}
+			</button>
+			{opened && <ReadingPoints {...operation} chat={chat} inChat matches={search?.matches}/>}
+		</>}
 	</div>;
 }
 
@@ -283,11 +305,12 @@ export function Chat({ data, hits, searching, search }: {
 	const selected = at.selected;
 	const [auxiliary, setAuxiliary] = useState<ReadonlySet<string>>(new Set());
 	const [commands, setCommands] = useState<ReadonlySet<string>>(new Set());
+	const [details, setDetails] = useState<ReadonlySet<string>>(new Set());
 	const warnings = useMemo(() => new Set(data.info.diagnostics.filter(d => d.entity && d.severity !== "info").map(d => d.entity!)), [data.info]);
 	const reveal = at.reveal ? selected : at.reading;
 	const queryHits = at.query.trim() ? hits : undefined;
-	const { items, results, owners } = useMemo(() => compactLines(lines, auxiliary, warnings, queryHits, reveal),
-		[lines, auxiliary, warnings, queryHits, reveal]);
+	const { items, results, members, owners } = useMemo(() => compactLines(lines, auxiliary, warnings, queryHits, reveal, at.inferred),
+		[lines, auxiliary, warnings, queryHits, reveal, at.inferred]);
 
 	/**
 	 * 只改变当前视图的展开状态，虚拟行离屏后再次挂载仍保持用户的选择
@@ -401,12 +424,12 @@ export function Chat({ data, hits, searching, search }: {
 		} else if (search && at.query !== last.current?.query) {
 			// 输入只定位到第一处可见命中，保持现有详情选择，回车后再切换
 			const first = current >= 0 && hits.has(selected) ? current :
-				items.findIndex(item => "kind" in item && (hits.has(item.id) || hits.has(results.get(item.id)?.id ?? "")));
+				items.findIndex(item => "kind" in item && (hits.has(item.id) || members.get(item.id)?.some(child => hits.has(child.id))));
 			if (first >= 0) list.scrollToIndex(first, { align: "auto" });
 		} else if (last.current?.selected !== selected || last.current.jump !== at.jump) {
 			// 长消息可能已占满视口，主动跳转时仍需回到消息标题
 			if (current >= 0) {
-				if (owners.has(selected) || results.has(selected)) pendingPart.current = selected;
+				if (owners.has(selected) || results.has(selected) || at.fact) pendingPart.current = selected;
 				list.scrollToIndex(current, { align: at.reveal && !chat.owner.has(selected) ? "start" : "auto" });
 			} else list.scrollToOffset(0);
 		}
@@ -417,7 +440,7 @@ export function Chat({ data, hits, searching, search }: {
 		// 展开的长命令可能超过整个视口，定位回执时等虚拟行挂载后只滚动到实际选中的一端
 		const node = scroller.current;
 		if (node && pendingPart.current === selected) {
-			const part = node.querySelector<HTMLElement>(".operation-result[aria-current=true],.operation-main[aria-current=true] .operation-title");
+			const part = node.querySelector<HTMLElement>(".operation-result[aria-current=true],.operation-main[aria-current=true] .operation-title,.event-evidence button[aria-current=true]");
 			if (part) {
 				pendingPart.current = undefined;
 				const bounds = node.getBoundingClientRect();
@@ -468,10 +491,13 @@ export function Chat({ data, hits, searching, search }: {
 			if (isOpen(item.id) !== (event.key === "ArrowRight")) toggle(item.id);
 			return;
 		}
-		if (item && "kind" in item && results.has(item.id) && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+		if (item && "kind" in item && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+			const operation = { row: item, members: members.get(item.id), result: results.get(item.id) };
+			if (!expandableOperation(operation)) return;
 			event.preventDefault();
 			scroller.current?.focus({ preventScroll: true });
-			select(event.key === "ArrowLeft" ? item.id : results.get(item.id)!.id);
+			const { id, fact, record } = operationStep(operation, selected, at.fact, event.key === "ArrowRight");
+			select(id, false, { fact, record });
 			return;
 		}
 		if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -523,7 +549,7 @@ export function Chat({ data, hits, searching, search }: {
 
 				// 执行段本身没有实体，用当前收起的选中项或首条真实活动关联事件页
 				const anchor = "activities" in item ?
-					v.index === current ? selected : item.activities[0]?.id : result?.id === selected ? selected : item.id;
+					v.index === current ? selected : item.activities[0]?.id : owners.get(selected) === item.id ? selected : item.id;
 
 				// 按可见序列的实际行号交替底色，避免虚拟滚动回收前面的行时整屏变色
 				const stripe = v.index % 2 === 1;
@@ -533,7 +559,8 @@ export function Chat({ data, hits, searching, search }: {
 						<Process block={item} hits={hits} chat={chat} matches={search?.matches} open={isOpen(item.id)} toggle={() => toggle(item.id)}
 							selected={item.id === currentGroup ? selected : undefined}/> :
 						!chat.owner.has(item.id) ? <Message row={item} current={active} snapshot={data.snap.id} match={match} nearby={!!search && !match}/> :
-						<Operation row={item} result={result} selected={selected} chat={chat} stripe={stripe} search={search}
+						<Operation row={item} result={result} members={members.get(item.id)} selected={selected} chat={chat} stripe={stripe} search={search}
+							details={details.has(item.id)} onDetails={() => setDetails(toggled(details, item.id))}
 							outside={!hits.has(item.id) && (!search || !!allowed && !allowed.has(item.id))}
 							expanded={commands.has(item.id)} onToggle={() => setCommands(toggled(commands, item.id))}/>}
 				</div>;

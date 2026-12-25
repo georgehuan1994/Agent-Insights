@@ -459,7 +459,8 @@ export class Workspace {
 			signal.throwIfAborted();
 			throw new BuildError("read", "source.changed");
 		}
-		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size, metrics };
+		const snap = { id, entry: target.key, v3: target.source.meta?.apiVersion === 2, count,
+			elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size, metrics };
 		const cached: ICached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
 			version, checked: { entry: target.entry, stamps, result: { changed: false } },
 			generation: this.generation, readers: 0, analyses: new Map() };

@@ -10,6 +10,7 @@ import { Workspace } from "../../packages/engine/workspace.js";
 import { BuildError } from "../../packages/engine/process.js";
 import { operationPage, type IOperationQuery } from "../../packages/engine/operation-query.js";
 import { statistics } from "../../packages/engine/statistics.js";
+import { workbenchStats } from "../../packages/engine/workbench-stats.js";
 
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
 const language = new AsyncLocalStorage<ReturnType<typeof localeContext>>();
@@ -57,7 +58,7 @@ function size(raw: string | null, fallback: number, max: number) {
 function operationOptions(params: URLSearchParams): IOperationQuery {
 	const unit = params.get("unit") ?? "operation";
 	const sort = params.get("sort") ?? undefined;
-	const history = params.getAll("history");
+	const history = params.getAll("history").flatMap(value => value === "all" ? ["current", "inherited", "superseded", "unknown"] : [value]);
 	if (unit !== "operation" && unit !== "entity" && unit !== "execution") throw new ContractError("query.unit");
 	if (sort !== undefined && sort !== "duration" && sort !== "reportedDuration" && sort !== "executionDuration") throw new ContractError("query.sort");
 	if (!history.every(h => h === "current" || h === "inherited" || h === "superseded" || h === "unknown")) throw new ContractError("query.history");
@@ -83,8 +84,9 @@ function operationOptions(params: URLSearchParams): IOperationQuery {
  * @param workspace 拥有当前索引的工作区
  * @param url 仅含不透明入口键和对象键的查询
  * @param response 当前响应
+ * @param visible 显示语言检索的快照内行号，禁止作为 SQL 文本
  */
-async function query(workspace: Workspace, url: URL, response: ServerResponse) {
+async function query(workspace: Workspace, url: URL, response: ServerResponse, visible?: number[]) {
 	const params = url.searchParams;
 	const route = url.pathname.slice(5);
 	if (route === "progress") return workspace.status(params.get("entry") ?? "");
@@ -105,10 +107,33 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 	const { store } = cached;
 	const compact = params.get("compact") === "1";
 	const window = {
+		ordinal: params.has("ordinal") ? size(params.get("ordinal"), 0, 1e9) : undefined,
+		history: params.get("history") ?? undefined, actor: params.get("actor") ?? undefined,
 		compact, issues: params.get("issues") === "1", entity: params.get("entity") ?? undefined,
 		clock: params.get("clock") ?? undefined, start: params.has("start") ? Number(params.get("start")) : undefined,
 		end: params.has("end") ? Number(params.get("end")) : undefined,
 	};
+	// 原文条件、参与者与历史只筛选身份，不重新建立关系，窗口时点由返回单位决定
+	if (cached.snap.v3 && params.get("workbench") === "1" && (route === "events" || route === "statistics")) {
+		const request = new AbortController();
+		response.once("close", () => request.abort());
+		const { signal } = request;
+		cached.readers++;
+		try {
+			const options = operationOptions(params);
+			const filter = await store.readingFilter(options.q ?? "", window, visible, signal);
+			if (route === "statistics") {
+				const { entities, facts } = await store.readingMatches(filter, signal);
+				signal.throwIfAborted();
+				return workbenchStats(store.projection()!, options, entities, facts, params);
+			}
+			filter.unit = options.unit!;
+			return await store.readingPage(filter, { ...window, scan: params.get("scan") === "1" }, options.offset!, options.limit!,
+				signal, params.get("fact") ?? undefined, options.q);
+		} finally {
+			cached.readers--;
+		}
+	}
 	switch (route) {
 		case "changes": return workspace.changes(cached);
 		case "summary": return workspace.summary(cached, compact);
@@ -170,7 +195,7 @@ async function body(req: IncomingMessage, route: string): Promise<unknown> {
 	const upload = route === "upload" || route === "language-upload";
 	const type = req.headers["content-type"]?.split(";")[0]?.trim();
 	if (type !== (upload ? "application/octet-stream" : "application/json")) throw new Error(tr("cli.server.type", "不支持此请求格式", "Unsupported content type."));
-	const limit = route === "language-upload" ? languageLimit : upload ? 16 * 1024 * 1024 : 16 * 1024;
+	const limit = route === "language-upload" ? languageLimit : upload || route === "positions" ? 16 * 1024 * 1024 : 16 * 1024;
 	const chunks: Buffer[] = [];
 	let size = 0;
 	for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -233,7 +258,14 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 			res.setHeader("Content-Type", "application/json; charset=utf-8");
 			const route = url.pathname.slice(5);
 			let data: unknown;
-			if (write) {
+			if (write && (route === "statistics" || route === "events") && url.searchParams.get("workbench") === "1") {
+				// 大量行号通过同源请求体传输，只允许严格递增的非负位置，不在服务端持久化
+				const positions = await body(req, "positions");
+				if (!Array.isArray(positions) || positions.some((n, i) => !Number.isSafeInteger(n) || n < 0 || i && n <= positions[i - 1])) {
+					throw new ContractError("query.range");
+				}
+				data = await query(workspace, url, res, positions);
+			} else if (write) {
 				if (!service || !/^\/api\/(visible|plugin|upload|language|language-upload|settings|update)$/.test(url.pathname)) return res.writeHead(403).end();
 				const input = await body(req, route);
 				if (route === "visible") data = service.pulse();

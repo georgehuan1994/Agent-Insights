@@ -105,8 +105,9 @@ function aggregate(group: IMeasurementGroup) {
  * @param rows 保留原始主体的候选读数
  * @param sources 主体实体到来源实例的映射，避免不同来源偶然复用同一个去重键
  * @param window 可选的同钟半开时间区间
+ * @param subjects 查询限定的原始主体，在更正之后匹配，避免重新计入已撤销的旧值
  */
-export function measurements(rows: IMeasurementV2[], sources: Map<string, string>, window?: IStatsOptions["window"]) {
+export function measurements(rows: IMeasurementV2[], sources: Map<string, string>, window?: IStatsOptions["window"], subjects?: ReadonlySet<string>) {
 	const partitions = new Map<string, Map<string, IMeasurementV2[]>>();
 	for (const row of rows) {
 		const key = JSON.stringify([sources.get(row.subject), row.metric, row.unit, row.mode, row.scope]);
@@ -130,8 +131,8 @@ export function measurements(rows: IMeasurementV2[], sources: Map<string, string
 			const entries = partition.get(id)!.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 			const reading = corrected(entries);
 			if (reading) {
-				if (included(reading.at)) group.readings.push(reading);
-			} else if (entries.some(row => included(row.at))) group.conflicts.push(entries.map(row => row.id));
+				if ((!subjects || subjects.has(reading.subject)) && included(reading.at)) group.readings.push(reading);
+			} else if (entries.some(row => (!subjects || subjects.has(row.subject)) && included(row.at))) group.conflicts.push(entries.map(row => row.id));
 		}
 		if (!group.readings.length && !group.conflicts.length) continue;
 		aggregate(group);

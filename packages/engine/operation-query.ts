@@ -182,7 +182,7 @@ function match(row: IEndpoint, fact: TFact, entity: IEntityV2, term: ISearchTerm
 		case "executionstatus": return fact.role === "execution" ? exact(row.outcome) : undefined;
 		case "status": return exact(row.outcome);
 		case "role": return exact(fact.role);
-		case "action": return exact(action?.kind);
+		case "action": return exact(action?.kind) ?? intents.find(value => exact(value));
 		case "effect": return fact.role === "effect" ? exact(fact.change) : undefined;
 		case "actor": return exact(entity.actor);
 		case "agent": candidates = [entity.actor]; break;

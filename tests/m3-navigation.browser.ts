@@ -113,10 +113,16 @@ test("M3 首屏只读一页，远端命中可跨页定位，检查器按需展�
 	const { page, requests, errors, url } = await fixture(t);
 	await page.goto(url);
 	await page.locator('#detail[data-ready-entity="large-1"][data-compact]').waitFor();
-	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
 	const events = requests.filter(item => item.pathname === "/api/events");
 	assert.equal(events.length, 1);
 	assert.equal(events[0]?.searchParams.get("limit"), "200");
+
+	// 切换分页单位可按需取一页，不能预取第二页或整份快照
+	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
+	const sequence = requests.filter(item => item.pathname === "/api/events");
+	assert.ok(sequence.length <= events.length + 1);
+	assert.ok(sequence.every(item => item.searchParams.get("limit") === "200" && item.searchParams.get("offset") === "0"));
+	assert.equal(sequence.at(-1)?.searchParams.get("unit"), "entity");
 	assert.ok(requests.some(item => item.pathname === "/api/summary" && item.searchParams.has("compact")));
 	assert.equal(requests.some(item => item.pathname === "/api/inspect" && !item.searchParams.has("compact")), false);
 	assert.doesNotMatch(await page.locator("#detail").innerText(), /long-trailer/);
@@ -131,7 +137,7 @@ test("M3 首屏只读一页，远端命中可跨页定位，检查器按需展�
 	});
 	await page.getByRole("button", { name: "放大", exact: true }).click();
 	assert.equal((await layer).status(), 200);
-	assert.equal(requests.filter(item => item.pathname === "/api/events").length, 1);
+	assert.equal(requests.filter(item => item.pathname === "/api/events").length, sequence.length);
 
 	// 页码跳转及筛选都由快照返回全局总数，清除筛选后恢复所选实体的所在页
 	await page.locator("[data-page-next]").click();
@@ -151,12 +157,13 @@ test("M3 首屏只读一页，远端命中可跨页定位，检查器按需展�
 	await page.locator('#events .event[aria-selected="true"][data-entity="large-2401"]').waitFor();
 	assert.equal(await page.getByRole("spinbutton", { name: "跳转页码" }).inputValue(), "13");
 
-	// 统计使用完整范围，只有显式进入时才请求统计与文件视图所需的紧凑行
+	// 工作台只下载规范统计结果，不再逐页拉取紧凑行自行计数
 	const compact = () => requests.filter(item => item.pathname === "/api/events" && item.searchParams.has("compact"));
 	assert.equal(compact().length, 0);
 	await page.getByRole("tab", { name: "统计", exact: true }).click();
 	await page.locator("#events.stats .bar").first().filter({ hasText: /2,?401/ }).waitFor();
-	assert.deepEqual(compact().map(item => item.searchParams.get("offset")), ["0", "2000"]);
+	assert.equal(compact().length, 0);
+	assert.ok(requests.some(item => item.pathname === "/api/statistics" && item.searchParams.get("workbench") === "1"));
 	assert.deepEqual(errors, []);
 });
 
@@ -205,7 +212,7 @@ test("M3 异常按全局代表循环跨页，跨页联合命中的两个端点�
 	assert.deepEqual(errors, []);
 });
 
-test("M3 统计轮询完整概览直至分析完成，保留已读的紧凑行", { timeout: 35_000 }, async t => {
+test("M3 统计轮询完整概览直至分析完成，保留已读的规范统计", { timeout: 35_000 }, async t => {
 	const { page, url, requests, errors } = await fixture(t);
 	let summaries = 0;
 	await page.route("**/api/summary?*", async route => {
@@ -225,8 +232,8 @@ test("M3 统计轮询完整概览直至分析完成，保留已读的紧凑行",
 	await page.locator("#events.stats").getByText("pending-fixture", { exact: true }).waitFor();
 	await page.locator("#events.stats").getByText("finished-fixture", { exact: true }).waitFor();
 	assert.equal(summaries, 2);
-	assert.deepEqual(requests.filter(item => item.pathname === "/api/events" && item.searchParams.has("compact"))
-		.map(item => item.searchParams.get("offset")), ["0", "2000"]);
+	assert.equal(requests.filter(item => item.pathname === "/api/events" && item.searchParams.has("compact")).length, 0);
+	assert.equal(requests.filter(item => item.pathname === "/api/statistics" && item.searchParams.get("part") === "summary").length, 1);
 	assert.deepEqual(errors, []);
 });
 

@@ -43,14 +43,10 @@ export function visibleMatch(row: IRow, term: string): IRowMatch | undefined {
  * @param read 使用固定快照、范围和取消信号的分页请求
  * @param snapshot 已发布的快照标识
  * @param params 筛选范围与查询表达式
- * @param offset 请求的零基偏移
- * @param size 当前视图每页行数上限
  * @param signal 切换入口、查询或地区时取消
- * @param entity 可选的跨页定位目标
- * @param compact 是否只读取统计和文件视图所需的字段
  */
-export async function visiblePage(read: (args: Record<string, string>) => Promise<IPage>, snapshot: string,
-	params: Record<string, string>, offset: number, size: number, signal: AbortSignal, entity?: string, compact = false): Promise<IPage> {
+export async function visibleHits(read: (args: Record<string, string>) => Promise<IPage>, snapshot: string,
+	params: Record<string, string>, signal: AbortSignal): Promise<IVisibleHit[]> {
 	const revision = getLocaleRevision();
 	const term = visibleTerm(params.q ?? "") ?? "";
 	const key = JSON.stringify([snapshot, revision, new URLSearchParams(params).toString()]);
@@ -60,7 +56,7 @@ export async function visiblePage(read: (args: Record<string, string>) => Promis
 		while (true) {
 			const page = await read({ ...params, q: "", scan: "1", offset: String(from), limit: "1000" });
 			signal.throwIfAborted();
-			if (revision !== getLocaleRevision()) return visiblePage(read, snapshot, params, offset, size, signal, entity, compact);
+			if (revision !== getLocaleRevision()) return visibleHits(read, snapshot, params, signal);
 			for (const [i, row] of page.items.entries()) {
 				if (visibleMatch(row, term)) hits.push({ n: page.positions![i]!, id: row.id,
 					failure: row.outcome === "failed" || row.outcome === "denied" ? failureKey(row) : undefined });
@@ -72,6 +68,25 @@ export async function visiblePage(read: (args: Record<string, string>) => Promis
 	}
 
 	// 可见命中的排序与快照一致，优先定位异常的调用，允许仅命中回执
+	return hits;
+}
+
+/**
+ * 从命中的全量位置中回取本页活动
+ * @param read 快照分页请求
+ * @param snapshot 固定快照
+ * @param params 查询与范围
+ * @param offset 请求的零基偏移
+ * @param size 当前视图每页行数上限
+ * @param signal 切换入口、查询或地区时取消
+ * @param entity 可选的跨页定位目标
+ * @param compact 是否只读取统计和文件视图所需的字段
+ */
+export async function visiblePage(read: (args: Record<string, string>) => Promise<IPage>, snapshot: string,
+	params: Record<string, string>, offset: number, size: number, signal: AbortSignal, entity?: string, compact = false): Promise<IPage> {
+	const revision = getLocaleRevision();
+	const term = visibleTerm(params.q ?? "") ?? "";
+	const hits = await visibleHits(read, snapshot, params, signal);
 	const limit = Math.min(1000, size);
 	const index = entity ? hits.findIndex(hit => hit.id === entity) : -1;
 	if (index >= 0) offset = Math.floor(index / limit) * limit;

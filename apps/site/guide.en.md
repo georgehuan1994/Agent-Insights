@@ -45,9 +45,10 @@ Personal sessions open in “Conversation” at the first message of the main th
 
 - Search previews of questions and replies in the **Message list**. Select “Include progress” to include the assistant’s progress messages from the conversation. The timeline marks user messages with ◆ and assistant messages with ●. Click overlapping markers to choose a message.
 - As you scroll through **Conversation**, the current question and latest assistant message stay at the top once their headings scroll out of view. Click either preview to jump back to the message.
-- Expand an **activity group** between messages to see commands, tool calls, and subagent records. A tool request and its uniquely matched result appear together. Click the title to inspect the request or “Result” below it to inspect the response. Collapsing the group keeps the selected activity in the inspector.
-- **Events** opens in **Operations**, ordered by start time. Each request shares a row with its uniquely matched response. The result column shows one detail, such as the lines read, match count, or current task status. A check mark indicates success when there’s no summary. Errors appear directly in the row. Click a result or check mark to inspect the response, or expand the row to compare timestamps, record numbers, and summaries.
-- Switch to **Sequence** to check which concurrent call finished first. Each request ↗ and its response ↙ appear on separate rows with the same request number. Switching views keeps your selection. Use the tree view button to inspect parent and child events or collapse the activities following a message.
+- Expand an **activity group** between messages to see commands, tool calls, and subagent records. You can expand a request to inspect its linked attempts and responses. Click the title to inspect the request or “Result” below it to inspect the response. Collapsing the group keeps the selected activity in the inspector.
+- **Events** opens in **Operations**, ordered by start time. A row groups a request with the attempts and responses linked to it. The result column shows one detail, such as the lines read, match count, or current task status. A check mark indicates success when there’s no summary. Errors appear directly in the row. Click a result or check mark to inspect the response, or expand the row to compare timestamps, record numbers, and summaries.
+- Switch to **Sequence** to check which concurrent call finished first. Each source record has one row. Requests and responses in the same record remain individually selectable. Switching views keeps your selection. Use the tree view button to inspect parent and child events or collapse the activities following a message.
+- Switch to **Executions** to see documented attempts. If an attempt fails and a later attempt succeeds under the same request, `executionStatus:failed` finds the failed attempt. Use “Scope and grouping” to select a history or participant, or to separate inferred links.
 
 In “Conversation” and “Operations”, consecutive auxiliary records such as token balance reminders stay collapsed until you expand them or a search matches them. Full paths wrap below the action. Common commands and simple combinations show a summary and a one-line preview. For example, `git diff --stat` appears as “View file statistics for unstaged changes”. “Agent description” identifies a summary supplied by the assistant. Click “Expand” beside a long command to check the recorded command in place.
 
@@ -65,11 +66,11 @@ In “TAA ghosting when the render resolution changes”, press `Ctrl+F` and try
 | `output:-320` | The result containing `[-320, -180]` |
 | `command:python3 output:-320` | Two matches for the same call, one in the request containing `python3` and one in the result containing `-320` |
 
-Press `Enter` to switch between the request and the result. The example opens on the result and shows `2 / 2`. Click “View details” to check the command that calculated the offset. Close the details panel and replace `python3` with `ctest`, keeping `output:-320`. The terms now occur in different calls, so the match count should drop to 0.
+Press `Enter` to switch between the request and the result. The list counts one operation and opens on the result, the second of two matching endpoints. Click “View details” to check the command that calculated the offset. Close the details panel and replace `python3` with `ctest`, keeping `output:-320`. The terms now occur in different calls, so the match count should drop to 0.
 
 [Try activity search](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search)
 
-A keyword found only in the input matches the request. A keyword found only in the output matches the result. A combined query can match fields across records that belong to the same confirmed call. The counter tracks the locations you can visit, so two matches can point to a single operation.
+A keyword found only in the input matches the request. A keyword found only in the output matches the result. A combined query can match fields across records that belong to the same confirmed call. The counter uses the selected view’s unit. This example counts as one operation or two chronological records. The execution view counts only attempts supported by execution evidence.
 
 ### Read matches in context
 

@@ -28,7 +28,7 @@ test("M0 Claude A2 G01/G15 并行读取逆序返回，拒绝不产生读取，�
 
 	// V3 保留当前正确配对，I=2、R=2、F=1，原始请求上限与实际响应范围分别查证
 	const receipts = rows.filter(row => row.kind === "tool.result");
-	assert.deepEqual(receipts.map(row => row.peerId), [blocked.id, read.id]);
+	assert.deepEqual(receipts.map(row => row.companions?.[0]), [blocked.id, read.id]);
 	const result = receipts[1]!;
 	assert.deepEqual(store.request(result.id)?.input, { file_path: "src/demo.ts", offset: 1, limit: 80 });
 	assert.equal(result.attributes?.readLineCount, 12);
@@ -45,7 +45,7 @@ test("M0 Claude A2 G01/G15 并行读取逆序返回，拒绝不产生读取，�
 	assert.deepEqual([first.total, second.total], [2, 2]);
 	const joined = [...first.items, ...second.items];
 	assert.deepEqual(joined, (await page(query)).items);
-	assert.deepEqual(joined.map(row => [row.id, row.peerId, row.match?.target]),
+	assert.deepEqual(joined.map(row => [row.id, row.companions?.[0], row.match?.target]),
 		[[read.id, result.id, result.id], [result.id, read.id, result.id]]);
 	assert.equal((await page("input:blocked.ts output:line12")).total, 0);
 
@@ -65,7 +65,8 @@ test("M0 Claude A2 解码器保留进度与轮次结束，辅助组可按命中�
 	assert.deepEqual(rows.filter(row => row.kind === "message.assistant").map(row => row.attributes?.phase), ["commentary", undefined]);
 	assert.deepEqual(trace.entities.filter(row => row.kind === "message.assistant").map(row => row.message?.stage), ["progress", "turnEnd"]);
 
-	// 基线仅在已知 Claude 辅助类型下归组，保留折叠前的独立端点
+	// API 1 基线夹具显式补上已验证的辅助标记，工作台不再解释产品字段
+	for (const row of rows) if (["last-prompt", "atis-latch"].includes(String(row.attributes?.sourceType))) row.auxiliaryKind = "metadata";
 	const { items, results } = compactLines(rows, new Set(), new Set());
 	assert.equal(results.size, 2);
 	const group = items.find(item => "auxiliary" in item);
@@ -113,5 +114,5 @@ test("M0 Claude A2 G20 子代理复用原始调用 ID，外层成功和内层失
 
 	// V3 仍须在各自流内联合检索，外层请求不借用子代理输出
 	assert.equal((await page("input:Explore output:child-failed")).total, 0);
-	assert.deepEqual((await page("input:demo-child output:child-failed")).items.map(row => row.id), [inner.id, inner.peerId]);
+	assert.deepEqual((await page("input:demo-child output:child-failed")).items.map(row => row.id), [inner.id, inner.companions?.[0]]);
 });

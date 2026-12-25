@@ -419,12 +419,14 @@ test("两个原生组件独立搜索、展开、跳转和还原，手机上也�
 	assert.equal(await query.inputValue(), "command:python3 output:-320");
 
 	// 教学链接默认选中第二个命中端点，逐次切换应能单独查看请求与回执
-	assert.equal(await count.innerText(), "2 / 2");
+	assert.equal(await count.innerText(), "1");
+	const position = search.locator(".match-endpoint");
+	await position.filter({ hasText: /^端点 2 \/ 2$/ }).waitFor();
 	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["python3", "-320"]);
 	await query.press("Enter");
-	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
+	await position.filter({ hasText: /^端点 1 \/ 2$/ }).waitFor();
 	await query.press("Enter");
-	await count.filter({ hasText: /^2 \/ 2$/ }).waitFor();
+	await position.filter({ hasText: /^端点 2 \/ 2$/ }).waitFor();
 	await hits.last().and(search.locator("[aria-selected=true]")).waitFor();
 	await inspect.click();
 	const dialog = search.getByRole("dialog");

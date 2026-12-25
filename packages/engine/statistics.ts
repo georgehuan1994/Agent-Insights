@@ -70,7 +70,7 @@ interface IRelationCount {
 }
 
 /** 有效统计范围与全量快照确认的证据，归属与时点分开选择 */
-interface ISelected {
+export interface ISelected {
 	/** 规范事实 ID */
 	id: string;
 
@@ -88,6 +88,21 @@ interface ISelected {
 
 	/** 是否存在无法确认身份唯一性的争议 */
 	disputed: boolean;
+}
+
+/** 工作台已在完整快照上确认的命中端点和按需下钻入口 */
+export interface IStatisticsSelection {
+	/** 原始实体筛选结果，省略表示未按搜索条件缩小范围 */
+	entities?: ReadonlySet<string>;
+
+	/** 事实查询命中的原始端点，避免将同一实体的其他角色带入统计 */
+	facts?: ReadonlySet<string>;
+
+	/** 仅通知实际计入分母的规范身份，供明细和文件定位使用 */
+	visit?: (item: ISelected) => void;
+
+	/** 传递已经限定到当前查询窗口的原始载体，独立于事实的时钟 */
+	carriers?: (ids: ReadonlySet<string>) => void;
 }
 
 /** 绑定到规范事实的原始目标，保留线索类型、请求范围和实际返回范围 */
@@ -254,6 +269,21 @@ function rate(numerator: number, denominator: number, excluded: Record<string, n
 }
 
 /**
+ * 按声明判定模型或请求的终回执口径，窗口外的确认终回执仍可计入
+ * @param item 当前选中的提议或调用身份
+ */
+export function coverageOf({ members, response, disputed }: ISelected) {
+	const coverage = new Set<TCoverage>();
+	for (const row of members) {
+		const value = row.role === "invocation" ? row.response.coverage : row.role === "proposal" ? row.modelResponse : undefined;
+		if (value && value !== "unknown") coverage.add(value);
+	}
+	if (coverage.size !== 1) return { excluded: "unknown" as const, conflict: coverage.size > 1 };
+	if (coverage.has("unavailable")) return { excluded: "unavailable" as const, conflict: false };
+	return { covered: !disputed && !!response?.terminalReceipt, conflict: disputed || !!response?.conflict };
+}
+
+/**
  * 按声明的可观测能力选择分母，确认的终回执可以在窗口之外
  * @param selected 指定通道主体的全部提议或请求
  */
@@ -262,24 +292,28 @@ function responseCoverage(selected: ISelected[]) {
 	let denominator = 0;
 	let conflict = false;
 	const excluded = { unknown: 0, unavailable: 0 };
-	for (const { members, response, disputed } of selected) {
-		const coverage = new Set<TCoverage>();
-		for (const row of members) {
-			const value = row.role === "invocation" ? row.response.coverage : row.role === "proposal" ? row.modelResponse : undefined;
-			if (value && value !== "unknown") coverage.add(value);
-		}
-		if (coverage.size !== 1) {
-			excluded.unknown++;
-			if (coverage.size > 1) conflict = true;
-		} else if (coverage.has("unavailable")) excluded.unavailable++;
+	for (const item of selected) {
+		const result = coverageOf(item);
+		if (result.conflict) conflict = true;
+		if (result.excluded) excluded[result.excluded]++;
 		else {
 			denominator++;
-			// 终态互斥不抹掉唯一终回执的交付证据，多个终回执则没有唯一定位
-			if (disputed || response?.conflict) conflict = true;
-			if (!disputed && response?.terminalReceipt) numerator++;
+			if (result.covered) numerator++;
 		}
 	}
 	return rate(numerator, denominator, excluded, conflict);
+}
+
+/**
+ * 核定请求与执行的独立状态，身份争议和运行中单列
+ * @param item 已按归属和时点选中的规范身份
+ */
+export function outcomeOf({ attempt, response, disputed, members }: ISelected) {
+	if (disputed) return "unresolved";
+	const state = attempt?.outcome ?? response?.outcome ?? "unknown";
+	if (state === "unknown" && members.some(f => f.role === "execution" && f.lifecycle === "running")
+		&& !members.some(f => f.role === "execution" && f.lifecycle === "ended")) return "running";
+	return state;
 }
 
 /**
@@ -288,13 +322,7 @@ function responseCoverage(selected: ISelected[]) {
  */
 function outcomes(selected: ISelected[]) {
 	const totals = { success: 0, failed: 0, cancelled: 0, denied: 0, unknown: 0, conflict: 0, running: 0, unresolved: 0 };
-	for (const { attempt, response, disputed, members } of selected) {
-		const state = attempt?.outcome ?? response?.outcome ?? "unknown";
-		if (disputed) totals.unresolved++;
-		else if (state === "unknown" && members.some(f => f.role === "execution" && f.lifecycle === "running")
-			&& !members.some(f => f.role === "execution" && f.lifecycle === "ended")) totals.running++;
-		else totals[state]++;
-	}
+	for (const item of selected) totals[outcomeOf(item)]++;
 	return totals;
 }
 
@@ -557,8 +585,9 @@ export function subtreeMembers(projection: IProjection, operations: Set<string>)
  * 在完整身份图上按范围选取成员，任何一次查询都不能用过滤结果重新配对
  * @param projection 同一版本的规范事实、关系、请求及操作
  * @param options 归属范围与半开时间窗，默认包括当前全部参与者
+ * @param selection 查询命中和下钻回调，不进入序列化的统计口径
  */
-export function statistics(projection: IProjection, options: IStatsOptions = {}): IStatistics {
+export function statistics(projection: IProjection, options: IStatsOptions = {}, selection?: IStatisticsSelection): IStatistics {
 	const { graph, trace } = projection;
 	const { window } = options;
 	if (window && (!window.clock || !Number.isFinite(window.start) || !Number.isFinite(window.end) || window.end < window.start)) {
@@ -570,14 +599,16 @@ export function statistics(projection: IProjection, options: IStatsOptions = {})
 	const tree = selectedOperations && subtreeMembers(projection, selectedOperations);
 	const sourceMatches = (row: IEntityV2) => !options.sources || options.sources.includes(projection.sources.get(row.id) ?? "");
 	const scopedEntities = trace.entities.filter(row => sourceMatches(row) && inScope(row, filters));
+	const matched = (row: IEntityV2) => !selection?.entities || selection.entities.has(row.id);
 	const subjectIds = new Set(scopedEntities.map(row => row.id));
-	const timedEntities = new Set(scopedEntities.filter(row => inWindow(row.start === undefined ? undefined :
+	const timedEntities = new Set(scopedEntities.filter(row => matched(row) && inWindow(row.start === undefined ? undefined :
 		{ clock: row.clock ?? "unix", ms: row.start }, filters)).map(row => row.id));
 	const revisions = trace.revisions.filter(row => timedEntities.has(row.entity) && (!tree || tree.entities.has(row.entity) || tree.revisions.has(row.id)));
 	if (tree) {
 		for (const id of subjectIds) if (!tree.entities.has(id)) subjectIds.delete(id);
 		for (const id of timedEntities) if (!tree.entities.has(id)) timedEntities.delete(id);
 	}
+	selection?.carriers?.(timedEntities);
 	const messages = new Set([...timedEntities].filter(id => graph.messages.has(id)).map(id => graph.messages.get(id)));
 	const attempts = new Map(projection.operations.flatMap(op => op.attempts.map(item => [item.fact, item] as const)));
 	const contested = new Set(graph.diagnostics.filter(d => d.code === "identity.conflict").flatMap(d => d.ids));
@@ -596,13 +627,17 @@ export function statistics(projection: IProjection, options: IStatsOptions = {})
 		const operation = projection.owners.get(id)!;
 		if (selectedOperations && !selectedOperations.has(operation)) continue;
 		const role = members[0]!.role;
-		const entities = members.map(member => projection.entities.get(member.id)!);
+		const candidates = selection?.facts ? members.filter(member => selection.facts!.has(member.id)) : members;
+		const entities = candidates.map(member => projection.entities.get(member.id)!).filter(matched);
 		const eligible = entities.filter(row => sourceMatches(row) && inScope(row, allHistory));
 		if (!eligible.length) continue;
 		const at = factTime(projection, id);
 		const visible = inWindow(at, filters);
 		if (visible) for (const history of new Set(eligible.map(row => row.scope.history))) byHistory[history][role]++;
-		const included = members.filter(row => subjectIds.has(projection.entities.get(row.id)!.id));
+		const included = candidates.filter(row => {
+			const entity = projection.entities.get(row.id)!;
+			return subjectIds.has(entity.id) && matched(entity);
+		});
 		if (!included.length) continue;
 		const item = {
 			id, members: included, operation, attempt: attempts.get(id), response: projection.requests.get(id),
@@ -612,6 +647,7 @@ export function statistics(projection: IProjection, options: IStatsOptions = {})
 		if (!at) noTime[role]++;
 		if (!visible) continue;
 		selected.push(item);
+		selection?.visit?.(item);
 		ids.add(id);
 		facts[role]++;
 		if (item.disputed) disputed[role]++;
@@ -691,6 +727,6 @@ export function statistics(projection: IProjection, options: IStatsOptions = {})
 		requestCoverage: responseCoverage(invocations), modelCoverage: responseCoverage(proposals),
 		requestSuccess: success(requestOutcomes), executionSuccess,
 		durations: durations(selected), work: work(scoped, window), files,
-		measurements: measurements(trace.measurements.filter(row => subjectIds.has(row.subject)), projection.sources, window),
+		measurements: measurements(trace.measurements.filter(row => subjectIds.has(row.subject)), projection.sources, window, selection?.entities),
 	};
 }

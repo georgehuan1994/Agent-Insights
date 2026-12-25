@@ -19,6 +19,9 @@ export interface ICommandSummary {
 	/** 已脱敏的单行命令预览，最多 240 个 UTF-16 码元 */
 	preview: string;
 
+	/** 简单命令或连续成功链末步的程序名，时间轴不再自行拆分预览 */
+	program?: string;
+
 	/** 是否可按需读取长命令或多行命令 */
 	expandable?: boolean;
 
@@ -78,11 +81,13 @@ export function commandSummary(row: TCommandRow, action?: IAction, inferredPurpo
 	const preview = shorten(raw, 240);
 	const expandable = raw.length > 240 || /[\r\n]/.test(raw);
 	const incomplete = row.attributes?.commandTruncated === true || input?.commandTruncated === true;
-	const fields = { preview, expandable: expandable || undefined, incomplete: incomplete || undefined };
+	const fields: Omit<ICommandSummary, "steps"> = { preview, expandable: expandable || undefined, incomplete: incomplete || undefined };
 
 	// 界面省略不影响解析，来源命令已截断或内容被遮盖时不可猜测后续操作
 	if (incomplete || command.includes("〔内容已遮盖〕")) return { ...fields, steps: [{ operator: "", action: { kind: "run" } }] };
 	const parts = action?.command?.argv ? commandParts(raw, action.command.argv) : scriptSteps(command);
+	const last = parts?.at(-1)?.words[0];
+	if (last && parts?.every(step => !step.operator || step.operator === "&&")) fields.program = shorten(basename(last), 80);
 	const parsed = parts && summarize(parts);
 	if (parsed) return { ...fields, steps: parsed };
 

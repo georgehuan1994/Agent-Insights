@@ -9,8 +9,11 @@ import { InspectorCode, previewValue, sourceFile } from "./inspector-code.tsx";
 import { InspectorPatch } from "./inspector-patch.tsx";
 import { records, ToolDeclarations, WorldChanges } from "./context-details.tsx";
 import { activityBlocks, activityFields, ActivityValue, IndexTiming } from "./activity-details.tsx";
-import { activityTitle, oneLine } from "./conversation.ts";
+import { activityHeading, activityTitle, oneLine } from "./conversation.ts";
+import { primaryPoint, roleLabels } from "./operation-members.ts";
+import { WindowContext } from "./reading-points.tsx";
 import { receiptText } from "./receipt-text.ts";
+import { within } from "../../packages/engine/reading-plan.ts";
 import type { IContributions, IEntity, IEvidenceRef, IInspector as Component, IMeasurement } from "@agent-insights/sdk";
 import type { IDetail, IRelated, ISnapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
@@ -338,12 +341,12 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 		"inputSourceKey", "parameterSourceKey", "outputSourceKey", "inputFromHost", "responseStatusKey", "confirmationLabelKey",
 		"usageStatusKey", "reviewStatusKey", "availabilityKey"]) handled.add(key);
 	const context = entity.kind === "context";
-	const index = entity.kind === "copilot.index";
+	const index = extra.lastMessageDate != null || !!extra.timing && typeof extra.timing === "object";
 	const described = context || index || typeof extra.sourceType === "string" || typeof extra.displayName === "string";
 	const explanation = described && typeof extra.explanation === "string" ? extra.explanation : undefined;
 	const preview = receiptText(entity) ?? (described && typeof extra.preview === "string" ? extra.preview : undefined);
 	const declarations = context ? records(extra.toolGroups) : undefined;
-	const changes = context && extra.sourceType === "world_state" ? records(extra.stateDelta) : undefined;
+	const changes = context ? records(extra.stateDelta) : undefined;
 
 	// 已配对结果的原始类别在证据中核对，详情直接展示对应工具及其参数
 	if (toolRequest) handled.add("sourceType");
@@ -368,16 +371,11 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 		handled.add("state");
 	}
 	const roundTime = entity.kind === "model" && typeof extra.roundTimestamp === "number";
-	const fromCard = extra.timingSource === "toolInvocationSerialized";
 	const firstRecord = entity.kind === "agent" && typeof extra.firstRecordTime === "number" && extra.firstRecordTime === entity.start;
 
 	// 模型轮次和子代理日志可能只给出记录时点，不能用作运行时长
 	if (roundTime) handled.add("roundTimestamp");
 	if (firstRecord) handled.add("firstRecordTime");
-	if (fromCard) {
-		handled.add("timingSource");
-		handled.add("timingEntity");
-	}
 
 	const versions = data.info.revisions.filter(v => v.entity === entity.id);
 	const read = data.info.relations.some(r => r.kind === "reads" && r.confidence === "confirmed" && r.from === entity.id);
@@ -391,8 +389,8 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	const terminal = key === "command" || key === "tool";
 
 	// 优先使用插件注册的显示名称，保留既有字段标签和未知字段的原名
-	const request = entity.kind === "turn" && extra.sourceType === "requests";
-	const reference = context && (extra.sourceType === "variableData.variables" || extra.sourceType === "contentReferences");
+	const request = entity.kind === "turn" && typeof extra.state === "number";
+	const reference = context && (extra.materialKind !== undefined || extra.referenceStatus !== undefined || !!extra.availabilityKey);
 	const labeled = described && (!context || reference);
 	const language = useLanguageVersion();
 	const labels = useMemo(() => {
@@ -455,7 +453,10 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 			const code = read && k === "output" && typeof extra.path === "string" && sourceFile.test(extra.path)
 				&& typeof value === "string" && !value.includes("\x1b");
 			const label = blockLabels?.get(k);
-			return <Block key={k} name={k} label={label && w(label)} value={value} type={code ? "code" : undefined} collapsed={!!duplicate}/>;
+			const largeOutput = ["output", "stdout", "stderr", "aggregated_output"].includes(k) &&
+				(typeof value === "string" ? value.length > 4096 : !!value && typeof value === "object");
+			return <Block key={k} name={k} label={label && w(label)} value={value} type={code ? "code" : undefined}
+				collapsed={!!duplicate || !!detail.endpoints?.length && largeOutput}/>;
 		})}
 		{entity.text !== undefined && <Block name={terminal ? w("result2") : w("text")} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
 		<details open>
@@ -466,7 +467,6 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 				{entity.actor && <><dt>{w("actor")}</dt><dd>{actor?.name ? pluginText(actor.name, actor.nameMessage) : entity.actor}</dd></>}
 				{!index && <><dt>{roundTime ? w("recordedAt") : firstRecord ? w("firstRecord") : w("start")}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd></>}
 				{roundTime && <><dt>{w("duration")}</dt><dd>{w("turnTimestampOnlyDurationIsUnavailable")}</dd></>}
-				{fromCard && <><dt>{w("timingSource")}</dt><dd>{w("relatedVsCodeToolCall")}</dd></>}
 				{compact.map(([k]) => <ActivityValue key={k} name={k} label={labels.get(k)!} value={displayValue(k)} date={k === "responseTimestamp" || k === "observedEnd" || k === "costStartTime"}/>)}
 				{metrics.map((m, i) => <div className="pair" key={i}>
 					<dt title={m.metric}>{extensions?.metrics?.find(def => def.id === m.metric && def.unit === m.unit)?.title ?? m.metric}</dt>
@@ -482,7 +482,8 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 			</details>;
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
-		{fields.filter(field => !compact.includes(field)).map(([k, v]) => <Block key={k} collapsed={index && k === "timing"}
+		{fields.filter(field => !compact.includes(field)).map(([k, v]) => <Block key={k} collapsed={index && k === "timing" ||
+			!!detail.endpoints?.length && (/Id$/.test(k) || /_id$/.test(k) || !!v && typeof v === "object" && !blockLabels?.has(k))}
 			shownOutput={toolRequest && k === "receipt" ? extra.output : undefined}
 			label={index && k === "timing" ? w("rawIndexTime") : blockLabels?.has(k) ? w(blockLabels.get(k)!) : undefined}
 			name={context && k === "tools" ? w("knownTools") : context && k === "state" ? w("visibleStateFields") : k} value={v}/>)}
@@ -642,12 +643,6 @@ function Relationships({ data, detail, recheck }: IInspector & {
 	</>;
 }
 
-/** 操作端点的展示词与类型分开管理 */
-const roleLabels = {
-	proposal: "proposalEndpoint", invocation: "requestEvent", execution: "executionEndpoint",
-	observation: "observation", receipt: "toolReceipt", effect: "effectEndpoint",
-} as const;
-
 /**
  * 将操作内的每份事实定位到其自身证据，同一实体或同一证据的不同角色也可独立选中
  * @param props 由快照返回的全部操作端点
@@ -656,23 +651,41 @@ function OperationEvidence({ points }: {
 	/** 所选活动参与的各个操作的事实端点 */
 	points: NonNullable<IDetail["endpoints"]>;
 }) {
-	const { at } = useApp();
+	const { at, data } = useApp();
 	const selected = at.fact ?? matchingEndpoints(at.selected)?.[0]?.fact;
-	const local = points.filter(item => item.entity === at.selected && item.evidence.includes(at.record));
-	const active = local.find(item => item.fact === selected) ?? local[0];
+	const row = data?.byId.get(at.selected);
+	const local = points.filter(item => item.entity === at.selected && (!item.evidence.length || item.evidence.includes(at.record)));
+	const active = local.find(item => item.fact === selected) ?? local.find(item => row && primaryPoint(row)?.fact === item.fact) ?? local[0];
+	const point = row?.endpoints?.find(item => item.fact === active?.fact);
+	const heading = row && activityHeading(row);
+	const target = row?.activity?.path ?? row?.activity?.command?.preview;
+	const range = at.range && { clock: at.clock ?? "unix", start: at.range[0], end: at.range[1] };
 	return <nav className="operation-evidence" aria-label={w("operationEvidence")}>
+		{heading && <p className="operation-heading">{heading}{target && !heading.includes(target) && <code>{target}</code>}</p>}
+		{(point?.conflict || active?.outcome === "conflict") && <p className="operation-conflict">{w("resultConflict")}</p>}
+		{!!point?.candidates?.length && <button type="button" className="candidate-link" onClick={() => move({ panel: "relations" }, true)}>
+			{tr("web.inferredCandidates", "推断候选 · {count}，查看关联依据", "Inferred candidates · {count}, view related records", { count: point.candidates.length })}
+		</button>}
 		<h3>{w("operationEvidence")}</h3>
 		{points.map(point => {
 			const hit = matchingEndpoints(point.entity)?.some(item => item.fact === point.fact);
+
+			// 小入口保留原始轻量行，按引擎同一半开区间判窗，缺页端点不借用载体时刻
+			const carrier = range && data?.byId.get(point.entity);
+			const endpoint = carrier?.endpoints?.find(item => item.fact === point.fact);
+			const outside = range && (point.context || carrier && endpoint && !within(carrier, endpoint, range));
 			return <button type="button" key={point.fact} data-endpoint={point.role} data-hit={hit || undefined}
 				aria-current={active === point} onClick={() => select(point.entity, true, {
 					panel: "evidence", fact: point.fact, record: point.evidence[0] ?? 0,
 				})}>
 				<span><span className="mono">#{point.sequence}</span> {w(roleLabels[point.role])}</span>
 				{point.outcome && <span>{point.outcome === "conflict" ? w("resultConflict") : w(outcomes[point.outcome])}</span>}
+				{outside && <WindowContext/>}
 				{point.durationMs !== undefined && <small>{w("responseDuration")} {tr("web.milliseconds", "{n} ms", "{n} ms", { n: point.durationMs })}</small>}
 				{point.executionMs !== undefined && <small>{w("executionDuration")} {tr("web.milliseconds", "{n} ms", "{n} ms", { n: point.executionMs })}</small>}
-				{point.reportedMs.map((ms, index) => <small key={index}>{w("reportedDuration")} {tr("web.milliseconds", "{n} ms", "{n} ms", { n: ms })}</small>)}
+				{point.reportedMs.map((ms, index) => <small key={index} title={point.reported[index]?.source}>
+					{w("reportedDuration")} {tr("web.milliseconds", "{n} ms", "{n} ms", { n: ms })}
+				</small>)}
 			</button>;
 		})}
 	</nav>;
@@ -732,7 +745,7 @@ export function Inspector({ data: loaded, extensions, large, toggle, onClose }: 
 	const canCompare = !!base && !pinned && !!detail;
 	const preview = canCompare && comparing && panel !== "details";
 	const identity = detail?.entity ?? data.byId.get(selected);
-	const name = identity && activityTitle(identity);
+	const name = identity && activityTitle({ ...identity, endpoints: data.byId.get(selected)?.endpoints });
 	const original = identity?.attributes?.sourceType;
 	const source = detail?.request ? oneLine(detail.request.toolName) : original;
 	const protocol = typeof source === "string" && source !== name ? source : undefined;

@@ -104,12 +104,13 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	const query = page.locator("#query");
 	const count = page.locator(".match-count");
 	await query.fill("command:python3 output:-320");
-	await count.filter({ hasText: /^2$/ }).waitFor();
+	await count.filter({ hasText: /^1$/ }).waitFor();
 	const hits = page.locator(".event[data-search=hit]");
 	await hits.last().filter({ hasText: "-320" }).waitFor();
 	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["python3", "-320"]);
 	await query.press("Enter");
-	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
+	await count.filter({ hasText: /^1$/ }).waitFor();
+	await detail.locator(".operation-evidence [data-endpoint=invocation][aria-current=true]").waitFor();
 	await query.press("Enter");
 	await hits.last().and(page.locator("[aria-selected=true]")).waitFor();
 	await detail.locator(".block[open]").filter({ hasText: /\[\s*-320,\s*-180\s*\]/ }).first().waitFor();
@@ -1711,7 +1712,7 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	assert.deepEqual(errors, []);
 });
 
-test("Claude 搜索保留对话和事件上下文，组合命中只定位到同一次调用的结果", { timeout: 45_000 }, async t => {
+test("Claude 搜索保留对话和事件上下文，组合命中按视图分别统计实体和操作", { timeout: 45_000 }, async t => {
 	const root = mkdtempSync(join(tmpdir(), "insights-search-"));
 	const project = join(root, "claude", "projects", "D--demo");
 	mkdirSync(project, { recursive: true });
@@ -1791,7 +1792,9 @@ test("Claude 搜索保留对话和事件上下文，组合命中只定位到同�
 	await query.fill("needle-request another-result");
 	await count.filter({ hasText: /^0$/ }).waitFor();
 	await query.fill("needle-request needle-result");
-	await count.filter({ hasText: /^1$/ }).waitFor();
+
+	// 对话按两份真实记录导航，切换操作清单才按单一主请求分页
+	await count.filter({ hasText: /^2 \/ 2$/ }).waitFor();
 	await hits.first().click();
 	await page.getByRole("button", { name: "下一处命中", exact: true }).click();
 	await result.filter({ hasText: "needle-result" }).waitFor();
@@ -1799,10 +1802,11 @@ test("Claude 搜索保留对话和事件上下文，组合命中只定位到同�
 	// 操作清单、层级视图和逐条时序保留匹配两端，清空后继续显示主动定位的结果
 	await page.keyboard.press("Alt+2");
 	await page.locator(".event[data-search=hit]").last().waitFor();
+	await count.filter({ hasText: /^1$/ }).waitFor();
 	assert.deepEqual(await list.locator(".match-excerpt mark").allTextContents(), ["needle-request", "needle-result"]);
 	await page.getByRole("button", { name: "切换到层级视图" }).click();
 	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["needle-request", "needle-result"]);
-	assert.equal(await count.innerText(), "1");
+	assert.equal(await count.innerText(), "2 / 2");
 	await page.getByRole("button", { name: "切换到逐条时序" }).click();
 	await page.getByRole("button", { name: "切换到层级视图" }).waitFor();
 	await gap.click();
@@ -2077,7 +2081,8 @@ test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型�
 
 	// 相邻轮次只有记录时刻，密集排列后应形成上下边缘平整的短刻线
 	const points = Array.from({ length: 7 }, (_, i) => ({ id: "r" + (i + 2), timestamp: start + 6020 + i * 20 }));
-	const request = { timestamp: start, elapsedMs: 10000, message: { text: "检查配置" }, response: [card],
+	// 时钟范围由明确的完成时点决定，单独上报的耗时不能代替真实终点
+	const request = { timestamp: start, elapsedMs: 10000, modelState: { completedAt: start + 10000 }, message: { text: "检查配置" }, response: [card],
 		result: { metadata: { toolCallRounds: [round, ...points] } } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ version: 3, sessionId: "demo", requests: [request] }));
 	const url = await startWorkbench(t, root);
@@ -3155,7 +3160,7 @@ test("并行同名代理在合并、展开和反向定位时保留真实调用�
 	const root = mkdtempSync(join(tmpdir(), "insights-parallel-"));
 	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "parallel-test", main: "index.ts" }));
 
-	// 两个同名代理同时执行 Read，只有第二个失败，主线与第二个代理同一时刻返回响应
+	// 两个同名代理同时执行 Read，只有第二个失败，子调用与派发均给出同钟真实终点
 	writeFileSync(join(root, "index.ts"), `export default {
 		id: "parallel-test", name: "并行派发", apiVersion: 1, version: "1.0.0",
 		contributes: { metrics: [
@@ -3166,14 +3171,14 @@ test("并行同名代理在合并、展开和反向定位时保留真实调用�
 			async *discover() { yield { id: "parallel", title: "并行回归", entries: [{ id: "pair" }] }; },
 			async *open() {
 				const rows = [
-					["start", "event", "开始", 0], ["a", "agent", "Explore", 1000, 6000],
-					["b", "agent", "Explore", 1500, 6000], ["ra", "tool", "Read", 2500, 1000],
-					["rb", "tool", "Read", 2500, 1000], ["main", "message.assistant", "主线响应", 5000],
+					["start", "event", "开始", 0], ["a", "agent", "Explore", 1000, 7000],
+					["b", "agent", "Explore", 1500, 7500], ["ra", "tool", "Read", 2500, 3500],
+					["rb", "tool", "Read", 2500, 3500], ["main", "message.assistant", "主线响应", 5000],
 					["child", "message.assistant", "并行响应", 5000], ["end", "event", "结束", 10000]
 				];
 				yield {
-					entities: rows.map(([id, kind, title, start, duration], sequence) => ({ id, kind, title, sequence, start, duration,
-						type: duration ? "span" : "event", outcome: id === "rb" ? "failed" : "success", evidence: [] })),
+					entities: rows.map(([id, kind, title, start, end], sequence) => ({ id, kind, title, sequence, start, end,
+						type: end ? "span" : "event", outcome: id === "rb" ? "failed" : "success", evidence: [] })),
 					relations: [["a", "ra"], ["b", "rb"], ["b", "child"]].map(([from, to]) => ({ from, to, kind: "contains", confidence: "confirmed" })),
 					measurements: ["main", "child"].flatMap((subject, i) => [
 						{ subject, scope: subject, metric: "tokens.input", value: i ? 321 : 654, mode: "delta", unit: "token" },

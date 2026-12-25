@@ -38,7 +38,6 @@ export function searchDocument(projection: IProjection, operation: IOperation, p
 	const rows: IDocument["rows"] = [];
 	for (const endpoint of points) {
 		const { id, kind, type, sequence, actor, evidence, scope } = projection.entities.get(endpoint.fact)!;
-		if (scope.history !== "current") continue;
 		const fact = local.get(endpoint.fact)!;
 		rows.push({ n: positions.get(id)!, endpoint, fact, entity: { id, kind, type, sequence, actor, scope,
 			evidence: evidence.map(({ root, path, resourceVersion, line, block }) => ({ root, path, resourceVersion, line, block })) } });
@@ -52,8 +51,12 @@ export function searchDocument(projection: IProjection, operation: IOperation, p
  * @param terms 已解析的联合查询条件
  * @param pause 让出事件循环以接收新请求或取消
  * @param signal 原始查询的生命周期
+ * @param history 历史范围，缺省仅当前
+ * @param actor 指定的参与者
+ * @param executions 收集每个独立满足全部条件的尝试
  */
-export async function searchDocuments(db: IQueryDatabase, terms: ISearchTerm[], pause: () => Promise<void>, signal?: AbortSignal) {
+export async function searchDocuments(db: IQueryDatabase, terms: ISearchTerm[], pause: () => Promise<void>, signal?: AbortSignal,
+	history = "current", actor?: string, executions?: Set<string>) {
 	const files = new Map<string, string>();
 	for (const row of db.prepare("SELECT body FROM records_v2 WHERE collection='artifacts'").iterate()) {
 		const item = JSON.parse(String(row.body));
@@ -67,9 +70,15 @@ export async function searchDocuments(db: IQueryDatabase, terms: ISearchTerm[], 
 		signal?.throwIfAborted();
 		for (const row of segment.iterate(start, start + 128)) {
 			const doc: IDocument = JSON.parse(String(row.body));
+			// 对已确认的联合条件先核验归属，不能混合不同历史段或不同参与者满足条件
+			// 离线演示只发布当前分支并省略历史键，真实来源则必须在暂存时明确归属
+			doc.rows = doc.rows.filter(({ entity }) => (history === "all" || (entity.scope?.history ?? "current") === history) && (!actor || actor === entity.actor));
 			const local = new Map(doc.rows.map(item => [item.fact.id, item.fact]));
 			const entities = new Map(doc.rows.map(item => [item.fact.id, item.entity]));
-			const { matched } = matchGroups(doc.groups, doc.rows.map(item => item.endpoint), local, entities, terms, files);
+			const attempts = executions && new Set(doc.rows.filter(item => item.fact.role === "execution").map(item => item.endpoint.canonical));
+			const result = matchGroups(doc.groups, doc.rows.map(item => item.endpoint), local, entities, terms, files, attempts);
+			const { matched } = result;
+			for (const key of result.attempts.keys()) executions?.add(key);
 			for (const { endpoint, n } of doc.rows) {
 				if (!matched.has(endpoint.canonical) || !endpoint.matches.length) continue;
 				const endpoints = hits.get(n) ?? [];

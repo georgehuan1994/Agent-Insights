@@ -54,7 +54,12 @@ async function workbench(t: TestContext, files: Record<string, string>) {
 test("M2 G01/G16 逆序的两次读取在非官方来源下可从命中请求跳转到原回执再返回", { timeout: 35_000 }, async t => {
 	const { page, errors, query, count, events, endpoints, proof, address } = await workbench(t, claudeReadFiles());
 	await query.fill("input:demo.ts output:line12");
+	// 同一联合命中在操作清单只占一个分页单位，切到原始时序能独立选中两个载体
+	await count.filter({ hasText: /^1$/ }).waitFor();
+	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
 	await count.filter({ hasText: /^2$/ }).waitFor();
+	await page.getByRole("button", { name: "操作清单", exact: true }).click();
+	await count.filter({ hasText: /^1$/ }).waitFor();
 	const request = events.and(page.locator('[data-search="hit"][data-kind="tool"]'));
 	const receipt = events.and(page.locator('[data-search="hit"][data-entity$="/4/tool.result/0"]'));
 	await request.click();

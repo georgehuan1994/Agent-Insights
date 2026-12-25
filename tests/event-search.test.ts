@@ -132,8 +132,8 @@ test("调整面板宽度和原地展开命令后，路径末行及后续行使�
 
 test("操作清单只合并范围内的互指回执，搜索结果可跨省略区定位原始端点", () => {
 	const rows = Array.from({ length: 16 }, (_, i) => line(i).row);
-	const request = { ...rows[5]!, peerId: "14" };
-	const response = { ...rows[14]!, kind: "tool.result", peerId: "5" };
+	const request = { ...rows[5]!, companions: ["14"] };
+	const response = { ...rows[14]!, kind: "tool.result", companions: ["5"] };
 	rows[5] = request;
 	rows[14] = response;
 	const empty = new Set<string>();

@@ -7,6 +7,7 @@ import type { IActivitySummary, IOverview, IRow } from "./protocol.js";
 import { commandSummary } from "./command-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
 import { SnapshotReader } from "./snapshot-reader.js";
+import { timeMarks } from "./timeline.js";
 import { safe, safeActor, visibleRecord } from "./redact.js";
 
 export { safe } from "./redact.js";
@@ -132,16 +133,20 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			PRAGMA temp_store=FILE;
 			BEGIN;
 			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL,peer INTEGER);
+			CREATE TABLE reading(n INTEGER PRIMARY KEY,body TEXT);
 			CREATE TABLE lookup(key TEXT,id TEXT,PRIMARY KEY(key,id));
 			CREATE TABLE revision(id TEXT PRIMARY KEY,body TEXT);
 			CREATE TABLE file_state(artifact TEXT,n INTEGER,summary TEXT,PRIMARY KEY(artifact,n));
 			CREATE TABLE usage(n INTEGER,summary TEXT);
-			CREATE TABLE points(n INTEGER PRIMARY KEY,seq INTEGER,clock TEXT,start REAL,end REAL,issue TEXT,failed TEXT);
+			CREATE TABLE points(n INTEGER PRIMARY KEY,seq INTEGER,clock TEXT,start REAL,end REAL,issue TEXT,failed TEXT,history TEXT,actor TEXT);
+			CREATE TABLE timeline_points(n INTEGER,clock TEXT,start REAL,end REAL);
 			CREATE TABLE edges(n INTEGER PRIMARY KEY,src TEXT,dst TEXT,body TEXT);
 			CREATE TABLE compact(body TEXT);
 			CREATE TABLE overview(body TEXT);`);
 		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?,?)");
-		const point = db.prepare("INSERT INTO points VALUES(?,?,?,?,?,?,?)");
+		const coordinate = db.prepare("INSERT INTO reading VALUES(?,?)");
+		const point = db.prepare("INSERT INTO points VALUES(?,?,?,?,?,?,?,?,?)");
+		const mark = db.prepare("INSERT INTO timeline_points VALUES(?,?,?,?)");
 		const link = db.prepare("INSERT OR IGNORE INTO lookup VALUES(?,?)");
 		const names = new Map(trace.actors.map(a => [a.id, a.name]));
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
@@ -181,8 +186,13 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			// 配对及搜索只改变列表投影，保持完整详情、证据顺序和旧定位链接稳定
 			const peer = peers.get(n);
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
-			const peerId = peer === undefined ? undefined : trace.entities[peer]!.id;
-			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, peerId, activity, match: undefined };
+			const companions = peer === undefined || action ? undefined : [trace.entities[peer]!.id];
+			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, companions, activity, match: undefined };
+			// 全局分页只读身份、范围和时点，扫描过程中无需解码展示字符串或证据
+			if (brief.endpoints) {
+				const { id, sequence, kind, actor, clock, start, scope, outcome, endpoints } = brief;
+				coordinate.run(n, JSON.stringify({ id, sequence, kind, actor, clock, start, scope, outcome, endpoints }));
+			}
 			const actor = safe(names.get(row.actor ?? "") ?? "");
 			const fields = peer === undefined ? [row.title, row.text, row.kind, actor, JSON.stringify(row.attributes), ...refs.map(searchable)]
 				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];
@@ -194,7 +204,11 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			const owner = attributes.callEntity;
 			const issue = row.outcome === "failed" || row.outcome === "denied";
 			point.run(n, row.sequence, row.clock ?? "unix", row.start ?? null, end ?? null,
-				issue ? typeof owner === "string" && owner ? owner : row.id : null, issue ? row.id : null);
+				issue ? typeof owner === "string" && owner ? owner : row.id : null, issue ? row.id : null,
+				brief.scope?.history ?? "current", row.actor ?? null);
+
+			// 原始记录只占一个顺序坐标，同一记录的端点可在不同真实时钟独立定位
+			for (const item of timeMarks(brief)) mark.run(n, item.clock, item.start, item.end);
 			for (const key of keys ?? []) if (key.value) link.run(identity(key), row.id);
 		}
 		// 时间窗、异常计数和按页获取关系只读独立的轻量索引
@@ -206,6 +220,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 		db.exec(`CREATE INDEX outgoing ON edges(src);
 			CREATE INDEX incoming ON edges(dst);
 			CREATE INDEX by_time ON points(clock,start,end);
+			CREATE INDEX by_mark ON timeline_points(clock,start,end,n);
 			CREATE INDEX by_seq ON points(seq);
 			CREATE INDEX issues ON points(n,issue,failed) WHERE issue IS NOT NULL;`);
 

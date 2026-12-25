@@ -10,6 +10,7 @@ import { project } from "./projection.js";
 import { measurements } from "./measurements.js";
 import { endpoints } from "./operation-query.js";
 import { searchDocument } from "./fact-search.js";
+import type { IRowEndpoint } from "./protocol.js";
 
 /** 已提交快照的只读表名，原始关系与规范关系可独立回查 */
 const tables: (keyof ISnapshotTables)[] = [
@@ -126,12 +127,39 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 	const trace = emptyTrace();
 	const stagedById = new Map(staged.entities.map(row => [row.id, row]));
 	const proposals = new Map<string, string[]>();
+	const observations = new Map<string, Set<string>>();
+	const parents = new Map<string, Set<string>>();
+	const dispatches = new Map<string, Set<string>>();
+	const replies = new Map<string, Set<string>>();
 	for (const link of graph.relations) {
+		// 原生关系可能指向记录或事实，展示用的实体坐标不改变原始端点类型
+		if (link.kind === "delegates" && link.confidence === "confirmed") {
+			const parent = link.from.type === "fact" ? carriers.get(link.from.id)?.id : link.from.type === "entity" ? link.from.id : undefined;
+			const child = link.to.type === "fact" ? carriers.get(link.to.id)?.id : link.to.type === "entity" ? link.to.id : undefined;
+			if (parent && link.to.type === "actor") {
+				const ids = dispatches.get(link.to.id) ?? new Set<string>();
+				dispatches.set(link.to.id, ids.add(parent));
+			}
+			if (parent && child && parent !== child) {
+				const ids = parents.get(child) ?? new Set<string>();
+				parents.set(child, ids.add(parent));
+			}
+		}
+		if (link.from.type !== "fact" || link.to.type !== "fact") continue;
+		if (link.kind === "respondsTo" && link.confidence === "confirmed") {
+			const ids = replies.get(link.from.id) ?? new Set<string>();
+			replies.set(link.from.id, ids.add(link.to.id));
+		}
 		if (link.kind !== "observes" || link.confidence !== "inferred" || graph.facts.get(link.to.id)?.[0]?.role !== "proposal") continue;
+		const observed = observations.get(link.to.id) ?? new Set<string>();
+		observations.set(link.to.id, observed.add(link.from.id));
 		const candidates = proposals.get(link.from.id) ?? [];
-		candidates.push(link.to.id);
+		if (!candidates.includes(link.to.id)) candidates.push(link.to.id);
 		proposals.set(link.from.id, candidates);
 	}
+	const attempts = new Map(operations.flatMap(op => op.attempts.map(attempt => [attempt.fact, attempt] as const)));
+	const anchors = new Set(operations.map(op => op.anchor));
+	const conflicts = new Set(graph.diagnostics.flatMap(item => item.ids));
 	trace.actors = staged.actors;
 	trace.artifacts = staged.artifacts;
 	trace.entities = staged.entities.map(entity => {
@@ -140,6 +168,28 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 		const response = invoked.length === 1 ? requests.get(graph.canonical.get(invoked[0]!.id)!) : undefined;
 		const results = facts?.flatMap(fact => "result" in fact && fact.result ? [fact.result] : []) ?? [];
 		const outcome = response?.outcome ?? (results.length === 1 ? results[0]!.outcome : entity.status);
+
+		// 紧凑行随所有视图传递同一套端点，不依赖单个邻接载体或当前页上的候选数量
+		const points = facts?.map((fact, ordinal): IRowEndpoint => {
+			const canonical = graph.canonical.get(fact.id)!;
+			const request = requests.get(canonical);
+			const execution = attempts.get(canonical);
+			const targets = replies.get(canonical);
+			const respondsTo = targets?.size === 1 ? targets.values().next().value : undefined;
+			const candidates = proposals.get(canonical);
+			const inferredProposal = candidates?.length === 1 && observations.get(candidates[0]!)?.size === 1 ? candidates[0] : undefined;
+			return {
+				entity: id, ordinal, operation: owners.get(fact.id)!, fact: fact.id, canonical, anchor: anchors.has(canonical), role: fact.role,
+				evidence: fact.evidence, at: fact.at, action: fact.action?.kind, start: execution?.start, end: execution?.end,
+				lifecycle: fact.role === "execution" ? fact.lifecycle : undefined,
+				outcome: request?.outcome ?? execution?.outcome ?? ("result" in fact ? fact.result?.outcome : undefined),
+				durationMs: fact.role === "invocation" ? request?.durationMs : undefined, executionMs: execution?.executionMs,
+				respondsTo, terminal: respondsTo ? requests.get(respondsTo)?.terminalReceipt === canonical : undefined,
+				conflict: request?.conflict || conflicts.has(fact.id) || conflicts.has(canonical) || undefined, candidates, inferredProposal,
+			};
+		}) ?? [];
+		const candidates = parents.get(id) ?? (actor ? dispatches.get(actor) : undefined);
+		const delegatedBy = candidates?.size === 1 && !candidates.has(id) ? candidates.values().next().value : undefined;
 
 		// 仅将同一时钟上已确认的请求跨度提供给时间轴，原始载体和执行事实仍保留各自时间
 		const interval = start !== undefined && invoked[0]?.at?.ms === start && invoked[0]?.at?.clock === (clock ?? "unix")
@@ -161,6 +211,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 
 		// 保持来源的暂存引用，发布当前行时才取出正文和证据，不把全量原文重新装回堆中
 		return { id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliaryKind: auxiliary, attributes, keys, units, ...interval,
+			endpoints: points, delegatedBy,
 			title: label ? display(plugin, label) : kind, titleMessage: label && "message" in label ? label.message : undefined, previewMessages,
 
 			/** 仅在写入当前活动时读取暂存正文 */
@@ -279,7 +330,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 		const ids = fact.role === "observation" && current.has(id) ? proposals.get(graph.canonical.get(fact.id)!) : undefined;
 		const proposal = ids?.length === 1 ? graph.facts.get(ids[0]!) : undefined;
 		const candidate = proposal?.length === 1 ? proposal[0] : undefined;
-		if (!action.command || candidate?.role !== "proposal" || candidate.action?.command?.raw !== action.command.raw ||
+		if (!action.command || candidate?.role !== "proposal" || observations.get(candidate.id)?.size !== 1 || candidate.action?.command?.raw !== action.command.raw ||
 			carriers.get(candidate.id)?.scope.history !== "current") return { action };
 		const purpose = candidate.action.purposes?.find(item => item.source === "agent" && (item.role === "goal" || item.role === "description"));
 		return { action, inferredPurpose: purpose?.text };
