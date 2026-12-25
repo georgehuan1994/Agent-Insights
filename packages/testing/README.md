@@ -31,4 +31,10 @@ test("结算样本包含完整的执行过程", async () => {
 
 执行 `node --import tsx --test plugin.test.ts`。默认检查第一个可用入口，传入第三个参数 `entryId` 可以指定其他入口。测试会执行插件代码，请只加载可信项目。
 
+## 从合成文件回放
+
+使用 `readPluginFiles(plugin, files, entryId?)` 可把测试中的文本直接交给插件。键为使用正斜线的根内相对路径，值为 UTF-8 文本。每次调用创建独立临时目录，经过与 `readPlugin` 相同的发现、解析和校验，返回 `sessions` 与 `trace`。无论成功或失败，结束时都会删除临时文件。需要核对原始行时可使用传入的 `files` 和返回的证据定位。
+
+仅使用合成材料。这个入口验证插件输出，发布后的检索与工作台交互由宿主集成测试另行检查。
+
 [创建插件项目](https://github.com/georgehuan1994/Agent-Insights/blob/main/packages/sdk/README.md) · [插件开发教材](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/plugin-development.md) · [MIT 许可证](https://github.com/georgehuan1994/Agent-Insights/blob/main/LICENSE)
