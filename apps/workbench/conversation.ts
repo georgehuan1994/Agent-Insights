@@ -85,6 +85,18 @@ export interface IReadingContext {
 	supplement?: IRow;
 }
 
+/** 对话顶部可能被固定摘要覆盖的正文或执行段 */
+interface IReadingLine {
+	/** 原消息或执行段内的真实活动标识 */
+	id: string;
+
+	/** 行首相对滚动区顶部的距离，单位为像素，负值表示已滚出一部分 */
+	top: number;
+
+	/** 主线消息标题底边相对滚动区顶部的距离，单位为像素，执行记录省略 */
+	titleBottom?: number;
+}
+
 /** 当前快照的对话顺序与反向定位索引 */
 export interface IConversation {
 	/** 主线发言及其前后各段执行过程 */
@@ -101,6 +113,46 @@ export interface IConversation {
 
 	/** 按真实活动 ID 查找筛选前的主线前文，缺少依据时不登记 */
 	context: Map<string, IReadingContext>;
+}
+
+/**
+ * 计算对话跳转时需要留在目标上方的摘要行数，提问和补充共用一行
+ * @param context 目标活动所属的主线前文
+ * @param visible 目标活动标识，标题将在正文中显示时不再为它预留摘要
+ */
+export function readingRows(context: IReadingContext | undefined, visible: string) {
+	const { question, supplement, assistant } = context ?? {};
+	return Number(!!(question && question.id !== visible || supplement && supplement.id !== visible)) +
+		Number(!!assistant && assistant.id !== visible);
+}
+
+/**
+ * 从正文顶部推导对话摘要，下一条发言进入固定区域时让出对应位置
+ * @param chat 筛选前建立的主线前文索引
+ * @param lines 滚动区顶部两行高度内的可读内容，按显示顺序排列
+ * @param height 每行固定摘要的高度，单位为像素
+ */
+export function pinnedMessages(chat: IConversation, lines: IReadingLine[], height: number): IReadingContext {
+	const first = lines[0];
+	if (!first) return {};
+	let { question, supplement, assistant } = chat.context.get(first.id) ?? {};
+
+	// 只核对自然位置已经滚到顶部的发言，不能沿用其他来源或轮次的旧摘要
+	for (const line of lines) {
+		const context = chat.context.get(line.id);
+		if (line.top < height) {
+			if (context?.question !== question) question = undefined;
+			if (context?.supplement !== supplement) supplement = undefined;
+		}
+		if (line.top < height * (question || supplement ? 2 : 1) && context?.assistant !== assistant) assistant = undefined;
+	}
+
+	// 以原始标题底边为准，滚动方向和上一帧的固定高度都不参与判断
+	const bottom = first.titleBottom ?? 0;
+	if (question?.id === first.id && bottom > 0) question = undefined;
+	if (supplement?.id === first.id && bottom > height * (Number(!!question) + Number(!!assistant))) supplement = undefined;
+	if (assistant?.id === first.id && bottom > (question || supplement ? height : 0)) assistant = undefined;
+	return { question, supplement, assistant };
 }
 
 /**

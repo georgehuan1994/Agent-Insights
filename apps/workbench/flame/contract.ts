@@ -1,6 +1,9 @@
 /** 同一时钟内的起止毫秒或从 1 开始的顺序轴编号 */
 export type TFlameInterval = [number, number];
 
+/** 单行用量柱图可展示的指标 */
+export type TTokenMetric = "input" | "output";
+
 /** 时间轴显示的活动摘要，不传入原始证据或完整消息 */
 export interface IFlameEntry {
 	/** 当前快照内的活动标识，如 `check-2` */
@@ -18,8 +21,14 @@ export interface IFlameEntry {
 	/** 轨道内的脱敏短标签，如 `Explore`，省略时使用活动标题 */
 	label?: string;
 
-	/** 是否为子代理的输出读数 */
+	/** 是否为子代理的用量读数 */
 	child?: boolean;
+
+	/** 当前输入中可核实的缓存读取 Token 数，未上报时省略 */
+	cached?: number;
+
+	/** 当前输入中可核实的缓存写入 Token 数，未上报时省略 */
+	created?: number;
 
 	/** 确认归属于本次派发的子调用，空数组表示未观测到调用 */
 	children?: IFlameEntry[];
@@ -40,7 +49,7 @@ export interface IFlameTrack {
 	key: string;
 
 	/** 可使用专用布局的活动类别，其他轨道保留通用分层 */
-	visual?: "prompt" | "output" | "file" | "command" | "agent";
+	visual?: "prompt" | TTokenMetric | "file" | "command" | "agent";
 
 	/** 轨道名称 */
 	title: string;
@@ -49,10 +58,21 @@ export interface IFlameTrack {
 	entries: IFlameEntry[];
 }
 
-/** 仅当快照、时钟或轨道排列变化时重新传入的数据 */
+/**
+ * 判断轨道是否使用按区间聚合的 Token 柱图
+ * @param visual 轨道的专用布局类型
+ */
+export function isTokenMetric(visual: IFlameTrack["visual"]): visual is TTokenMetric {
+	return visual === "input" || visual === "output";
+}
+
+/** 仅当快照、时钟或轨道配置变化时重新传入的数据 */
 export interface IFlameData {
 	/** 当前可见的有序轨道 */
 	tracks: IFlameTrack[];
+
+	/** 两种增量都可用时的切换选项，只有一种时仅显示轨道名 */
+	tokenTitles?: Record<TTokenMetric, string>;
 
 	/** 可浏览的完整区间 */
 	full: TFlameInterval;
@@ -92,6 +112,9 @@ export interface IFlameCallbacks {
 
 	/** 由并行代理的数量标记或轨道标题切换临时放大 */
 	expand: () => void;
+
+	/** 原位切换用量指标，保持当前分析范围 */
+	metric?: (metric: TTokenMetric) => void;
 
 	/** 显示同一位置的所有候选活动 */
 	cluster: (ids: string[], visual?: IFlameTrack["visual"]) => void;

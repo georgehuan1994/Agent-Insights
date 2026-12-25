@@ -1,5 +1,5 @@
 import { getLocale, useLanguageVersion } from "./i18n.ts";
-import { quantity, w } from "./messages.ts";
+import { quantity, tokenCount, w } from "./messages.ts";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Maximize, Minus, Plus, Restore, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
@@ -8,7 +8,7 @@ import { ActivityCaption } from "./chat.tsx";
 import { timelineLabel, tracks, type IAxis } from "./timeline-data.ts";
 import { Dialog, duration, IconButton, Popup, pref, save, Status, Tabs } from "./display.tsx";
 import { move, select, useApp, useViewport, type TInterval, type ILoaded } from "./model.ts";
-import type { IFlameApi, IFlameData, IFlameTrack, TFlameWindow } from "./flame/contract.ts";
+import { isTokenMetric, type IFlameApi, type IFlameData, type IFlameEntry, type IFlameTrack, type TFlameWindow, type TTokenMetric } from "./flame/contract.ts";
 
 export { axisFor, type IAxis } from "./timeline-data.ts";
 
@@ -54,15 +54,26 @@ export function eventWindow(axis: IAxis, point: TInterval): TInterval | undefine
 }
 
 /** 同一点命中的真实活动，点击堆叠柱时附上各活动对区间合计的贡献 */
-interface ICandidate {
-	/** 活动标识，如 `check-2` */
-	id: string;
+type TCandidate = Pick<IFlameEntry, "id" | "value" | "child" | "cached" | "created">;
 
-	/** 该活动的输出 Token 增量，其他轨道省略 */
-	value?: number;
+const inputKey = "metric.tokens.input";
+const outputKey = "metric.tokens.output";
 
-	/** 是否为子代理的输出 */
-	child?: boolean;
+/**
+ * 输入和输出共用原输出柱图的位置，旧配置只排过输入时沿用输入的位置
+ * @param order 用户保存的完整轨道顺序
+ */
+function trackOrder(order: string[]) {
+	const hasOutput = order.includes(outputKey);
+	return order.filter(key => !hasOutput || key !== inputKey).map(key => key === inputKey ? outputKey : key);
+}
+
+/**
+ * 让两种用量切换时保持同一个排序键，实际绘制仍用各自的指标键
+ * @param track 当前时钟下的轨道
+ */
+function orderKey(track: IFlameTrack) {
+	return isTokenMetric(track.visual) ? outputKey : track.key;
 }
 
 /** 由工作台负责布局、选择和筛选的执行概览 */
@@ -109,9 +120,10 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 	const [error, setError] = useState(false);
 	const [marks, setMarks] = useState<string[]>([]);
 	const [hide, setHide] = useState(() => pref<string[]>("hide", []));
-	const [order, setOrder] = useState(() => pref<string[]>("order", []));
+	const [order, setOrder] = useState(() => trackOrder(pref<string[]>("order", [])));
+	const [metric, setMetric] = useState<TTokenMetric>(() => hide.includes(inputKey) && !hide.includes(outputKey) ? "output" : "input");
 	const [menu, setMenu] = useState(false);
-	const [cluster, setCluster] = useState<ICandidate[]>([]);
+	const [cluster, setCluster] = useState<TCandidate[]>([]);
 	const [limit, setLimit] = useState(80);
 	const [hovered, setHovered] = useState<string>();
 	const language = useLanguageVersion();
@@ -121,28 +133,42 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 	actions.current = { shortcut, expand, expanded };
 	const sequence = axis.name === "sequence";
 	const gestures = w("scrollVerticallyShiftWheelToPanCtrl");
-	const all = useMemo(() => {
-		const result = tracks(data, axis, extensions);
-		const primary = ["prompt", "output", "file", "command", "agent"];
+
+	// 依据当前时钟的全部读数判断可用性，零值、空白区间与缩放都不触发指标切换
+	const available = useMemo(() => tracks(data, axis, extensions), [data, axis, extensions, language]);
+	const input = available.find(t => t.visual === "input");
+	const output = available.find(t => t.visual === "output");
+	const ordered = useMemo(() => {
+		const result = available.filter(t => !input || t !== output);
+		const primary = ["prompt", "tokens", "file", "command", "agent"];
 		const defaults = Object.keys(groups);
 
-		// 时间轴优先展示指令、输出和执行轨道，顺序轴沿用轮次与异常优先的顺序
-		const failed = new Set(result.filter(t => t.entries.some(e => e.outcome === "failed" || e.outcome === "denied")).map(t => t.key));
+		// 顺序轴沿用轮次与异常优先的顺序，切换指标不改变用量行的异常优先级
+		const failed = new Set(available.filter(t => t.entries.some(e => e.outcome === "failed" || e.outcome === "denied")).map(orderKey));
 
 		/**
 		 * 优先采用用户显式排列的轨道顺序，新增轨道排在已保存的轨道之后
 		 * @param track 当前时钟下的轨道
 		 */
-		const rank = ({ key, visual }: IFlameTrack) => {
+		const rank = (track: IFlameTrack) => {
+			const key = orderKey(track);
+			const visual = isTokenMetric(track.visual) ? "tokens" : track.visual;
 			const saved = order.indexOf(key);
 			if (saved >= 0) return saved;
 			if (visual && !sequence) return order.length + primary.indexOf(visual);
 			return order.length + primary.length + (key === "turn" ? 0 : failed.has(key) ? 1 : 2 + (defaults.indexOf(key) + 1 || 99));
 		};
 		return result.sort((a, b) => rank(a) - rank(b));
-	}, [data, axis, extensions, order, language, sequence]);
-	const source = useMemo<IFlameData>(() => ({ sequence, full: axis.full, tracks: all.filter(t => !hide.includes(t.key)) }), [sequence, axis, all, hide]);
-	const output = source.tracks.find(t => t.visual === "output");
+	}, [available, input, output, order, sequence]);
+
+	// 排序后原位替换，顺序轴上即使有其他同优先级的轨道也不会移动
+	const all = useMemo(() => metric === "output" && input && output ?
+		ordered.map(track => track === input ? output : track) : ordered, [ordered, metric, input, output]);
+	const source = useMemo<IFlameData>(() => ({
+		sequence, full: axis.full, tracks: all.filter(t => !hide.includes(t.key)),
+		tokenTitles: input && output ? { input: input.title, output: output.title } : undefined
+	}), [sequence, axis, all, hide, input, output]);
+	const tokens = source.tracks.find(t => isTokenMetric(t.visual));
 	const hasMessages = useMemo(() => source.tracks.some(t => t.entries.some(e => e.role)), [source]);
 
 	// 数据变化时才重建投影，单次缩放不复制整份事件列表
@@ -152,15 +178,21 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 		api.mount(source, {
 			select: locateActivity,
 			expand: () => actions.current.expand(!actions.current.expanded),
+			metric: next => {
+				// 仅显式切换可重新启用旧版曾单独隐藏的指标
+				const target = next === "input" ? input : output;
+				if (target && hide.includes(target.key)) toggleTrack(target, true);
+				setMetric(next);
+			},
 			cluster: (ids, visual) => {
-				// 输出柱复用投影时已按活动合计的增量，避免与其他计量或重复上报混算
-				const choices = new Map<string, ICandidate>(ids.map(id => [id, { id }]));
-				if (visual === "output" && output) {
-					for (const entry of output.entries) if (choices.has(entry.id)) choices.set(entry.id, entry);
+				// 只取命中柱所在指标的增量，同一次调用还可能上报其他计量
+				const choices = new Map<string, TCandidate>(ids.map(id => [id, { id }]));
+				if (tokens && visual === tokens.visual) {
+					for (const entry of tokens.entries) if (choices.has(entry.id)) choices.set(entry.id, entry);
 				}
 
 				// 候选可能超过一页，先列出异常，组内保留命中顺序
-				const errors: ICandidate[] = [], others: ICandidate[] = [];
+				const errors: TCandidate[] = [], others: TCandidate[] = [];
 				for (const choice of choices.values()) {
 					const outcome = data.byId.get(choice.id)?.outcome;
 					if (outcome === "failed" || outcome === "denied") errors.push(choice);
@@ -174,7 +206,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 			key: key => actions.current.shortcut(key),
 			hover: setHovered,
 		});
-	}, [api, source, sequence, data, output]);
+	}, [api, source, sequence, data, tokens, hide, input, output]);
 
 	useLayoutEffect(() => {
 		if(!api) return;
@@ -228,11 +260,24 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 	 * @param to 相邻目标轨道下标，从 0 开始
 	 */
 	const reorder = (i: number, to: number) => {
-		const next = all.map(t => t.key);
+		const next = all.map(orderKey);
 		[next[i], next[to]] = [next[to]!, next[i]!];
 		setOrder(next);
 		save("order", next);
 	};
+
+	/**
+	 * 保存整行的显示偏好，避免换到只有另一种用量的会话时重新露出已隐藏的轨道
+	 * @param track 轨道管理中操作的行
+	 * @param visible 是否显示这一行
+	 */
+	function toggleTrack(track: IFlameTrack, visible: boolean) {
+		const keys = isTokenMetric(track.visual) ? [inputKey, outputKey] : [track.key];
+		const next = hide.filter(key => !keys.includes(key));
+		if (!visible) next.push(...keys);
+		setHide(next);
+		save("hide", next);
+	}
 
 	return <section className={"timeline" + (collapsed ? " collapsed" : "")}>
 		<Tabs items={axis.clocks} value={axis.name} label={w("clock")} onChange={clock => move({ clock, range: undefined, window: undefined })}
@@ -257,10 +302,8 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 					onClick={() => setMarks(marks.includes(selected) ? marks.filter(x => x !== selected) : [...marks, selected])}/></Toolbar.Button>
 				<Popup label={w("manageTracks")} icon={SlidersHorizontal} open={menu} onOpenChange={setMenu}>
 					{all.map((t, i) => <div className="row" key={t.key}>
-						<label><Checkbox.Root className="checkbox" checked={!hide.includes(t.key)} onCheckedChange={visible => {
-							const next = visible ? hide.filter(x => x !== t.key) : [...hide, t.key];
-							setHide(next); save("hide", next);
-						}}><Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
+						<label><Checkbox.Root className="checkbox" checked={!hide.includes(t.key)} onCheckedChange={visible => toggleTrack(t, visible === true)}>
+							<Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
 						<span className="truncate">{t.title}</span><i/><small>{t.entries.length.toLocaleString(getLocale())}</small></label>
 						<IconButton label={w("moveUp") + t.title} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
 						<IconButton label={w("moveDown") + t.title} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
@@ -285,17 +328,19 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 			: hover ? timelineLabel(data, hover, true) : selected && !point && !sequence
 			? w("thisActivityHasNoTimestampOnThe")
 			: <>{quantity("items", axis.points.size)}
-				{output ? <> · {w("outputTokens")} <span className="output-key">{w("mainAssistant")}</span> <span className="output-key child">{w("subagent")}</span></>
+				{tokens ? <> · {tokens.title} <span className="output-key">{w("mainAssistant")}</span> <span className="output-key child">{w("subagent")}</span></>
 					: hasMessages && <> · <span style={{ color: "var(--accent)" }}>{w("user2")}</span>　<span style={{ color: "var(--positive)" }}>{w("assistant2")}</span></>}
 				{" · " + gestures}</>}</div>
 		{cluster.length > 0 && <Dialog title={w("selectActivity") + quantity("items", cluster.length)} onClose={() => setCluster([])}>
-			<div className="scroll">{cluster.slice(0, limit).map(({ id, value, child }) => {
+			<div className="scroll">{cluster.slice(0, limit).map(({ id, value, child, cached, created }) => {
 				const row = data.byId.get(id);
 				return row && <button key={id} className="stretch" title={timelineLabel(data, row, true)} onClick={() => {locateActivity(id); setCluster([]);}}>
 					<small>#{row.sequence}</small>
 					{value !== undefined && <small className={"output-key" + (child ? " child" : "")}>
 						{child ? w("subagent") : w("mainAssistant")} {quantity("tokens", value)}
 					</small>}
+					{cached !== undefined && <small>{w("cacheReadTokens")} {tokenCount.format(cached)}</small>}
+					{created !== undefined && <small>{w("cacheCreatedTokens")} {tokenCount.format(created)}</small>}
 					{(row.outcome === "failed" || row.outcome === "denied") && <Status value={row.outcome}/>}
 					<ActivityCaption row={row} chat={data.chat}/>
 				</button>;

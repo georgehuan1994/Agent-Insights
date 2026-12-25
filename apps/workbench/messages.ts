@@ -26,6 +26,9 @@ export function labelText(source: string) {
 	return key ? w(key) : source;
 }
 
+/** 时间轴完整用量统一使用英文千位分隔符，轨道名称和提示文案仍跟随界面语言 */
+export const tokenCount = new Intl.NumberFormat("en-US");
+
 const quantities = {
 	activities: ["项活动", "activity", "activities"],
 	actors: ["位执行者", "actor", "actors"],
@@ -53,7 +56,8 @@ const quantities = {
  */
 export function quantity(unit: keyof typeof quantities, count: number) {
 	const [zh, one, other] = quantities[unit];
-	return tr("web.count." + unit, "{count} " + zh, "{count} " + (count === 1 ? one : other), { count });
+	const value = unit === "tokens" ? tokenCount.format(count) : count;
+	return tr("web.count." + unit, "{count} " + zh, "{count} " + (count === 1 ? one : other), { count: value });
 }
 
 /**

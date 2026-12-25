@@ -2,12 +2,13 @@ import type { IContributions, IMeasurement } from "@agent-insights/sdk";
 import type { IRow } from "../../packages/engine/protocol.ts";
 import { activityLabel, activityParts, messageLabel, messageRole, oneLine } from "./conversation.ts";
 import { group } from "./display.tsx";
-import type { IFlameEntry, IFlameTrack } from "./flame/contract.ts";
+import type { IFlameEntry, IFlameTrack, TTokenMetric } from "./flame/contract.ts";
 import { groups } from "./icons.ts";
+import { summarize } from "./measurements.ts";
 import { labelText, w } from "./messages.ts";
 import type { ILoaded, TInterval } from "./model.ts";
 
-/** 时间轴只读取列表摘要、已核实的包含关系和已去重的计量 */
+/** 时间轴只读取列表摘要、已核实的包含关系和快照中的计量 */
 type TTimeline = Pick<ILoaded, "rows" | "info" | "parent" | "byId" | "chat">;
 
 // 操作日志中的历史变化只能按写入位置定位，不影响会话初次打开时的时钟选择
@@ -199,11 +200,24 @@ function promptEnds(data: TTimeline, axis: IAxis) {
 }
 
 /**
- * 识别可直接合计的输出 Token，保留来源明确上报的零值
- * @param m 已由宿主按来源去重的读数
+ * 为不可累加的输入或输出读数分配独立轨道，避免将末次快照误作请求合计
+ * @param m 按范围和口径去重后的读数
+ * @param direction 模型调用的计量方向
  */
-function outputDelta(m: IMeasurement) {
-	return m.metric === "tokens.output" && m.mode === "delta" && m.unit === "token";
+function tokenCounter(m: IMeasurement, direction: TTokenMetric) {
+	const key = "metric." + m.metric + "." + m.mode + "." + m.unit;
+	const input = direction === "input";
+	if (m.unit !== "token") return { key, title: w(direction) + " (" + m.unit + ")" };
+
+	// 请求自身的累计读数与线程等更大范围的累计读数不能共用轨道标题
+	if (m.mode === "cumulative") {
+		return m.scope === m.subject
+			? { key, title: w(input ? "requestInputTokens" : "requestOutputTokens") }
+			: { key: key + ".total", title: w(input ? "totalInputTokens" : "totalOutputTokens") };
+	}
+	if (m.mode === "estimate") return { key, title: w(input ? "inputEstimate" : "outputEstimate") };
+	if (m.mode === "gauge") return { key, title: w(input ? "inputSample" : "outputSample") };
+	return { key, title: w(input ? "inputTokens" : "outputTokens") };
 }
 
 /**
@@ -307,34 +321,56 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 		}
 	}
 
-	// 计量轨道标题优先于指标名，通用的输出指标补足单位
-	const explicit = titles.has("tokens.output");
-	for (const m of extensions?.metrics ?? []) if (!titles.has(m.id)) titles.set(m.id, m.title);
-	const name = titles.get("tokens.output");
-	const outputTitle = !name || !explicit && name === w("output") ? w("outputTokens") : name;
+	// 先对整个快照去重，再按时钟取可定位的增量，明确上报的零值同样可用
+	const samples = { input: new Map<string, IFlameEntry>(), output: new Map<string, IFlameEntry>() };
+	const inputScopes = new Map<string, string>();
+	const cache: IMeasurement[] = [];
+	for (const { item, values, title, rule } of summarize(data.info.measurements, extensions)) {
+		const direction = item.metric === "tokens.input" ? "input" : item.metric === "tokens.output" ? "output" : undefined;
+		const additive = item.mode === "delta" && item.unit === "token" && rule === "sum";
 
-	// 计量已按来源去重，只叠加同一活动的独立增量，不将请求累计值、快照或估算值当作模型输出
-	const output = new Map<string, IFlameEntry>();
-	for (const m of data.info.measurements) {
-		const point = axis.points.get(m.subject), row = data.byId.get(m.subject);
-		if (!point || !row) continue;
-		const entry = { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row), outcome: row.outcome, value: m.value };
-		if (outputDelta(m)) {
-			const existing = output.get(row.id);
-			if (existing) existing.value! += m.value;
-			else {
-				const sample = { ...entry, end: point[0], child: delegated(row) };
-				output.set(row.id, sample);
-				append("metric.tokens.output", outputTitle, sample, "output");
+		// 插件指定的轨道标题优先，通用的输入和输出指标补足单位
+		const name = titles.get(item.metric) ?? (direction && (title === item.metric || title === w(direction))
+			? w(direction === "input" ? "inputTokens" : "outputTokens") : title);
+		for (const m of values) {
+			const point = axis.points.get(m.subject), row = data.byId.get(m.subject);
+			if (!point || !row) continue;
+			const entry = { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row), outcome: row.outcome, value: m.value };
+
+			// 缓存仍有独立计量轨，关联到输入后只作明细，不改变插件给出的输入量
+			if (!direction) {
+				if (additive && (m.metric === "tokens.cached" || m.metric === "tokens.created")) cache.push(m);
+				append("metric." + m.metric, name, entry);
+				continue;
 			}
-		} else {
-			// 请求合计与快照的统计口径不同，即使没有增量轨也要分开
-			if (m.metric === "tokens.output") {
-				const title = m.unit !== "token" ? (name ?? m.metric) + " (" + m.unit + ")" :
-					m.mode === "cumulative" ? w(m.scope === row.id ? "requestOutputTokens" : "totalOutputTokens") : w("outputSample");
-				append("metric." + m.metric + "." + m.mode + "." + m.unit, title, entry);
-			} else append("metric." + m.metric, titles.get(m.metric) ?? m.metric, entry);
+
+			// 即使当前时钟没有用量柱，也将其余口径分轨展示
+			if (!additive) {
+				const counter = tokenCounter(m, direction);
+				append(counter.key, counter.title, entry);
+				continue;
+			}
+
+			// 同一活动可有多笔独立增量，跨范围合计时无法唯一归属缓存明细
+			const existing = samples[direction].get(row.id);
+			if (existing) {
+				existing.value! += m.value;
+				if (direction === "input" && inputScopes.get(row.id) !== m.scope) inputScopes.delete(row.id);
+				continue;
+			}
+			const sample = { ...entry, end: point[0], child: delegated(row) };
+			samples[direction].set(row.id, sample);
+			if (direction === "input") inputScopes.set(row.id, m.scope);
+			append("metric." + m.metric, name, sample, direction);
 		}
+	}
+
+	// 缓存可能早于输入到达，只匹配相同活动与统计范围，不按相邻时刻猜测
+	for (const m of cache) {
+		const input = samples.input.get(m.subject);
+		if (!input || inputScopes.get(m.subject) !== m.scope) continue;
+		const field = m.metric === "tokens.cached" ? "cached" : "created";
+		input[field] = (input[field] ?? 0) + m.value;
 	}
 
 	/**

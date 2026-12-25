@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { readPlugin } from "@agent-insights/testing";
 import { conversation } from "../apps/workbench/conversation.ts";
 import { buckets, layout } from "../apps/workbench/flame/layout.ts";
+import { summarize } from "../apps/workbench/measurements.ts";
 import { axisFor, tracks } from "../apps/workbench/timeline-data.ts";
 import { IndexStore, publish } from "../packages/engine/index-store.ts";
 import type { IOverview, IRow } from "../packages/engine/protocol.ts";
@@ -90,6 +91,15 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 	const { result: groups } = buckets(output, axis.full, 10000);
 	assert.deepEqual(groups.map(g => [g.main, g.child]), [[462, 0], [0, 230], [249, 44], [115, 0], [496, 0], [133, 0]]);
 	assert.equal(groups.reduce((sum, g) => sum + g.main + g.child, 0), 1729);
+
+	// Claude 已把缓存读写计入输入，同一响应在两轨保留相同的活动、时刻与代理归属
+	const input = result.find(track => track.visual === "input")!;
+	assert.equal(input.title, "输入 Token");
+	assert.deepEqual(input.entries.map(e => [e.id, e.start, e.child]), output.map(e => [e.id, e.start, e.child]));
+	assert.equal(input.entries[0]!.cached, 0);
+	assert.equal(input.entries[0]!.created, 4120);
+	const reported = info.measurements.filter(m => m.metric === "tokens.input").reduce((sum, m) => sum + m.value, 0);
+	assert.equal(buckets(input.entries, axis.full, 10000).result.reduce((sum, g) => sum + g.main + g.child, 0), reported);
 });
 
 test("并行派发、晚写入的上级和递归派发仅收纳同钟同范围内确认的调用", () => {
@@ -139,19 +149,70 @@ test("只按活动合计已去重的输出增量，保留零值并隔离请求�
 	assert.deepEqual(output.entries.map(e => [e.id, e.value, e.start, e.end, e.child]), [
 		["main", 13, 10, 10, false], ["review", 3, 10, 10, true], ["empty", 0, 25, 25, false]
 	]);
-	assert.equal(result.filter(t => t.key.startsWith("metric.") && !t.visual).length, 4);
-
-	// 仅有请求汇总和瞬时读数的会话也不能混成一条可加的输出轨道
-	const totals = snapshot(rows, new Map(), { measurements: [
-		{ ...delta, subject: "request", scope: "request", mode: "cumulative" }, { ...delta, mode: "gauge" }
-	] });
-	const counters = tracks(totals, axisFor(totals)).filter(t => t.key.startsWith("metric."));
-	assert.deepEqual(counters.map(t => t.title), ["请求合计", "输出快照"]);
-	assert.ok(counters.every(t => !t.visual));
+	assert.equal(result.find(t => t.visual === "input")!.entries[0]!.value, 8);
+	assert.equal(result.filter(t => t.key.startsWith("metric.") && !t.visual).length, 3);
 
 	// 顺序轴按活动序号分桶，同刻的两条读数仍能分别定位
 	const sequence = tracks(data, axisFor(data, "sequence")).find(track => track.visual === "output")!;
 	assert.deepEqual(sequence.entries.map(e => [e.id, e.start, e.end]), [["main", 1, 1], ["review", 2, 2], ["empty", 3, 3]]);
+});
+
+test("时间轴与统计在筛选活动前采用相同的末次读数，零输入与缺失输入可区分", () => {
+	// 同一次调用的输入被更新到无时间记录，输出共用调用标识但应独立保留
+	const rows = [activity("old", "model", 10), activity("latest", "model")];
+	const delta = { metric: "tokens.input", unit: "token", mode: "delta" as const, scope: "session", subject: "old", value: 100, deduplicationKey: "call" };
+	const data = snapshot(rows, new Map(), { measurements: [
+		delta, { ...delta, subject: "latest", value: 0 }, { ...delta, metric: "tokens.output", value: 3 },
+	] });
+	const timed = tracks(data, axisFor(data, "unix"));
+	assert.equal(timed.some(t => t.visual === "input"), false);
+	assert.equal(timed.find(t => t.visual === "output")!.entries[0]!.value, 3);
+	assert.deepEqual(summarize(data.info.measurements, undefined, new Set(["old"])).map(g => g.item.metric), ["tokens.output"]);
+
+	// 顺序轴包含无时间活动，真实零值占有自己的位置，可回到上报活动
+	const sequence = tracks(data, axisFor(data, "sequence"));
+	const input = sequence.find(t => t.key === "metric.tokens.input")!;
+	assert.deepEqual(input.entries.map(e => [e.id, e.start, e.end, e.value]), [["latest", 2, 2, 0]]);
+	assert.deepEqual(summarize(data.info.measurements).map(g => g.value), [0, 3]);
+});
+
+test("输入柱只附上相同活动与统计范围内的缓存增量", () => {
+	// 缓存早于输入报告，其他活动、覆盖范围及快照的同名读数均不可作为这次输入的明细
+	const rows = [activity("main", "model", 10, 30), activity("other", "model", 10)];
+	const cache = { metric: "tokens.cached", unit: "token", mode: "delta" as const, scope: "session", subject: "main", value: 900 };
+	const input = { ...cache, metric: "tokens.input", value: 1400 };
+	const data = snapshot(rows, new Map(), { measurements: [
+		cache, { ...cache, scope: "worker" }, { ...cache, mode: "gauge" }, { ...cache, subject: "other" },
+		input, { ...input, value: 100 }, { ...input, subject: "other" }, { ...input, subject: "other", scope: "worker" },
+	] });
+	const result = tracks(data, axisFor(data), { tracks: [{ id: "in", title: "请求输入量", type: "counter", metric: "tokens.input" }] });
+	const samples = result.find(t => t.visual === "input")!;
+	assert.equal(samples.title, "请求输入量");
+	assert.deepEqual(samples.entries.map(e => [e.id, e.start, e.end, e.value, e.cached, e.created]), [
+		["main", 10, 10, 1500, 900, undefined], ["other", 10, 10, 2800, undefined, undefined],
+	]);
+	assert.equal(result.some(t => t.visual === "output"), false);
+});
+
+test("请求累计、其他累计、快照、估算及不允许求和的读数均不生成增量柱", () => {
+	// 同一请求同时有请求合计与线程累计，插件贡献的同名标题不能覆盖计量口径
+	for (const direction of ["输入", "输出"]) {
+		const metric = direction === "输入" ? "tokens.input" : "tokens.output";
+		const total = { metric, unit: "token", mode: "cumulative" as const, scope: "request", subject: "request", value: 8 };
+		const data = snapshot([activity("request", "turn", 10)], new Map(), { measurements: [
+			total, { ...total, scope: "thread" }, { ...total, mode: "gauge" }, { ...total, mode: "estimate" },
+			{ ...total, mode: "delta", unit: "byte" }, { ...total, mode: "delta" },
+		] });
+		const result = tracks(data, axisFor(data), {
+			tracks: [{ id: "custom", type: "counter", title: "用量", metric }],
+			metrics: [{ id: metric, title: "用量", mode: "delta", unit: "token", aggregation: "last" }],
+		});
+		const counters = result.filter(t => t.key.startsWith("metric."));
+		assert.ok(counters.every(t => !t.visual));
+		assert.deepEqual(counters.map(t => t.title), [
+			"请求累计" + direction, "累计" + direction + " Token", direction + "快照", "估算" + direction, direction + " (byte)", direction + " Token",
+		]);
+	}
 });
 
 test("扩展轨道保留命名，工具提议仅在执行卡片的计时完全一致时共用图形", () => {

@@ -29,7 +29,7 @@ export interface IRegion {
 	/** 内嵌条的直接父级标识，同级重叠时列出候选 */
 	parent?: string;
 
-	/** 输出聚合区间或父条的补充提示 */
+	/** 用量聚合区间或父条的补充提示 */
 	detail?: string;
 }
 

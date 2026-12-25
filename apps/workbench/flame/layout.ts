@@ -1,4 +1,4 @@
-import type { IFlameData, IFlameEntry, IFlameTrack, TFlameInterval } from "./contract.ts";
+import { isTokenMetric, type IFlameData, type IFlameEntry, type IFlameTrack, type TFlameInterval } from "./contract.ts";
 
 /** 同层互不重叠的区间，超出普通轨道层数的候选共享一段 */
 export interface ISpan {
@@ -70,7 +70,7 @@ export function layout(data: IFlameData) {
 		const row: IRowLayout = { track, lanes: [], groups: [], peak: 1, error: false };
 		rows.push(row);
 		const agents = track.visual === "agent";
-		const output = track.visual === "output";
+		const tokens = isTokenMetric(track.visual);
 
 		/**
 		 * 将子调用绑定到派发所在层，重复出现在计量轨和事件轨时优先使用专用轨
@@ -102,7 +102,7 @@ export function layout(data: IFlameData) {
 					members.push(entry);
 					last.end = Math.max(end, last.end);
 				} else row.groups.push({ entry, start, end });
-			} else if (!output) {
+			} else if (!tokens) {
 				// 同时刻的点也要分层，半开区间首尾相接时则可以复用同一行
 				while (level < 7) {
 					const prev = row.lanes[level]?.at(-1);
@@ -114,7 +114,7 @@ export function layout(data: IFlameData) {
 			remember(entry, entry, level);
 			const lane = row.lanes[level] ??= [];
 			const last = lane.at(-1);
-			if (!output && !agents && last && (last.end > start || last.start === start)) {
+			if (!tokens && !agents && last && (last.end > start || last.start === start)) {
 				// 第八层保留全部候选，避免数万条同刻活动撑高页面
 				(last.members ??= [last.entry]).push(entry);
 				last.end = Math.max(last.end, end);
@@ -151,7 +151,7 @@ export function step(size: number, sequence: boolean) {
 	return Math.max(sequence ? 1 : .001, value);
 }
 
-/** 同一统计区间的输出，仅记录读数下标以便按需取回候选 */
+/** 同一统计区间的用量，仅记录读数下标以便按需取回候选 */
 export interface IBucket {
 	/** 区间起点，取自同一时钟 */
 	start: number;
@@ -159,21 +159,21 @@ export interface IBucket {
 	/** 区间右边界，最后一个区间包含会话末端 */
 	end: number;
 
-	/** 第一条输出在原轨中的下标，从零开始 */
+	/** 第一条读数在原轨中的下标，从零开始 */
 	first: number;
 
 	/** 区间内读数数量 */
 	count: number;
 
-	/** 主助手输出的 Token 总数 */
+	/** 主助手在当前指标下的 Token 总数 */
 	main: number;
 
-	/** 子代理输出的 Token 总数 */
+	/** 子代理在当前指标下的 Token 总数 */
 	child: number;
 }
 
 /**
- * 将同一时钟的逐次输出按固定边界汇总，平移时复用，空区间不产生读数
+ * 将同一时钟同一指标的逐次用量按固定边界汇总，平移时复用，空区间不产生读数
  * @param entries 以响应时刻排序的已去重增量
  * @param full 当前时钟的完整边界
  * @param size 统计区间宽度，单位为毫秒或活动序号
