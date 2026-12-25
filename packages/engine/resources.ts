@@ -10,6 +10,23 @@ const maxSize = 256 * 1024 * 1024;
 /** 单次读取的版本依赖，目录用于检测新分支，数据库包含写前日志 */
 export type TStamps = Map<string, string>;
 
+/** 记录本次文本读取的可用证据，供多根上下文按根区分同名文件 */
+interface IReadObserver {
+	/**
+	 * 保存实际返回给插件的文本范围
+	 * @param key 根内相对路径
+	 * @param body 解压及截取后的文本字节
+	 */
+	text(key: string, body: Buffer): void;
+
+	/**
+	 * 标注日志最后一行尚未写完
+	 * @param key 根内相对路径
+	 * @param line 从 1 开始的物理行号
+	 */
+	partial(key: string, line: number): void;
+}
+
 /**
  * 获取文件身份和纳秒精度的版本信息
  * @param path 内核已核准的资源路径
@@ -125,8 +142,10 @@ export function editorLocation(root: string, versions: TStamps, key: string, lin
  * @param versions 归属于本次解析的依赖集合
  * @param signal 取消信号
  * @param boundary 快照构建期间共享的只读边界，目录预览不保留事务
+ * @param observer 按数据根登记插件实际读取的文本及未写完的日志
  */
-export function context(directory: string, versions: TStamps = new Map(), signal = new AbortController().signal, boundary?: ReadBoundary): IPluginContext {
+export function context(directory: string, versions: TStamps = new Map(), signal = new AbortController().signal,
+	boundary?: ReadBoundary, observer?: IReadObserver): IPluginContext {
 	const root = realpathSync(directory);
 	let sequence = 0;
 
@@ -136,9 +155,27 @@ export function context(directory: string, versions: TStamps = new Map(), signal
 	 */
 	function track(key: string): string {
 		signal.throwIfAborted();
-		const path = resolve(root, key);
-		if (!isAbsolute(key) && !key.includes(":") && !key.split(/[\\/]/).includes("..") && !versions.has(path)) versions.set(path, stamp(path));
-		return confined(root, key);
+		try {
+			// 授权通过后才写入依赖，避免被拒绝的链接在后续版本检查中持续访问根外资源
+			const path = confined(root, key);
+			if (!versions.has(path)) versions.set(path, stamp(path));
+			return path;
+		} catch (error) {
+			// 可选文件尚不存在时只追踪第一个缺失的路径段，遇到链接即停止
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				let path = root;
+				for (const part of key.split(/[\\/]/)) {
+					path = join(path, part);
+					const entry = lstatSync(path, { throwIfNoEntry: false });
+					if (entry?.isSymbolicLink()) break;
+					if (!entry) {
+						if (!versions.has(path)) versions.set(path, "missing");
+						break;
+					}
+				}
+			}
+			throw error;
+		}
 	}
 
 	/**
@@ -170,8 +207,11 @@ export function context(directory: string, versions: TStamps = new Map(), signal
 	 * @param limit 返回文本的最大字节数
 	 */
 	async function text(key: string, limit?: number): Promise<string> {
-		if (!key.endsWith(".zst")) return (await bytes(key, limit)).toString();
-		return zstdDecompressSync(await bytes(key), { maxOutputLength: maxSize }).subarray(0, limit).toString();
+		const data = key.endsWith(".zst")
+			? zstdDecompressSync(await bytes(key), { maxOutputLength: maxSize }).subarray(0, limit)
+			: await bytes(key, limit);
+		observer?.text(key, data);
+		return data.toString();
 	}
 
 	/**
@@ -214,6 +254,7 @@ export function context(directory: string, versions: TStamps = new Map(), signal
 			const absolute = track(base);
 			if (part === "**" && !last) yield* walk(base, i + 1);
 			for (const child of readdirSync(absolute, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+				signal.throwIfAborted();
 				if (child.isSymbolicLink() || (part !== "**" && !matchesGlob(child.name, part))) continue;
 				const key = base ? base + "/" + child.name : child.name;
 				if (child.isDirectory() && (!last || part === "**")) {
@@ -295,7 +336,8 @@ export function context(directory: string, versions: TStamps = new Map(), signal
 				} catch {
 					// 首行和中间行出错必须报告失败，只对未换行的残缺尾行返回明确诊断
 					if (boundary && next === -1 && line > 1) {
-						boundary.partial.set(path, line);
+						if (observer) observer.partial(path, line);
+						else boundary.partial.set(path, line);
 						return;
 					}
 					throw new Error("JSONL 第 " + line + " 行无效");

@@ -53,6 +53,9 @@ export interface IPluginInfo extends IPluginVersion {
 
 /** 经过静态核验的插件副本，版本、来源和摘要共同确定授权对象 */
 export interface IBuild extends IPluginVersion {
+	/** 已由静态包清单核验的协议版本，旧的本地安装记录可能缺省 */
+	apiVersion?: 1 | 2;
+
 	/** 固定安装标识 */
 	id: string;
 
@@ -76,6 +79,9 @@ export interface IRecordEntry extends IBuild {
 
 	/** 数据根的显式覆盖位置，官方默认路径按每次启动环境解析 */
 	root?: string;
+
+	/** 用户通过 CLI 显式绑定的命名根，不能通过网页添加 */
+	roots?: Record<string, string>;
 
 	/** 是否已卸载预装版本 */
 	removed?: boolean;
@@ -155,7 +161,10 @@ function registry(home: string) {
 	if (!Array.isArray(records)) throw new Error(invalid);
 	for (const item of records) {
 		if (!item || seen.has(item.id) || typeof item.module !== "string" || typeof item.enabled !== "boolean"
-			|| item.root !== undefined && !isAbsolute(item.root)) throw new Error(invalid);
+			|| item.root !== undefined && !isAbsolute(item.root)
+			|| item.apiVersion !== undefined && ![1, 2].includes(item.apiVersion)
+			|| item.roots !== undefined && (!item.roots || typeof item.roots !== "object" || Array.isArray(item.roots)
+				|| Object.values(item.roots).some(value => typeof value !== "string" || !isAbsolute(value)))) throw new Error(invalid);
 		checkId(item.id, true);
 		seen.add(item.id);
 
@@ -284,8 +293,9 @@ export function installation(home: string, item: IBuild, root?: string): IInstal
 		["ued", env.UED_HOME || join(settings, "Universe Editor")]
 	]);
 	return {
-		id: item.id, module: item.module, root: resolve(root ?? roots.get(item.id) ?? join(home, "data", item.id)),
-		additionalRoots: item.id === "copilot" ? [resolve(env.VSCODE_USER_HOME || join(settings, "Code", "User"))] : undefined
+		id: item.id, module: item.module, apiVersion: item.apiVersion ?? 1, packageVersion: item.version,
+		root: resolve(root ?? roots.get(item.id) ?? join(home, "data", item.id)),
+		additionalRoots: item.id === "copilot" && item.apiVersion !== 2 ? [resolve(env.VSCODE_USER_HOME || join(settings, "Code", "User"))] : undefined
 	};
 }
 
@@ -294,7 +304,9 @@ export function installation(home: string, item: IBuild, root?: string): IInstal
  * @param home 用户配置根
  */
 export function installed(home: string): IInstallation[] {
-	return records(home).filter(item => item.enabled && verified(home, item)).map(item => installation(home, item, item.root));
+	return records(home).filter(item => item.enabled && verified(home, item)).map(item => ({
+		...installation(home, item, item.root), roots: item.roots
+	}));
 }
 
 /**

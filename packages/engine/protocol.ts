@@ -27,6 +27,15 @@ export interface IPluginInfo {
 	/** 提示 */
 	message?: string;
 
+	/** 目录读取失败的稳定契约错误码 */
+	code?: string;
+
+	/** 目录失败涉及的集合、位置或根别名 */
+	args?: Record<string, string | number>;
+
+	/** 可选资源中尚未绑定或不可用的根别名 */
+	unavailable?: string[];
+
 	/** 声明的扩展 */
 	contributes?: IContributions;
 

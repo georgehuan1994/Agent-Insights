@@ -2,7 +2,33 @@
 
 在自动化测试中检查 Agent Insights 插件的会话发现、入口选择和追踪数据。使用合成样本即可运行，无需启动工作台。
 
-## 测试示例插件
+## 测试 API 2 来源和分析器
+
+`readPluginV2` 使用宿主的目录发现、授权根读取和分批暂存校验。下例假设插件声明了 `logs` 根，并发现了会话 `a.jsonl` 的 `recent` 入口。测试只使用本机合成目录，调用方负责准备及清理文件。
+
+```ts
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { readPluginV2 } from "@agent-insights/testing";
+import plugin from "./index.ts";
+
+const { sessions, trace, missing, partial } = await readPluginV2(plugin, resolve("fixtures/default"), {
+    roots: { logs: resolve("fixtures/logs") },
+    sessionId: "a.jsonl",
+    entryId: "recent",
+    signal: AbortSignal.timeout(5000),
+});
+assert.ok(sessions.length);
+assert.ok(trace);
+assert.deepEqual(missing, []);
+assert.deepEqual(partial, []);
+```
+
+第三个参数及其中各项均可省略。默认打开首个可用会话的 `preferred` 入口，未设置时取首个入口。目录没有可用入口时 `trace` 缺省。指定的会话或入口不可用时抛出 `testing.missingEntry`。仅指定 `entryId` 且多个会话均匹配时抛出 `testing.ambiguousEntry`，补充 `sessionId` 即可区分。
+
+`missing` 列出不可用的可选根别名，`partial` 提供还原过程中未完成末行的定位。只有通过完整校验才返回 `trace`，其中保留待关联的原生键。测试助手不会发布快照或自动运行插件的分析器。可另用 `readAnalysisV2(plugin, view, signal?)` 传入实现 SDK `IReadonlySnapshot` 的只读合成快照，检查分析器追加的 `measurements` 与 `diagnostics`。
+
+## 测试 API 1 示例插件
 
 使用 Node.js 22.23.2 或更高版本，在空目录中通过 CLI 创建[示例插件](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/index.ts)。
 

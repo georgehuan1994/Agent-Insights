@@ -7,45 +7,9 @@ import type { IActivitySummary, IOverview, IRow } from "./protocol.js";
 import { commandSummary } from "./command-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
 import { SnapshotReader } from "./snapshot-reader.js";
+import { safe, safeActor, visibleRecord } from "./redact.js";
 
-const hidden = "〔内容已遮盖〕";
-const protectedTag = /<(?:system(?:-reminder)?|developer(?:_instructions)?|env(?:ironment)?_variables|env|thinking|reasoning|attachment|input_image)\b/i;
-const credentialLine = /^[ \t]*(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|token|secret)[ \t]*[:=][ \t]*[\w.+/=-]+[ \t]*$/gim;
-const sensitive = /^(?:token|client[-_]?secret|private[-_]?key|env(?:ironment)?|credentials?|session[-_]?token|auth[-_]?token|id[-_]?token)$/i;
-const serialized = /"(?:type|role)"\s*:\s*"(?:thinking|redacted_thinking|system|developer|base64|input_image|image|document)"|(?:client[-_]?secret|private[-_]?key|auth[-_]?token|session[-_]?token|id[-_]?token|["'](?:token|env|credentials))["']?\s*[:=]/i;
-const privateKey = /^(?:password|secret|cookie|set-cookie|thinking|redacted_thinking|raw_content|encrypted_content|reasoning_content|signature|authorization|x-api-key|api[-_]?key|access[-_]?token|refresh[-_]?token|developer_instructions|base_instructions|creator_(?:account|user)_id)$/i;
-const privateText = /(?:<\|(?:im_start|channel)\|>|<system-reminder>|-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}|(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|\btoken|secret)["']?\s*[:=]\s*["']?[^\s,}\]"]+|data:image\/[\w+.-]+;base64,|"(?:thinking|raw_content|encrypted_content|signature|developer_instructions|base_instructions)"\s*:|"role"\s*:\s*"(?:system|developer)")/i;
-
-// 工具参数既可能直接嵌套，也可能以 JSON 字符串保存，草稿、附件和模型内部内容不进入公开索引
-const internal = /^(?:draft|input[_-]?state|attachments?|reasoning[_-]?(?:text|content)|transformed[_-]?content)$/i;
-const internalText = /"(?:draft|input[_-]?state|attachments?|reasoning[_-]?(?:text|content)|transformed[_-]?content)"\s*:/i;
-
-/**
- * 将任何将进入缓存或浏览器的内容转换为可公开投影，禁止私密字段参与搜索
- * @param value 插件提供的可序列化数据
- */
-export function safe<T>(value: T): T {
-	return JSON.parse(JSON.stringify(value, (key, v) => {
-		if (v != null && (privateKey.test(key) || internal.test(key) || sensitive.test(key) && typeof v !== "number")) return hidden;
-		if (typeof v === "string") {
-			const plain = v.replaceAll('\\"', '"');
-			if (protectedTag.test(plain) || serialized.test(plain) || internalText.test(plain)) return hidden;
-			if (privateText.test(plain)) {
-				// 只从正文剔除独占一行的简单凭据，剩余文本再次整体检查，跨行或嵌套内容不能拆开绕过检查
-				if (key === "text" && v.includes("\n")) {
-					const cleaned = v.replace(credentialLine, hidden);
-					if (!privateText.test(cleaned.replaceAll('\\"', '"'))) return cleaned;
-				}
-				return hidden;
-			}
-		}
-		if (v && typeof v === "object" && ["system", "developer"].includes(v.role)) return { role: v.role, masked: true };
-		if (v && typeof v === "object" && ["thinking", "redacted_thinking", "base64", "input_image", "image", "document"].includes(v.type)) {
-			return { type: v.type, masked: true };
-		}
-		return v;
-	}));
-}
+export { safe } from "./redact.js";
 
 /**
  * 将完整字段经宿主遮盖后的可见部分压缩为单行，避免截断凭据后漏过检查
@@ -129,9 +93,9 @@ function codexPeers(trace: TTrace) {
  * 对原文优先进行字段级遮盖，未改动的记录保留原始字节对应的文本
  * @param ref 已经由解析插件限定可见范围的证据
  */
-function protect(ref: IEvidenceRef): IEvidenceRef {
+export function protect<T extends Omit<IEvidenceRef, "label">>(ref: T): T {
 	const raw = ref.raw;
-	if (!raw) return safe(ref);
+	if (!raw) return visibleRecord(ref);
 	let visible = safe(raw);
 	try {
 		const data = JSON.parse(raw);
@@ -140,7 +104,7 @@ function protect(ref: IEvidenceRef): IEvidenceRef {
 	} catch {
 		// 纯文本不尝试补齐为 JSON
 	}
-	return { ...safe({ ...ref, raw: undefined }), raw: visible, masked: ref.masked || visible !== raw };
+	return { ...visibleRecord({ ...ref, raw: undefined }), raw: visible, masked: ref.masked || visible !== raw };
 }
 
 /**
@@ -171,8 +135,9 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * @param file 由宿主创建的快照数据库
  * @param trace 已校验的完整事实
  * @param plugin 已核验的来源插件 ID，缺省时不推断工具配对
+ * @param extra 在同一事务内写入扩展协议表，失败时整个候选快照不可用
  */
-export function publish(file: string, trace: TTrace, plugin?: string): void {
+export function publish(file: string, trace: TTrace, plugin?: string, extra?: (db: DatabaseSync) => void): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=MEMORY;
@@ -190,7 +155,7 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 		const peers = plugin === "claude" ? toolPeers(trace.entities) : plugin === "codex" ? codexPeers(trace) : undefined;
 		for (const [n, item] of trace.entities.entries()) {
 			const { keys, evidence, ...values } = item;
-			const row = safe(values);
+			const row = visibleRecord(values);
 			const refs = evidence.map(protect);
 
 			// 若宿主进一步遮盖了正文，不能沿用插件提前截取的片段，尤其是被截断的凭据
@@ -237,7 +202,7 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 		const remember = db.prepare("INSERT OR REPLACE INTO file_state VALUES(?,(SELECT n FROM activity WHERE id=?),?)");
 		const paths = new Map(trace.artifacts.map(a => [a.id, a.path]));
 		for (const item of trace.revisions) {
-			add.run(item.id, JSON.stringify(safe(item)));
+			add.run(item.id, JSON.stringify(visibleRecord(item)));
 			remember.run(item.artifact, item.entity, JSON.stringify(safe({
 				路径: paths.get(item.artifact), 版本: item.id, 检查点: item.checkpoint, 生效: item.active,
 				材料: item.after !== undefined ? "修改后内容" : item.patch !== undefined ? "局部差异" : "仅有记录",
@@ -245,7 +210,7 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 		}
 		const measurements = readings(trace.measurements);
 		const record = db.prepare("INSERT INTO usage VALUES((SELECT n FROM activity WHERE id=?),?)");
-		for (const item of measurements) record.run(item.subject, JSON.stringify(safe(item)));
+		for (const item of measurements) record.run(item.subject, JSON.stringify(visibleRecord(item)));
 		db.exec("CREATE INDEX usage_by_event ON usage(n)");
 		const overview: IOverview = {
 			actors: trace.actors, artifacts: trace.artifacts, measurements,
@@ -253,7 +218,10 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 			revisions: trace.revisions.map(r => ({ ...r, before: undefined, after: undefined, patch: undefined, evidence: undefined })),
 			diagnostics: trace.diagnostics.map(d => ({ ...d, evidence: d.evidence?.map(r => ({ ...r, raw: undefined })) })),
 		};
-		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(safe(overview)));
+		const visible = visibleRecord(overview);
+		visible.actors = trace.actors.map(safeActor);
+		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(visible));
+		extra?.(db);
 		db.exec("COMMIT");
 	} finally {
 		db.close();

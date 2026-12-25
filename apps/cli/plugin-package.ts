@@ -16,6 +16,9 @@ const maximum = 16 * 1024 * 1024;
 
 /** 安装、检查及开发调试共用的静态清单 */
 export interface IPackageInfo {
+	/** 静态声明的 SDK 协议，加载时再次与插件入口核对 */
+	apiVersion: 1 | 2;
+
 	/** 稳定插件标识，如 `reader` */
 	id: string;
 
@@ -148,7 +151,13 @@ export function inspect(dir: string, root?: string, listing?: IMarketItem): IPac
 	checkId(id, listing?.kind === "official");
 	const name = pkg.name ?? id;
 	const version = pkg.version ?? "0.0.0";
-	if (!packageName(name) || !valid(version) || (pkg.agentInsights?.apiVersion ?? 1) !== 1
+	const apiVersion = pkg.agentInsights?.apiVersion === undefined ? 1 : pkg.agentInsights.apiVersion;
+	if (apiVersion === 2 && id.includes("..")) throw new Error("plugin.id");
+	if (apiVersion === 2 && !pkg.version) throw new Error("plugin.packageVersion");
+	if (apiVersion !== 1 && apiVersion !== 2 || listing && (listing.apiVersion ?? 1) !== apiVersion) {
+		throw new Error("plugin.apiVersion");
+	}
+	if (!packageName(name) || !valid(version)
 		|| listing?.kind !== "official" && [...official.values()].some(item => item.package === name)
 		|| listing && (listing.id !== id || listing.version !== version || listing.package && listing.package !== name)) {
 		throw new Error(tr("cli.plugin.identity", "插件身份、版本或协议不匹配", "Plugin identity, version or API mismatch."));
@@ -158,7 +167,7 @@ export function inspect(dir: string, root?: string, listing?: IMarketItem): IPac
 	if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || !statSync(entry).isFile()) {
 		throw new Error(tr("cli.plugin.entry", "插件入口必须位于包内", "The plugin entry point must be inside its package."));
 	}
-	return { id, name, version, entry, root: root ? resolve(root) : join(directory, "fixtures") };
+	return { id, name, version, apiVersion, entry, root: root ? resolve(root) : join(directory, "fixtures") };
 }
 
 /**

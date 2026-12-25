@@ -51,6 +51,10 @@ async function check(config: IInstallation, dir: string) {
 		const configEntry = { ...config, entry };
 		const a = await run({ ...configEntry, file: join(dir, "first.sqlite") });
 		const b = await run({ ...configEntry, file: join(dir, "second.sqlite") });
+		if (first.meta.apiVersion === 2 && (first.meta.analyzer || first.meta.analyzeOwn)) {
+			// 独立分析器校验空快照，附带分析器校验当前来源的已发布快照
+			await run({ ...config, input: join(dir, "first.sqlite") });
+		}
 		if (a.digest !== b.digest) throw new Error(tr("cli.plugin.unstable", "重复解析时活动标识不稳定", "Unstable activity IDs."));
 		count += a.count;
 		rmSync(join(dir, "first.sqlite"));
@@ -71,10 +75,11 @@ async function check(config: IInstallation, dir: string) {
  * 监听 TypeScript 依赖图，成功加载后才替换工作台使用的模块
  * @param pkg 开发包
  * @param launch 启动工作台并返回目录刷新方法
+ * @param roots 仅本次开发进程可访问的附加根
  */
-async function dev(pkg: IPackageInfo, launch: (config: IInstallation) => Promise<() => void>) {
+async function dev(pkg: IPackageInfo, launch: (config: IInstallation) => Promise<() => void>, roots?: Record<string, string>) {
 	const dir = mkdtempSync(join(tmpdir(), "agent-insights-dev-"));
-	const config = { id: pkg.id, root: pkg.root, module: join(dir, "plugin.mjs") };
+	const config = { id: pkg.id, apiVersion: pkg.apiVersion, packageVersion: pkg.version, root: pkg.root, roots, module: join(dir, "plugin.mjs") };
 	const clean = () => rmSync(dir, { recursive: true, force: true });
 	process.once("exit", clean);
 	let update: (() => void) | undefined;
@@ -127,6 +132,26 @@ function list(entries: IPluginInfo[]) {
 }
 
 /**
+ * 解析明确授权的命名根，每次指定时整体替换，允许单独清空已有授权
+ * @param args 插件命令参数，命名根如 `--bind logs=./sample-logs`
+ */
+function bindings(args: string[]) {
+	const grants = new Map<string, string>();
+	for (const [index, flag] of args.entries()) {
+		if (flag !== "--bind" && !flag.startsWith("--bind=")) continue;
+		const pair = flag === "--bind" ? args[index + 1] : flag.slice(7);
+		const match = /^([a-zA-Z][\w-]*(?:\.[a-zA-Z0-9][\w-]*)*)=(.+)$/.exec(pair ?? "");
+		if (!match || match[1] === "default" || grants.has(match[1]!)) throw new Error("root.binding");
+		grants.set(match[1]!, resolve(match[2]!));
+	}
+	if (args.includes("--clear-bindings")) {
+		if (grants.size) throw new Error("root.binding");
+		return {};
+	}
+	return grants.size ? Object.fromEntries(grants) : undefined;
+}
+
+/**
  * 管理本机插件，只有显式信任、开发或主动检查时才执行外部代码
  * @param home 应用配置根目录
  * @param args 去除 plugin 前缀后的命令行
@@ -134,6 +159,7 @@ function list(entries: IPluginInfo[]) {
  */
 export async function extensions(home: string, args: string[], launch: (config: IInstallation) => Promise<() => void>): Promise<void> {
 	const [action, target] = args;
+	const roots = bindings(args);
 	const index = args.indexOf("--root");
 	const root = index < 0 ? args.find(value => value.startsWith("--root="))?.slice(7) : args[index + 1];
 	if (index >= 0 && (!root || root.startsWith("--"))) throw new Error(tr("cli.plugin.root", "--root 缺少数据路径", "--root requires a data directory."));
@@ -152,7 +178,7 @@ export async function extensions(home: string, args: string[], launch: (config: 
 		throw new Error("ainsights plugin create|dev|check|install|list|search|updates|update|enable|disable|remove|restore|confirm|cancel");
 	}
 	if (action === "create") return create(target);
-	if (action === "dev") return dev(inspect(target, root), launch);
+	if (action === "dev") return dev(inspect(target, root), launch, roots);
 	if (action === "check") {
 		const dir = mkdtempSync(join(tmpdir(), "agent-insights-check-"));
 		try {
@@ -160,7 +186,15 @@ export async function extensions(home: string, args: string[], launch: (config: 
 			const result = await build(options(pkg));
 			const module = join(dir, "plugin.mjs");
 			publish(module, result.outputFiles![0]!.contents);
-			await check({ id: pkg.id, root: pkg.root, module }, dir);
+			const config = { id: pkg.id, apiVersion: pkg.apiVersion, packageVersion: pkg.version, root: pkg.root, roots, module };
+			if (args.includes("--manifest")) {
+				// 只装载和校验插件声明，不枚举用户会话或输出本机目录
+				const { meta } = await run({ ...config, metadataOnly: true });
+				const manifest = meta.declaration ? {
+					...meta.declaration, capabilities: { source: !meta.analyzer, analyze: meta.analyzer || meta.analyzeOwn },
+				} : meta;
+				console.log(JSON.stringify(manifest, null, 2));
+			} else await check(config, dir);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -175,7 +209,7 @@ export async function extensions(home: string, args: string[], launch: (config: 
 	await pluginAction(home, {
 		action: action as IPluginRequest["action"], target, trust: args.includes("--trust"),
 		digest: hash < 0 ? undefined : args[hash + 1], archive: path && !directory ? localArchive(path) : undefined
-	}, true, directory, root);
+	}, true, directory, root, roots);
 	list(plugins(home));
 	if (action === "install" || action === "update") {
 		console.log(tr("cli.plugin.review", "核对来源与摘要后，可用 enable <id> --trust 启用，或 confirm <id> --trust 确认新版",

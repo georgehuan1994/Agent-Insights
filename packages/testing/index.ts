@@ -1,9 +1,82 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { IPlugin, ISessionDescriptor } from "@agent-insights/sdk";
+import {
+	ContractError, type IAnalysisBatch, type IEvidenceRefV2, type IPlugin, type IPluginV2, type IReadonlySnapshot,
+	type ISessionDescriptor, type ISessionDescriptorV2, type ITraceBatchV2,
+} from "@agent-insights/sdk";
 import { context } from "../engine/resources.js";
 import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } from "../engine/contract.js";
+import { analyzeV2, discoverV2, ingestV2 } from "../engine/ingest.js";
+
+/** 控制 API 2 来源测试的根授权、入口选择和取消条件 */
+export interface IReadOptionsV2 {
+	/** 附加的命名根，键为插件声明的别名，值为合成数据目录 */
+	roots?: Record<string, string>;
+
+	/** 限定入口所属会话，可用于区分不同会话中的同名入口 */
+	sessionId?: string;
+
+	/** 入口标识，省略时优先使用会话指定的默认入口 */
+	entryId?: string;
+
+	/** 同时约束会话发现与入口还原的取消信号 */
+	signal?: AbortSignal;
+}
+
+/** 完成契约核验的 API 2 目录及单入口暂存结果 */
+export interface IReadResultV2 {
+	/** 发现的全部会话，包含没有可用入口的诊断项 */
+	sessions: ISessionDescriptorV2[];
+
+	/** 通过收尾校验的全部批次，未选择任何入口时缺省 */
+	trace?: Required<ITraceBatchV2>;
+
+	/** 未获授权或不可用的可选根别名 */
+	missing: string[];
+
+	/** 入口还原期间发现的未完成末行 */
+	partial: IEvidenceRefV2[];
+}
+
+/**
+ * 使用与宿主相同的发现、读取和分批校验流程还原一个合成入口
+ * @param plugin 待验证的可信 API 2 来源插件
+ * @param root 默认根的合成数据目录
+ * @param options 额外授权、会话及入口选择和取消条件
+ */
+export async function readPluginV2(plugin: IPluginV2, root: string, options: IReadOptionsV2 = {}): Promise<IReadResultV2> {
+	const { sessionId, entryId, roots, signal = new AbortController().signal } = options;
+	const task = { root, roots, signal };
+	const { sessions, missing } = await discoverV2(plugin, task);
+
+	// 同一入口名允许出现在多个会话，显式指定时不能依靠枚举顺序任意挑选
+	const candidates = sessionId === undefined ? sessions : sessions.filter(session => session.id === sessionId);
+	const first = candidates.find(session => session.entries.length);
+	let entry = first?.entries.find(item => item.id === first.preferred) ?? first?.entries[0];
+	if (entryId !== undefined) {
+		const matches = candidates.flatMap(session => session.entries.filter(item => item.id === entryId));
+		if (matches.length > 1) throw new ContractError("testing.ambiguousEntry");
+		entry = matches[0];
+	}
+	if (!entry) {
+		if (entryId !== undefined || sessionId !== undefined) throw new ContractError("testing.missingEntry");
+		return { sessions, missing, partial: [] };
+	}
+
+	// 分析器需要已发布的只读视图，不能把暂存数据直接传入分析
+	return { sessions, ...await ingestV2(plugin, entry, task) };
+}
+
+/**
+ * 在单独提供的只读合成快照上验证分析器的追加权限和跨批次引用
+ * @param plugin 待验证的可信 API 2 分析插件
+ * @param view 支持分页读取的脱敏快照
+ * @param signal 分析任务的取消信号
+ */
+export function readAnalysisV2(plugin: IPluginV2, view: IReadonlySnapshot, signal = new AbortController().signal): Promise<Required<IAnalysisBatch>> {
+	return analyzeV2(plugin, view, signal);
+}
 
 /**
  * 在临时数据根验证插件的发现、选择、解析与发布契约

@@ -1,20 +1,31 @@
 import { existsSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import type { IPlugin } from "@agent-insights/sdk";
+import { ContractError, type IPlugin, type IPluginV2 } from "@agent-insights/sdk";
 import type { IInstallation, IJob, IReport, IResult } from "../../packages/engine/process.js";
 import { ReadBoundary, context } from "../../packages/engine/resources.js";
 import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace, type TTrace } from "../../packages/engine/contract.js";
 import { IndexStore, publish, safe } from "../../packages/engine/index-store.js";
+import { visibleRecord } from "../../packages/engine/redact.js";
+import { analyzeV2, discoverV2, ingestV2 } from "../../packages/engine/ingest.js";
+import { analysisV2, manifestV2, openSnapshotV2, publishV2, sessionV2 } from "../../packages/engine/snapshot-v2.js";
+import { TraceStage, type TStagedTrace } from "../../packages/engine/staging.js";
 
 /**
  * 仅加载宿主指定的模块，重新核对安装身份
  * @param config 启用时记录的插件信息
  */
-async function load(config: IInstallation): Promise<IPlugin> {
-	const plugin: IPlugin = (await import(pathToFileURL(config.module).href)).default;
+async function load(config: IInstallation): Promise<IPlugin | IPluginV2> {
+	const plugin: IPlugin | IPluginV2 = (await import(pathToFileURL(config.module).href)).default;
+	const api = plugin && Object.getOwnPropertyDescriptor(plugin, "apiVersion")?.value;
+	if (![1, 2].includes(api) || config.apiVersion !== undefined && api !== config.apiVersion) {
+		throw new ContractError("plugin.apiVersion");
+	}
 	validatePlugin(plugin);
-	if (config.id && config.id !== plugin.id) throw new Error("插件身份已变化");
+	if (config.id && config.id !== plugin.id) throw new ContractError("plugin.identity");
+	if (plugin.apiVersion === 2 && config.packageVersion !== undefined && config.packageVersion !== plugin.version) {
+		throw new ContractError("plugin.packageVersion");
+	}
 	return plugin;
 }
 
@@ -22,7 +33,7 @@ async function load(config: IInstallation): Promise<IPlugin> {
  * 计算插件为当前入口还原的完整内容摘要，分条编码以避免复制整份追踪
  * @param trace 经过分支和会话筛选的来源记录，不含独立分析结果
  */
-function contentVersion(trace: TTrace): string {
+function contentVersion(trace: TTrace | TStagedTrace): string {
 	const hash = createHash("sha256");
 	for (const [key, rows] of Object.entries(trace)) {
 		// 集合名和记录各占一行，JSON 字符串中的换行会被转义
@@ -33,11 +44,66 @@ function contentVersion(trace: TTrace): string {
 }
 
 /**
+ * 隔离来源与分析器的读写能力，只有完成收尾的来源才可写入候选快照
+ * @param plugin 已核对安装包身份的插件
+ * @param job 本次任务的授权范围和私有入口
+ * @param signal 来自父进程的取消请求
+ */
+async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal): Promise<IReport> {
+	const report: IReport = {
+		meta: manifestV2(plugin), sessions: [], stamps: new Map(), count: 0,
+		missing: !!plugin.source && !job.input && !existsSync(job.root),
+	};
+	if (job.metadataOnly || report.missing) return report;
+	if (job.input) {
+		// 分析器读取已发布的指定版本，不得拿到来源的资源上下文
+		const reader = openSnapshotV2(job.input, job.snapshotId, signal);
+		try {
+			report.analysis = visibleRecord(analysisV2(plugin, await analyzeV2(plugin, reader.view, signal)));
+			return report;
+		} finally {
+			reader.close();
+		}
+	}
+
+	const options = { root: job.root, roots: job.roots, signal, stamps: report.stamps };
+	if (!job.entry) {
+		const { sessions, missing } = await discoverV2(plugin, options);
+		report.sessions = sessions.map(session => sessionV2(plugin, session));
+		report.unavailable = missing;
+		return report;
+	}
+
+	// 传回插件自己的入口，去除宿主给旧目录补充的展示字段
+	const { title: _title, titleMessage: _message, ...entry } = job.entry;
+	const { trace, missing, partial } = plugin.source
+		? await ingestV2(plugin, entry, options)
+		: { trace: new TraceStage(plugin, signal).finish(), missing: [], partial: [] };
+	report.unavailable = missing;
+
+	// 资源可用性和残行状态也影响覆盖范围，单独纳入版本，避免只比较实体正文
+	report.version = createHash("sha256").update(JSON.stringify([plugin.id, plugin.version, contentVersion(trace), missing, partial])).digest("hex");
+	if (!job.file) return report;
+
+	signal.throwIfAborted();
+	publishV2(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial);
+	report.count = trace.entities.length;
+	report.digest = createHash("sha256").update(JSON.stringify(trace.entities.map(row => [row.id, row.facts?.map(f => f.id)]))).digest("hex");
+	return report;
+}
+
+/**
  * 按需执行目录发现、入口内容核对或构建快照，校验完成后才通知主进程
  * @param job 由本地宿主发起的工作
+ * @param signal 来自父进程的取消请求
  */
-async function execute(job: IJob): Promise<IReport> {
+async function execute(job: IJob, signal: AbortSignal): Promise<IReport> {
 	const plugin = await load(job);
+	signal.throwIfAborted();
+	if (plugin.apiVersion === 2) {
+		job.apiVersion = 2;
+		return executeV2(plugin, job, signal);
+	}
 	const { source, analyze, ...declaration } = plugin;
 	const report: IReport = {
 		meta: { ...declaration, analyzer: !source && !!analyze },
@@ -52,14 +118,14 @@ async function execute(job: IJob): Promise<IReport> {
 			const result = await analyze(trace);
 			const analysis = { measurements: result.measurements ?? [], diagnostics: result.diagnostics ?? [] };
 			validateTrace({ ...trace, ...analysis });
-			report.analysis = safe(analysis);
+			report.analysis = visibleRecord(analysis);
 			return report;
 		} finally {
 			store.close();
 		}
 	}
 	if (!job.entry) {
-		if (source) for await (const row of source.discover(context(job.root))) report.sessions.push(row);
+		if (source) for await (const row of source.discover(context(job.root, report.stamps, signal))) report.sessions.push(row);
 		validateSessions(report.sessions);
 		return report;
 	}
@@ -71,7 +137,7 @@ async function execute(job: IJob): Promise<IReport> {
 		if (source) {
 			const boundary = new ReadBoundary();
 			try {
-				const ctx = context(job.root, report.stamps, undefined, boundary);
+				const ctx = context(job.root, report.stamps, signal, boundary);
 				for await (const batch of source.open(ctx, job.entry)) merge(trace, batch);
 				if (!boundary.coherent(report.stamps)) continue;
 				for (const [path, line] of boundary.partial) trace.diagnostics.push({
@@ -104,5 +170,17 @@ function respond(result: IResult) {
 }
 
 process.once("message", (job: IJob) => {
-	void execute(job).then(report => respond({ report }), error => respond({ error: safe(String(error)) }));
+	const controller = new AbortController();
+	process.on("message", value => {
+		if (value && typeof value === "object" && "cancel" in value && value.cancel === true) controller.abort();
+	});
+	void execute(job, controller.signal).then(report => respond({ report }), error => {
+		// 插件可以打包自己的 SDK，跨模块边界不能依赖同一个类实例
+		if (error?.name === "ContractError" && typeof error.code === "string" && /^[a-z][\w.-]{0,95}$/.test(error.code)) {
+			// 只转发宿主生成的参数，插件异常文本可能带有本机路径
+			const args = error instanceof ContractError ? error.args : {};
+			respond({ code: error.code, args: safe(args) });
+		} else if (job.apiVersion === 2) respond({ code: "plugin.execution" });
+		else respond({ error: safe(String(error)) });
+	});
 });

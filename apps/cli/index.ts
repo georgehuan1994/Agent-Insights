@@ -4,6 +4,7 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ContractError } from "@agent-insights/sdk";
 import { Workspace } from "../../packages/engine/workspace.js";
 import type { IInstallation } from "../../packages/engine/process.js";
 import { setLanguagePacks, setLocale, tr } from "../../packages/i18n/index.js";
@@ -114,6 +115,9 @@ async function main() {
 			"ainsights [--demo] [--no-open] [--port 4317] [--lang en|zh-CN]",
 			"ainsights serve [--host 127.0.0.1] [--port 4317] [--public-url https://insights.example.org]",
 			"ainsights plugin list|search|updates|create|dev|check|enable|disable|confirm|cancel|remove|restore [id] [--trust] [--digest sha256] [--root path]",
+			"ainsights plugin check <dir> [--manifest] [--root path] [--bind id=path ...]",
+			"ainsights plugin dev <dir> [--root path] [--bind id=path ...]",
+			"ainsights plugin enable|confirm <id> --trust [--bind id=path ... | --clear-bindings]",
 			"ainsights plugin install <market:id|npm-name[@version]|dir|file.tgz>",
 			"ainsights plugin update <id> [dir|file.tgz]",
 			"ainsights language list|market|install|update|remove|use [locale]",
@@ -134,6 +138,7 @@ async function main() {
 	await launch();
 }
 main().catch(error => {
-	console.error(error instanceof Error ? error.message : tr("cli.start", "启动失败", "Startup failed."));
+	if (error instanceof ContractError && Object.keys(error.args).length) console.error(error.code, JSON.stringify(error.args));
+	else console.error(error instanceof Error ? error.message : tr("cli.start", "启动失败", "Startup failed."));
 	process.exit(1);
 });

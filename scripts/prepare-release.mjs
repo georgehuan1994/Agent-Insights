@@ -37,7 +37,7 @@ export function affects(slug, path) {
 
 	// SDK 的运行依赖会被 pnpm 固定到精确版本，测试工具作为开发依赖无需传播到各插件
 	if (path.startsWith("packages/sdk/")) return slug === "sdk" || slug === "cli" || !path.endsWith(".md");
-	if (slug === "testing") return path.startsWith("packages/testing/") || /^packages\/engine\/(contract|resources)\.ts$/.test(path);
+	if (slug === "testing") return path.startsWith("packages/testing/") || /^packages\/engine\/(contract|resources|ingest|roots|staging)\.ts$/.test(path);
 	if (slug.startsWith("plugin-")) return path.startsWith("plugins/" + slug.slice(7) + "/");
 	if (slug !== "cli") return false;
 

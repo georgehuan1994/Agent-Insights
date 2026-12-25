@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ContractError } from "@agent-insights/sdk";
 import { type ManagementService, message } from "./management.js";
 import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
@@ -199,7 +200,9 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 			res.end(JSON.stringify(data ?? { error: tr("cli.server.unknown", "未知对象", "Unknown object.") }));
 		} catch (error) {
 			if (!res.headersSent) res.writeHead(400);
-			res.end(JSON.stringify({ error: write ? message(error) : tr("cli.server.read", "无法完成读取，请检查入口或刷新目录", "Read failed. Check the entry or refresh the catalog.") }));
+			const diagnostic = error instanceof ContractError ? { code: error.code, args: error.args } : undefined;
+			res.end(JSON.stringify({ ...diagnostic,
+				error: write ? message(error) : tr("cli.server.read", "无法完成读取，请检查入口或刷新目录", "Read failed. Check the entry or refresh the catalog.") }));
 		}
 	}
 	app.once("close", () => service?.close());

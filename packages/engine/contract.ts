@@ -1,4 +1,4 @@
-import type { ICorrelationKey, IPlugin, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
+import { ContractError, validatePluginV2, type ICorrelationKey, type IPlugin, type IPluginV2, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 
 /** 归并后所有集合始终可枚举 */
 export type TTrace = Required<ITraceBatch>;
@@ -41,8 +41,11 @@ function ids(rows: {
  * 检查插件的声明契约，避免界面在运行时引用不存在的字段
  * @param plugin 待注册插件
  */
-export function validatePlugin(plugin: IPlugin): void {
-	if (!plugin || plugin.apiVersion !== 1 || !/^[a-z][a-z0-9.-]*$/.test(plugin.id) || !plugin.version || !plugin.name) throw new Error("无效插件清单");
+export function validatePlugin(plugin: IPlugin | IPluginV2): void {
+	const api = plugin && Object.getOwnPropertyDescriptor(plugin, "apiVersion")?.value;
+	if (api === 2) return validatePluginV2(plugin);
+	if (api !== 1 || plugin.apiVersion !== 1) throw new ContractError("plugin.apiVersion");
+	if (!/^[a-z][a-z0-9.-]*$/.test(plugin.id) || !plugin.version || !plugin.name) throw new Error("无效插件清单");
 	if (!plugin.source && !plugin.analyze) throw new Error("缺少插件能力");
 	if (plugin.source && (typeof plugin.source.open !== "function" || typeof plugin.source.discover !== "function")) throw new Error("数据源接口不完整");
 	if (plugin.analyze !== undefined && typeof plugin.analyze !== "function") throw new Error("分析器接口无效");
