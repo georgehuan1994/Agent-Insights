@@ -23,6 +23,8 @@ test("包范围遵循运行依赖、随包资源和构建来源，忽略纯测�
 	assert.deepEqual(changed("packages/sdk/index.ts"), slugs);
 	assert.deepEqual(changed("packages/sdk/README.md"), ["sdk", "cli"]);
 	assert.deepEqual(changed("packages/engine/contract.ts"), ["testing", "cli"]);
+	assert.deepEqual(changed("packages/engine/identity-v3.ts"), ["testing", "cli"]);
+	assert.deepEqual(changed("packages/engine/projection.ts"), ["testing", "cli"]);
 	assert.deepEqual(changed("packages/testing/index.ts"), ["testing", "cli"]);
 	assert.deepEqual(changed("plugins/claude-code/index.ts"), ["plugin-claude-code", "cli"]);
 	assert.deepEqual(changed("apps/workbench/display.tsx"), ["cli"]);

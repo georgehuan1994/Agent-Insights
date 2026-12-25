@@ -153,7 +153,7 @@ async function execute(job: IJob, signal: AbortSignal): Promise<IReport> {
 		validateTrace(trace);
 		if (!job.file) return report;
 
-		publish(job.file, trace, plugin.id);
+		publish(job.file, trace);
 		report.count = trace.entities.length;
 		report.digest = createHash("sha256").update(JSON.stringify(trace.entities.map(row => row.id))).digest("hex");
 		return report;

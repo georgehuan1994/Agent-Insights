@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { ContractError, type IEntryPoint, type ISessionDescriptor } from "@agent-insights/sdk";
 import { validateSessions } from "./contract.js";
 import { identity, IndexStore, readings } from "./index-store.js";
+import { jointProjection } from "./joint.js";
+import type { IProjection } from "./projection.js";
 import { visibleRecord } from "./redact.js";
 import { changed, editorLocation, type TStamps } from "./resources.js";
 import { run, type IInstallation, type IManifest, type IReport } from "./process.js";
@@ -136,6 +138,15 @@ export class Workspace {
 	/** 各入口最近发布的版本 */
 	private readonly latest = new Map<string, ICached>();
 
+	/** 只保留最近一对显式打开的版本，避免为目录中所有组合常驻构图 */
+	private joint?: {
+		/** 两个快照按查询顺序组成的键 */
+		key: string;
+
+		/** 两边本地投影之外的联合索引 */
+		value: IProjection;
+	};
+
 	/** 正在构建的快照 */
 	private readonly builds = new Map<string, ITask>();
 
@@ -184,6 +195,7 @@ export class Workspace {
 		for (const task of this.builds.values()) task.controller.abort();
 		this.builds.clear();
 		this.latest.clear();
+		this.joint = undefined;
 		this.failures.clear();
 	}
 
@@ -320,6 +332,36 @@ export class Workspace {
 	}
 
 	/**
+	 * 只为已打开且双方声明支持的会话建立联合索引，不更改任何一侧的本地统计
+	 * @param cached 调用方正在读取的快照
+	 * @param peerId 明确指定的第二个快照版本
+	 * @returns 过期或未经双方声明的关联不可用
+	 */
+	union(cached: ICached, peerId: string) {
+		const peer = this.get(peerId);
+		if (!peer || this.stale(cached) || this.stale(peer)) return;
+		const local = this.targets.get(cached.snap.entry);
+		const other = this.targets.get(peer.snap.entry);
+		const a = local?.source.meta, b = other?.source.meta;
+		if (!local || !other || !a || !b || a.id === b.id) return;
+		const keys = new Set(other.session.keys?.map(identity));
+		if (!local.session.keys?.some(k => keys.has(identity(k)) && supports(a, b, k.namespace))) return;
+
+		// 即使命中缓存也要先核验两个版本和目录授权，不能把历史会话挂到新版本
+		const key = JSON.stringify([cached.snap.id, peerId]);
+		if (this.joint?.key === key) return this.joint.value;
+		const left = cached.store.projection(), right = peer.store.projection();
+		if (!left || !right) return;
+		const manifests = new Map([[a.id, a], [b.id, b]]);
+		const value = jointProjection(left, right, a.id, b.id,
+			(source, ns) => !!manifests.get(source)?.provides?.includes(ns),
+			(source, ns) => !!manifests.get(source)?.consumes?.includes(ns));
+		if (this.stale(cached) || this.stale(peer)) return;
+		this.joint = { key, value };
+		return value;
+	}
+
+	/**
 	 * 仅在依赖或入口变化后重新还原会话，按实际内容判断是否提示更新
 	 * @param cached 页面正在阅读的快照
 	 */
@@ -396,6 +438,7 @@ export class Workspace {
 		const cached: ICached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
 			version, checked: { entry: target.entry, stamps, result: { changed: false } },
 			generation: this.generation, readers: 0, analyses: new Map() };
+		this.joint = undefined;
 		this.latest.set(target.key, cached);
 		this.cache.set(id, cached);
 		this.failures.delete(target.key);
@@ -479,12 +522,9 @@ export class Workspace {
 	 * @param before 是否检查执行前的状态
 	 */
 	inspect(cached: ICached, id: string, before: boolean): IDetail | undefined {
-		const entity = cached.store.entity(id);
-		if (!entity) return;
-		const result: IDetail = { entity, state: cached.store.state(entity, before), related: [], pending: false };
-
-		// 工具返回可能没有跨来源关联键，先从当前快照补充已配对请求的脱敏参数
-		if (entity.kind === "tool.result") result.request = cached.store.request(id);
+		const result = cached.store.detail(id, before);
+		if (!result) return;
+		const { entity } = result;
 
 		// 跨来源核对依赖对方支持的关联键，旧快照仍可查看自身记录
 		const local = this.targets.get(cached.snap.entry);

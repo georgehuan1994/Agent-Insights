@@ -57,39 +57,6 @@ function activitySummary(row: Omit<IEntity, "keys" | "evidence">): IActivitySumm
 }
 
 /**
- * 只将 Codex 在同轮内核实的单一工具返回关联到调用，不合并独立的命令执行项
- * @param trace 已按记录顺序排列的快照
- */
-function codexPeers(trace: TTrace) {
-	const positions = new Map<string, number>();
-	for (const [index, row] of trace.entities.entries()) {
-		if (row.kind === "tool" || row.kind === "tool.result") positions.set(row.id, index);
-	}
-
-	// 协议允许同一次调用分多次返回，这种情况下保留每个返回点
-	const unique = new Map<number, number | undefined>();
-	const outputs = new Map<number, number | undefined>();
-	for (const relation of trace.relations) {
-		if (relation.kind !== "contains" || relation.confidence !== "confirmed") continue;
-		const from = positions.get(relation.from);
-		const to = positions.get(relation.to);
-		if (from === undefined || to === undefined) continue;
-		const call = trace.entities[from]!;
-		const result = trace.entities[to]!;
-		if (call.kind !== "tool" || result.kind !== "tool.result" || call.actor !== result.actor || call.sequence >= result.sequence) continue;
-		unique.set(from, unique.has(from) ? undefined : to);
-		outputs.set(to, outputs.has(to) ? undefined : from);
-	}
-	const pairs = new Map<number, number>();
-	for (const [call, result] of unique) {
-		if (result === undefined || outputs.get(result) !== call) continue;
-		pairs.set(call, result);
-		pairs.set(result, call);
-	}
-	return pairs;
-}
-
-/**
  * 对原文优先进行字段级遮盖，未改动的记录保留原始字节对应的文本
  * @param ref 已经由解析插件限定可见范围的证据
  */
@@ -134,10 +101,9 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * 仅将安全的摘要、正文及关联键写入私有临时索引
  * @param file 由宿主创建的快照数据库
  * @param trace 已校验的完整事实
- * @param plugin 已核验的来源插件 ID，缺省时不推断工具配对
  * @param extra 在同一事务内写入扩展协议表，失败时整个候选快照不可用
  */
-export function publish(file: string, trace: TTrace, plugin?: string, extra?: (db: DatabaseSync) => void): void {
+export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=MEMORY;
@@ -152,7 +118,7 @@ export function publish(file: string, trace: TTrace, plugin?: string, extra?: (d
 		const link = db.prepare("INSERT OR IGNORE INTO lookup VALUES(?,?)");
 		const names = new Map(trace.actors.map(a => [a.id, a.name]));
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
-		const peers = plugin === "claude" ? toolPeers(trace.entities) : plugin === "codex" ? codexPeers(trace) : undefined;
+		const peers = toolPeers(trace.entities, trace.relations);
 		for (const [n, item] of trace.entities.entries()) {
 			const { keys, evidence, ...values } = item;
 			const row = visibleRecord(values);
@@ -181,7 +147,7 @@ export function publish(file: string, trace: TTrace, plugin?: string, extra?: (d
 			const anchor = createHash("sha256").update(stable).digest("base64url").slice(0, 22);
 
 			// 配对及搜索只改变列表投影，保持完整详情、证据顺序和旧定位链接稳定
-			const peer = peers?.get(n);
+			const peer = peers.get(n);
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
 			const peerId = peer === undefined ? undefined : trace.entities[peer]!.id;
 			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, peerId, activity, match: undefined };

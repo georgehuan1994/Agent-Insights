@@ -6,6 +6,8 @@ import { ContractError } from "@agent-insights/sdk";
 import { type ManagementService, message } from "./management.js";
 import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
+import { operationPage, type IOperationQuery } from "../../packages/engine/operation-query.js";
+import { statistics } from "../../packages/engine/statistics.js";
 
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
 const language = new AsyncLocalStorage<ReturnType<typeof localeContext>>();
@@ -47,6 +49,34 @@ function size(raw: string | null, fallback: number, max: number) {
 }
 
 /**
+ * 对统计与查询使用同一组范围参数，拒绝不完整的窗口和未知的返回单位
+ * @param params 当前只读请求的参数，可重复指定来源、流、参与者和历史范围
+ */
+function operationOptions(params: URLSearchParams): IOperationQuery {
+	const unit = params.get("unit") ?? "operation";
+	const sort = params.get("sort") ?? undefined;
+	const history = params.getAll("history");
+	if (unit !== "operation" && unit !== "entity" && unit !== "execution") throw new ContractError("query.unit");
+	if (sort !== undefined && sort !== "duration" && sort !== "reportedDuration" && sort !== "executionDuration") throw new ContractError("query.sort");
+	if (!history.every(h => h === "current" || h === "inherited" || h === "superseded" || h === "unknown")) throw new ContractError("query.history");
+	const list = (name: string) => params.has(name) ? params.getAll(name) : undefined;
+	const options: IOperationQuery = {
+		unit, sort, history: history.length ? history : undefined, actors: list("actor"), streams: list("stream"), sources: list("source"),
+		subtree: params.get("subtree") ?? undefined, q: params.get("q") ?? "", descending: params.get("order") === "desc",
+		reportedSource: params.get("reportedSource") ?? undefined, reportedUnit: params.get("reportedUnit") ?? undefined,
+		offset: size(params.get("offset"), 0, 1e9),
+		limit: size(params.get("limit"), 500, 2000),
+	};
+	if (params.has("clock") || params.has("start") || params.has("end")) {
+		const clock = params.get("clock");
+		const start = Number(params.get("start")?.trim() || NaN), end = Number(params.get("end")?.trim() || NaN);
+		if (!clock || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new ContractError("query.window");
+		options.window = { clock, start, end };
+	}
+	return options;
+}
+
+/**
  * 统一处理所有插件的目录、活动、文件、状态与证据查询
  * @param workspace 拥有当前索引的工作区
  * @param url 仅含不透明入口键和对象键的查询
@@ -73,6 +103,15 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 	switch (route) {
 		case "changes": return workspace.changes(cached);
 		case "summary": return workspace.summary(cached);
+		case "statistics": case "operations": {
+			const peer = params.get("peer");
+			const projection = peer === null ? store.projection() : workspace.union(cached, peer);
+			if (!projection) return;
+			const options = operationOptions(params);
+			if (route === "operations") return operationPage(projection, options);
+			const { history, actors, sources, streams, window, subtree } = options;
+			return statistics(projection, { history, actors, sources, streams, window, subtree });
+	}
 		case "events": {
 			const request = new AbortController();
 			response.once("close", () => request.abort());

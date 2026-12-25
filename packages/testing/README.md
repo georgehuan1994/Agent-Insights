@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { readPluginV2 } from "@agent-insights/testing";
 import plugin from "./index.ts";
 
-const { sessions, trace, missing, partial } = await readPluginV2(plugin, resolve("fixtures/default"), {
+const { sessions, trace, missing, partial, operations, issues, unresolved } = await readPluginV2(plugin, resolve("fixtures/default"), {
     roots: { logs: resolve("fixtures/logs") },
     sessionId: "a.jsonl",
     entryId: "recent",
@@ -20,6 +20,9 @@ const { sessions, trace, missing, partial } = await readPluginV2(plugin, resolve
 });
 assert.ok(sessions.length);
 assert.ok(trace);
+assert.ok(operations);
+assert.deepEqual(issues, []);
+assert.deepEqual(unresolved, []);
 assert.deepEqual(missing, []);
 assert.deepEqual(partial, []);
 ```
@@ -27,6 +30,8 @@ assert.deepEqual(partial, []);
 第三个参数及其中各项均可省略。默认打开首个可用会话的 `preferred` 入口，未设置时取首个入口。目录没有可用入口时 `trace` 缺省。指定的会话或入口不可用时抛出 `testing.missingEntry`。仅指定 `entryId` 且多个会话均匹配时抛出 `testing.ambiguousEntry`，补充 `sessionId` 即可区分。
 
 `missing` 列出不可用的可选根别名，`partial` 提供还原过程中未完成末行的定位。只有通过完整校验才返回 `trace`，其中保留待关联的原生键。测试助手不会发布快照或自动运行插件的分析器。可另用 `readAnalysisV2(plugin, view, signal?)` 传入实现 SDK `IReadonlySnapshot` 的只读合成快照，检查分析器追加的 `measurements` 与 `diagnostics`。
+
+M2 起，测试助手还会按宿主规则构建操作并核验归并后的关系。`operations` 包含各请求的独立响应和执行尝试，`issues` 列出身份争议及引用诊断，`unresolved` 保留未决原生引用。跨来源观察可以有预期内的未决引用，请按样本验证这些字段。没有可打开入口时三者均缺省，纯消息入口的操作为一个空数组。
 
 ## 测试 API 1 示例插件
 

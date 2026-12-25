@@ -97,6 +97,6 @@ node dist/cli.mjs plugin check ./reader
 其他验收见 [SDK](../../packages/sdk/api-v2.test.ts)、[读取服务](../../packages/engine/roots.test.ts)、[暂存](../../packages/engine/staging.test.ts)、[测试助手](../../packages/testing/api-v2.test.ts)、[实际 CLI 安装与授权](../../tests/m1-cli.test.ts)。插件开发可使用 [测试包](../../packages/testing/README.md) 的 `readPluginV2` 和 `readAnalysisV2`。
 
 - API 1 和 API 2 分路加载，独立分析器只读取同协议快照。API 2 同时声明来源和分析时，分析器仅处理自身来源。官方插件和脚手架尚未迁移。
-- `operations` 只声明类型。尚无操作投影时分页返回 `snapshot.operationsUnavailable`，避免误报为零。未实现身份归并、状态推导和新统计。
+- M1 时 `operations` 只声明类型，分页返回 `snapshot.operationsUnavailable`。从 [M2](m2-operations.md) 起可读取规范身份、操作、状态与未决引用。
 - 暂存和已读文本仍驻留进程内存，流式解压、磁盘暂存、压力验收及完整错误进度协议留给 M3。
 - 当前工作台通过过渡索引显示实体和默认模板。协议表保留带类型的消息引用与参数。完整语言包解析、切换与统一界面留给后续阶段。

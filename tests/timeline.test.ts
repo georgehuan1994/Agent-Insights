@@ -49,7 +49,7 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 	assert.ok(entry);
 	const { trace } = await readPlugin(claude, dir, entry.id);
 	const file = join(dir, "trace.sqlite");
-	publish(file, trace, claude.id);
+	publish(file, trace);
 	store = new IndexStore(file);
 	const rows = (await store.page("", 0, trace.entities.length)).items;
 	const info = store.summary();

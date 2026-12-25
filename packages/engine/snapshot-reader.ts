@@ -1,6 +1,10 @@
 import type { IEntity, IMeasurement, IRevision } from "@agent-insights/sdk";
 import type { IDetail, IOverview, IPage, IRow } from "./protocol.js";
 import { searchMatch, searchTerms, type ISearchTerm } from "./search.js";
+import { readProjection } from "./projection-reader.js";
+import { endpoints, operationPage, type IOperationQuery } from "./operation-query.js";
+import { statistics, type IStatsOptions } from "./statistics.js";
+import type { IProjection } from "./projection.js";
 
 /** 快照查询所需的 SQLite 绑定值 */
 export type TBinding = string | number | null;
@@ -119,6 +123,9 @@ function conditions(q: string) {
 
 /** 复用本地索引的筛选、工具回执配对、分页及事件状态查询 */
 export class SnapshotReader {
+	/** 当前版本的规范图，空值表示旧版来源没有提供类型化事实 */
+	private projected?: IProjection | null;
+
 	/** 已打开的只读数据库 */
 	protected readonly db: IQueryDatabase;
 
@@ -151,7 +158,46 @@ export class SnapshotReader {
 	}
 
 	/** 释放查询连接 */
-	close() { this.db.close(); }
+	close() {
+		this.projected = null;
+		this.db.close();
+	}
+
+	/** 按需读取已发布的规范图，后续范围和查询使用相同的身份集合 */
+	projection() {
+		if (this.projected === undefined) this.projected = readProjection(this.db) ?? null;
+		return this.projected ?? undefined;
+	}
+
+	/**
+	 * 将实体内的事实反向定位到同一次操作的完整端点集合
+	 * @param id 当前版本的实体 ID
+	 */
+	endpoints(id: string) {
+		const projection = this.projection();
+		if (!projection) return;
+		const row = projection.trace.entities.find(item => item.id === id);
+		const ids = new Set(row?.facts?.map(fact => projection.owners.get(fact.id)));
+		return projection.operations.filter(op => ids.has(op.id)).flatMap(op => endpoints(projection, op));
+	}
+
+	/**
+	 * 按身份和作用域返回操作、尝试或逐条时序命中
+	 * @param options 查询范围、字段与分页
+	 */
+	operations(options: IOperationQuery = {}) {
+		const projection = this.projection();
+		if (projection) return operationPage(projection, options);
+	}
+
+	/**
+	 * 使用同一份规范图计算统计，旧版来源缺少事实时不产生虚假零值
+	 * @param options 历史、参与者、子树和时间范围
+	 */
+	statistics(options: IStatsOptions = {}) {
+		const projection = this.projection();
+		if (projection) return statistics(projection, options);
+	}
 
 	/** 提供渲染所需的轻量级关联和统计资料 */
 	summary(): IOverview {
@@ -173,6 +219,24 @@ export class SnapshotReader {
 			items: this.db.prepare("SELECT brief FROM activity WHERE n>=? ORDER BY n LIMIT ?").all(offset, limit).map(r => JSON.parse(String(r.brief))),
 		};
 		if (q.length > 1024 || q.trim().split(/\s+/).length > 32) throw new Error("搜索条件过长");
+
+		// 类型化条件从事实命中反查实体，禁止回退到旧版单一配对或用实体跨度替代响应时间
+		const fields = ["input", "output", "duration", "executionduration", "reportedduration", "command", "script", "role",
+			"file", "intent", "effect", "action", "status", "requeststatus", "executionstatus", "tool"];
+		if (searchTerms(q).some(term => term.field && fields.includes(term.field))) {
+			const page = this.operations({ q, offset, limit, unit: "entity" });
+			if (page) {
+				const lookup = this.db.prepare("SELECT brief FROM activity WHERE id=?");
+				const items = page.items.map(hit => {
+					const row: IRow = JSON.parse(String(lookup.get(hit.id)!.brief));
+					const first = hit.endpoints[0]?.matches[0];
+					row.hits = hit.endpoints;
+					if (first) row.match = { field: first.field, text: String(first.value) };
+					return row;
+				});
+				return { total: page.total, items };
+			}
+		}
 		if (this.last?.q !== q) {
 			const { sql, params, content, all } = conditions(q);
 
@@ -252,6 +316,21 @@ export class SnapshotReader {
 	entity(id: string): IEntity | undefined {
 		const row = this.db.prepare("SELECT full FROM activity WHERE id=?").get(id);
 		return row ? JSON.parse(String(row.full)) : undefined;
+	}
+
+	/**
+	 * 为本机服务和浏览器只读演示生成一致的单入口详情，跨来源关联另由调用方核验
+	 * @param id 当前快照内的活动 ID
+	 * @param before 是否只查看活动发生前的状态
+	 */
+	detail(id: string, before: boolean): IDetail | undefined {
+		const entity = this.entity(id);
+		if (!entity) return;
+		const detail: IDetail = { entity, state: this.state(entity, before), related: [], pending: false };
+		const points = this.endpoints(id);
+		if (points?.length) detail.endpoints = points;
+		if (entity.kind === "tool.result") detail.request = this.request(id);
+		return detail;
 	}
 
 	/**

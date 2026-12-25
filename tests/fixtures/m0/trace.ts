@@ -24,7 +24,7 @@ export function sampleTrace(rows: TSample[], relations: IRelation[] = []) {
  * 给出已知来源关系，便于区分声明、投影和筛选三个阶段
  * @param from 起点实体 ID
  * @param to 终点实体 ID
- * @param kind 关系类型，默认采用基线工具请求与回执的包含关系
+ * @param kind 关系类型，默认采用包含关系
  * @param confidence 依据等级，候选关联必须显式标为推断
  */
 export function link(from: string, to: string, kind = "contains", confidence: IRelation["confidence"] = "confirmed"): IRelation {
@@ -51,7 +51,7 @@ export function receiptTrace(conflict: boolean) {
 		...item, start: 10 + index, keys: [{ namespace: "demo.receipt", scope: "request", value: item.id === "copy" ? "end" : item.id }],
 	}));
 	return sampleTrace([{ id: "request", kind: "tool", start: 0, attributes: { input: "demo" } }, ...rows],
-		rows.map(item => link("request", item.id)));
+		rows.map(item => link(item.id, "request", "respondsTo")));
 }
 
 /**

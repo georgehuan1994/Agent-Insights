@@ -163,7 +163,7 @@ test("M1 暂存检测真实边界和证据下标，拒绝未声明的根、过�
 	assert.throws(() => stage.finish(), { code: "stage.closed" });
 });
 
-test("M1 已确认关系校验方向、唯一响应对象和无环归属，推断候选不传递约束", () => {
+test("M1 已确认关系校验方向和无环归属，直接目标的唯一性留待身份归并", () => {
 	const entities = [entity(request("a"), request("b"), receipt("r"))];
 	const response = link("respondsTo", ref("r"), ref("a"));
 	const alternative = link("respondsTo", ref("r"), ref("b"));
@@ -171,7 +171,9 @@ test("M1 已确认关系校验方向、唯一响应对象和无环归属，推�
 	const backward = link("contains", ref("b"), ref("a"));
 	reject({ entities, relations: [link("respondsTo", ref("a"), ref("r"))] }, "stage.invalidRelation");
 	reject({ entities, relations: [link("sameAs", ref("a"), ref("r"))] }, "stage.invalidRelation");
-	reject({ entities, relations: [response, alternative] }, "stage.ambiguousTarget");
+	const aliases = new TraceStage(plugin, new AbortController().signal);
+	aliases.append({ entities, relations: [response, alternative] });
+	assert.equal(aliases.finish().relations.length, 2);
 	reject({ entities, relations: [forward, backward] }, "stage.cycle");
 	reject({ entities, relations: [forward, backward].map(edge => ({ ...edge, kind: "continues" })) }, "stage.cycle");
 	reject({ entities, references: [{

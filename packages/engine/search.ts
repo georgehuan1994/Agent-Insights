@@ -1,4 +1,4 @@
-import type { IEntity, IEvidenceRef } from "@agent-insights/sdk";
+import type { IEntity, IEvidenceRef, IRelation } from "@agent-insights/sdk";
 import type { IRowMatch } from "./protocol.js";
 
 /** 活动筛选中的单个关键词、字段条件或证据定位表达式 */
@@ -72,32 +72,43 @@ export function searchable(ref: IEvidenceRef): string {
 }
 
 /**
- * 仅为 Claude 明确回连到唯一请求的工具回执建立双向索引
- * @param rows 已按执行顺序排列的活动，数组下标与快照主键相同
- * @returns 互相指向对方的零基活动下标，有歧义时双方均不登记
+ * 为 API 1 的唯一确认响应建立双向索引，归属边与原始参数均不能证明响应
+ * @param rows 快照中的活动，数组下标与索引主键一致
+ * @param relations 插件核验后的显式关系
+ * @returns 相互唯一的请求和回执下标，多次投递同一条边不产生新端点
  */
-export function toolPeers(rows: IEntity[]): Map<number, number> {
-	const calls = new Map<string, number>();
-	const results = new Map<string, number>();
-	for (const [i, row] of rows.entries()) {
-		if (row.kind === "tool") calls.set(row.id, i);
+export function toolPeers(rows: IEntity[], relations: IRelation[]) {
+	const positions = new Map<string, number>();
+	for (const [n, row] of rows.entries()) {
+		if (row.kind === "tool" || row.kind === "tool.result") positions.set(row.id, n);
+	}
 
-		// 权限、派发和通知也会指向调用，但不能作为工具返回参与输入输出查询
-		const key = row.attributes?.callEntity;
-		if (row.kind === "tool.result" && typeof key === "string") results.set(key, results.has(key) ? -1 : i);
+	// 一个请求有多份回执或一份回执指向多个请求时，旧版单一端点导航无法完整表达
+	const targets = new Map<number, number | undefined>();
+
+	/**
+	 * 记下单个端点的唯一目标，出现不同目标后保持歧义
+	 * @param from 本端行号
+	 * @param to 对端行号
+	 */
+	const register = (from: number, to: number) => {
+		if (!targets.has(from)) targets.set(from, to);
+		else if (targets.get(from) !== to) targets.set(from, undefined);
+	};
+	for (const edge of relations) {
+		if (edge.kind !== "respondsTo" || edge.confidence !== "confirmed") continue;
+		const request = positions.get(edge.to);
+		const result = positions.get(edge.from);
+		if (request === undefined || result === undefined) continue;
+		const call = rows[request]!;
+		const receipt = rows[result]!;
+		if (call.kind !== "tool" || receipt.kind !== "tool.result" || call.actor !== receipt.actor) continue;
+		register(request, result);
+		register(result, request);
 	}
 	const peers = new Map<number, number>();
-	for (const [id, index] of results) {
-		const position = calls.get(id);
-		if (position === undefined || index < 0) continue;
-		const call = rows[position]!;
-		const result = rows[index]!;
-		const attrs = result.attributes!;
-		if (attrs.sourceType !== "tool_result" || call.actor !== result.actor || call.sequence >= result.sequence
-			|| call.attributes?.callId !== attrs.callId || attrs.assistant && attrs.assistant !== call.attributes?.uuid) continue;
-		if (!call.title.trim() || call.title === "工具调用" && call.attributes?.sourceType === "tool_use") continue;
-		peers.set(position, index);
-		peers.set(index, position);
+	for (const [from, to] of targets) {
+		if (to !== undefined && targets.get(to) === from) peers.set(from, to);
 	}
 	return peers;
 }
@@ -195,7 +206,7 @@ function excerpt(source: string, words: string[]) {
  * 选择当前行独立命中的一段可见内容，跨端查询不得把对方的正文带入摘要
  * @param row 当前页的脱敏摘要或完整活动
  * @param terms 本次查询的内容条件
- * @param paired 是否属于已确认的 Claude 工具配对
+ * @param paired 是否属于已确认的工具配对
  * @param toolName 结果对应的原始工具名
  */
 export function searchMatch(row: TSearchRow, terms: ISearchTerm[], paired: boolean, toolName?: string): IRowMatch | undefined {

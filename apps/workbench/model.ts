@@ -61,6 +61,9 @@ interface ILocation {
 	/** 当前证据下标 */
 	record: number;
 
+	/** 当前实体内选中的事实，随页面历史保存，不把插件原始标识写入地址栏 */
+	fact?: string;
+
 	/** 检查执行状态时采用的事件边界 */
 	side: "before" | "after";
 
@@ -192,6 +195,18 @@ interface IState {
 
 	/** 正在展示的完整索引 */
 	data?: ILoaded;
+
+	/** 与查询和快照共同绑定的命中端点，同一实体可携带多个不同角色 */
+	endpointHits?: {
+		/** 查询时的快照 ID */
+		snapshot: string;
+
+		/** 本轮查询的原始表达式 */
+		query: string;
+
+		/** 每条活动实际命中的事实及其证据下标 */
+		rows: ReadonlyMap<string, NonNullable<IRow["hits"]>>;
+	};
 
 	/** 尚有数据在加载 */
 	busy: boolean;
@@ -438,6 +453,7 @@ export function switchView(view: ILocation["view"]) {
 export function move(patch: Partial<ILocation>, push = false) {
 	const before = current().at;
 	const at = { ...before, reading: undefined, readingOffset: undefined, ...patch };
+	if (at.entry !== before.entry || at.query !== before.query || at.selected !== before.selected && patch.fact === undefined) at.fact = undefined;
 
 	// 局部组件没有文件视图，保留正在阅读的示例，在完整演示中查看文件证据
 	if (embedded && at.view === "文件") {
@@ -467,7 +483,7 @@ export function move(patch: Partial<ILocation>, push = false) {
 		return;
 	}
 	const hash = link(at);
-	if (push && (link(before) !== hash || at.version !== before.version)) {
+	if (push && (link(before) !== hash || at.version !== before.version || at.fact !== before.fact)) {
 		if (!activeKey) {
 			activeKey = crypto.randomUUID();
 			history.replaceState({ key: activeKey }, "", link(before));
@@ -501,7 +517,17 @@ export function select(id: string, reveal = false, patch: Partial<ILocation> = {
 	showSession();
 	restore = undefined;
 	const jump = (current().at.jump ?? 0) + 1;
-	move({ selected: id, record: 0, version: undefined, reveal, jump, ...patch }, true);
+	const hit = matchingEndpoints(id)?.[0];
+	move({ selected: id, fact: hit?.fact, record: hit?.evidence[0] ?? 0, version: undefined, reveal, jump, ...patch }, true);
+}
+
+/**
+ * 只返回当前查询在当前快照实际命中的端点，避免重复使用旧选择
+ * @param id 活动实体 ID
+ */
+export function matchingEndpoints(id: string) {
+	const { at, data, endpointHits } = current();
+	if (endpointHits && endpointHits.snapshot === data?.snap.id && endpointHits.query === at.query) return endpointHits.rows.get(id);
 }
 
 /** 显式查看当前对象，避免方向键浏览或切换文件版本时遮住列表 */
@@ -844,16 +870,21 @@ export function useMatches(snapshot: string, query: string) {
 	useEffect(() => {
 		if (!query.trim()) {
 			set(undefined);
+			if (current().endpointHits) update({ endpointHits: undefined });
 			return;
 		}
 		const c = new AbortController();
 		const timer = setTimeout(() => {
 			void pages(snapshot, query.trim(), c.signal).then(rows => {
-				if (!c.signal.aborted) set([snapshot, query, new Map(rows.map(r => [r.id, r.match ?? {}]))]);
+				if (c.signal.aborted) return;
+				const hits = new Map<string, NonNullable<IRow["hits"]>>();
+				for (const row of rows) if (row.hits?.length) hits.set(row.id, row.hits);
+				if (hits.size || current().endpointHits) update({ endpointHits: hits.size ? { snapshot, query, rows: hits } : undefined });
+				set([snapshot, query, new Map(rows.map(r => [r.id, r.match ?? {}]))]);
 			}).catch(() => {
 				if (!c.signal.aborted) {
 					set([snapshot, query, new Map()]);
-					update({ notice: w("filterQueryFailed") });
+					update({ notice: w("filterQueryFailed"), endpointHits: undefined });
 				}
 			});
 		}, 180);

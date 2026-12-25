@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
 	ContractError, type IAnalysisBatch, type IEvidenceRefV2, type IPlugin, type IPluginV2, type IReadonlySnapshot,
-	type ISessionDescriptor, type ISessionDescriptorV2, type ITraceBatchV2,
+	type ISessionDescriptor, type ISessionDescriptorV2, type ITraceBatchV2, type IOperation, type IIdentityIssue, type IKeyReference,
 } from "@agent-insights/sdk";
 import { context } from "../engine/resources.js";
 import { emptyTrace, merge, validatePlugin, validateSessions, validateTrace } from "../engine/contract.js";
 import { analyzeV2, discoverV2, ingestV2 } from "../engine/ingest.js";
+import { project } from "../engine/projection.js";
 
 /** 控制 API 2 来源测试的根授权、入口选择和取消条件 */
 export interface IReadOptionsV2 {
@@ -31,6 +32,15 @@ export interface IReadResultV2 {
 
 	/** 通过收尾校验的全部批次，未选择任何入口时缺省 */
 	trace?: Required<ITraceBatchV2>;
+
+	/** 使用宿主的归并与关联规则生成的操作，无可用入口时缺省 */
+	operations?: IOperation[];
+
+	/** 原生引用缺失、候选冲突等诊断，保留原始端点 ID */
+	issues?: IIdentityIssue[];
+
+	/** 仍需外部证据或存在歧义的原生引用 */
+	unresolved?: IKeyReference[];
 
 	/** 未获授权或不可用的可选根别名 */
 	missing: string[];
@@ -64,8 +74,10 @@ export async function readPluginV2(plugin: IPluginV2, root: string, options: IRe
 		return { sessions, missing, partial: [] };
 	}
 
-	// 分析器需要已发布的只读视图，不能把暂存数据直接传入分析
-	return { sessions, ...await ingestV2(plugin, entry, task) };
+	// 在测试中同样检查规范身份上的基数和环路，避免测试通过而发布快照失败
+	const input = await ingestV2(plugin, entry, task);
+	const { operations, graph } = project(input.trace);
+	return { sessions, ...input, operations, issues: graph.diagnostics, unresolved: graph.unresolved };
 }
 
 /**

@@ -88,7 +88,11 @@ for (const id of ["inline", "segmented"] as const) {
 			assert.equal(row?.evidence[0]?.masked, true);
 			await assert.rejects(view.page("facts", -1, 5), { code: "snapshot.page" });
 			await assert.rejects(view.page("entities", 0, 2001), { code: "snapshot.page" });
-			await assert.rejects(view.page("operations", 0, 1), { code: "snapshot.operationsUnavailable" });
+			const [operation] = await view.page("operations", 0, 1);
+			assert.equal(operation?.anchor, "call");
+			assert.equal(operation?.terminalReceipt, "done");
+			assert.equal(operation?.attempts[0]?.outcome, "success");
+			assert.deepEqual(operation?.members.receipt, id === "inline" ? ["done"] : ["part", "done"]);
 
 			// 错误版本、伪造证据和分析器对副本的修改均不能污染已发布数据
 			const analyzer = { ...sample.plugin("analyzer"), input: file, snapshotId };

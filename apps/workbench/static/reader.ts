@@ -58,12 +58,10 @@ export class DemoReader extends SnapshotReader {
 	 * @returns 活动详情，找不到相应活动时返回 undefined
 	 */
 	inspect(id: string, before: boolean): IDetail | undefined {
-		const entity = this.entity(id);
-		if (!entity) return;
+		const detail = this.detail(id, before);
+		if (!detail) return;
 		const row = this.db.prepare("SELECT body FROM related WHERE id=?").get(id);
-		const related = row ? JSON.parse(String(row.body)) : [];
-		const detail: IDetail = { entity, state: this.state(entity, before), related, pending: false };
-		if (entity.kind === "tool.result") detail.request = this.request(id);
+		if (row) detail.related = JSON.parse(String(row.body));
 		return detail;
 	}
 }

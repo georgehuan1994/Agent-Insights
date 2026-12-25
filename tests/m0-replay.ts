@@ -13,16 +13,15 @@ import { onCleanup } from "./cli-server.js";
  * 使用正式 SQLite 发布与分页检验插件输出，保留发布前的原始顺序供对照
  * @param t 负责关闭索引并清理临时目录的测试上下文
  * @param trace 待发布的完整合成追踪
- * @param pluginId 来源标识，替换此值可对照产品分支对同一输入的影响
  */
-export async function publishFixture(t: TestContext, trace: TTrace, pluginId: string) {
+export async function publishFixture(t: TestContext, trace: TTrace) {
 	validateTrace(trace);
 	const root = mkdtempSync(join(tmpdir(), "ainsights-m0-"));
 	onCleanup(t, () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 
 	// 发布会按 sequence 原地排序，保留插件原始输出用于分辨哪一层发生变化
 	const file = join(root, "snapshot.sqlite");
-	publish(file, structuredClone(trace), pluginId);
+	publish(file, structuredClone(trace));
 	const store = new IndexStore(file);
 	onCleanup(t, () => store.close());
 
@@ -44,5 +43,5 @@ export async function publishFixture(t: TestContext, trace: TTrace, pluginId: st
 export async function replayFixture(t: TestContext, plugin: IPlugin, files: Record<string, string>, entryId?: string) {
 	const parsed = await readPluginFiles(plugin, files, entryId);
 	assert.ok(parsed.sessions.some(session => session.entries.length), "合成来源必须能发现可打开入口");
-	return { ...parsed, ...await publishFixture(t, parsed.trace, plugin.id) };
+	return { ...parsed, ...await publishFixture(t, parsed.trace) };
 }

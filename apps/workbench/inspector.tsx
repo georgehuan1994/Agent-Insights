@@ -1,4 +1,4 @@
-import { getLocale, languageQuery, tr, useLanguageVersion } from "./i18n.ts";
+import { getLocale, languageQuery, number, tr, useLanguageVersion } from "./i18n.ts";
 import { embedded, pagesMode } from "./host.ts";
 import { labelText, pluginText, w } from "./messages.ts";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,7 +14,7 @@ import { receiptText } from "./receipt-text.ts";
 import type { IContributions, IEntity, IEvidenceRef, IInspector as Component, IMeasurement } from "@agent-insights/sdk";
 import type { IDetail, IRelated, ISnapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
-import { api, inspectors, link, move, restored, select, update, useApp, open, type IBaseline, type ILoaded } from "./model.ts";
+import { api, inspectors, link, matchingEndpoints, move, restored, select, update, useApp, open, type IBaseline, type ILoaded } from "./model.ts";
 import "./detail.css";
 
 // 仅在查看补丁时加载差异表和配套样式，避免阻塞会话首屏
@@ -597,6 +597,42 @@ function Relationships({ data, detail, recheck }: IInspector & {
 	</>;
 }
 
+/** 操作端点的展示词与类型分开管理 */
+const roleLabels = {
+	proposal: "proposalEndpoint", invocation: "requestEvent", execution: "executionEndpoint",
+	observation: "observation", receipt: "toolReceipt", effect: "effectEndpoint",
+} as const;
+
+/**
+ * 将操作内的每份事实定位到其自身证据，同一实体或同一证据的不同角色也可独立选中
+ * @param props 由快照返回的全部操作端点
+ */
+function OperationEvidence({ points }: {
+	/** 所选活动参与的各个操作的事实端点 */
+	points: NonNullable<IDetail["endpoints"]>;
+}) {
+	const { at } = useApp();
+	const selected = at.fact ?? matchingEndpoints(at.selected)?.[0]?.fact;
+	const local = points.filter(item => item.entity === at.selected && item.evidence.includes(at.record));
+	const active = local.find(item => item.fact === selected) ?? local[0];
+	return <nav className="operation-evidence" aria-label={w("operationEvidence")}>
+		<h3>{w("operationEvidence")}</h3>
+		{points.map(point => {
+			const hit = matchingEndpoints(point.entity)?.some(item => item.fact === point.fact);
+			return <button type="button" key={point.fact} data-endpoint={point.role} data-hit={hit || undefined}
+				aria-current={active === point} onClick={() => select(point.entity, true, {
+					panel: "证据", fact: point.fact, record: point.evidence[0] ?? 0,
+				})}>
+				<span><span className="mono">#{point.sequence}</span> {w(roleLabels[point.role])}</span>
+				{point.outcome && <span>{point.outcome === "conflict" ? w("resultConflict") : labelText(outcomes[point.outcome])}</span>}
+				{point.durationMs !== undefined && <small>{w("responseDuration")} {number(point.durationMs)} ms</small>}
+				{point.executionMs !== undefined && <small>{w("executionDuration")} {number(point.executionMs)} ms</small>}
+				{point.reportedMs.map((ms, index) => <small key={index}>{w("reportedDuration")} {number(ms)} ms</small>)}
+			</button>;
+		})}
+	</nav>;
+}
+
 /**
  * 检查器跟随选择，比较基准保留其原有快照身份
  * @param props 数据来源与布局动作
@@ -686,6 +722,7 @@ export function Inspector({ data, extensions, large, toggle, onClose }: IInspect
 		{!detail ? <p className="empty">{!selected ? w("selectAnActivityForDetails") : error ?? w("loading")}</p> : <>
 			{canCompare && (panel === "详情" || preview) && <Compare base={base} entity={detail.entity} metrics={metrics}/>}
 			<div hidden={preview} key={selected}>
+				{!!detail.endpoints?.length && (panel === "详情" || panel === "证据") && <OperationEvidence points={detail.endpoints}/>}
 				{panel === "详情" && <>
 					{pinned && <p className="note">{w("baselineSetSelectAnotherActivityToCompare")}</p>}
 					<Properties detail={detail} data={data} extensions={extensions} metrics={metrics}/>

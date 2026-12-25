@@ -963,6 +963,9 @@ export type TFact = IFactBase & ({
 	previousArtifact?: string;
 });
 
+/** 按角色提取事实分支，便于插件和分析器声明单一角色的输入输出 */
+export type TFactOf<Role extends TFact["role"]> = Extract<TFact, Record<"role", Role>>;
+
 /** API 2 实体保留原始载体与作用域，将结果放在对应事实中 */
 export interface IEntityV2 extends Omit<IEntity, "title" | "titleMessage" | "previewMessages" | "outcome" | "evidence"> {
 	/** 活动的历史归属 */
@@ -1213,6 +1216,27 @@ export interface ISourceProviderV2 {
 /** 引擎确定的结果，可能因多份证据冲突而无法唯一判定 */
 export type TResolution = TOutcome | "conflict";
 
+/** 一个提议或请求在自身主通道上的响应，轮询与初次提交分别保存 */
+export interface IRequestResolution {
+	/** 请求或提议的规范事实 ID */
+	fact: string;
+
+	/** 确认响应本主体的全部回执，包含其他通道及分片 */
+	receipts: string[];
+
+	/** 主通道唯一终回执的规范事实 ID */
+	terminalReceipt?: string;
+
+	/** 提交至主通道终回执的未舍入毫秒值，无法证明时省略 */
+	durationMs?: number;
+
+	/** 本主体的终态，缺少明确结论时为未知 */
+	outcome: TResolution;
+
+	/** 是否存在相互矛盾的终态或无法区分的终回执 */
+	conflict: boolean;
+}
+
 /** 由引擎派生的阅读单元，只读分析视图提供此类型 */
 export interface IOperation {
 	/** 操作的稳定标识 */
@@ -1236,6 +1260,9 @@ export interface IOperation {
 	/** 主请求的结果 */
 	requestOutcome?: TResolution;
 
+	/** 每个直接成员请求和模型提议的独立响应 */
+	responses: IRequestResolution[];
+
 	/** 可独立选中的尝试 */
 	attempts: {
 		/** 执行事实 ID */
@@ -1243,6 +1270,12 @@ export interface IOperation {
 
 		/** 执行结果 */
 		outcome: TResolution;
+
+		/** 有来源证明的尝试起点 */
+		start?: ITime;
+
+		/** 有来源证明的尝试终点 */
+		end?: ITime;
 
 		/** 已知的实际执行耗时，单位为毫秒 */
 		executionMs?: number;
@@ -1256,6 +1289,30 @@ export interface IOperation {
 
 	/** 操作相关的诊断码 */
 	diagnostics: string[];
+}
+
+/** 原始局部端点与规范身份之间的可逆索引 */
+export interface IIdentityRow {
+	/** 端点所在的集合，实体映射仅收录发言 */
+	type: "fact" | "entity";
+
+	/** 原始端点 ID */
+	id: string;
+
+	/** 归并后的代表 ID */
+	canonical: string;
+
+	/** 所属操作 ID，仅用于事实端点 */
+	operation?: string;
+}
+
+/** 身份冲突或原生引用未解决的依据 */
+export interface IIdentityIssue {
+	/** 稳定原因码 */
+	code: string;
+
+	/** 受影响的局部端点或候选 ID */
+	ids: string[];
 }
 
 /** 分析器按表访问已核验快照时的单行类型 */
@@ -1278,6 +1335,18 @@ export interface ISnapshotTables {
 	/** 原生引用 */
 	references: IKeyReference;
 
+	/** 规范化关系及已解析的原生引用，按类型和置信度分别去重 */
+	links: ILink;
+
+	/** 尚无唯一目标的原生引用 */
+	unresolved: IKeyReference;
+
+	/** 原始端点、规范身份和操作的对照表 */
+	identities: IIdentityRow;
+
+	/** 全量关联中的争议或资料缺口 */
+	issues: IIdentityIssue;
+
 	/** 资源 */
 	artifacts: IArtifact;
 
@@ -1290,7 +1359,7 @@ export interface ISnapshotTables {
 	/** 来源诊断 */
 	diagnostics: IDiagnosticV2;
 
-	/** 引擎生成的操作，未生成投影时读取会报告 `snapshot.operationsUnavailable` */
+	/** 引擎按规范事实生成的操作，含独立的控制请求与执行尝试 */
 	operations: IOperation;
 }
 

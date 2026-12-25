@@ -1,5 +1,6 @@
 import type { IActor, TTranslations, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
 import type { ICommandSummary } from "./command-summary.js";
+import type { IEndpoint } from "./operation-query.js";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
 export interface ISessionRow extends Omit<ISessionDescriptor, "keys" | "origin" | "originKeys"> {
@@ -124,6 +125,9 @@ export interface IActivitySummary {
 
 /** 摘要视图，text 截断，attributes 仅含短标量 */
 export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
+	/** 结构查询在此实体中实际命中的原始端点 */
+	hits?: IEndpoint[];
+
 	/** 脱敏内容和证据的校验值，防止同一行号后来被其他对象复用 */
 	anchor: string;
 
@@ -196,6 +200,9 @@ export interface IRelated {
 export interface IDetail {
 	/** 含完整正文与证据 */
 	entity: IEntity;
+
+	/** 本实体涉及的所有操作端点，内联记录由事实和证据下标消歧 */
+	endpoints?: IEndpoint[];
 
 	/** 工具结果在同一快照内唯一配对的调用信息，未确认来源时省略 */
 	request?: {

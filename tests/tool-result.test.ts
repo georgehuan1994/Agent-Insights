@@ -65,7 +65,7 @@ test("UED 并行请求只在对应结果详情补齐已脱敏的完整输入，�
 	const { trace, sessions } = await readPlugin(claude, root);
 	assert.equal(sessions[0]?.client, "UED");
 	const file = join(root, "trace.sqlite");
-	publish(file, trace, claude.id);
+	publish(file, trace);
 	store = new IndexStore(file);
 
 	// 使用同一只读索引模拟检查器，无需构建插件或读取本机目录

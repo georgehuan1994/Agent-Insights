@@ -1,12 +1,15 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { phrase, phrases, tally, translations } from "./translations.js";
-import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type IPreviewMessage, type ITraceBatch } from "@agent-insights/sdk";
+import { definePlugin, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type IPluginContextV2, type IPreviewMessage, type ITraceBatch } from "@agent-insights/sdk";
 import { linkNotifications, rememberNotification } from "./notifications.js";
 import { linkPeers, rememberPeer } from "./peers.js";
 import { attachmentActivity, count, fields, flag, hidden, inspectors, preview, queueActivity, recordActivity, string, taskKey, taskStates, toolActivity, toolInput } from "./activity.js";
 
 /** 一个主会话和其已核验子代理共同构成的追踪 */
 type TTrace = Required<ITraceBatch>;
+
+/** 主流和子流解码只依赖读取服务，不接收按 SDK 版本构造的活动或目录帮助器 */
+type TReader = Pick<IPluginContext | IPluginContextV2, "files" | "json" | "jsonl" | "signal">;
 
 /** 原生标识对应的所有候选对象 */
 type TCandidates = Map<string, IEntity[]>;
@@ -88,7 +91,7 @@ function belongs(row: any, session: string, agentId?: string): boolean {
  * 从各个项目下的主文件构造目录，子代理在打开主会话时展开
  * @param ctx 插件资源服务
  */
-async function* discover(ctx: IPluginContext) {
+export async function* discover(ctx: TReader) {
 	for await (const file of ctx.files.glob("projects/*/*.jsonl")) {
 		const id = sessionFile.exec(file.key)?.[1];
 		if (!id) continue;
@@ -458,7 +461,7 @@ function measure(trace: TTrace, model: IEntity) {
  * @param backup 备份名称和版本
  * @param checkpoint 检查点 ID
  */
-async function backupRevision(ctx: IPluginContext, trace: TTrace, session: string, entity: IEntity, path: string, backup: any, checkpoint: string) {
+async function backupRevision(ctx: TReader, trace: TTrace, session: string, entity: IEntity, path: string, backup: any, checkpoint: string) {
 	const name = string(backup?.backupFileName);
 	const evidence = [...entity.evidence];
 	let before: string | undefined;
@@ -596,6 +599,7 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 
 		// 仅在返回行只有一个结果块时采用行级回执
 		owners.set(result, call);
+		trace.relations.push({ from: result.id, to: call.id, kind: "respondsTo", confidence: "confirmed" });
 		call.evidence.push(...result.evidence);
 		const attr = call.attributes!;
 		const receipt = result.attributes?.receipt as ReturnType<typeof toolReceipt>;
@@ -695,7 +699,7 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
  * @param queues 本次主会话共享的排队交付索引
  * @param agentId 子代理 ID，主流省略
  */
-async function stream(ctx: IPluginContext, trace: TTrace, session: string, path: string, queues: IQueueIndex, agentId?: string): Promise<IStream> {
+async function stream(ctx: TReader, trace: TTrace, session: string, path: string, queues: IQueueIndex, agentId?: string): Promise<IStream> {
 	const scope = agentId ?? session;
 	const evidence: IEvidenceRef[] = [{ path }];
 	let meta;
@@ -736,15 +740,17 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 	let turn: IEntity | undefined;
 	let closingModel: IEntity | undefined;
 
-	for await (const { value: row, ref } of ctx.jsonl(path)) {
+	for await (const { value: row, ref: location } of ctx.jsonl(path)) {
+		// 解码器只依赖物理定位，证据名称由各协议的展示层提供
+		const { label: _label, ...ref } = location;
 		if (!belongs(row, session, agentId)) {
 			trace.diagnostics.push({ message: "跳过归属其他执行流的记录", entity: scope, evidence: [project(ref, { type: row?.type })] });
 			continue;
 		}
 
-		// 仅解析时间文本，异常字段不能中断本行及后续记录的回放
+		// 只接受带明确时区的时间文本，禁止用查看者的本机时区补齐记录
 		const timestamp = string(row.timestamp) ?? string(row.snapshot?.timestamp);
-		const at = timestamp ? Date.parse(timestamp) : NaN;
+		const at = timestamp && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp) ? Date.parse(timestamp) : NaN;
 		const start = Number.isFinite(at) ? at : undefined;
 		const base = scope + "/" + ref.line;
 
@@ -1111,7 +1117,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
  * @param ctx 插件资源服务
  * @param entry 选定的主会话
  */
-async function* open(ctx: IPluginContext, entry: IEntryPoint) {
+export async function* open(ctx: TReader, entry: IEntryPoint) {
 	const path = await ctx.files.resolve(entry);
 	const session = sessionFile.exec(path)?.[1];
 	if (!session || entry.id !== session) throw new Error("Claude Code 主会话路径或身份无效");

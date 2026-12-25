@@ -62,7 +62,7 @@ test("展示短语随工具摘要进入快照，改变模板不改变证据定�
 		const file = join(root, index + ".sqlite");
 		trace.entities = [{ id: "result", kind: "tool.result", type: "event", title: "工具返回", sequence: 0, evidence: [],
 			previewMessages, attributes: { output: "demo".repeat(200) } }];
-		publish(file, trace, "claude");
+		publish(file, trace);
 		const store = new IndexStore(file);
 		try {
 			const row = (await store.page("", 0, 1)).items[0]!;

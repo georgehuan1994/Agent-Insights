@@ -53,7 +53,7 @@ test("M0 Claude A2 G01/G15 并行读取逆序返回，拒绝不产生读取，�
 	const reversed = emptyTrace();
 	merge(reversed, { ...trace, entities: [] });
 	for (const entity of trace.entities.toReversed()) merge(reversed, { entities: [entity] });
-	const replayed = await publishFixture(t, reversed, claude.id);
+	const replayed = await publishFixture(t, reversed);
 	assert.deepEqual((await replayed.page(query)).items, joined);
 });
 

@@ -507,6 +507,17 @@ function acyclic(links: ILink[]) {
 }
 
 /**
+ * 分别校验已确认的归属和控制延续，暂存后及身份归并后均须检查
+ * @param relations 完整的本地关系或已替换为规范端点的关系
+ */
+export function validateRelationCycles(relations: ILink[]) {
+	// 正常轮询可以同时存在相反方向的归属与延续，不把两类边混入同一张图
+	const confirmed = relations.filter(edge => edge.confidence === "confirmed");
+	acyclic(confirmed.filter(edge => edge.kind === "contains" || edge.kind === "delegates"));
+	acyclic(confirmed.filter(edge => edge.kind === "continues"));
+}
+
+/**
  * 在所有分批对象登记后核对显式端点与角色，不按原生键猜测唯一关系
  * @param plugin 当前来源清单
  * @param trace 尚未公开的完整暂存数据
@@ -515,7 +526,6 @@ function acyclic(links: ILink[]) {
  */
 function validateLinks(plugin: IPluginV2, trace: TStagedTrace, ids: Record<TRef["type"], Set<string>>, facts: Map<string, TFact>) {
 	const messages = new Set(trace.entities.filter(row => row.message).map(row => row.id));
-	const unique = new Map<string, string>();
 
 	/**
 	 * 先验证端点类型，再查各自作用域的本地 ID
@@ -550,19 +560,10 @@ function validateLinks(plugin: IPluginV2, trace: TStagedTrace, ids: Record<TRef[
 		if (edge.kind === "sameAs" && edge.from.type === "entity") {
 			check(messages.has(edge.from.id) && messages.has(edge.to.id), "invalidRelation");
 		}
-
-		// 同一尝试或响应只能有一个已确认的直接请求，多个候选不能抢占已确认端点
-		if (edge.confidence !== "confirmed" || !["respondsTo", "executes"].includes(edge.kind)) return;
-		const from = graphId(edge.from);
-		const to = graphId(edge.to);
-		check(!unique.has(from) || unique.get(from) === to, "ambiguousTarget");
-		unique.set(from, to);
 	});
 
-	// 归属和控制延续的边方向不同，分开检查避免把一次正常轮询当成归属循环
-	const confirmed = trace.relations.filter(edge => edge.confidence === "confirmed");
-	acyclic(confirmed.filter(edge => edge.kind === "contains" || edge.kind === "delegates"));
-	acyclic(confirmed.filter(edge => edge.kind === "continues"));
+	// 两个本地目标可能是同一请求的不同副本，直接请求的唯一性留到身份归并后判定
+	validateRelationCycles(trace.relations);
 }
 
 /** 一个入口的一次性内存暂存区，返回前不向查询端暴露任何集合 */

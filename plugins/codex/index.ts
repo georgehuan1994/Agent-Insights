@@ -532,6 +532,7 @@ function parse(trace: TTrace, segment: ISegment, data: Awaited<ReturnType<typeof
 		}
 		for (const output of outputs) {
 			owners.set(output, call);
+			trace.relations.push({ from: output.id, to: call.id, kind: "respondsTo", confidence: "confirmed" });
 			call.evidence.push(...output.evidence);
 			call.end = output.start;
 		}

@@ -69,8 +69,8 @@ test("Codex 列表只关联唯一返回，独立执行项、重复输出与遮�
 		event(4, { kind: "tool.result" }), event(5, { kind: "tool.result" })
 	];
 	trace.entities = calls.map(row => ({ ...row, evidence: [] }));
-	trace.relations = [[0, 2], [3, 4], [3, 5]].map(([from, to]) => ({ from: String(from), to: String(to), kind: "contains", confidence: "confirmed" }));
-	publish(path, trace, "codex");
+	trace.relations = [[2, 0], [4, 3], [5, 3]].map(([from, to]) => ({ from: String(from), to: String(to), kind: "respondsTo", confidence: "confirmed" }));
+	publish(path, trace);
 	db = new IndexStore(path);
 	const { items } = await db.page("", 0, calls.length);
 	assert.deepEqual(items.map(row => row.peerId), ["2", undefined, "0", undefined, undefined, undefined]);
