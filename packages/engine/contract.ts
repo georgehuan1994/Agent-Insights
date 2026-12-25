@@ -1,4 +1,4 @@
-import type { ICorrelationKey, IPlugin, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
+import { ContractError, type ICorrelationKey, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 
 /** 归并后所有集合始终可枚举 */
 export type TTrace = Required<ITraceBatch>;
@@ -38,32 +38,6 @@ function ids(rows: {
 }
 
 /**
- * 检查插件的声明契约，避免界面在运行时引用不存在的字段
- * @param plugin 待注册插件
- */
-export function validatePlugin(plugin: IPlugin): void {
-	if (!plugin || plugin.apiVersion !== 1 || !/^[a-z][a-z0-9.-]*$/.test(plugin.id) || !plugin.version || !plugin.name) throw new Error("无效插件清单");
-	if (!plugin.source && !plugin.analyze) throw new Error("缺少插件能力");
-	if (plugin.source && (typeof plugin.source.open !== "function" || typeof plugin.source.discover !== "function")) throw new Error("数据源接口不完整");
-	if (plugin.analyze !== undefined && typeof plugin.analyze !== "function") throw new Error("分析器接口无效");
-	const c = plugin.contributes;
-	if (!c) return;
-	const fields = ids(c.fields ?? [], "字段");
-	const metrics = ids(c.metrics ?? [], "指标");
-	ids(c.tracks ?? [], "轨道");
-	ids(c.columns ?? [], "列");
-	ids(c.inspectors ?? [], "检查器");
-	for (const f of [...(c.columns ?? []).map(v => v.field), ...(c.inspectors ?? []).flatMap(v => v.fields)]) {
-		if (!fields.has(f)) throw new Error("未注册的展示字段");
-	}
-	for (const m of c.metrics ?? []) {
-		if (m.mode !== "delta" && m.aggregation === "sum") throw new Error("只有增量允许求和");
-		if (!["delta", "cumulative", "gauge", "estimate"].includes(m.mode) || !["sum", "last", "max", "none"].includes(m.aggregation) || !m.unit) throw new Error("指标声明无效");
-	}
-	for (const t of c.tracks ?? []) if (t.type === "counter" && !metrics.has(t.metric ?? "")) throw new Error("计数轨道缺少指标");
-}
-
-/**
  * 拒绝缺少作用域或稳定身份的关联键
  * @param keys 目录或对象声明的关联
  */
@@ -99,6 +73,7 @@ export function validateTrace(trace: TTrace): void {
 	ids(trace.revisions, "版本");
 	for (const row of trace.entities) {
 		validateKeys(row.keys);
+		if (row.previewMessages && row.previewMessages.filter(item => item.primary).length > 1) throw new ContractError("message.duplicatePrimary");
 		if (row.actor !== undefined && !actors.has(row.actor)) throw new Error("活动缺少参与者");
 		if (!["event", "observation", "span"].includes(row.type) || !row.kind || typeof row.title !== "string"
 			|| !Number.isSafeInteger(row.sequence) || !Array.isArray(row.evidence)) throw new Error("执行对象无效");
@@ -116,7 +91,7 @@ export function validateTrace(trace: TTrace): void {
 	const children = new Map<string, string[]>();
 	const degree = new Map<string, number>();
 	for (const r of trace.relations) {
-		if (![r.from, r.to].every(id => objects.has(id) || files.has(id))) throw new Error("关系引用了未知对象");
+		if (![r.from, r.to].every(id => objects.has(id) || files.has(id))) throw new ContractError("contract.relationTarget");
 		if (!r.kind || !["confirmed", "inferred"].includes(r.confidence)) throw new Error("关系缺少判定");
 		if (r.kind !== "contains" || r.confidence !== "confirmed") continue;
 		const group = children.get(r.from) ?? [];

@@ -1,3 +1,4 @@
+import { points } from "./fixtures/m0/endpoints.js";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -15,11 +16,12 @@ import type { IRow } from "../packages/engine/protocol.ts";
  */
 function event(sequence: number, fields: Partial<IRow> = {}): IRow {
 	return { id: String(sequence), anchor: "test", type: "event", title: "记录", sequence, actor: "main",
-		kind: "claude.record", attributes: { sourceType: "last-prompt" }, ...fields };
+		kind: "sample.record", auxiliaryKind: fields.kind ? undefined : "metadata",
+		attributes: { sourceType: "last-prompt" }, ...fields };
 }
 
 test("辅助组按原始相邻关系和执行者划分，提醒的零余量与临时揭示不丢失", () => {
-	const reminder = event(2, { kind: "claude.attachment", attributes: { sourceType: "total_tokens_reminder", remainingTokens: 0 } });
+	const reminder = event(2, { kind: "sample.reminder", auxiliaryKind: "metadata", attributes: { remainingTokens: 0 } });
 	const lines = [event(0), event(1, { attributes: { sourceType: "atis-latch" } }), reminder, event(3, { actor: "child" }),
 		event(4, { outcome: "failed" }), event(5, { outcome: "cancelled" }), event(6), event(7), event(9)];
 	const warnings = new Set(["6"]);
@@ -37,11 +39,11 @@ test("辅助组按原始相邻关系和执行者划分，提醒的零余量与�
 });
 
 test("并行调用逆序返回保留原始定位，单端命中和非互指记录独立展示", () => {
-	const a = event(0, { kind: "tool", peerId: "3" });
-	const b = event(1, { kind: "tool", peerId: "2" });
-	const second = event(2, { kind: "tool.result", peerId: "1", outcome: "failed" });
-	const first = event(3, { kind: "tool.result", peerId: "0" });
-	const orphan = event(4, { kind: "tool.result", peerId: "0" });
+	const a = event(0, { kind: "tool", endpoints: points("0") });
+	const b = event(1, { kind: "tool", endpoints: points("1") });
+	const second = event(2, { kind: "tool.result", endpoints: points("1", "2"), outcome: "failed" });
+	const first = event(3, { kind: "tool.result", endpoints: points("0", "3") });
+	const orphan = event(4, { kind: "tool.result", endpoints: [] });
 	const view = compactLines([a, b, second, first, orphan], new Set(), new Set());
 	assert.deepEqual(view.items, [a, b, orphan]);
 	assert.equal(view.owners.get("2"), b.id);
@@ -69,16 +71,17 @@ test("Codex 列表只关联唯一返回，独立执行项、重复输出与遮�
 		event(4, { kind: "tool.result" }), event(5, { kind: "tool.result" })
 	];
 	trace.entities = calls.map(row => ({ ...row, evidence: [] }));
-	trace.relations = [[0, 2], [3, 4], [3, 5]].map(([from, to]) => ({ from: String(from), to: String(to), kind: "contains", confidence: "confirmed" }));
-	publish(path, trace, "codex");
+	trace.relations = [[2, 0], [4, 3], [5, 3]].map(([from, to]) => ({ from: String(from), to: String(to), kind: "respondsTo", confidence: "confirmed" }));
+	publish(path, trace, undefined, undefined, id => id === "0" ? { action: { kind: "command.run", command: { raw: command },
+		purposes: [{ source: "agent", role: "description", text: "核对配置" }] } } : undefined);
 	db = new IndexStore(path);
 	const { items } = await db.page("", 0, calls.length);
-	assert.deepEqual(items.map(row => row.peerId), ["2", undefined, "0", undefined, undefined, undefined]);
+	assert.deepEqual(items.map(row => row.toolName), [undefined, undefined, "exec_command", undefined, undefined, undefined]);
 	assert.equal(items[0]?.activity?.command?.description, "核对配置");
 	assert.equal(items[1]?.activity?.command?.agent, undefined);
 	assert.doesNotMatch(JSON.stringify(items), /hidden_sample/);
 
-	// 调用详情回填的输出不能产生第二次命中，输入输出共同命中时指向回执
+	// 调用详情回填的输出不能产生第二次命中，输入输出共同命中时分别保留对应端点
 	assert.deepEqual((await db.page("output:needle-output", 0, 8)).items.map(row => row.id), ["2"]);
-	assert.deepEqual((await db.page("input:check.ps1 output:needle-output", 0, 8)).items.map(row => row.match?.target), ["2", "2"]);
+	assert.deepEqual((await db.page("input:check.ps1 output:needle-output", 0, 8)).items.map(row => row.id), ["0", "2"]);
 });

@@ -49,10 +49,10 @@ function localizedTools(trace, lang) {
 	const previous = getLocale();
 	try {
 		setLocale(lang);
-		selectPlugin(trace.source.id, trace.source.translations);
+		selectPlugin(trace.source);
 		return trace.tools.map(tool => {
 			// 英文首页翻译合成的子代理说明，工作台保留原文
-			if (tool.title === "Agent" && lang === "en") return {
+			if (tool.action === "agent.delegate" && lang === "en") return {
 				...tool, subject: "Check TAA bindings and the history swap",
 				lines: ["Slot b2 still holds the previous frame’s dimensions.", "The swap and size update follow DispatchResolve."]
 			};
@@ -60,7 +60,7 @@ function localizedTools(trace, lang) {
 			return { ...tool, summary };
 		});
 	} finally {
-		selectPlugin("");
+		selectPlugin();
 		setLocale(previous);
 	}
 }
@@ -79,7 +79,7 @@ export function renderTrace(trace, lang, t) {
 	const position = ms => (ms / scale * 100).toFixed(4) + "%";
 	const range = event => "--at:" + position(event.start) + ";--span:" + position(event.end - event.start);
 	const current = tools.find(tool => tool.scene === "taa-edit");
-	const agent = tools.find(tool => tool.title === "Agent");
+	const agent = tools.find(tool => tool.action === "agent.delegate");
 	const children = tools.filter(tool => tool.child);
 	const max = Math.max(...trace.models.map(item => item.output));
 	const marks = Array.from({ length: scale / 5000 + 1 }, (_, index) =>
@@ -120,8 +120,8 @@ export function renderTrace(trace, lang, t) {
 			aria-pressed="${tool === current}" aria-controls="trace-detail" aria-label="${escape(label)}" title="${escape(label)}">
 			<i${tool.result ? ' class="has-result"' : ""}></i><span>${escape(tool.label + status)}${extra}</span></button>`;
 	}
-	const commands = tools.filter(tool => !tool.child && tool.title === "Bash").map(button).join("");
-	const files = tools.filter(tool => !tool.child && tool.title !== "Bash" && tool !== agent).map(button).join("");
+	const commands = tools.filter(tool => !tool.child && tool.action === "command.run").map(button).join("");
+	const files = tools.filter(tool => !tool.child && tool.action !== "command.run" && tool !== agent).map(button).join("");
 	const records = tools.map(tool => "<template>" + detail(tool, trace.entry, lang, t) + "</template>").join("");
 
 	return `<section class="trace" aria-labelledby="trace-title" style="--cursor:${position(current.start)};--tick:${position(5000)}">

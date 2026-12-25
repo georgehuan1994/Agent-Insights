@@ -44,7 +44,7 @@ test("十万项合成追踪支持分页、取消、选择与执行边界检查",
 		const then = performance.now();
 		const item = db.entity("activity-" + ((i * 7919) % 100_000))!;
 		const state = db.state(item, true);
-		assert.ok(state["同期活动"].length <= 5);
+		assert.ok(state.concurrentActivities.length <= 5);
 		samples.push(performance.now() - then);
 	}
 	samples.sort((a, b) => a - b);

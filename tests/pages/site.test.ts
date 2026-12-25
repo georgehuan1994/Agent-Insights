@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { after, before, test, type TestContext } from "node:test";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Page } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
 import { executablePath } from "../chromium.js";
 
@@ -171,6 +171,19 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	}
 });
 
+/**
+ * 按用户当前看到的位置点击吸顶导航，不触发自动定位控件造成的半屏滚动
+ * @param page 已滚动到目标章节的指南页面
+ * @param anchor 切换语言前应保持的示例或章节锚点
+ */
+async function switchGuideLanguage(page: Page, anchor: string) {
+	const link = page.locator('.language[href$="' + anchor + '"]');
+	await link.waitFor();
+	const box = await link.boundingBox();
+	assert.ok(box);
+	await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 test("中文浏览器首次访问默认英文，切换语言保留工具选择、章节链接和旧书签", async t => {
 	const { page } = await visit(t);
 	await page.goto(root);
@@ -195,7 +208,7 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	await page.goto(root + "docs/#分析一段执行时间");
 	await page.locator('aside a[href="#timing"][aria-current="location"]').waitFor();
 	assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
-	await page.locator(".language").click();
+	await switchGuideLanguage(page, "#timing");
 	await page.waitForURL(root + "docs/?lang=en#timing");
 	assert.equal(await page.locator("#timing h2").innerText(), "Analyze a time range");
 	await page.goto(root + "docs/");
@@ -283,7 +296,7 @@ test("手机直达示例时正文占满内容区，换行标题不遮挡示例�
 		return figure.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom
 			&& figure.clientWidth > innerWidth * 0.8 && document.documentElement.scrollWidth <= innerWidth;
 	}));
-	await page.locator(".language").click();
+	await switchGuideLanguage(page, "#taa-search");
 	await page.waitForURL(root + "docs/?lang=zh-CN#taa-search");
 	assert.ok(await example.evaluate(figure => figure.getBoundingClientRect().top < innerHeight / 3));
 	await page.evaluate(() => window.scrollTo(0, 0));
@@ -368,6 +381,8 @@ test("静态工作台按需打开 12 段会话，支持关联往返、刷新、�
 		await detail.locator(".inspector-code").first().waitFor();
 		const text = cases.get(title);
 		if (text) {
+			// Codex 的命令返回由独立回执承载，离线快照也必须能从请求定位到它
+			if (title === "回滚后角色位置跳变") await detail.locator('[data-endpoint="receipt"]').click();
 			await detail.locator(".inspector-code").filter({ hasText: text }).first().waitFor();
 			cases.delete(title);
 		}
@@ -380,8 +395,66 @@ test("静态工作台按需打开 12 段会话，支持关联往返、刷新、�
 	await sessions.filter({ hasText: "粗糙度贴图导入后偏暗" }).click();
 	await detail.locator(".inspector-code").filter({ hasText: "0.21586" }).first().waitFor();
 	await page.getByRole("tab", { name: "文件", exact: true }).click();
-	await page.locator("#events").getByText(/Usage::Roughness/).first().waitFor();
+	// 明确选择写入后的版本，区分 V3 首个基线与后续实际修改
+	const versions = page.locator("#events .file-content");
+	await versions.getByText("v1", { exact: true }).waitFor();
+	await versions.getByText("v2", { exact: true }).click();
+	await versions.getByText(/Usage::Roughness/).first().waitFor();
 	assert.equal(page.workers().length, 1);
+});
+
+test("静态工作台按操作检索，从统计分母、确认影响和当前语言摘要定位同一批事实", async t => {
+	const { page, requests } = await visit(t);
+	await page.goto(root + "demo/?scene=taa-read&lang=zh-CN");
+	await page.locator("#detail").filter({ hasText: "TAAHistory.hlsli" }).waitFor();
+
+	// 单个教学快照中有十三个请求，全部提供回执，执行证据缺失仍标为未知
+	const tab = (name: string) => page.getByRole("tab", { name, exact: true }).click();
+	await tab("统计");
+	const stats = page.locator("#events.stats");
+	await stats.getByText(/执行次数未知/).waitFor();
+	const coverage = stats.locator(".rate-row").filter({ hasText: "请求终回执覆盖率" });
+	await coverage.locator("summary").first().filter({ hasText: "13 / 13" }).click();
+	const denominator = coverage.locator(".stat-row").filter({ hasText: "分母" });
+	await denominator.locator("summary").click();
+	const entities = denominator.locator("[data-stat-entity]");
+	await entities.first().waitFor();
+	assert.equal(await entities.count(), 13);
+	const request = await entities.first().getAttribute("data-stat-entity");
+	await entities.first().click();
+	await page.locator('#detail[data-ready-entity="' + request + '"]').waitFor();
+
+	// 通过操作端的证据语义检索实际文件读取，并由文件视图定位至效果端点
+	const query = page.locator("#query");
+	await page.getByRole("button", { name: "操作清单", exact: true }).click();
+	await query.fill("effect:read file:TAAHistory.hlsli");
+	await page.locator(".match-count").filter({ hasText: /^1$/ }).waitFor();
+	await tab("文件");
+	const files = page.locator("#events .file-content");
+	await files.getByRole("button", { name: /已确认/ }).click();
+	await page.locator('[data-endpoint="effect"][aria-current=true]').waitFor();
+
+	// 语言检索触发摘要扫描与统计回查，不把命中行号或搜索原文发送到其他服务
+	await query.fill("visible:读取文件");
+	await tab("统计");
+	await stats.locator(".facts-grid .stat-row summary").filter({ hasText: "工具请求" }).waitFor();
+	assert.equal(requests.filter(url => url.endsWith(".sqlite")).length, 1);
+});
+
+test("旧版站点清单不得触发旧数据库下载，更新清单后允许原地重试", async t => {
+	const { page, requests } = await visit(t);
+	await page.route("**/manifest.json", async route => {
+		const response = await route.fetch();
+		const manifest = await response.json();
+		await route.fulfill({ response, json: { ...manifest, schema: manifest.schema - 1 } });
+	});
+	await page.goto(root + "demo/");
+	const retry = page.getByRole("button", { name: "重试" });
+	await retry.waitFor();
+	assert.equal(requests.some(url => url.endsWith(".sqlite")), false);
+	await page.unroute("**/manifest.json");
+	await retry.click();
+	await page.locator("#detail").filter({ hasText: "HistoryUV" }).waitFor();
 });
 
 test("两个原生组件独立搜索、展开、跳转和还原，手机上也可临时查看详情", async t => {
@@ -398,9 +471,16 @@ test("两个原生组件独立搜索、展开、跳转和还原，手机上也�
 	const history = await page.evaluate(() => window.history.length);
 	const preferences = await page.evaluate(() => Object.entries(localStorage));
 	assert.equal(await query.inputValue(), "command:python3 output:-320");
+
+	// 教学链接默认选中第二个命中端点，逐次切换应能单独查看请求与回执
 	assert.equal(await count.innerText(), "1");
+	const position = search.locator(".match-endpoint");
+	await position.filter({ hasText: /^端点 2 \/ 2$/ }).waitFor();
 	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["python3", "-320"]);
 	await query.press("Enter");
+	await position.filter({ hasText: /^端点 1 \/ 2$/ }).waitFor();
+	await query.press("Enter");
+	await position.filter({ hasText: /^端点 2 \/ 2$/ }).waitFor();
 	await hits.last().and(search.locator("[aria-selected=true]")).waitFor();
 	await inspect.click();
 	const dialog = search.getByRole("dialog");

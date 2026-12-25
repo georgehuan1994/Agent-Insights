@@ -38,17 +38,18 @@ function fixture(t: TestContext) {
 	 * @param marker 加载当前版本时写入的标记文件
 	 * @param id 插件标识，用于验证保留标识不能被上传包占用
 	 * @param name 完整发布包名称
+	 * @param apiVersion 安装包声明的协议，用于模拟旧制品
 	 */
-	function pack(version: string, marker: string, id = "reader", name = "@demo/reader") {
+	function pack(version: string, marker: string, id = "reader", name = "@demo/reader", apiVersion = 2) {
 		const from = join(root, "package");
 		mkdirSync(from, { recursive: true });
 		writeFileSync(join(from, "package.json"), JSON.stringify({
-			name, version, type: "module", agentInsights: { id, entry: "entry.js", apiVersion: 1 },
+			name, version, type: "module", agentInsights: { id, entry: "entry.js", apiVersion },
 			scripts: { install: "node should-not-run.js" }
 		}));
 		writeFileSync(join(from, "should-not-run.js"), 'import {writeFileSync} from "node:fs"; writeFileSync(' + JSON.stringify(join(root, "install-ran")) + ',"ran");');
 		writeFileSync(join(from, "entry.js"), 'import {writeFileSync} from "node:fs"; writeFileSync(' + JSON.stringify(join(root, marker)) +
-			',"loaded"); export default {id:"' + id + '", name:"Reader", version:"' + version + '", apiVersion:1, async analyze() {return {}}};');
+			',"loaded"); export default {id:"' + id + '", name:"Reader", version:"' + version + '", apiVersion:' + apiVersion + ', async *analyze() {yield {}}};');
 		const file = join(root, marker + ".tgz");
 		create({ file, cwd: root, gzip: true, portable: true, sync: true }, ["package"]);
 		return readFileSync(file);
@@ -118,8 +119,9 @@ test("预装插件的卸载与禁用跨进程生效，恢复时保留双来源�
 	assert.equal(cli("enable", "copilot").status, 0);
 	assert.match(cli("list").stdout, /copilot Enabled/);
 	const config = installation(home, records(home).find(item => item.id === "copilot")!);
-	assert.equal(config.additionalRoots?.length, 1);
-	assert.notEqual(config.root, config.additionalRoots![0]);
+	assert.equal(config.apiVersion, 2);
+	assert.ok(config.roots?.vscode);
+	assert.notEqual(config.root, config.roots.vscode);
 });
 
 test("旧版安装清单迁移时保留用户数据根，不能根据同名标识推测 npm 来源", async t => {
@@ -134,7 +136,9 @@ test("旧版安装清单迁移时保留用户数据根，不能根据同名标�
 	const legacy = [{ id: item.id, enabled: true, digest: item.digest, module: item.module, root: data }];
 	const original = JSON.stringify(legacy, null, 4) + "\r\n";
 	writeFileSync(file, original);
-	assert.equal(installed(home).find(row => row.id === "reader")?.root, data);
+	assert.equal(installed(home).some(row => row.id === "reader"), false);
+	assert.equal(plugins(home).find(row => row.id === "reader")?.incompatible, true);
+	assert.equal(records(home).find(row => row.id === "reader")?.root, data);
 	assert.equal(existsSync(backup), false);
 	await managePlugin(home, { action: "disable", target: "reader" });
 	assert.equal(readFileSync(backup, "utf8"), original);
@@ -144,12 +148,14 @@ test("旧版安装清单迁移时保留用户数据根，不能根据同名标�
 	assert.equal(migrated.enabled, false);
 	await assert.rejects(managePlugin(home, { action: "update", target: "reader" }));
 
-	// 卸载后只恢复备份清单即可复用原始编译模块和数据根，仍须通过原摘要校验
+	// 卸载后恢复备份清单只找回原始安装记录和数据根，不允许旧协议代码重新执行
 	await managePlugin(home, { action: "remove", target: "reader" });
 	assert.equal(records(home).some(row => row.id === "reader"), false);
 	assert.equal(digest(readFileSync(item.module)), item.digest);
 	writeFileSync(file, readFileSync(backup));
-	assert.equal(installed(home).find(row => row.id === "reader")?.root, data);
+	assert.equal(installed(home).some(row => row.id === "reader"), false);
+	assert.equal(plugins(home).find(row => row.id === "reader")?.incompatible, true);
+	assert.equal(records(home).find(row => row.id === "reader")?.root, data);
 
 	// 旧版再次修改配置后，下一次迁移另存备份，不覆盖第一次的恢复点
 	const changed = Buffer.from(JSON.stringify([{ ...legacy[0], enabled: false }]));
@@ -213,7 +219,7 @@ test("手动 npm 安装固定实际版本并忽略生命周期脚本，更新仅
 test("市场收录的第三方包不自动替换，官方条目校验完整性和身份", async t => {
 	const { home, root, catalog, pack } = fixture(t);
 	const entry: IMarketItem = {
-		id: "reader", name: "Reader", version: "1.0.0", kind: "plugin", description: "Demo",
+		id: "reader", name: "Reader", version: "1.0.0", kind: "plugin", apiVersion: 2, description: "Demo",
 		url: "first.tgz", package: "@demo/reader", sha256: digest(pack("1.0.0", "first"))
 	};
 	writeFileSync(catalog, JSON.stringify([entry]));
@@ -244,6 +250,46 @@ test("市场收录的第三方包不自动替换，官方条目校验完整性�
 	assert.equal(existsSync(join(root, "codex")), false);
 	writeFileSync(catalog, JSON.stringify([{ ...entry, kind: "official" }]));
 	await assert.rejects(market());
+});
+
+test("M7 市场与安装入口共同核对 API 2，旧归档和缺失声明不能进入执行流程", async t => {
+	const { home, root, catalog, pack, cli } = fixture(t);
+	const legacy = pack("1.0.0", "obsolete", "reader", "@demo/reader", 1);
+	const item = { id: "reader", version: "1.0.0", package: "@demo/reader", name: "Reader",
+		kind: "plugin", description: "Demo", url: "obsolete.tgz", sha256: digest(legacy) };
+
+	// 未接入新协议的自定义目录必须报告升级提示，不能按默认版本解释
+	for (const apiVersion of [undefined, 1, "2", 3]) {
+		writeFileSync(catalog, JSON.stringify([{ ...item, apiVersion }]));
+		await assert.rejects(market(), /plugin\.apiVersion/);
+		assert.match(cli("search", "reader").stderr, /Upgrade to plugin API 2/);
+	}
+
+	// 市场声明正确与归档摘要匹配也不足以替代包本身的协议声明
+	writeFileSync(catalog, JSON.stringify([{ ...item, apiVersion: 2 }]));
+	await assert.rejects(managePlugin(home, { action: "install", target: "market:reader" }), /plugin\.apiVersion/);
+	await assert.rejects(managePlugin(home, { action: "install", target: "", archive: legacy }), /plugin\.apiVersion/);
+	assert.equal(existsSync(join(root, "obsolete")), false);
+	assert.equal(existsSync(join(home, "plugins.json")), false);
+});
+
+test("M7 预装附加根的显式覆盖及撤销跨进程保留，恢复不会撤销用户的限制", t => {
+	const { root, home, cli } = fixture(t);
+	const config = () => records(home).find(item => item.id === "copilot")!;
+	const binding = join(root, "custom");
+	mkdirSync(binding);
+	assert.equal(cli("enable", "copilot", "--bind", "vscode=" + binding).status, 0);
+	assert.deepEqual(config().roots, { vscode: binding });
+	assert.equal(cli("disable", "copilot").status, 0);
+	assert.equal(cli("enable", "copilot").status, 0);
+	assert.deepEqual(config().roots, { vscode: binding });
+	assert.equal(cli("enable", "copilot", "--clear-bindings").status, 0);
+	assert.equal(cli("restore", "copilot").status, 0);
+	const item = config();
+	assert.deepEqual(item.roots, {});
+	const live = installation(home, item, item.root, item.roots);
+	assert.equal(live.roots, undefined);
+	assert.equal(live.fallbackRoot, undefined);
 });
 
 test("归档拒绝越界、链接、设备名和过大的压缩内容，网页不接受服务器目录", async t => {

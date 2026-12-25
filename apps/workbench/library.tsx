@@ -1,7 +1,7 @@
 import { Management } from "./management.tsx";
 import { pagesMode } from "./host.ts";
-import { getLocale, useLanguageVersion } from "./i18n.ts";
-import { labelText, localizedContributions, sessionNotice, sessionTitle, w } from "./messages.ts";
+import { getLocale, message, tr, useLanguageVersion } from "./i18n.ts";
+import { localizedContributions, quantity, sessionNotice, sessionTitle, sourceError, w } from "./messages.ts";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Command } from "cmdk";
@@ -21,6 +21,26 @@ const quickAgents = [["codex", "Codex"], ["claude", "Claude"], ["copilot", "Copi
 /** 每个项目初次显示和单次追加的会话数 */
 const pageSize = 5;
 
+/** 归一化旧版置顶清单中偶尔使用的十六进制摘要，保留暂未发现的会话 */
+function readPins() {
+	const raw = pref<unknown>("pins", []);
+	const entries = new Set<string>();
+	let migrated = false;
+	if (Array.isArray(raw)) for (const key of raw) {
+		if (typeof key !== "string") continue;
+		if (!/^[0-9a-f]{64}$/.test(key)) {
+			entries.add(key);
+			continue;
+		}
+
+		// 旧键和当前键对应同一份 32 字节摘要，不需要访问会话内容
+		const bytes = key.match(/../g)!.map(hex => Number.parseInt(hex, 16));
+		entries.add(btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""));
+		migrated = true;
+	}
+	return { entries, migrated };
+}
+
 /**
  * 按日期显示会话最近活跃时间
  * @param date 更新时间，毫秒
@@ -28,7 +48,7 @@ const pageSize = 5;
 function stamp(date?: number) {
 	if (!date) return "";
 	const d = new Date(date), today = new Date();
-	if (d.toDateString() === today.toDateString()) return d.toTimeString().slice(0, 5);
+	if (d.toDateString() === today.toDateString()) return d.toLocaleTimeString(getLocale(), { hour: "2-digit", minute: "2-digit" });
 	return d.toLocaleDateString(getLocale(), { month: "numeric", day: "numeric", year: today.getFullYear() === d.getFullYear() ? undefined : "numeric" });
 }
 
@@ -132,7 +152,11 @@ export function Library({ directory, onClose }: {
 	const [extra, setExtra] = useState(false);
 
 	// 置顶状态按会话的首选入口 ID 保存
-	const [pins, setPins] = useState(() => new Set(pref<string[]>("pins", [])));
+	const [initialPins] = useState(readPins);
+	const [pins, setPins] = useState(initialPins.entries);
+	useLayoutEffect(() => {
+		if (initialPins.migrated) save("pins", [...initialPins.entries]);
+	}, [initialPins]);
 	const [collapsed, setCollapsed] = useState(() => directory.current.collapsed);
 	const [limits, setLimits] = useState(() => directory.current.limits);
 	const scroller = useRef<HTMLDivElement>(null);
@@ -357,7 +381,9 @@ export function Library({ directory, onClose }: {
 							<option value="">{w("allProjects")}</option>{distinct("workspace").map(c => <option key={c}>{c}</option>)}
 						</select></label>
 						<label>{w("time")}<select aria-label={w("time")} value={period} onChange={e => setFilters({ ...filters, period: +e.target.value })}>
-							<option value={0}>{w("allDates")}</option>{[1, 7, 30].map(n => <option key={n} value={n}>{w("last")}{n}{w("days")}</option>)}
+							<option value={0}>{w("allDates")}</option>{[1, 7, 30].map(n => <option key={n} value={n}>{message("web.recentDays", "Last {count} days", {
+								zh: "最近 {count} 天", en: { one: "Last {count} day", other: "Last {count} days" }
+							}, { count: n }, "count")}</option>)}
 						</select></label>
 						<label>{w("status")}<select aria-label={w("status")} value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
 							<option value="">{w("regularSessions")}</option><option value="all">{w("allSessions")}</option><option value="pinned">{w("pinnedSessions")}</option>
@@ -377,7 +403,9 @@ export function Library({ directory, onClose }: {
 			</div>}
 			{/* 只有快捷按钮已标明的条件时，省去重复摘要，避免会话列表上下跳动 */}
 			{!host && filterCount > (quickSelected ? 1 : 0) && <button className="filter-summary" onClick={() => resetFilters()} title={w("clearSessionFilters")}>
-				{w("applied")}{filterCount}{w("filters")}<X/>
+				{message("web.appliedFilters", "Applied {count} filters", {
+					zh: "已应用 {count} 项筛选", en: { one: "Applied {count} filter", other: "Applied {count} filters" }
+				}, { count: filterCount }, "count")}<X/>
 			</button>}
 		</div>
 		<div className="scroll sessions" ref={scroller} onKeyDown={navigate} onScroll={e => {directory.current.offset = e.currentTarget.scrollTop;}}>
@@ -416,7 +444,7 @@ export function Library({ directory, onClose }: {
 						<Tooltip.Root>
 							<Tooltip.Trigger asChild>
 								<button className="session-action" data-entry={target} aria-current={row.entries.some(e => e.id === entry)}
-									onClick={() => target ? open(target) : update({ notice: notice ?? w("noEntryPointAvailableForThisRecord") })}>
+									onClick={() => target ? open(target) : update({ notice: () => sessionNotice(row, catalog.plugins) ?? w("noEntryPointAvailableForThisRecord") })}>
 									<span className="row session-title"><span className="truncate">{title}</span><i/><small className="session-date">{stamp(row.updatedAt)}</small></span>
 									<span className="row session-meta">
 										<span className="badge agent-badge" data-plugin={row.plugin}>
@@ -447,7 +475,7 @@ export function Library({ directory, onClose }: {
 			// 只在进入宿主诊断时自动定位首个可用窗口
 			const target = catalog.sessions.find(s => s.plugin === next && s.diagnostic === "window" && preferred(s));
 			if (target) open(preferred(target)!.id);
-		}}><Diagnostics/>{host === p.id ? w("backToSessions") : p.name + w("diagnostics")}<i/><ArrowRight/></button>)}
+		}}><Diagnostics/>{host === p.id ? w("backToSessions") : tr("web.sourceDiagnostics", "{name} 诊断", "{name} diagnostics", { name: p.name })}<i/><ArrowRight/></button>)}
 	</nav>;
 }
 
@@ -480,15 +508,18 @@ export function Plugins({ onClose }: {
 					<span className={{ ready: "ready", loading: "warn", error: "failed", missing: "muted" }[p.status]}>
 						{{ ready: w("ready"), loading: w("scanning"), error: w("issues3"), missing: w("directoryMissing") }[p.status]}
 					</span>
-					<small className="truncate">{p.version && p.version + " · "}{p.count ?? "—"}{w("items2")}{duration(p.elapsed)}</small>
+					<small className="truncate">{p.version && p.version + " · "}{p.count === undefined ? "—" : quantity("items", p.count)} · {duration(p.elapsed)}</small>
 				</Summary>
 				<p className="note">{p.name} · {p.id}</p>
-				{p.message && <p className={p.status === "error" ? "failed" : "warn"}>{labelText(p.message)}</p>}
+				{(p.code || p.message) && <p className={p.status === "error" ? "failed" : "warn"}>
+					{p.code ? sourceError(p.code, p.args) : p.message === "source.partial" ? w("someDataRootsCouldNotBeRead") :
+						p.message === "source.directory" ? w("couldNotReadDirectoryCheckDataRoots") : p.message}
+				</p>}
 				{Object.entries(localizedContributions(p) ?? {}).filter(([, values]) => values?.length).map(([key, values]) => <p className="note" key={key}>
-					{labels.get(key) ?? key} · {values.map((v: {
+					{labels.get(key) ?? key} · {new Intl.ListFormat(getLocale(), { type: "unit" }).format(values.map((v: {
 						/** 插件声明的扩展项名称 */
 						title: string;
-					}) => v.title).join(getLocale().startsWith("zh") ? "、" : ", ")}
+					}) => v.title))}
 				</p>)}
 			</details>)}
 			{!catalog.plugins.length && <p className="empty">{w("noPluginsFound")}</p>}
@@ -556,7 +587,7 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 	];
 	if (data) actions.splice(1, 0, [w("filterActivities"), modifier + "F", focusQuery]);
 	if (at.entry && !pagesMode) actions.push([w("reloadSnapshot"), "", () => void load(at.entry)]);
-	const tabs = data ? views.map((view, i): TChoice => [w("switchTo") + labelText(view), "Alt + " + (i + 1), () => switchView(view)]) : [];
+	const tabs = data ? views.map((view, i): TChoice => [tr("web.switchView", "切换至{view}", "Switch to {view}", { view: w(view === "stats" ? "statistics" : view) }), "Alt + " + (i + 1), () => switchView(view)]) : [];
 
 	// 各类结果独立限量，长会话只遍历到命中上限，不为未显示的候选创建节点
 	const sessions: TChoice[] = [], events: TChoice[] = [], files: TChoice[] = [];
@@ -573,18 +604,18 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 			if ([row.title, row.text, activityLabel(row, data.chat), a?.displayName, a?.sourceType, a?.endSourceType, a?.preview]
 				.some(value => typeof value === "string" && value.toLowerCase().includes(search))) {
 				const caption = row.kind === "context" || a?.sourceType ? <ActivityCaption row={row} chat={data.chat}/> : undefined;
-				events.push([activityLabel(row, data.chat), "#" + row.sequence, () => select(row.id, true, { view: at.view === "对话" ? "对话" : "事件" }), caption]);
+				events.push([activityLabel(row, data.chat), "#" + row.sequence, () => select(row.id, true, { view: at.view === "conversation" ? "conversation" : "events" }), caption]);
 			}
 			if (events.length === 36) break;
 		}
 		for (const file of data?.info.artifacts ?? []) {
 			if (!file.path.toLowerCase().includes(search)) continue;
 			const rev = data?.info.revisions.find(v => v.artifact === file.id);
-			if (rev) files.push([file.path, "", () => select(rev.entity, true, { view: "文件", version: rev.id })]);
+			if (rev) files.push([file.path, "", () => select(rev.entity, true, { view: "files", version: rev.id })]);
 			else {
 				// 没有修改版本时仍可通过文件名定位已确认的读取记录
 				const read = data?.info.relations.find(r => r.kind === "reads" && r.confidence === "confirmed" && r.to === file.id);
-				if (read) files.push([file.path, w("read"), () => select(read.from, true, { view: "文件", panel: "详情" })]);
+				if (read) files.push([file.path, w("read"), () => select(read.from, true, { view: "files", panel: "details" })]);
 			}
 			if (files.length === 12) break;
 		}

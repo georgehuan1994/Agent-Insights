@@ -1,7 +1,7 @@
-import type { TTranslations } from "@agent-insights/sdk";
+import { pluginLabels, type TTranslations } from "@agent-insights/sdk";
 
 // 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
-export const translations: TTranslations = {
+export const translations = {
 	trackedSession: { zh: "文件追踪 · {session}", en: "File tracking · {session}" },
 	fileManifestReferencesAMissingIndex: { zh: "文件变更清单仍有记录，但实际索引已缺失", en: "File manifest references a missing index" },
 	indexIdentityOrVersionMismatch: { zh: "索引身份或版本不符", en: "Index identity or version mismatch" },
@@ -19,10 +19,20 @@ export const translations: TTranslations = {
 	permission: { zh: "权限", en: "Permission" },
 	context: { zh: "上下文", en: "Context" },
 	acpMethod: { zh: "ACP 方法", en: "ACP method" },
+	method: { zh: "协议方法", en: "Protocol method" },
+	channel: { zh: "连接", en: "Connection" },
+	session: { zh: "宿主会话", en: "Host session" },
+	inner: { zh: "原生会话", en: "Native session" },
+	toolCallId: { zh: "工具调用标识", en: "Tool call ID" },
+	messageId: { zh: "消息标识", en: "Message ID" },
+	origin: { zh: "来源", en: "Origin" },
 	hostRelations: { zh: "宿主关联", en: "Host relations" },
 	windowSkippedLargeFrames: { zh: "窗口省略了大帧", en: "Window skipped large frames" },
 	cannotDecodeProtocolFrame: { zh: "无法解码协议帧", en: "Cannot decode protocol frame" },
 	multipleRequestsCoverThisFrameAll: { zh: "多个请求覆盖此帧，保留所有候选", en: "Multiple requests cover this frame. All candidates retained." },
 	toolDeclarationMissingOrAmbiguous: { zh: "工具声明缺失或不唯一", en: "Tool declaration missing or ambiguous" },
 	noUniqueCompatibleRpcEndpoint: { zh: "未找到唯一兼容的 RPC 端点", en: "No unique compatible RPC endpoint" },
-};
+} satisfies TTranslations;
+
+/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
+export const localized = pluginLabels(translations, "zh");

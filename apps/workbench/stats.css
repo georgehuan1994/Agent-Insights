@@ -1,0 +1,29 @@
+/* 统计项有明确单位和覆盖状态，窄面板下对齐分子分母 */
+.stats .facts-grid {
+	display:grid;
+	grid-template-columns:repeat(2,minmax(0,1fr));
+	border-block-end:1px solid var(--line);
+}
+.stats .facts-grid .stat-row[open] { grid-column:1/-1 }
+.stats .stat-row>summary,.stats .stat-empty,.stats .rate-row>summary {
+	display:flex;
+	align-items:center;
+	min-height:34px;
+	gap:8px;
+	padding:5px 10px;
+	font-size:12px;
+}
+.stats .stat-row>summary span,.stats .rate-row>summary span { min-width:0 }
+.stats .stat-row>summary b,.stats .stat-empty b,.stats .rate-row>summary b { color:var(--bright); white-space:nowrap }
+.stats .stat-row small,.stats .stat-empty small,.stats .rate-row small { color:var(--muted) }
+.stats .stat-empty { padding-inline-start:30px }
+.stats .stat-members { max-height:210px; overflow:auto; scrollbar-width:thin }
+.stats .rate-row .stat-row,.stats .rate-row .stat-empty,.stats .stat-breakdown .stat-row { margin-inline-start:14px }
+.stats .stat-row>summary i,.stats .stat-empty i,.stats .rate-row>summary i { flex:1 }
+.stats .stat-members .bar { position:sticky; bottom:0; background:var(--panel) }
+.stats .stat-members button { overflow-wrap:anywhere }
+.files .stat-target { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+@container stats (max-width:560px) {
+	.stats .facts-grid { grid-template-columns:minmax(0,1fr) }
+	.stats .rate-row>summary,.stats .stat-row>summary,.stats .stat-empty { flex-wrap:wrap; gap:5px }
+}

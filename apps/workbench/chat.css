@@ -312,7 +312,7 @@
 .operation-return:is([data-outcome=failed],[data-outcome=denied]) .activity-preview {
 	color:var(--danger);
 }
-.operation-return small {
+.operation-return small.mono {
 	margin-left:auto;
 	font-size:11px;
 }
@@ -323,6 +323,26 @@
 	box-shadow:inset 2px 0 var(--accent);
 }
 .operation button:focus-visible,.auxiliary-toggle:focus-visible { outline-offset:-2px; }
+.operation .operation-more,.inferred-notice {
+	display:inline-flex;
+	align-items:center;
+	height:23px;
+	max-width:100%;
+	padding:0 6px;
+	font-size:11px;
+	color:var(--accent);
+}
+.operation .operation-more svg { width:12px; height:12px }
+.operation .operation-more,.operation .inferred-notice { margin-left:calc(var(--inset) + 15px) }
+.event-operation .inferred-notice { grid-column:2/-1; justify-self:start; margin-left:var(--event-indent) }
+.operation .event-evidence { margin:0 0 6px var(--inset) }
+.event-evidence strong { color:var(--danger) }
+.window-context { flex:none; margin-right:5px; color:var(--muted); font-size:11px; white-space:nowrap }
+.event-operation .event-name .window-context { line-height:var(--row-height) }
+@container process (max-width:600px) {
+	.operation .event-evidence button { grid-template-columns:auto auto 1fr; gap:3px 6px }
+	.operation .event-evidence button>:last-child { grid-column:1/-1 }
+}
 .auxiliary-toggle {
 	color:var(--muted);
 	font-size:11px;
@@ -331,7 +351,7 @@
 .auxiliary-toggle svg { width:12px; height:12px; }
 .auxiliary-toggle[aria-current=true] { color:var(--accent) }
 @container process (max-width:490px) {
-	.operation-title>small.mono:last-of-type,.operation-return small,
+	.operation-title>small.mono:last-of-type,.operation-return small.mono,
 	.operation-title .activity-caption[data-summary] .activity-source { display:none; }
 }
 .directory-open {

@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { readPlugin } from "@agent-insights/testing";
-import plugin from "./index.js";
+import { readDecoder } from "@agent-insights/testing";
+import { decoder as plugin } from "./index.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174010";
 const agentId = "agent123";
@@ -28,7 +28,7 @@ async function fixture(t: TestContext, rows: unknown[], child?: unknown[]) {
 		writeFileSync(path + ".meta.json", JSON.stringify({ toolUseId: "delegate" }));
 		writeFileSync(path + ".jsonl", child.map(row => JSON.stringify({ sessionId, agentId, isSidechain: true, ...Object(row) })).join("\n"));
 	}
-	return (await readPlugin(plugin, root)).trace;
+	return (await readDecoder(plugin, root)).trace;
 }
 
 /**

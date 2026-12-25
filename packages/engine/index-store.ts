@@ -1,50 +1,24 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import type { ICorrelationKey, IEntity, IEvidenceRef, IMeasurement } from "@agent-insights/sdk";
+import { ContractError, type IAction, type ICorrelationKey, type IEntity, type IEvidenceRef, type IMeasurement } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
-import type { IActivitySummary, IOverview, IRow } from "./protocol.js";
+import { snapshotSchema, type IActivitySummary, type IOverview, type IRow } from "./protocol.js";
 import { commandSummary } from "./command-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
 import { SnapshotReader } from "./snapshot-reader.js";
+import { timeMarks } from "./timeline.js";
+import { safe, safeActor, visibleRecord } from "./redact.js";
 
-const hidden = "〔内容已遮盖〕";
-const protectedTag = /<(?:system(?:-reminder)?|developer(?:_instructions)?|env(?:ironment)?_variables|env|thinking|reasoning|attachment|input_image)\b/i;
-const credentialLine = /^[ \t]*(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|token|secret)[ \t]*[:=][ \t]*[\w.+/=-]+[ \t]*$/gim;
-const sensitive = /^(?:token|client[-_]?secret|private[-_]?key|env(?:ironment)?|credentials?|session[-_]?token|auth[-_]?token|id[-_]?token)$/i;
-const serialized = /"(?:type|role)"\s*:\s*"(?:thinking|redacted_thinking|system|developer|base64|input_image|image|document)"|(?:client[-_]?secret|private[-_]?key|auth[-_]?token|session[-_]?token|id[-_]?token|["'](?:token|env|credentials))["']?\s*[:=]/i;
-const privateKey = /^(?:password|secret|cookie|set-cookie|thinking|redacted_thinking|raw_content|encrypted_content|reasoning_content|signature|authorization|x-api-key|api[-_]?key|access[-_]?token|refresh[-_]?token|developer_instructions|base_instructions|creator_(?:account|user)_id)$/i;
-const privateText = /(?:<\|(?:im_start|channel)\|>|<system-reminder>|-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}|(?:api[_-]?key|password|authorization|cookie|access_token|refresh_token|\btoken|secret)["']?\s*[:=]\s*["']?[^\s,}\]"]+|data:image\/[\w+.-]+;base64,|"(?:thinking|raw_content|encrypted_content|signature|developer_instructions|base_instructions)"\s*:|"role"\s*:\s*"(?:system|developer)")/i;
+export { safe } from "./redact.js";
 
-// 工具参数既可能直接嵌套，也可能以 JSON 字符串保存，草稿、附件和模型内部内容不进入公开索引
-const internal = /^(?:draft|input[_-]?state|attachments?|reasoning[_-]?(?:text|content)|transformed[_-]?content)$/i;
-const internalText = /"(?:draft|input[_-]?state|attachments?|reasoning[_-]?(?:text|content)|transformed[_-]?content)"\s*:/i;
+/** 发布单行列表时可见的本端语义及独立的推断说明 */
+interface IActivityInput {
+	/** 该行唯一的本端动作 */
+	action: IAction;
 
-/**
- * 将任何将进入缓存或浏览器的内容转换为可公开投影，禁止私密字段参与搜索
- * @param value 插件提供的可序列化数据
- */
-export function safe<T>(value: T): T {
-	return JSON.parse(JSON.stringify(value, (key, v) => {
-		if (v != null && (privateKey.test(key) || internal.test(key) || sensitive.test(key) && typeof v !== "number")) return hidden;
-		if (typeof v === "string") {
-			const plain = v.replaceAll('\\"', '"');
-			if (protectedTag.test(plain) || serialized.test(plain) || internalText.test(plain)) return hidden;
-			if (privateText.test(plain)) {
-				// 只从正文剔除独占一行的简单凭据，剩余文本再次整体检查，跨行或嵌套内容不能拆开绕过检查
-				if (key === "text" && v.includes("\n")) {
-					const cleaned = v.replace(credentialLine, hidden);
-					if (!privateText.test(cleaned.replaceAll('\\"', '"'))) return cleaned;
-				}
-				return hidden;
-			}
-		}
-		if (v && typeof v === "object" && ["system", "developer"].includes(v.role)) return { role: v.role, masked: true };
-		if (v && typeof v === "object" && ["thinking", "redacted_thinking", "base64", "input_image", "image", "document"].includes(v.type)) {
-			return { type: v.type, masked: true };
-		}
-		return v;
-	}));
+	/** 来自唯一候选提议的用途，仅作展示提示 */
+	inferredPurpose?: string;
 }
 
 /**
@@ -59,79 +33,24 @@ function shortPreview(value: unknown): string | undefined {
 }
 
 /**
- * 从已遮盖的工具输入或输出中生成单行提示，不截取未经保护的原始参数
- * @param row 已通过宿主字段检查的活动
- * @returns 首段可见操作或结果，未识别的结构省略提示
+ * 只使用来源声明的语义生成列表摘要，原始工具参数留在详情
+ * @param semantic 同一活动的标准动作与可选用途
  */
-function operationPreview(row: Omit<IEntity, "keys" | "evidence">): string | undefined {
-	const input = row.attributes?.input;
-	const fields = input && typeof input === "object" ? input as Record<string, unknown> : undefined;
-	const value = row.kind === "tool.result" ? row.attributes?.output :
-		fields ? fields.cmd ?? fields.command ?? fields.file_path ?? fields.path : input;
-	return shortPreview(value);
-}
-
-/**
- * 从已保护的原始字段提取列表信息，在通用预览截断之前保留完整路径
- * @param row 已完成宿主脱敏的单条活动
- */
-function activitySummary(row: Omit<IEntity, "keys" | "evidence">): IActivitySummary | undefined {
-	const a = row.attributes;
-	if (!a || !["command", "tool", "file", "copilot.toolCall"].includes(row.kind)) return;
-	const command = commandSummary(row);
+function activitySummary(semantic: IActivityInput): IActivitySummary | undefined {
+	const { action, inferredPurpose } = semantic;
+	const command = commandSummary(action, inferredPurpose);
 	if (command) return { command };
-
-	// 文件工具的输入可能仅存在于嵌套参数中，返回文本和工作目录不能替代目标路径
-	const input = a.input && typeof a.input === "object" ? a.input as Record<string, unknown> : undefined;
-	const path = a.path ?? input?.file_path ?? input?.filePath ?? input?.path ?? a.readPath;
-	const search = /^(?:grep|glob|findfiles|findtextinfiles|filesearch|grepsearch)$/i.test(
-		String(a.toolName ?? a.toolId ?? row.title).replace(/^copilot_/, "").replaceAll("_", ""));
-	const pattern = search ? shortPreview(a.pattern ?? a.query ?? input?.pattern ?? input?.query) : undefined;
-	const glob = search ? shortPreview(a.glob ?? a.includePattern ?? input?.glob ?? input?.includePattern) : undefined;
-	const target = typeof path === "string" && path.trim() ? path : undefined;
-	if (target || pattern || glob) return { path: target, pattern, glob };
-}
-
-/**
- * 只将 Codex 在同轮内核实的单一工具返回关联到调用，不合并独立的命令执行项
- * @param trace 已按记录顺序排列的快照
- */
-function codexPeers(trace: TTrace) {
-	const positions = new Map<string, number>();
-	for (const [index, row] of trace.entities.entries()) {
-		if (row.kind === "tool" || row.kind === "tool.result") positions.set(row.id, index);
-	}
-
-	// 协议允许同一次调用分多次返回，这种情况下保留每个返回点
-	const unique = new Map<number, number | undefined>();
-	const outputs = new Map<number, number | undefined>();
-	for (const relation of trace.relations) {
-		if (relation.kind !== "contains" || relation.confidence !== "confirmed") continue;
-		const from = positions.get(relation.from);
-		const to = positions.get(relation.to);
-		if (from === undefined || to === undefined) continue;
-		const call = trace.entities[from]!;
-		const result = trace.entities[to]!;
-		if (call.kind !== "tool" || result.kind !== "tool.result" || call.actor !== result.actor || call.sequence >= result.sequence) continue;
-		unique.set(from, unique.has(from) ? undefined : to);
-		outputs.set(to, outputs.has(to) ? undefined : from);
-	}
-	const pairs = new Map<number, number>();
-	for (const [call, result] of unique) {
-		if (result === undefined || outputs.get(result) !== call) continue;
-		pairs.set(call, result);
-		pairs.set(result, call);
-	}
-	return pairs;
+	const path = action.targets?.find(item => ["file", "directory", "other"].includes(item.kind))?.value;
+	if (path || action.pattern || action.glob) return { path, pattern: shortPreview(action.pattern), glob: shortPreview(action.glob) };
 }
 
 /**
  * 对原文优先进行字段级遮盖，未改动的记录保留原始字节对应的文本
  * @param ref 已经由解析插件限定可见范围的证据
  */
-function protect(ref: IEvidenceRef): IEvidenceRef {
+export function protect<T extends Omit<IEvidenceRef, "label">>(ref: T): T {
 	const raw = ref.raw;
-	if (!raw) return safe(ref);
+	if (!raw) return visibleRecord(ref);
 	let visible = safe(raw);
 	try {
 		const data = JSON.parse(raw);
@@ -140,7 +59,7 @@ function protect(ref: IEvidenceRef): IEvidenceRef {
 	} catch {
 		// 纯文本不尝试补齐为 JSON
 	}
-	return { ...safe({ ...ref, raw: undefined }), raw: visible, masked: ref.masked || visible !== raw };
+	return { ...visibleRecord({ ...ref, raw: undefined }), raw: visible, masked: ref.masked || visible !== raw };
 }
 
 /**
@@ -170,35 +89,56 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * 仅将安全的摘要、正文及关联键写入私有临时索引
  * @param file 由宿主创建的快照数据库
  * @param trace 已校验的完整事实
- * @param plugin 已核验的来源插件 ID，缺省时不推断工具配对
+ * @param extra 在同一事务内写入扩展协议表，失败时整个候选快照不可用
+ * @param sample 当前进程的资源采样和取消检查
+ * @param action 仅在生成当前行的展示摘要时提取本端动作和可选提示
+ * @param materialize 按当前坐标生成完整行，未指定时使用已有实体
  */
-export function publish(file: string, trace: TTrace, plugin?: string): void {
+export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void,
+	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IEntity) => IEntity): void {
 	const db = new DatabaseSync(file);
 	try {
-		db.exec(`PRAGMA journal_mode=MEMORY;
+		db.exec(`PRAGMA journal_mode=DELETE;
+			PRAGMA cache_size=-16384;
+			PRAGMA temp_store=FILE;
 			BEGIN;
-			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL,peer INTEGER);
+			PRAGMA user_version=${snapshotSchema};
+			CREATE TABLE activity(n INTEGER PRIMARY KEY,id TEXT UNIQUE,brief TEXT,full TEXT,search TEXT,actor TEXT,clock TEXT,kind TEXT,start REAL,end REAL);
+			CREATE TABLE reading(n INTEGER PRIMARY KEY,body TEXT);
 			CREATE TABLE lookup(key TEXT,id TEXT,PRIMARY KEY(key,id));
 			CREATE TABLE revision(id TEXT PRIMARY KEY,body TEXT);
 			CREATE TABLE file_state(artifact TEXT,n INTEGER,summary TEXT,PRIMARY KEY(artifact,n));
 			CREATE TABLE usage(n INTEGER,summary TEXT);
+			CREATE TABLE points(n INTEGER PRIMARY KEY,seq INTEGER,clock TEXT,start REAL,end REAL,issue TEXT,failed TEXT,history TEXT,actor TEXT);
+			CREATE TABLE timeline_points(n INTEGER,clock TEXT,start REAL,end REAL);
+			CREATE TABLE edges(n INTEGER PRIMARY KEY,src TEXT,dst TEXT,body TEXT);
+			CREATE TABLE compact(body TEXT);
 			CREATE TABLE overview(body TEXT);`);
-		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+		const put = db.prepare("INSERT INTO activity VALUES(?,?,?,?,?,?,?,?,?,?)");
+		const coordinate = db.prepare("INSERT INTO reading VALUES(?,?)");
+		const point = db.prepare("INSERT INTO points VALUES(?,?,?,?,?,?,?,?,?)");
+		const mark = db.prepare("INSERT INTO timeline_points VALUES(?,?,?,?)");
 		const link = db.prepare("INSERT OR IGNORE INTO lookup VALUES(?,?)");
 		const names = new Map(trace.actors.map(a => [a.id, a.name]));
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
-		const peers = plugin === "claude" ? toolPeers(trace.entities) : plugin === "codex" ? codexPeers(trace) : undefined;
+		const peers = toolPeers(trace.entities, trace.relations);
 		for (const [n, item] of trace.entities.entries()) {
-			const { keys, evidence, ...values } = item;
-			const row = safe(values);
+			if (n % 256 === 0) sample?.();
+			const { keys, evidence, ...values } = materialize?.(item) ?? item;
+			const row = visibleRecord(values);
 			const refs = evidence.map(protect);
 
 			// 若宿主进一步遮盖了正文，不能沿用插件提前截取的片段，尤其是被截断的凭据
-			if (row.text !== item.text) {
-				if (row.attributes) delete row.attributes.preview;
+			if (row.text !== values.text) {
+				if (row.attributes) {
+					delete row.attributes.preview;
+					delete row.attributes.previewOriginal;
+				}
 				delete row.previewMessages;
 			}
-			const activity = activitySummary(row);
+			const input = action?.(item.id);
+			const semantic = input && visibleRecord(input);
+			const activity = semantic && activitySummary(semantic);
 
 			// 插件可传入长路径、查询表达式等完整字段，列表只保留遮盖后的短预览
 			if (row.attributes && typeof row.attributes.preview === "string" && row.attributes.preview.length > 256) {
@@ -208,27 +148,53 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 
 			// 提示只进入列表摘要，避免重复存储大段正文或改变活动的定位校验值
 			if (row.kind === "context" && row.text && row.attributes) delete row.attributes.preview;
-			if (!row.previewMessages?.length && !attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = operationPreview(row);
-			const full = JSON.stringify({ ...row, evidence: refs });
+			if (!row.previewMessages?.length && !attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = shortPreview(semantic?.action.input ?? row.attributes?.output);
+			const full = JSON.stringify({ ...row, evidence: refs, commandRaw: semantic?.action.command?.raw });
 			// 纯展示译文不参与活动定位，插件补充翻译后旧链接仍指向同一条证据
 			const stable = row.titleMessage || row.previewMessages ?
 				JSON.stringify({ ...row, titleMessage: undefined, previewMessages: undefined, evidence: refs }) : full;
 			const anchor = createHash("sha256").update(stable).digest("base64url").slice(0, 22);
 
 			// 配对及搜索只改变列表投影，保持完整详情、证据顺序和旧定位链接稳定
-			const peer = peers?.get(n);
+			const peer = peers.get(n);
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
-			const peerId = peer === undefined ? undefined : trace.entities[peer]!.id;
-			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, peerId, activity, match: undefined };
+			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, activity, match: undefined };
+			// 全局分页只读身份、范围和时点，扫描过程中无需解码展示字符串或证据
+			if (brief.endpoints) {
+				const { id, sequence, kind, actor, clock, start, scope, outcome, endpoints } = brief;
+				coordinate.run(n, JSON.stringify({ id, sequence, kind, actor, clock, start, scope, outcome, endpoints }));
+			}
 			const actor = safe(names.get(row.actor ?? "") ?? "");
 			const fields = peer === undefined ? [row.title, row.text, row.kind, actor, JSON.stringify(row.attributes), ...refs.map(searchable)]
 				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];
 			const search = fields.join("\n").toLowerCase();
-			put.run(n, row.id, JSON.stringify(brief), full, search,
-				row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
-				row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : null), peer ?? null);
+			const end = row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : row.start);
+			put.run(n, row.id, JSON.stringify(brief), full, search, row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
+				row.end ?? (row.duration !== undefined ? end ?? null : null));
+			// 失败调用与回执共享跳转目标，原始两行仍可分别筛选和回查
+			const owner = attributes.callEntity;
+			const issue = row.outcome === "failed" || row.outcome === "denied";
+			point.run(n, row.sequence, row.clock ?? "unix", row.start ?? null, end ?? null,
+				issue ? typeof owner === "string" && owner ? owner : row.id : null, issue ? row.id : null,
+				brief.scope?.history ?? "current", row.actor ?? null);
+
+			// 原始记录只占一个顺序坐标，同一记录的端点可在不同真实时钟独立定位
+			for (const item of timeMarks(brief)) mark.run(n, item.clock, item.start, item.end);
 			for (const key of keys ?? []) if (key.value) link.run(identity(key), row.id);
 		}
+		// 时间窗、异常计数和按页获取关系只读独立的轻量索引
+		const edge = db.prepare("INSERT INTO edges VALUES(?,?,?,?)");
+		for (const [i, relation] of trace.relations.entries()) {
+			if (i % 512 === 0) sample?.();
+			edge.run(i, relation.from, relation.to, JSON.stringify(visibleRecord({ ...relation, evidence: undefined })));
+		}
+		db.exec(`CREATE INDEX outgoing ON edges(src);
+			CREATE INDEX incoming ON edges(dst);
+			CREATE INDEX by_time ON points(clock,start,end);
+			CREATE INDEX by_mark ON timeline_points(clock,start,end,n);
+			CREATE INDEX by_seq ON points(seq);
+			CREATE INDEX issues ON points(n,issue,failed) WHERE issue IS NOT NULL;`);
+
 		// 最近状态及并发区间单独建索引，检查器不必在每次点击时反序列化所有活动
 		db.exec(`CREATE INDEX by_object ON lookup(id);
 			CREATE INDEX intervals ON activity(clock,end,start) WHERE end IS NOT NULL;
@@ -237,23 +203,44 @@ export function publish(file: string, trace: TTrace, plugin?: string): void {
 		const remember = db.prepare("INSERT OR REPLACE INTO file_state VALUES(?,(SELECT n FROM activity WHERE id=?),?)");
 		const paths = new Map(trace.artifacts.map(a => [a.id, a.path]));
 		for (const item of trace.revisions) {
-			add.run(item.id, JSON.stringify(safe(item)));
+			add.run(item.id, JSON.stringify(visibleRecord(item)));
 			remember.run(item.artifact, item.entity, JSON.stringify(safe({
-				路径: paths.get(item.artifact), 版本: item.id, 检查点: item.checkpoint, 生效: item.active,
-				材料: item.after !== undefined ? "修改后内容" : item.patch !== undefined ? "局部差异" : "仅有记录",
+				path: paths.get(item.artifact), version: item.id, checkpoint: item.checkpoint, active: item.active,
+				material: item.after !== undefined ? "updatedContents" : item.patch !== undefined ? "partialDiff" : "recordOnly",
 			})));
 		}
 		const measurements = readings(trace.measurements);
 		const record = db.prepare("INSERT INTO usage VALUES((SELECT n FROM activity WHERE id=?),?)");
-		for (const item of measurements) record.run(item.subject, JSON.stringify(safe(item)));
+		for (const item of measurements) record.run(item.subject, JSON.stringify(visibleRecord(item)));
 		db.exec("CREATE INDEX usage_by_event ON usage(n)");
 		const overview: IOverview = {
-			actors: trace.actors, artifacts: trace.artifacts, measurements,
-			relations: trace.relations.map(r => ({ ...r, evidence: undefined })),
+			actors: trace.actors, artifacts: trace.artifacts, measurements: [], relations: [],
 			revisions: trace.revisions.map(r => ({ ...r, before: undefined, after: undefined, patch: undefined, evidence: undefined })),
 			diagnostics: trace.diagnostics.map(d => ({ ...d, evidence: d.evidence?.map(r => ({ ...r, raw: undefined })) })),
 		};
-		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(safe(overview)));
+		const visible = visibleRecord(overview);
+		visible.actors = trace.actors.map(safeActor);
+
+		// 展开单个实体时仅查其版本和文件索引，状态中的历史版本也可按标识回查
+		db.exec(`CREATE TABLE version_index(id TEXT PRIMARY KEY,entity TEXT,summary TEXT);
+			CREATE INDEX version_owner ON version_index(entity);
+			CREATE TABLE artifact_index(id TEXT PRIMARY KEY,summary TEXT);`);
+		const version = db.prepare("INSERT INTO version_index VALUES(?,?,?)");
+		for (const row of visible.revisions) version.run(row.id, row.entity, JSON.stringify(row));
+		const artifact = db.prepare("INSERT INTO artifact_index VALUES(?,?)");
+		for (const row of visible.artifacts) artifact.run(row.id, JSON.stringify(row));
+
+		const compact: IOverview = { actors: visible.actors, artifacts: [], revisions: [], measurements: [], relations: [],
+			issues: Number(db.prepare("SELECT count(DISTINCT issue) AS count FROM points WHERE issue IS NOT NULL").get()!.count),
+			diagnosticCount: visible.diagnostics.length, noteCount: visible.diagnostics.filter(row => row.severity === "info").length,
+			diagnostics: visible.diagnostics.slice(0, 20).map(({ message, severity, entity, messageRef, code, args }) =>
+				({ message: message.slice(0, 240), severity, entity, messageRef, code, args })) };
+		db.prepare("INSERT INTO compact VALUES(?)").run(JSON.stringify(compact));
+		// 两组大集合已逐行遮盖并按原序落库，避免在 V8 中再次展开完整图和复制巨型字符串
+		db.prepare("INSERT INTO overview SELECT json_set(?, '$.relations'," +
+			" (SELECT json_group_array(json(body)) FROM (SELECT body FROM edges ORDER BY n)), '$.measurements'," +
+			" (SELECT json_group_array(json(summary)) FROM (SELECT summary FROM usage ORDER BY rowid)))").run(JSON.stringify(visible));
+		extra?.(db);
 		db.exec("COMMIT");
 	} finally {
 		db.close();
@@ -267,10 +254,24 @@ export class IndexStore extends SnapshotReader {
 	 * @param file 快照索引位置
 	 */
 	constructor(file: string) {
-		super(new DatabaseSync(file, { readOnly: true }), () => setImmediate());
+		// 先核验派生索引的格式，任何旧表都不能进入摘要和详情查询
+		const db = new DatabaseSync(file, { readOnly: true });
+		try {
+			if (db.prepare("PRAGMA user_version").get()?.user_version !== snapshotSchema) throw new ContractError("snapshot.version");
+			super(db, () => setImmediate());
+		} catch (error) {
+			db.close();
+			throw error;
+		}
 	}
 
-	/** 从已发布的只读投影重建独立分析器需要的事实，省略来源私有参数和关联键 */
+	/** 复用已打开的索引前核验文件和操作表版本，缺失或已过期时由宿主重新构建 */
+	currentSchema() {
+		return this.db.prepare("PRAGMA user_version").get()?.user_version === snapshotSchema &&
+			this.db.prepare("SELECT schema FROM snapshot_v2").get()?.schema === snapshotSchema;
+	}
+
+	/** 从已发布的只读投影收集演示或测试需要的记录，省略来源私有参数和关联键 */
 	trace(): TTrace {
 		const { actors, artifacts, relations, measurements, diagnostics } = this.summary();
 		const entities: IEntity[] = [];

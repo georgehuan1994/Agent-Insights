@@ -51,8 +51,8 @@ The demo opens the TAA ghosting session in **Conversation**. The assistant asked
 本地运行需要 [Node.js](https://nodejs.org/zh-cn/download) 22.23.2 或更高版本及 npm，支持 Windows、macOS 和 Linux。<br>
 To run locally on Windows, macOS, or Linux, you’ll need [Node.js](https://nodejs.org/en/download) 22.23.2 or later and npm.
 
-安装 CLI 并启动工作台，浏览器默认打开 [http://127.0.0.1:4317](http://127.0.0.1:4317/)。<br>
-Install the CLI and start the workbench. It opens [http://127.0.0.1:4317](http://127.0.0.1:4317/) in your browser by default.
+安装 npm 已发布的 CLI 并启动工作台，浏览器默认打开 [http://127.0.0.1:4317](http://127.0.0.1:4317/)。<br>
+Install the published CLI from npm and start the workbench. It opens [http://127.0.0.1:4317](http://127.0.0.1:4317/) in your browser by default.
 
 ```powershell
 npm install -g @agent-insights/cli
@@ -61,6 +61,9 @@ ainsights
 
 端口被占用时，运行 `ainsights --port 0` 自动选择可用端口。加上 `--no-open` 可避免自动打开浏览器。<br>
 If the port is busy, run `ainsights --port 0` to pick a free one. Add `--no-open` to keep the browser from opening automatically.
+
+要验证当前分支的 V3 版本，请按下方「本地开发」从源码运行。V3 只加载 API 2 插件。旧版第三方插件需要作者迁移后重新安装或更新，新制品须重新确认。<br>
+To try V3 on this branch, follow **Local development** below. V3 loads only API 2 plugins. Authors must migrate older third-party plugins. Review and approve each new build after installing or updating it.
 
 <a name="本地开发"></a>
 
@@ -88,7 +91,7 @@ pnpm install --frozen-lockfile
 | 复盘问题<br>What to check | 查看方法<br>Where to look |
 | --- | --- |
 | 执行过程与计划有何不同？<br>Did the agent follow the plan? | 在「对话」中展开活动组，沿时间轴查看主助手和子代理分别做了什么，哪些步骤并行执行。<br>Expand activity groups in **Conversation**. Use the timeline to see what each agent did and when they worked in parallel. |
-| 哪些步骤可能多余？<br>Which steps might have been unnecessary? | 在「事件 → 操作清单」中比较重复命令的用途、原文和结果。切到「逐条时序」，用同一序号配对请求与返回，核对重试前是否已收到结果。<br>Compare repeated commands and their results in **Events → Operations**. In **Sequence**, match requests and responses by number to see whether the first result arrived before the retry. |
+| 哪些步骤可能多余？<br>Which steps might have been unnecessary? | 在「事件 → 操作清单」中比较重复命令的用途、原文和结果。切到「逐条时序」，沿关联记录核对重试前是否已收到结果。<br>Compare repeated commands and their results in **Events → Operations**. In **Sequence**, follow linked records to see whether the first result arrived before the retry. |
 | 读取范围符合要求吗？<br>Did reads stay within scope? | 对照完整路径、请求行数与实际返回范围。点击结果列或时间轴执行条末端的圆点查看回执。<br>Compare the full path and requested line count with the range returned. Click the result or the dot at the end of the timeline bar to inspect the response. |
 | Agent 为什么沿用了旧约定？<br>Why did the agent follow an old convention? | 从具体操作往前查找记忆加载记录、项目指令和会话摘要，与本轮要求对照。<br>Look back from the action and compare loaded memories, project instructions, and session summaries with the current request. |
 | 实际改动与最终回复一致吗？<br>Does the final reply match the changes? | 在「文件」中查看代码差异，再核对测试命令和输出，确认哪些改动经过了验证。<br>Review the diffs in **Files**, then check the test commands and output to see which changes the tests covered. |
@@ -142,8 +145,18 @@ Run `ainsights serve` to start a personal server. By default, it listens only on
 欢迎提交 PR 修复问题、改进功能或完善文档。提交前请阅读[贡献指南](CONTRIBUTING.md)。<br>
 We welcome pull requests for bug fixes, feature improvements, and documentation updates. Please read the [contributing guide](CONTRIBUTING.md) before opening a PR.
 
-- [架构与产品设计 Architecture and product design](docs/architecture/design-v2.md) · [发布流程 Release process](docs/release.md)
-- [插件开发指南 Plugin development guide](docs/architecture/plugin-development.md) · [Plugin SDK](https://www.npmjs.com/package/@agent-insights/sdk) · [测试工具 Testing tools](https://www.npmjs.com/package/@agent-insights/testing)
+在仓库根目录构建 CLI，检查示例插件和日语预览包。附加目录 `archive` 包含两个交错请求、内联失败和分段回执。<br>
+From the repository root, build the CLI and check the sample plugin and Japanese preview pack. The optional `archive` directory contains two interleaved requests, an inline failure, and a multipart response.
+
+```sh
+pnpm build
+node dist/cli.mjs plugin check ./examples/my-agent --bind archive=./examples/my-agent/archive
+node dist/cli.mjs language check market/ja.json
+node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-agent/archive --port 0
+```
+
+- [V3 架构设计 V3 architecture](docs/architecture/design-v3.md) · [发布流程 Release process](docs/release.md)
+- [插件开发指南 Plugin development guide](docs/architecture/plugin-development.md) · [Plugin SDK](packages/sdk/README.md) · [测试工具 Testing tools](packages/testing/README.md) · [本地化 Localization](docs/localization.md)
 
 <a name="许可证"></a>
 

@@ -1,12 +1,26 @@
+import { type translations, localized } from "./translations.js";
 import { string } from "./catalog.js";
+import type { ILocalizedMessage } from "@agent-insights/sdk";
+
+/** 本插件声明的上下文及工具用途消息 */
+type TKey = keyof typeof translations;
 
 /** 上下文中可独立定位的内容，正文只来自当时写入日志的可见部分 */
 export interface IContext {
 	/** 用于分组的稳定名称 */
 	title: string;
 
+	/** 标题对应的消息，原生标题不声明 */
+	titleMessage?: ILocalizedMessage;
+
 	/** 记录对会话的作用，缺少正文时说明原因 */
 	explanation: string;
+
+	/** 说明对应的消息键 */
+	explanationKey?: string;
+
+	/** 嵌套说明保留局部词典键，随工作台语言重新求值 */
+	explanationArgs?: ILocalizedMessage["args"];
 
 	/** 可以展示的历史正文，不使用当前文件或环境补写 */
 	text?: string;
@@ -16,6 +30,12 @@ export interface IContext {
 
 	/** 结构化内容或无正文记录的短提示 */
 	preview?: string;
+
+	/** 固定预览对应的消息键，原生片段不声明 */
+	previewKey?: string;
+
+	/** 由多条结构化变化合成的摘要，语言切换时复用原始读数 */
+	previewMessages?: ILocalizedMessage[];
 
 	/** 已从当前记录核实的结构化属性 */
 	fields?: Record<string, unknown>;
@@ -96,10 +116,10 @@ function environment(body: string): IContext {
 	const remainder = safe.replace(fields, "").replace(/<\/?environment_context\s*>/gi, "").trim();
 	const text = remainder ? parts.map(match => match[0]).join("\n") : safe;
 	return {
-		title: "环境说明", text: parts.length ? text : undefined, masked: !!remainder || text.includes(hidden),
-		explanation: parts.length ? "这条消息向模型提供当时的工作环境，仅展示可核实的环境字段" :
-			"记录中没有可安全展示的环境字段，未读取当前环境",
-		preview: parts.length ? parts.map(match => match[2]).join(" · ").slice(0, 200) : "无可见环境字段"
+		...localized("title", "environmentDetails"), text: parts.length ? text : undefined, masked: !!remainder || text.includes(hidden),
+		...localized("explanation", parts.length ? "workingEnvironmentSuppliedToTheModel" :
+			"noSafeEnvironmentFieldsToDisplay"),
+		...(parts.length ? { preview: parts.map(match => match[2]).join(" · ").slice(0, 200) } : localized("preview", "noVisibleEnvironmentFields"))
 	};
 }
 
@@ -118,15 +138,15 @@ function instructionPreview(text: string): string {
 }
 
 // 列表按来源概括用途，指令中的工具和代理声明不代表实际发生了调用
-const instructions = new Map<string, [title: string, preview: string, explanation: string]>([
-	["system", ["系统指令", "系统提供的行为规则", "为当前会话设定系统级要求"]],
-	["model.base_instructions", ["模型基础指令", "模型的基本行为和回复规则", "为模型设定处理任务时遵循的基础规则"]],
-	["generic.developer_instructions", ["开发者指令", "应用提供的任务要求", "由应用向模型补充任务要求和行为约束"]],
-	["host_skills.instructions", ["宿主技能说明", "可用技能及使用方式", "说明宿主提供了哪些技能，以及何时、如何使用这些技能"]],
-	["permissions.instructions", ["权限说明", "操作权限与审批限制", "说明允许执行的操作及需要审批的条件"]],
-	["tools.deferred_namespaces", ["按需加载的工具", "可按需查找的工具分组", "告知模型可以按需查找哪些工具分组，此记录没有执行工具"]],
-	["multi_agent.role_instructions", ["代理角色说明", "当前代理的职责与分工", "说明当前代理在协作中的身份、职责和分工"]],
-	["multi_agent.mode_instructions", ["多代理协作模式", "任务委派和协作规则", "说明当前协作模式下如何委派任务以及与其他代理配合"]]
+const instructions = new Map<string, [title: TKey, preview: TKey, explanation: TKey]>([
+	["system", ["systemInstructions", "systemBehaviorRules", "systemRequirementsForTheCurrentSession"]],
+	["model.base_instructions", ["baseModelInstructions", "modelBehaviorAndResponseRules", "baseRulesTheModelFollowsWhen"]],
+	["generic.developer_instructions", ["developerInstructions", "applicationRequirements", "taskRequirementsAndConstraintsSuppliedBy"]],
+	["host_skills.instructions", ["hostSkills", "availableSkillsAndUsage", "skillsProvidedByTheHostIncluding"]],
+	["permissions.instructions", ["permissions", "allowedActionsAndApprovalRequirements", "actionsPermittedAndConditionsRequiringApproval"]],
+	["tools.deferred_namespaces", ["onDemandTools", "discoverableToolGroups", "toolGroupsTheModelCanLook"]],
+	["multi_agent.role_instructions", ["agentRole", "currentAgentResponsibilities", "theCurrentAgentSRoleAnd"]],
+	["multi_agent.mode_instructions", ["multiAgentMode", "delegationAndCoordinationRules", "howToDelegateTasksAndCoordinate"]]
 ]);
 
 /**
@@ -139,7 +159,7 @@ const instructions = new Map<string, [title: string, preview: string, explanatio
 function contextBlock(role: string, kind: string, text: string): IContext | undefined {
 	// 附件和推理块可能与指令共用消息角色，不能按角色将其文本当作指令
 	if (/(?:reasoning|thinking|attachment|input_image)/i.test(kind)) {
-		return { title: "非指令上下文", explanation: "该内容块记录了附件或推理信息", preview: "内容受保护", masked: true };
+		return { ...localized("title", "otherContext"), ...localized("explanation", "thisBlockRecordsAnAttachmentOr"), ...localized("preview", "protectedContent"), masked: true };
 	}
 
 	// 同一条消息中的来源标记优先，旧版日志再按包装和角色识别
@@ -157,10 +177,10 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 		// 仅剥离包住整个指令块的协议标签，正文中的凭据和嵌套私密区段仍按原规则处理
 		const wrapped = body.match(/^<(system(?:-reminder)?|developer(?:_instructions)?|permissions(?: instructions)?)\b[^>]*>([\s\S]*?)<\/\1\s*>\s*$/i);
 		const content = visible(wrapped?.[2] ?? text);
-		if (!content.trim()) return { title, explanation, preview: "未记录指令正文" };
-		return { title, preview, explanation, text: content, masked: content.includes(hidden) };
+		if (!content.trim()) return { ...localized("title", title), ...localized("explanation", explanation), ...localized("preview", "noInstructionTextRecorded") };
+		return { ...localized("title", title), ...localized("preview", preview), ...localized("explanation", explanation), text: content, masked: content.includes(hidden) };
 	}
-	if (!body) return { title: "非文本上下文", explanation: "此记录没有可读取的文本正文", preview: "未记录文本" };
+	if (!body) return { ...localized("title", "nonTextContext"), ...localized("explanation", "noReadableTextInThisRecord"), ...localized("preview", "noTextRecorded") };
 
 	// 稳定标记优先于包装中的具体路径，不把指令误认作一轮新的用户提问
 	if (role === "user") {
@@ -169,15 +189,15 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 		if (agents || kind === "user.instructions" || /^<(?:user_instructions|INSTRUCTIONS)\b/i.test(body) || /(?:^|\.)(?:user_instructions|project_instructions)$/.test(kind)) {
 			const content = visible(text);
 			return {
-				title: agents ? "AGENTS.md 项目指令" : "用户项目约定", text: content,
+				...localized("title", agents ? "agentsMdInstructions" : "userProjectConventions"), text: content,
 				preview: instructionPreview(content), masked: content.includes(hidden),
-				explanation: "这是当时随请求提供的项目约定，正文取自该条历史记录"
+				...localized("explanation", "projectConventionsProvidedWithTheOriginal")
 			};
 		}
 		if (!kind || kind === "user.text") return;
 	}
 	if (role === "assistant") return;
-	return { title: "未识别的上下文", explanation: "无法核实内容来源，未将其作为用户或助手发言", preview: "来源未识别", masked: true };
+	return { ...localized("title", "unknownContext"), ...localized("explanation", "unverifiedSourceExcludedFromUserAnd"), ...localized("preview", "unknownSource"), masked: true };
 }
 
 /**
@@ -205,8 +225,8 @@ export function messageParts(payload: any, role: string): IMessageParts {
 			image = true;
 			if (wrapper && (blocks[index - 1]?.type === "input_image" || blocks[index + 1]?.type === "input_image")) continue;
 			contexts.push({
-				title: "图片附件", preview: "内容受保护", masked: true, index,
-				explanation: "用户消息中包含图片或图片标记，附件路径与内容受保护"
+				...localized("title", "imageAttachment"), ...localized("preview", "protectedContent"), masked: true, index,
+				...localized("explanation", "anImageOrImageMarkerAppears")
 			});
 			continue;
 		}
@@ -216,8 +236,8 @@ export function messageParts(payload: any, role: string): IMessageParts {
 			if (Array.isArray(content) && content.length) context.index = index;
 			if (!text && !context.masked && (!isText || payload.encrypted_content)) {
 				context.masked = true;
-				context.explanation = "该内容块没有可公开的文本，附件、加密内容和私有推理不予展示";
-				context.preview = "内容受保护";
+				Object.assign(context, localized("explanation", "noPublicTextInThisBlock"));
+				Object.assign(context, localized("preview", "protectedContent"));
 			}
 
 			// 未知来源也可能包含伪装成标记的凭据，和工具名一样只保留通过校验的值
@@ -247,30 +267,30 @@ interface IToolGroup extends IToolSummary {
 }
 
 // 仅使用已核实的名称对应的本地说明，同名工具在不同命名空间内可以有不同用途
-const toolPurposes = new Map<string, string>([
-	["functions", "执行代码和调用工具"],
-	["functions.exec", "运行 JavaScript 代码并调用工具"],
-	["functions.wait", "等待代码继续运行并读取新输出"],
-	["functions.request_user_input_async", "向用户提问并收集选择"],
-	["functions.send_message_to_user_async", "向用户发送进度或提醒"],
-	["functions.list_agent_models", "列出可供子代理使用的模型"],
-	["functions.exec_command", "在终端执行命令"],
-	["functions.write_stdin", "向运行中的终端进程发送输入或读取输出"],
-	["functions.apply_patch", "按补丁修改文件"],
-	["functions.view_image", "查看本地图片"],
-	["clock", "管理计时与等待"],
-	["clock.sleep", "暂停指定时长"],
-	["clock.curr_time", "读取当前时间"],
-	["collaboration", "管理子代理并协调任务"],
-	["collaboration.spawn_agent", "创建子代理并分派任务"],
-	["collaboration.followup_task", "向已有代理追加任务"],
-	["collaboration.send_message", "向指定代理发送消息"],
-	["collaboration.list_agents", "列出当前任务的代理"],
-	["collaboration.wait_agent", "等待代理的消息或完成通知"],
-	["collaboration.interrupt_agent", "中断代理当前任务"],
-	["mcp__cua_repl", "通过交互式脚本操作应用和浏览器"],
-	["mcp__cua_repl.js", "运行界面操作脚本"],
-	["mcp__cua_repl.js_reset", "重置界面操作脚本的运行环境"]
+const toolPurposes = new Map<string, TKey>([
+	["functions", "runCodeAndTools"],
+	["functions.exec", "runJavascriptAndInvokeTools"],
+	["functions.wait", "waitForCodeAndReadNew"],
+	["functions.request_user_input_async", "askTheUserAQuestionAnd"],
+	["functions.send_message_to_user_async", "sendAProgressUpdateOrReminder"],
+	["functions.list_agent_models", "listModelsAvailableToSubagents"],
+	["functions.exec_command", "runATerminalCommand"],
+	["functions.write_stdin", "sendInputToARunningTerminal"],
+	["functions.apply_patch", "editFilesUsingAPatch"],
+	["functions.view_image", "viewALocalImage"],
+	["clock", "manageTimeAndWaiting"],
+	["clock.sleep", "pauseForASpecifiedDuration"],
+	["clock.curr_time", "readCurrentTime"],
+	["collaboration", "manageSubagentsAndCoordinateTasks"],
+	["collaboration.spawn_agent", "createASubagentAndAssignA"],
+	["collaboration.followup_task", "addATaskToAnExisting"],
+	["collaboration.send_message", "sendAMessageToAnotherAgent"],
+	["collaboration.list_agents", "listAgentsForThisTask"],
+	["collaboration.wait_agent", "waitForAnAgentMessageOr"],
+	["collaboration.interrupt_agent", "interruptAnAgentSCurrentTask"],
+	["mcp__cua_repl", "controlAppsAndBrowsersWithAn"],
+	["mcp__cua_repl.js", "runAnInterfaceAutomationScript"],
+	["mcp__cua_repl.js_reset", "resetTheInterfaceAutomationRuntime"]
 ]);
 
 /**
@@ -287,7 +307,7 @@ function toolSummary(declaration: unknown, namespace?: string): IToolSummary {
 
 	// 名称之外的描述、参数、示例和执行指令均不进入投影
 	const purpose = toolPurposes.get(namespace === undefined ? name : namespace + "." + name);
-	return purpose ? { name, purpose } : { name };
+	return purpose ? { name, ...localized("purpose", purpose) } : { name };
 }
 
 /**
@@ -312,11 +332,14 @@ export function toolContext(tools: unknown, dynamic: boolean): IContext {
 	const list = Array.isArray(tools) ? tools.map(toolGroup) : undefined;
 	const names = list?.flatMap(item => item.name ? [item.name] : []);
 	const count = list?.length;
+	const summary = dynamic ? "dynamicToolsAvailableToSubsequentSteps" : "additionalToolsDeclaredToTheModel";
 	return {
-		title: dynamic ? "动态工具更新" : "附加工具声明",
+		...localized("title", dynamic ? "dynamicToolUpdate" : "additionalToolDeclarations"),
+		explanationKey: names ? names.length === count ? summary : "partialTools" : "unknownTools",
+		explanationArgs: names && names.length === count ? undefined : { summary: { key: summary } },
 		explanation: (dynamic ? "记录后续步骤可用的动态工具清单" : "向模型声明附加工具，不代表已调用或执行") +
 			(names ? names.length === count ? "" : "，部分条目未提供可识别的名称" : "，清单缺失或格式未识别，数量未知"),
-		preview: names ? [count + " 项", ...names.slice(0, 4)].join(" · ").slice(0, 200) : "数量未知",
+		...(names ? { preview: names.slice(0, 4).join(" · ").slice(0, 200) } : localized("preview", "unknownCount")),
 		fields: { toolCount: count, tools: names, toolGroups: list }
 	};
 }
@@ -333,10 +356,12 @@ export function settingsContext(payload: any, sourceType: string): IContext {
 	const model = values.model, cwd = values.cwd, approval = values.approval_policy;
 	const sandbox = string(settings.sandbox_policy?.type) ?? values.sandbox_mode;
 	const effort = values.effort ?? string(settings.reasoning_effort) ?? string(settings.reasoning?.effort);
-	const title = sourceType === "turn_context" ? "上下文配置" : sourceType === "thread_settings_applied" ? "线程设置生效" : "配置更新";
+	const title = sourceType === "turn_context" ? "contextSettings" : sourceType === "thread_settings_applied" ? "threadSettingsApplied" : "settingsUpdate";
 	const preview = [model, cwd, approval, sandbox, effort].filter(Boolean).join(" · ");
+	const summary = sourceType === "turn_context" ? "turnConfiguration" : "threadConfiguration";
 	return {
-		title, preview: preview.slice(0, 200) || "无可见配置字段",
+		...localized("title", title), ...(preview ? { preview: preview.slice(0, 200) } : localized("preview", "noVisibleSettings")),
+		explanationKey: preview ? summary : "missingConfiguration", explanationArgs: preview ? undefined : { summary: { key: summary } },
 		explanation: "记录" + (sourceType === "turn_context" ? "本轮采用的模型和运行环境" : "当前线程的运行设置") +
 			(preview ? "" : "，此条未提供可识别的公开配置"),
 		fields: { model, cwd, approval, sandbox, effort }

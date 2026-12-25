@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { IPluginV2 } from "@agent-insights/sdk";
 import type { IInstallation } from "../../packages/engine/process.js";
 import { tr } from "../../packages/i18n/index.js";
-import { official } from "./market.js";
+import { apiUpgrade, official } from "./market.js";
 import { checkId, digest } from "./plugin-package.js";
 import { claim } from "./releases.js";
 
@@ -16,6 +17,9 @@ export interface IPluginVersion {
 
 	/** 待执行模块的 SHA-256 十六进制摘要 */
 	digest: string;
+
+	/** 是否仅保留安装偏好，因缺少受支持的协议声明而暂停加载 */
+	incompatible?: boolean;
 }
 
 /** 网页和 CLI 共用的安装状态，不向网页暴露宿主管理的模块路径 */
@@ -41,9 +45,6 @@ export interface IPluginInfo extends IPluginVersion {
 	/** 运行主机上的数据根绝对路径 */
 	root: string;
 
-	/** 同一插件的其他数据根，如 VS Code 用户数据目录 */
-	additionalRoots?: string[];
-
 	/** 尚待确认的版本，省略时没有排队的替换 */
 	pending?: IPluginVersion;
 
@@ -53,6 +54,9 @@ export interface IPluginInfo extends IPluginVersion {
 
 /** 经过静态核验的插件副本，版本、来源和摘要共同确定授权对象 */
 export interface IBuild extends IPluginVersion {
+	/** 持久化清单中的原始协议版本，缺失或不匹配时保留授权选择但禁止执行 */
+	apiVersion?: number;
+
 	/** 固定安装标识 */
 	id: string;
 
@@ -74,8 +78,14 @@ export interface IRecordEntry extends IBuild {
 	/** 是否启用当前版本 */
 	enabled: boolean;
 
+	/** 已授权版本的纯数据消息声明，待确认的构建不继承此目录 */
+	messages?: IPluginV2["messages"];
+
 	/** 数据根的显式覆盖位置，官方默认路径按每次启动环境解析 */
 	root?: string;
+
+	/** 用户通过 CLI 显式绑定的命名根，不能通过网页添加 */
+	roots?: Record<string, string>;
 
 	/** 是否已卸载预装版本 */
 	removed?: boolean;
@@ -121,7 +131,7 @@ export function bundled(id: string): IRecordEntry {
 	if (!item) throw new Error(tr("cli.plugin.official", "该插件不是预装插件", "Not a preinstalled plugin."));
 	const name = id === "claude" ? "claude-code" : id;
 	return {
-		id, source: "official", name: item.package!, version: item.version,
+		id, source: "official", name: item.package!, version: item.version, apiVersion: 2,
 		module: fileURLToPath(new URL("./plugins/" + name + ".mjs", import.meta.url)),
 		digest: "", enabled: true, bundled: true
 	};
@@ -155,7 +165,10 @@ function registry(home: string) {
 	if (!Array.isArray(records)) throw new Error(invalid);
 	for (const item of records) {
 		if (!item || seen.has(item.id) || typeof item.module !== "string" || typeof item.enabled !== "boolean"
-			|| item.root !== undefined && !isAbsolute(item.root)) throw new Error(invalid);
+			|| item.root !== undefined && !isAbsolute(item.root)
+			|| item.apiVersion !== undefined && !Number.isSafeInteger(item.apiVersion)
+			|| item.roots !== undefined && (!item.roots || typeof item.roots !== "object" || Array.isArray(item.roots)
+				|| Object.values(item.roots).some(value => typeof value !== "string" || !isAbsolute(value)))) throw new Error(invalid);
 		checkId(item.id, true);
 		seen.add(item.id);
 
@@ -169,6 +182,14 @@ function registry(home: string) {
 			|| item.source === "official" && item.name !== official.get(item.id)?.package
 			|| item.pending && (item.pending.id !== item.id || item.pending.source !== item.source || item.pending.name !== item.name)
 			|| item.bundled && !official.has(item.id)) throw new Error(invalid);
+
+		// 首次隔离旧制品时备份原文，避免待升级期间每次管理操作都留下新备份和无关模块
+		// 此标记只用于迁移，能否执行始终以实际协议号和制品校验为准
+		for (const copy of [item, item.pending]) {
+			if (!copy || copy.apiVersion === 2 || copy.incompatible === true) continue;
+			legacy = true;
+			copy.incompatible = true;
+		}
 	}
 	return { entries: records, original: legacy ? bytes : undefined };
 }
@@ -217,7 +238,7 @@ function merge(records: IRecordEntry[]) {
 	const entries = new Map([...official.keys()].map(id => [id, bundled(id)]));
 	for (const record of records) {
 		if (record.removed) entries.delete(record.id);
-		else if (record.bundled) entries.set(record.id, { ...bundled(record.id), enabled: record.enabled, root: record.root });
+		else if (record.bundled) entries.set(record.id, { ...bundled(record.id), enabled: record.enabled, root: record.root, roots: record.roots });
 		else entries.set(record.id, record);
 	}
 	return [...entries.values()];
@@ -268,12 +289,12 @@ export function commit(home: string, before?: IRecordEntry, after?: IRecordEntry
 }
 
 /**
- * 运行时按当前账户重新计算官方数据根，Copilot 同时保留两个独立来源
+ * 运行时依据发行配置计算数据根，显式授权始终优先于预装默认值
  * @param home 用户配置根
  * @param item 要加载的版本
  * @param root 安装时指定的会话目录
  */
-export function installation(home: string, item: IBuild, root?: string): IInstallation {
+function locations(home: string, item: IBuild, root?: string) {
 	const env = process.env;
 	const settings = process.platform === "win32" ? env.APPDATA || join(homedir(), "AppData", "Roaming")
 		: process.platform === "darwin" ? join(homedir(), "Library", "Application Support") : env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -283,9 +304,26 @@ export function installation(home: string, item: IBuild, root?: string): IInstal
 		["copilot", env.COPILOT_HOME || join(homedir(), ".copilot")],
 		["ued", env.UED_HOME || join(settings, "Universe Editor")]
 	]);
+	const primary = resolve(root ?? roots.get(item.id) ?? join(home, "data", item.id));
+	const vscode = resolve(env.VSCODE_USER_HOME || join(settings, "Code", "User"));
+	const dual = item.id === "copilot" && item.bundled && !root && primary !== vscode;
+	return { root: primary, roots: dual ? { vscode } : undefined };
+}
+
+/**
+ * 将受支持的安装记录转成 Worker 配置，命名根授权可显式清空
+ * @param home 当前用户的安装目录
+ * @param item 已核对身份的候选版本
+ * @param root 用户指定的主数据根
+ * @param grants 用户逐一绑定的命名根，空对象表示已撤销所有附加授权
+ */
+export function installation(home: string, item: IBuild, root?: string, grants?: Record<string, string>): IInstallation {
+	if (item.apiVersion !== 2) throw new Error(apiUpgrade());
+	const defaults = locations(home, item, root);
+	const roots = grants === undefined ? defaults.roots : Object.keys(grants).length ? grants : undefined;
 	return {
-		id: item.id, module: item.module, root: resolve(root ?? roots.get(item.id) ?? join(home, "data", item.id)),
-		additionalRoots: item.id === "copilot" ? [resolve(env.VSCODE_USER_HOME || join(settings, "Code", "User"))] : undefined
+		id: item.id, module: item.module, apiVersion: item.apiVersion, packageVersion: item.version,
+		root: defaults.root, roots, fallbackRoot: roots?.vscode && item.id === "copilot" && !root ? "vscode" : undefined,
 	};
 }
 
@@ -294,7 +332,8 @@ export function installation(home: string, item: IBuild, root?: string): IInstal
  * @param home 用户配置根
  */
 export function installed(home: string): IInstallation[] {
-	return records(home).filter(item => item.enabled && verified(home, item)).map(item => installation(home, item, item.root));
+	return records(home).filter(item => item.enabled && item.apiVersion === 2 && verified(home, item))
+		.map(item => installation(home, item, item.root, item.roots));
 }
 
 /**
@@ -303,12 +342,12 @@ export function installed(home: string): IInstallation[] {
  */
 export function plugins(home: string): IPluginInfo[] {
 	return records(home).map(item => {
-		const { root, additionalRoots } = installation(home, item, item.root);
+		const { root } = locations(home, item, item.root);
 		return {
 			id: item.id, name: item.name, product: official.get(item.id)?.name,
 			source: item.source, version: item.version, digest: item.digest,
-			enabled: item.enabled, broken: !verified(home, item), root, additionalRoots,
-			pending: item.pending ? { version: item.pending.version, digest: item.pending.digest } : undefined
+			enabled: item.enabled, incompatible: item.apiVersion !== 2, broken: !verified(home, item), root,
+			pending: item.pending ? { version: item.pending.version, digest: item.pending.digest, incompatible: item.pending.apiVersion !== 2 } : undefined
 		};
 	});
 }

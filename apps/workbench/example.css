@@ -38,13 +38,13 @@
 .example .dialog .inspector { height:calc(94vh - 38px) }
 .example .dialog .scroll { max-height:none; padding:0 }
 
-/* 英文操作名较长，优先收紧图标和间距，保留可读的文字按钮 */
+/* 窄屏优先收紧图标和间距，保留可读的文字按钮 */
 @media(max-width:390px) {
-	:root:lang(en) .example-actions button svg { display:none }
+	.example-actions button svg { display:none }
 }
 @media(max-width:340px) {
 	.example-actions { padding-inline:4px; gap:2px }
 	.example-actions button,.example-actions a { padding-inline:3px }
 	.example-actions button svg { display:none }
-	:root:lang(en) .example-actions a svg { display:none }
+	.example-actions a svg { display:none }
 }

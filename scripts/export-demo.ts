@@ -8,7 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Workspace } from "../packages/engine/workspace.js";
 import type { IInstallation } from "../packages/engine/process.js";
-import type { IRelated, ISessionRow } from "../packages/engine/protocol.js";
+import { snapshotSchema, type IRelated, type ISessionRow } from "../packages/engine/protocol.js";
 import type { IDemoManifest, IPublicSnapshot } from "../apps/workbench/static/protocol.js";
 
 /** 本次构建内已完成解析的私有工作区快照 */
@@ -73,7 +73,8 @@ export async function withDemo<T>(consume: (workspace: Workspace, sources: ISour
 			const cached = workspace.get(snap.id)!;
 			const entry = key(row.plugin, row.id);
 			const session = { ...row, entries: [{ ...item, id: entry }], preferred: entry };
-			const snapshot = { ...snap, entry, id: key(entry, cached.version), digest: "" };
+			// 构建机器上的资源采样不属于公开样本
+			const snapshot = { ...snap, entry, id: key(String(snapshotSchema), entry, cached.version), digest: "", metrics: undefined };
 			sources.push({ session, snapshot, cached });
 		}
 
@@ -109,23 +110,29 @@ async function scenes(sources: ISource[]) {
 	const entry = taa.snapshot.entry;
 	const result = await store.page("command:python3 output:-320", 0, 3);
 	assert.equal(result.total, 2, "taa-search 应命中同一次调用的请求与结果");
-	const hit = unique("taa-search", result.items.filter(r => r.kind === "tool.result" && r.match?.target === r.id));
-	assert.ok(result.items.every(r => r.match?.target === hit.id), "taa-search 请求与回执不匹配");
+	const hit = unique("taa-search", result.items.filter(r => r.kind === "tool.result" && r.hits?.some(h => h.role === "receipt")));
+	const operation = hit.hits!.find(h => h.role === "receipt")!.operation;
+	assert.ok(result.items.every(r => r.hits?.some(h => h.operation === operation)), "taa-search 请求与回执不匹配");
 
-	// 校验完整请求，避免把抓帧读取、搜索结果正文或子代理的其他读取当作教学目标
-	const tools = store.trace().entities.filter(r => r.kind === "tool");
-	const read = unique("taa-read", tools.filter(r => {
-		if (r.title !== "Read" || r.outcome !== "success") return false;
-		const input = r.attributes?.input as Record<string, unknown> | undefined;
-		return input?.file_path === "/workspace/Renderer/src/TAAHistory.hlsli" && input.offset === 1 && input.limit === 80;
+	// 教学入口依据同一个投影中的结构化动作和请求状态定位，按原始输入核对合成样本的行号与上限
+	const projection = store.projection()!;
+	const calls = projection.trace.entities.flatMap(row => row.facts?.flatMap(fact => {
+		if (fact.role !== "invocation") return [];
+		const request = projection.requests.get(projection.graph.canonical.get(fact.id)!);
+		return [{ id: row.id, sequence: row.sequence, action: fact.action, outcome: request?.outcome }];
+	}) ?? []);
+	const read = unique("taa-read", calls.filter(r => {
+		if (r.action?.kind !== "file.read" || r.outcome !== "success") return false;
+		const input = JSON.parse(r.action.input!);
+		return input.file_path === "/workspace/Renderer/src/TAAHistory.hlsli" && input.offset === 1 && input.limit === 80;
 	}));
 
 	// 分清同一命令的两次执行，主页链接分别落在修改前的失败与修改后的复测
-	const edit = unique("taa-edit", tools.filter(r => r.title === "Edit" && r.outcome === "success"));
-	const tests = tools.filter(r => r.title === "Bash" && String(r.attributes?.command).includes("ctest"));
+	const edit = unique("taa-edit", calls.filter(r => r.action?.kind === "file.edit" && r.outcome === "success"));
+	const tests = calls.filter(r => r.action?.kind === "command.run" && r.action.command?.raw.includes("ctest"));
 	const failure = unique("taa-failure", tests.filter(r => r.outcome === "failed"));
 	const success = unique("taa-success", tests.filter(r => r.outcome === "success"));
-	assert.equal(failure.attributes?.command, success.attributes?.command, "taa-success 复测命令不一致");
+	assert.equal(failure.action?.command?.raw, success.action?.command?.raw, "taa-success 复测命令不一致");
 	assert.ok(failure.sequence < edit.sequence && edit.sequence < success.sequence, "taa-edit 与复测顺序不符");
 	return {
 		"taa-search": { entry, entity: hit.id }, "taa-read": { entry, entity: read.id },
@@ -139,14 +146,17 @@ async function scenes(sources: ISource[]) {
  * @param source 要写入的单个入口
  * @param byEntry 从本机运行时入口到本次公开版本的映射
  */
-function database(workspace: Workspace, source: ISource, byEntry: Map<string, ISource>) {
+export function publicDatabase(workspace: Workspace, source: ISource, byEntry: Map<string, ISource>) {
 	const { cached } = source;
 	const path = cached.file + ".public";
 	const db = new DatabaseSync(path);
 	try {
 		db.prepare("ATTACH DATABASE ? AS source").run(cached.file);
+		assert.equal(db.prepare("PRAGMA source.user_version").get()?.user_version, snapshotSchema, "不支持的演示索引版本");
 		db.exec(`BEGIN;
-			CREATE TABLE activity AS SELECT n,id,brief,full,search,actor,clock,kind,start,end,peer FROM source.activity ORDER BY n;
+			PRAGMA user_version=${snapshotSchema};
+			CREATE TABLE activity AS SELECT n,id,json_remove(brief,'$.scope.origin') AS brief,json_remove(full,'$.scope.origin') AS full,
+				search,actor,clock,kind,start,end FROM source.activity ORDER BY n;
 			CREATE UNIQUE INDEX by_number ON activity(n);
 			CREATE UNIQUE INDEX by_id ON activity(id);
 			CREATE INDEX intervals ON activity(clock,end,start) WHERE end IS NOT NULL;
@@ -156,8 +166,51 @@ function database(workspace: Workspace, source: ISource, byEntry: Map<string, IS
 			CREATE UNIQUE INDEX by_artifact ON file_state(artifact,n);
 			CREATE TABLE usage AS SELECT n,summary FROM source.usage ORDER BY rowid;
 			CREATE INDEX usage_by_event ON usage(n);
+			CREATE TABLE reading AS SELECT n,json_remove(body,'$.scope.origin') AS body FROM source.reading ORDER BY n;
+			CREATE UNIQUE INDEX by_reading ON reading(n);
+			CREATE TABLE points AS SELECT n,seq,clock,start,end,issue,failed,history,actor FROM source.points ORDER BY n;
+			CREATE TABLE timeline_points AS SELECT n,clock,start,end FROM source.timeline_points ORDER BY rowid;
+			CREATE TABLE edges AS SELECT n,src,dst,body FROM source.edges ORDER BY n;
+			CREATE TABLE compact AS SELECT body FROM source.compact;
 			CREATE TABLE overview(body TEXT);
 			CREATE TABLE related(id TEXT PRIMARY KEY,body TEXT);`);
+
+		// 从已验证的投影恢复统计与检索。保留规范事实、端点与原顺序，排除私有来源索引、原生身份和跨入口引用
+		db.exec(`CREATE TABLE endpoints_v2 AS SELECT n,entity,op,body FROM source.endpoints_v2 ORDER BY n;
+			CREATE INDEX by_entity ON endpoints_v2(entity,op);
+			CREATE INDEX by_op ON endpoints_v2(op);
+			CREATE TABLE snapshot_v2(id TEXT PRIMARY KEY, schema INTEGER, source TEXT);
+			CREATE TABLE records_v2(collection TEXT, n INTEGER, body TEXT, PRIMARY KEY(collection,n)) WITHOUT ROWID;
+			CREATE TABLE search_v2(n INTEGER PRIMARY KEY,body TEXT);`);
+		const header = db.prepare("SELECT schema,source FROM source.snapshot_v2").get();
+		assert.equal(header?.schema, snapshotSchema);
+		db.prepare("INSERT INTO snapshot_v2 VALUES(?,?,?)").run(source.snapshot.id, snapshotSchema, String(header!.source));
+		const add = db.prepare("INSERT INTO records_v2 VALUES(?,?,?)");
+		const entries = db.prepare(`SELECT collection,n,body FROM source.records_v2 WHERE collection IN
+			('actors','artifacts','carriers','facts','graph.revisions','graph.measurements','graph.diagnostics',
+			'links','operations','identities','issues','unresolved') ORDER BY collection,n`);
+		for (const row of entries.iterate()) {
+			const record = JSON.parse(String(row.body));
+			if (row.collection === "carriers") {
+				delete record.keys;
+				delete record.scope.origin;
+				for (const fact of record.facts ?? []) delete fact.identity;
+			}
+			if (row.collection === "facts") delete record.identity;
+			if (row.collection === "unresolved") delete record.key;
+			add.run(String(row.collection), Number(row.n), JSON.stringify(record));
+		}
+		const addDocument = db.prepare("INSERT INTO search_v2 VALUES(?,?)");
+		for (const row of db.prepare("SELECT n,body FROM source.search_v2 ORDER BY n").iterate()) {
+			// 检索沿用发布时已证明的历史归属，原生身份与跨入口查找键不参与匹配
+			const document = JSON.parse(String(row.body));
+			for (const item of document.rows) {
+				delete item.fact.identity;
+				delete item.entity.scope.origin;
+			}
+			addDocument.run(Number(row.n), JSON.stringify(document));
+		}
+
 		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(workspace.summary(cached)));
 
 		// 预先核实双向跳转，目标正文随当前入口加载，只有实际跳转时才下载另一份库
@@ -189,6 +242,7 @@ function database(workspace: Workspace, source: ISource, byEntry: Map<string, IS
 export async function exportDemo(directory: string) {
 	return withDemo(async (workspace, sources) => {
 		const manifest: IDemoManifest = {
+			schema: snapshotSchema,
 			catalog: { sessions: sources.map(s => s.session), plugins: workspace.list().plugins },
 			snapshots: sources.map(s => s.snapshot),
 			scenes: await scenes(sources)
@@ -196,7 +250,7 @@ export async function exportDemo(directory: string) {
 		const byEntry = new Map(sources.map(s => [s.cached.snap.entry, s]));
 		mkdirSync(directory, { recursive: true });
 		for (const source of sources) {
-			const bytes = database(workspace, source, byEntry);
+			const bytes = publicDatabase(workspace, source, byEntry);
 			checkPaths(bytes);
 
 			// 最终字节决定缓存地址，双向关联使用预先分配的快照标识，避免双方摘要互相依赖

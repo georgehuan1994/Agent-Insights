@@ -49,8 +49,8 @@ test("终端只用原始命令核对提议，不按编辑后命令或展示文�
 		{ id: "different", name: "run_in_terminal", arguments: { command: commandLine.toolEdited } },
 	]);
 	const calls = trace.entities.filter(item => item.kind === "copilot.toolCall");
-	assert.deepEqual(calls.map(item => item.start), [100, undefined]);
-	assert.equal(trace.relations.filter(item => item.kind === "observes").length, 1);
+	assert.deepEqual(calls.map(item => item.start), [undefined, undefined]);
+	assert.deepEqual(trace.relations.filter(item => item.kind === "observes").map(item => item.to), [calls[0]!.id]);
 	assert.deepEqual(trace.entities.filter(item => item.kind === "command").map(item => item.outcome), ["failed", "failed"]);
 	assert.match(trace.diagnostics[0]!.message, /参数冲突/);
 });
@@ -65,8 +65,10 @@ test("结构化返回只取可见叶子，布尔错误标记不会占用工具�
 	const patch = trace.entities.find(item => item.kind === "tool")!;
 	assert.equal(patch.attributes?.resultError, false);
 	assert.equal(patch.attributes?.error, undefined);
-	assert.equal(patch.attributes?.output, "开始\n完成修改");
-	assert.equal(patch.attributes?.outputSource, "模型工具结果");
+	assert.equal(patch.attributes?.output, undefined);
+	const proposal = trace.entities.find(item => item.kind === "copilot.toolCall")!;
+	assert.equal(proposal.attributes?.output, "开始\n完成修改");
+	assert.equal(proposal.attributes?.outputSource, "模型工具结果");
 	assert.equal(patch.title, "copilot_applyPatch");
 	assert.doesNotMatch(patch.evidence[0]!.raw!, /完成修改/);
 });
@@ -92,7 +94,8 @@ test("非文本载荷、隐藏分支和跨节点凭据不会进入渲染结果�
 	const trace = replay([card("copilot_readFile", "read")], [{ id: "read", name: "read_file" }],
 		{ read: { content: [{ $mid: 23, value: { node: split } }] } });
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
-	assert.equal(trace.entities.find(item => item.kind === "tool")?.attributes?.output, "〔内容已遮盖〕");
+	assert.equal(trace.entities.find(item => item.kind === "copilot.toolCall")?.attributes?.output, "〔内容已遮盖〕");
+	assert.equal(trace.entities.find(item => item.kind === "tool")?.attributes?.output, undefined);
 });
 
 test("遮盖和孤立错误文本分别提示，不能生成命令执行及计时", () => {
@@ -106,7 +109,7 @@ test("遮盖和孤立错误文本分别提示，不能生成命令执行及计�
 	assert.doesNotMatch(JSON.stringify(trace), /private-example/);
 });
 
-test("任务、诊断、待办、图片和记忆在提议与卡片上呈现同一对象，原名仍可查找", () => {
+test("任务、诊断、待办、图片和记忆保留提议对象和独立卡片提示，原名仍可查找", () => {
 	const calls = [
 		{ id: "task", name: "run_task", arguments: { id: "shell: build", workspaceFolder: "file:///d%3A/demo" } },
 		{ id: "errors", name: "get_errors", arguments: { filePaths: ["src/a.ts", "src/b.ts", "src/c.ts"] } },
@@ -124,20 +127,19 @@ test("任务、诊断、待办、图片和记忆在提议与卡片上呈现同�
 	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall").map(item => item.attributes!);
 	assert.deepEqual(tools.map(item => item.sourceType), ids);
 	assert.deepEqual(tools.map(item => item.displayName), ["运行任务", "检查错误", "管理待办事项", "查看图片", "管理记忆"]);
-	assert.deepEqual(tools.map(item => item.preview), [
+	assert.deepEqual(proposals.map(item => item.preview), [
 		"shell: build · demo", "a.ts、b.ts", undefined, "src/demo.png", "/memories/demo.md",
 	]);
-	assert.deepEqual(proposals.map(item => item.preview), tools.map(item => item.preview));
+	assert.ok(tools.every(item => item.input === undefined && item.inputSource === undefined));
 	assert.deepEqual(proposals.map(item => item.displayName), tools.map(item => item.displayName));
 
-	// 卡片与模型提议均保留各自的计数，待办明细不进入预览
-	for (const kind of ["tool", "copilot.toolCall"]) {
-		const messages = trace.entities.filter(e => e.kind === kind).map(item => item.previewMessages?.map(ref => [ref.key, ref.args?.count]));
-		assert.deepEqual(messages, [undefined, [["fileCount", 3]], [
-			["todoCount", 3], ["todoCompleted", 1], ["todoInProgress", 1], ["todoNotStarted", 1]
-		], undefined, [["insert", undefined]]]);
-	}
-	assert.ok([...tools, ...proposals].every(item => item.inputSource === "模型工具提议"));
+	// 计数只在提供输入的模型侧展示，待办明细不进入预览
+	const messages = trace.entities.filter(e => e.kind === "copilot.toolCall").map(item => item.previewMessages?.map(ref => [ref.key, ref.args?.count]));
+	assert.deepEqual(messages, [undefined, [["fileCount", 3]], [
+		["todoCount", 3], ["todoCompleted", 1], ["todoInProgress", 1], ["todoNotStarted", 1]
+	], undefined, [["insert", undefined]]]);
+	assert.ok(proposals.every(item => item.inputSource === "模型工具提议"));
+	assert.equal(trace.relations.filter(link => link.kind === "observes").length, 5);
 });
 
 test("补丁只摘要目标文件，已遮盖的补丁不借用模型参数或输出", () => {
@@ -151,7 +153,7 @@ test("补丁只摘要目标文件，已遮盖的补丁不借用模型参数或�
 	], { masked: { content: [{ value: "输出" }] } });
 	const tools = trace.entities.filter(item => item.kind === "tool");
 	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
-	assert.equal(tools[0]!.attributes!.preview, "price.ts、test.ts");
+	assert.equal(tools[0]!.attributes!.preview, undefined);
 	assert.equal(proposals[0]!.attributes!.preview, "price.ts、test.ts");
 	assert.equal(tools[1]!.previewMessages?.[0]?.key, "redactedArgumentsPreventVerification");
 	assert.equal(proposals[1]!.previewMessages?.[0]?.key, "redactedArguments");
@@ -169,10 +171,11 @@ test("参数来源与输入独立标记，卡片提示不携带行内代码及�
 		{ ...card("copilot_getErrors", "errors"), invocationMessage: "Checking [](file:///d%3A/demo/price.ts)" },
 	], [{ id: "read", name: "read_file", arguments: { filePath: "price.ts", startLine: 1, endLine: 12 } }]);
 	const tools = trace.entities.filter(item => item.kind === "tool");
-	assert.equal(tools[0]!.attributes!.inputSource, "模型工具提议");
-	assert.equal(tools[0]!.attributes!.parameterSource, "工作台卡片与模型工具提议");
+	assert.equal(tools[0]!.attributes!.inputSource, undefined);
+	assert.equal(tools[0]!.attributes!.parameterSource, "工作台卡片");
 	assert.equal(tools[0]!.attributes!.preview, "price.ts");
-	assert.deepEqual(tools[0]!.previewMessages?.[0]?.args, { start: 1, end: 12 });
+	assert.deepEqual(trace.entities.find(e => e.kind === "copilot.toolCall")?.previewMessages?.[0]?.args, { start: 1, end: 12 });
+	assert.equal(tools[0]!.previewMessages?.[0]?.args, undefined);
 	assert.doesNotMatch(tools[0]!.evidence[0]!.raw!, /parameterSource|模型工具提议|startLine/);
 	assert.equal(tools[1]!.attributes!.parameterSource, "工作台卡片");
 	assert.equal(tools[2]!.attributes!.preview, "Running build demo");

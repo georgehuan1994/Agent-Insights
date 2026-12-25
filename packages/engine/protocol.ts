@@ -1,5 +1,6 @@
-import type { IActor, TTranslations, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
+import type { IActor, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IPluginV2, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
 import type { ICommandSummary } from "./command-summary.js";
+import type { IEndpoint } from "./operation-query.js";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
 export interface ISessionRow extends Omit<ISessionDescriptor, "keys" | "origin" | "originKeys"> {
@@ -27,11 +28,20 @@ export interface IPluginInfo {
 	/** 提示 */
 	message?: string;
 
+	/** 目录读取失败的稳定契约错误码 */
+	code?: string;
+
+	/** 目录失败涉及的集合、位置或根别名 */
+	args?: Record<string, string | number>;
+
+	/** 可选资源中尚未绑定或不可用的根别名 */
+	unavailable?: string[];
+
 	/** 声明的扩展 */
 	contributes?: IContributions;
 
-	/** 随本次插件声明一并加载的文案，旧版插件可省略 */
-	translations?: TTranslations;
+	/** API 2 插件校验过的消息目录，键为组件内的局部名称 */
+	messages?: IPluginV2["messages"];
 
 	/** 耗时，毫秒 */
 	elapsed?: number;
@@ -52,8 +62,17 @@ export interface ICatalog {
 	plugins: IPluginInfo[];
 }
 
+/** 本地派生索引与离线快照共用的存储版本 */
+export const snapshotSchema = 4;
+
 /** 已发布的不可变分析结果 */
 export interface ISnapshot {
+	/** 是否存在可阅读的发言，纯操作入口可直接加载操作页 */
+	hasMessages?: boolean;
+
+	/** 本地构建的阶段计量，不含原始路径和记录内容 */
+	metrics?: IBuildMetrics;
+
 	/** 快照 ID */
 	id: string;
 
@@ -85,8 +104,8 @@ export type TChanges = {
 };
 /** 当前查询下的可见命中信息，不参与活动定位校验 */
 export interface IRowMatch {
-	/** 跨调用和结果才满足全部条件时共用的导航目标，取结果活动 ID */
-	target?: string;
+	/** 平铺尝试时与该命中直接关联的独立执行身份 */
+	executions?: string[];
 
 	/** 片段所属的原始字段，如 `command`、`input` 或 `output` */
 	field?: string;
@@ -113,16 +132,85 @@ export interface IActivitySummary {
 	command?: ICommandSummary;
 }
 
+/** 一个原始事实在当前操作中的轻量位置，详情和长内容按需读取 */
+export interface IRowEndpoint extends Pick<IEndpoint, "operation" | "entity" | "fact" | "canonical" | "role" | "evidence" | "outcome" | "durationMs" | "executionMs"> {
+	/** 是否为本次阅读操作的规范锚点 */
+	anchor: boolean;
+
+	/** 该事实在原始载体中的零基下标，筛选和换页后保持不变 */
+	ordinal?: number;
+
+	/** 是否仅作为当前时间窗外的证据上下文 */
+	context?: boolean;
+
+	/** 本端标准动作 */
+	action?: string;
+
+	/** 事实时点，保留原时钟 */
+	at?: import("@agent-insights/sdk").ITime;
+
+	/** 独立尝试的开始时点 */
+	start?: import("@agent-insights/sdk").ITime;
+
+	/** 独立尝试的结束时点 */
+	end?: import("@agent-insights/sdk").ITime;
+
+	/** 独立尝试的来源阶段 */
+	lifecycle?: "started" | "running" | "ended" | "unknown";
+
+	/** 只有关联两端在完整图上均唯一时，才允许按此提议身份并列展示 */
+	inferredProposal?: string;
+
+	/** 回执直接响应的规范请求或提议 */
+	respondsTo?: string;
+
+	/** 是否为主通道的唯一终回执 */
+	terminal?: boolean;
+
+	/** 是否有未解决的状态或身份冲突 */
+	conflict?: boolean;
+
+	/** 仅用于展示的推断提议规范身份 */
+	candidates?: string[];
+}
+
 /** 摘要视图，text 截断，attributes 仅含短标量 */
 export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
+	/** 是否仅为补全所选操作而附带的窗外上下文 */
+	context?: boolean;
+
+	/** 插件标记的辅助性质，区别于展示组本身的成员集合 */
+	auxiliaryKind?: import("@agent-insights/sdk").IEntityV2["auxiliary"];
+
+	/** 原始记录的会话、轮次和历史边界 */
+	scope?: import("@agent-insights/sdk").IScope;
+
+	/** 本行属于当前历史的计数单位，同一角色按规范身份去重 */
+	units?: {
+		/** 独立的事实口径 */
+		role: "proposal" | "invocation" | "execution" | "observation";
+
+		/** 快照内的规范事实标识 */
+		id: string;
+
+		/** 仅观察端可提供候选提议，推断不能代替已确认的调用和执行 */
+		candidates?: string[];
+	}[];
+
+	/** 结构查询在此实体中实际命中的原始端点 */
+	hits?: IEndpoint[];
+
 	/** 脱敏内容和证据的校验值，防止同一行号后来被其他对象复用 */
 	anchor: string;
 
 	/** 已唯一配对的工具回执所对应的工具原名，如 `Bash` */
 	toolName?: string;
 
-	/** 唯一配对的另一端活动 ID，调用与回执互指，缺失或有歧义时省略 */
-	peerId?: string;
+	/** 当前原始记录提供的全部操作端点，空数组表示该记录不含操作事实 */
+	endpoints?: IRowEndpoint[];
+
+	/** 已确认的父派发实体，多个父级存在争议时省略 */
+	delegatedBy?: string;
 
 	/** 列表专用的操作摘要，独立于可能已经缩短的通用预览 */
 	activity?: IActivitySummary;
@@ -133,16 +221,95 @@ export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 
 /** 查询结果 */
 export interface IPage {
+	/** 是否所有原始行与操作分页一一对应，可以安全复用当前页 */
+	aligned?: boolean;
+
+	/** 完整查询中各角色的独立身份数，与分页和推断分组开关无关 */
+	counts?: {
+		/** 模型提议 */
+		proposal: number;
+
+		/** 已提交请求 */
+		invocation: number;
+
+		/** 独立尝试 */
+		execution: number;
+
+		/** 宿主观察 */
+		observation: number;
+
+		/** 两端均可见的推断对 */
+		inferredPairs: number;
+	};
+
+	/** 当前页的执行尝试身份，顺序对应平铺列表 */
+	executions?: string[];
+
+	/** 可见文本扫描时与轻量行一一对应的快照内零基行号，供按页回取邻边 */
+	positions?: number[];
+
+	/** 当前页实际起点，按实体定位时可能与请求的偏移不同 */
+	offset?: number;
+
+	/** 当前范围按已确认调用去重的失败和拒绝次数 */
+	issues?: number;
+
+	/** 落在本页的异常代表 ID，调用及回执跨页时只保留一处 */
+	issueTargets?: string[];
+
+	/** 向前循环时最近的页外异常代表 ID */
+	issueBefore?: string;
+
+	/** 向后循环时最近的页外异常代表 ID */
+	issueAfter?: string;
+
+	/** 当前窗口实体涉及的关系，包含与其他窗口的直接连接 */
+	relations?: IRelation[];
+
 	/** 当前页 */
 	items: IRow[];
 
-	/** 所有分页的活动行数，跨端共同命中的两条记录分开计数 */
+	/** 完整范围内按所选阅读单位计数的总量，逐条时序按原始行计 */
 	total: number;
 }
+
+/** 单一时钟的可见轨道及全局坐标，序号轴使用来源的 sequence */
+export interface ITimelinePage {
+	/** 有界的可见行，聚集区域保留代表项 */
+	items: IRow[];
+
+	/** 代表行的指标读数，仅用于绘制轨道 */
+	measurements: IMeasurement[];
+
+	/** 两端都在本层中的直接关系 */
+	relations: IRelation[];
+
+	/** 当前时钟域 */
+	clock: string;
+
+	/** 整个时钟域的左边界 */
+	start: number;
+
+	/** 整个时钟域的右边界 */
+	end: number;
+
+	/** 可切换的时钟域 */
+	clocks: string[];
+}
+
 /** 文件版本索引 */
 export type TVersion = Omit<IRevision, "before" | "after" | "patch" | "evidence">;
 /** 分析概览 */
 export interface IOverview {
+	/** 紧凑概览中的全入口异常次数，按调用归属去重 */
+	issues?: number;
+
+	/** 未截短的诊断总数，包含信息级记录 */
+	diagnosticCount?: number;
+
+	/** 未截短的信息级诊断数 */
+	noteCount?: number;
+
 	/** 是否还有未完成的独立分析 */
 	pending?: boolean;
 
@@ -162,7 +329,13 @@ export interface IOverview {
 	measurements: IMeasurement[];
 
 	/** 提示 */
-	diagnostics: IDiagnostic[];
+	diagnostics: (IDiagnostic & {
+		/** 未能完成分析的插件标识，仅宿主生成的失败记录提供 */
+		analysisFailure?: string;
+
+		/** 宿主校验失败的结构化参数，不包含异常堆栈或未审核的错误文本 */
+		args?: Record<string, string | number>;
+	})[];
 }
 
 /** 跨来源的已核对对象或候选 */
@@ -185,8 +358,20 @@ export interface IRelated {
 
 /** 检查器数据 */
 export interface IDetail {
+	/** 是否只取摘要，需要查看原文时按同一快照和实体再次请求 */
+	truncated?: boolean;
+
+	/** 分页入口展开详情时补读的局部概览，含状态区引用的版本索引，不含文件正文 */
+	materials?: Pick<IOverview, "measurements" | "revisions" | "relations" | "artifacts">;
+
 	/** 含完整正文与证据 */
-	entity: IEntity;
+	entity: IEntity & {
+		/** 插件明确提供的命令原文，仅在加载完整详情时返回 */
+		commandRaw?: string;
+	};
+
+	/** 本实体涉及的所有操作端点，内联记录由事实和证据下标消歧 */
+	endpoints?: IEndpoint[];
 
 	/** 工具结果在同一快照内唯一配对的调用信息，未确认来源时省略 */
 	request?: {
@@ -201,7 +386,52 @@ export interface IDetail {
 	};
 
 	/** 执行状态 */
-	state: Record<string, unknown>;
+	state: {
+		/** 选中事件的采样边界 */
+		boundary: "before" | "after";
+
+		/** 当前执行者标识，未提供时为 null */
+		actor: string | null;
+
+		/** 采样时间点正在进行的活动 */
+		concurrentActivities: Pick<IRow, "title" | "titleMessage">[];
+
+		/** 正在活动的执行者标识 */
+		activeParticipants: string[];
+
+		/** 在采样边界内尚未完成的工具 */
+		runningTools: Pick<IRow, "title" | "titleMessage">[];
+
+		/** 最近的原始计量值 */
+		latestReadings: IMeasurement[];
+
+		/** 最近可见的文件版本及材料种类 */
+		latestFileVersions: {
+			/** 文件路径 */
+			path?: string;
+
+			/** 文件版本标识 */
+			version: string;
+
+			/** 版本检查点 */
+			checkpoint?: string;
+
+			/** 是否处于生效状态 */
+			active?: boolean;
+
+			/** 本版本可用的内容范围 */
+			material: "updatedContents" | "partialDiff" | "recordOnly";
+		}[];
+
+		/** 同一时钟域内最近可确认的活动 */
+		lastKnownState: (Pick<IRow, "kind" | "title" | "titleMessage" | "outcome"> & {
+			/** 模型原名 */
+			model?: unknown;
+
+			/** 原始文件路径 */
+			path?: unknown;
+		})[];
+	};
 
 	/** 跨来源关联 */
 	related: IRelated[];
@@ -210,5 +440,56 @@ export interface IDetail {
 	pending: boolean;
 
 	/** 关联说明 */
-	notice?: string;
+	notice?: "snapshot.stale" | "association.partial";
+}
+
+/** 从装载到发布的阶段；解压与读取在同一个流中交错发生 */
+export type TBuildStage = "load" | "read" | "parse" | "validate" | "associate" | "publish" | "ready";
+
+/** 单次 Worker 的资源使用量，阶段时间按墙钟计算，读取细分为阶段内观测 */
+export interface IBuildMetrics {
+	/** 各阶段用时，毫秒 */
+	elapsed: Partial<Record<TBuildStage, number>>;
+
+	/** 实际读取、解压输出与解析的累计字节数，包含重复遍历 */
+	bytes: Record<"read" | "decompress" | "parse", number>;
+
+	/** 读取服务在各步骤花费的毫秒数，与外层阶段时间有重叠 */
+	ioMs: Record<"read" | "decompress" | "parse", number>;
+
+	/** 已暂存的活动数 */
+	entities: number;
+
+	/** 已暂存的事实数，旧版插件没有事实 */
+	facts: number;
+
+	/** 原始关系数 */
+	relations: number;
+
+	/** 写入临时文件的长文本字节数 */
+	spilled: number;
+
+	/** V8 实际用堆的采样峰值，字节 */
+	heap: number;
+
+	/** 操作系统记录的进程常驻集峰值，字节 */
+	rss: number;
+}
+
+/** 进度或失败原因，参数只允许经过宿主核对的非敏感值 */
+export interface IBuildStatus {
+	/** 最新执行阶段 */
+	stage: TBuildStage;
+
+	/** 稳定的状态或错误代码 */
+	code: string;
+
+	/** 可供本地化的安全参数 */
+	args: Record<string, string | number>;
+
+	/** 是否可以在条件变化后重试当前入口 */
+	retryable: boolean;
+
+	/** 当前任务的资源计量 */
+	metrics?: IBuildMetrics;
 }

@@ -24,11 +24,11 @@ function plugin(slug: string, version = "10.0.0") {
 	const url = "https://registry.npmjs.org/@agent-insights%2fplugin-" + slug + "/" + version;
 	const tarball = "https://registry.npmjs.org/" + name + "/-/plugin-" + slug + "-" + version + ".tgz";
 	const metadata = {
-		name, version, agentInsights: { id, apiVersion: 1, entry: "dist/index.js" },
+		name, version, agentInsights: { id, apiVersion: 2, entry: "dist/index.js" },
 		dist: { tarball, integrity: "sha512-" + createHash("sha512").update(archive).digest("base64") },
 	};
 	const item = {
-		kind: "official", id, name: slug, package: name, version: "2.0.0", apiVersion: 1,
+		kind: "official", id, name: slug, package: name, version: "2.0.0", apiVersion: 2,
 		sha256: "0".repeat(64), url: "https://example.org/old.tgz", description: "保留原说明",
 	};
 	return { item, archive, receipt, url, metadata, tarball };
@@ -75,17 +75,35 @@ function fixture(t: TestContext) {
 	return { root, market, receipts, releases, original, extras, calls, routes, run };
 }
 
-test("发布四个官方插件后只替换版本和下载信息，重跑不写文件或重新下载", async t => {
+test("发布四个官方插件后同步协议版本和下载信息，重跑不写文件或重新下载", async t => {
 	const { releases, extras, run, calls, market } = fixture(t);
 	const receipts = releases.map(release => release.receipt);
 	assert.equal(await run(receipts), 4);
 	const expected = releases.map(({ item, receipt, tarball }) => ({
-		...item, version: receipt.version, sha256: receipt.sha256, url: tarball,
+		...item, apiVersion: 2, version: receipt.version, sha256: receipt.sha256, url: tarball,
 	}));
 	assert.deepEqual(JSON.parse(readFileSync(market, "utf8")), [...expected, ...extras]);
 	assert.deepEqual(calls, releases.flatMap(release => [release.url, release.tarball]));
 	assert.equal(await run(receipts), 0);
 	assert.equal(calls.length, 8);
+});
+
+test("预装基线仅凭经核验的 API 2 回执补齐同版归档，不接受旧协议清单", async t => {
+	const { releases, run, calls, market } = fixture(t);
+	const { receipt, item, tarball } = releases[0]!;
+	const pending: Partial<typeof item> = { ...item, version: receipt.version };
+	delete pending.url;
+	delete pending.sha256;
+
+	// 禁止直接重标旧协议条目，正式迁移后的预装条目才允许核对远端制品
+	writeFileSync(market, JSON.stringify([{ ...pending, apiVersion: 1 }]));
+	await assert.rejects(run([receipt]), /协议不匹配/);
+	assert.deepEqual(calls, []);
+	writeFileSync(market, JSON.stringify([pending]));
+	assert.equal(await run([receipt]), 1);
+	assert.deepEqual(JSON.parse(readFileSync(market, "utf8")), [{ ...pending, url: tarball, sha256: receipt.sha256 }]);
+	assert.equal(await run([receipt]), 0);
+	assert.equal(calls.length, 2);
 });
 
 test("当前主分支已更高时跳过旧回执，未纳入本轮的条目保持原样", async t => {
@@ -124,7 +142,7 @@ test("拒绝 npm 身份、地址和摘要不匹配的制品，后一项失败不
 		{ ...metadata, name: first.receipt.name },
 		{ ...metadata, version: "9.0.0" },
 		{ ...metadata, agentInsights: { ...metadata.agentInsights, id: "other" } },
-		{ ...metadata, agentInsights: { ...metadata.agentInsights, apiVersion: 2 } },
+		{ ...metadata, agentInsights: { ...metadata.agentInsights, apiVersion: 1 } },
 		{ ...metadata, dist: { ...metadata.dist, tarball: "https://example.org/plugin.tgz" } },
 	]) {
 		routes.set(url, () => Response.json(forged));

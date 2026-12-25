@@ -13,6 +13,27 @@
 .inspector .tabs { gap:2px; padding:0 6px }
 .inspector .tabs [role=tab] { padding-inline:10px }
 .inspector #detail { background:var(--bg); scroll-padding-top:100px }
+.inspector .load-full { margin:8px 12px; color:var(--accent); border:1px solid var(--line); background:var(--panel) }
+.operation-evidence { padding:10px 12px; border-bottom:1px solid var(--line) }
+.operation-evidence .operation-heading { margin:0 0 8px; line-height:1.5; overflow-wrap:anywhere; color:var(--bright) }
+.operation-evidence .operation-heading code { display:block; font-size:11px; color:var(--reading); white-space:pre-wrap }
+.operation-evidence .operation-conflict { color:var(--danger); margin:0 0 8px }
+.operation-evidence .candidate-link { display:block; color:var(--accent); margin-bottom:6px }
+.operation-evidence h3 { margin:0 0 6px; font-size:12px; color:var(--muted) }
+.operation-evidence button {
+	display:grid;
+	grid-template-columns:1fr auto;
+	gap:3px 8px;
+	width:100%;
+	height:auto;
+	padding:6px 8px;
+	font-size:12px;
+	text-align:left;
+	white-space:normal;
+}
+.operation-evidence button small { grid-column:1/-1; font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted) }
+.operation-evidence [data-hit] .mono { color:var(--accent); text-decoration:underline; text-underline-offset:3px }
+.operation-evidence button[aria-current=true] { color:var(--accent); background:color-mix(in srgb,var(--accent) 11%,var(--panel)) }
 .context-explanation {
 	margin:10px 12px;
 	padding-left:10px;

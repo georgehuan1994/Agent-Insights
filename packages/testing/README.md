@@ -1,34 +1,63 @@
 # @agent-insights/testing
 
-在自动化测试中检查 Agent Insights 插件的会话发现、入口选择和追踪数据。使用合成样本即可运行，无需启动工作台。
+使用与 Agent Insights 宿主一致的 API 2 发现、授权根读取、分批暂存和操作投影规则，验证合成目录中的插件输出。测试直接执行插件代码，请仅使用信任的插件与合成数据。
 
-## 测试示例插件
+## 验证脚手架
 
-使用 Node.js 22.23.2 或更高版本，在空目录中通过 CLI 创建[示例插件](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/index.ts)。
+使用 Node.js 22.23.2 或更高版本和支持 API 2 的 CLI，在空目录中创建[示例插件](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/index.ts)。安装与 SDK 配套的测试工具。开发未发布的候选版本时，可用本地对应的 SDK、测试工具归档代替 npm 包，详见[独立安装流程](https://github.com/georgehuan1994/Agent-Insights/blob/main/CONTRIBUTING.md#本地打包)。
 
 ```sh
-npm install -g @agent-insights/cli
-ainsights plugin create cart-agent
-cd cart-agent
+ainsights plugin create map-agent
+cd map-agent
 npm install --save-dev @agent-insights/testing tsx
 ```
 
-将以下内容保存为 `plugin.test.ts`。
+将以下代码保存为 `plugin.test.ts` 并执行 `node --import tsx --test plugin.test.ts`。
 
 ```ts
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import test from "node:test";
-import { readPlugin } from "@agent-insights/testing";
+import { test } from "node:test";
+import { readPluginV2 } from "@agent-insights/testing";
 import plugin from "./index.ts";
 
-test("结算样本包含完整的执行过程", async () => {
-    const { sessions, trace } = await readPlugin(plugin, resolve("fixtures"));
-    assert.equal(sessions.length, 1);
-    assert.equal(trace.entities.length, 16);
+test("根授权与批次快照", async () => {
+    const root = resolve("fixtures");
+    const initial = await readPluginV2(plugin, root);
+    assert.equal(initial.sessions.length, 1);
+    assert.equal(initial.trace?.entities.length, 16);
+    assert.deepEqual(initial.missing, ["archive"]);
+
+    const result = await readPluginV2(plugin, root, {
+        roots: { archive: resolve("archive") },
+        entryId: "archive:batch.log",
+        signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(result.sessions.length, 2);
+    assert.equal(result.trace?.entities.length, 4);
+    assert.equal(result.operations?.length, 2);
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(result.unresolved, []);
+    assert.deepEqual(result.missing, []);
+    assert.deepEqual(result.partial, []);
 });
 ```
 
-执行 `node --import tsx --test plugin.test.ts`。默认检查第一个可用入口，传入第三个参数 `entryId` 可以指定其他入口。测试会执行插件代码，请只加载可信项目。
+## 入口与断言
 
-[创建插件项目](https://github.com/georgehuan1994/Agent-Insights/blob/main/packages/sdk/README.md) · [插件开发教材](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/plugin-development.md) · [MIT 许可证](https://github.com/georgehuan1994/Agent-Insights/blob/main/LICENSE)
+`readPluginV2(plugin, root, options?)` 默认打开首个可用会话的 `preferred` 入口，未设置时取首个入口。`sessionId` 与 `entryId` 可独立指定。指定目标不存在时抛出 `testing.missingEntry`，只指定 `entryId` 且多个会话均匹配时抛出 `testing.ambiguousEntry`。传入 `roots` 授权附加的合成目录，传入 `signal` 可取消发现和还原。调用方负责管理这些目录。
+
+| 返回字段 | 验证内容 |
+| --- | --- |
+| `sessions`、`missing`、`partial` | 全部目录项、缺失的可选根、未完成末行的位置 |
+| `trace` | 通过收尾校验的全部原始实体、事实、证据、关系和原生引用 |
+| `operations` | 各操作的独立尝试、请求与响应。没有操作的纯消息入口返回空数组 |
+| `issues`、`unresolved` | 身份争议、引用诊断和未决原生关联。跨来源观察可能有合理的未决引用 |
+
+没有可打开入口且未显式指定目标时，`trace`、`operations`、`issues` 与 `unresolved` 缺省。测试助手不发布快照，也不会自动执行分析器。
+
+使用 `readAnalysisV2(plugin, view, signal?)` 向分析器提供实现 `IReadonlySnapshot` 的只读合成视图，检查它追加的 `measurements` 与 `diagnostics`。命令行 `ainsights plugin check ./map-agent --bind archive=./map-agent/archive` 还会执行实际的重复发现、回放和取消校验。
+
+`readDecoder` 和 `readDecoderFiles` 只用于单独测试产品解码器的中间记录。正式插件接入测试使用 `readPluginV2`。发布后的检索、统计与浏览器交互应另做宿主集成验证。
+
+[插件开发教材](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/plugin-development.md) · [SDK](https://github.com/georgehuan1994/Agent-Insights/blob/main/packages/sdk/README.md) · [MIT 许可证](https://github.com/georgehuan1994/Agent-Insights/blob/main/LICENSE)

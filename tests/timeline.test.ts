@@ -3,14 +3,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readPlugin } from "@agent-insights/testing";
+import { readPluginV2 } from "@agent-insights/testing";
 import { conversation } from "../apps/workbench/conversation.ts";
 import { buckets, layout } from "../apps/workbench/flame/layout.ts";
 import { summarize } from "../apps/workbench/measurements.ts";
 import { axisFor, tracks } from "../apps/workbench/timeline-data.ts";
-import { IndexStore, publish } from "../packages/engine/index-store.ts";
-import type { IOverview, IRow } from "../packages/engine/protocol.ts";
-import claude from "../plugins/claude-code/index.ts";
+import { IndexStore } from "../packages/engine/index-store.ts";
+import { publishV2 } from "../packages/engine/snapshot-v2.ts";
+import { TraceStage } from "../packages/engine/staging.ts";
+import type { IOverview, IRow, IRowEndpoint } from "../packages/engine/protocol.ts";
+import claude, { decoder } from "../plugins/claude-code/index.ts";
+import timed from "./fixtures/m6/timeline.ts";
 
 /**
  * 用合成记录构造与工作台相同的摘要索引
@@ -35,6 +38,18 @@ function activity(id: string, kind: string, start?: number, end?: number): IRow 
 	return { id, title: id, anchor: id, sequence: 1, type: end === undefined ? "event" : "span", kind, start, end };
 }
 
+/**
+ * 为合成图表生成一个可以单独核验和选择的事实
+ * @param fact 局部事实 ID
+ * @param role 端点角色
+ * @param ms 真实时点，省略表示无来源时钟
+ * @param extra 端点关联、动作或执行时间
+ */
+function endpoint(fact: string, role: IRowEndpoint["role"], ms?: number, extra: Partial<IRowEndpoint> = {}): IRowEndpoint {
+	return { entity: fact, fact, canonical: fact, role, anchor: role === "invocation", operation: "op", evidence: [0],
+		at: ms === undefined ? undefined : { clock: "unix", ms }, ...extra };
+}
+
 test("TAA 演示从插件索引还原两条指令、混合输出、并行文件操作和三次真实子调用", async t => {
 	const { writeClaude } = await import(new URL("../examples/demo/claude.mjs", import.meta.url).href);
 	const dir = mkdtempSync(join(tmpdir(), "insights-timeline-"));
@@ -44,19 +59,20 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 		rmSync(dir, { recursive: true, force: true });
 	});
 	writeClaude(dir);
-	const { sessions } = await readPlugin(claude, dir);
-	const entry = sessions.find(item => item.title.includes("TAA 拖影"))?.entries[0];
+	const { sessions } = await readPluginV2(claude, dir);
+	const entry = sessions.find(item => "raw" in item.label && item.label.raw.includes("TAA 拖影"))?.entries[0];
 	assert.ok(entry);
-	const { trace } = await readPlugin(claude, dir, entry.id);
+	const { trace } = await readPluginV2(claude, dir, { entryId: entry.id });
+	assert.ok(trace);
 	const file = join(dir, "trace.sqlite");
-	publish(file, trace, claude.id);
+	publishV2(file, "test", claude, trace, []);
 	store = new IndexStore(file);
 	const rows = (await store.page("", 0, trace.entities.length)).items;
 	const info = store.summary();
 	const links = info.relations.filter(link => link.kind === "contains" && link.confidence === "confirmed");
 	const data = snapshot(rows, new Map(links.map(link => [link.to, link.from])), info);
 	const axis = axisFor(data);
-	const result = tracks(data, axis, claude.contributes);
+	const result = tracks(data, axis, decoder.contributes);
 	const zero = axis.full[0];
 
 	// 轮次结束标记决定输入区间，子代理派发输入单独保留在消息轨
@@ -73,7 +89,8 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 	assert.deepEqual(agent[0]!.children!.map(e => [e.label, e.start - zero]), [["Grep", 11695], ["Read", 14545], ["Read", 16680]]);
 	const files = result.find(track => track.visual === "file")!.entries;
 	assert.deepEqual(files.map(e => e.label), ["Grep", "Read", "Read", "Edit"]);
-	assert.ok(files.every(e => e.result && e.result.id === data.byId.get(e.id)?.peerId && e.result.start === e.end));
+	assert.ok(files.every(e => e.result && axis.targets.get(e.result.id)?.endpoint?.respondsTo === axis.targets.get(e.id)?.endpoint?.canonical &&
+		e.result.start === e.end));
 	const commands = result.find(track => track.visual === "command")!.entries;
 	assert.deepEqual(commands.map(e => e.label), ["CaptureProbe", "python3", "ctest", "ctest", "git diff"]);
 	assert.deepEqual(commands.filter(e => e.label === "ctest").map(e => e.outcome), ["failed", "success"]);
@@ -108,10 +125,10 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 test("并行读取按各自的回执时刻标记末端，顺序轴保留逆序到达的独立结果", () => {
 	// 同名工具同时发起，先发出的调用最后返回，上报耗时不参与计算末端
 	const data = snapshot([
-		{ ...activity("first", "tool", 1, 9), title: "Read", duration: 3, peerId: "last" },
-		{ ...activity("second", "tool", 1, 6), title: "Read", peerId: "early" },
-		{ ...activity("early", "tool.result", 6), outcome: "failed", peerId: "second" },
-		{ ...activity("last", "tool.result", 9), outcome: "success", peerId: "first" },
+		{ ...activity("first", "tool", 1, 9), title: "Read", duration: 3, endpoints: [endpoint("first", "invocation", 1, { durationMs: 8 })] },
+		{ ...activity("second", "tool", 1, 6), title: "Read", endpoints: [endpoint("second", "invocation", 1, { durationMs: 5 })] },
+		{ ...activity("early", "tool.result", 6), endpoints: [endpoint("early", "receipt", 6, { outcome: "failed", terminal: true, respondsTo: "second" })] },
+		{ ...activity("last", "tool.result", 9), endpoints: [endpoint("last", "receipt", 9, { outcome: "success", terminal: true, respondsTo: "first" })] },
 	]);
 	const axis = axisFor(data);
 	const projected = tracks(data, axis);
@@ -131,14 +148,101 @@ test("并行读取按各自的回执时刻标记末端，顺序轴保留逆序�
 	assert.ok(entries.every(e => !e.result && e.start === e.end));
 });
 
-test("只有同钟、双向配对且明确结束的执行条可以承载回执", () => {
-	const call = { ...activity("call", "tool", 1, 4), peerId: "reply" };
-	const reply = { ...activity("reply", "tool.result", 4), peerId: "call" };
+test("M6 时间窗索引按事实时钟、参与者及历史分层，不加载完整投影", t => {
+	const dir = mkdtempSync(join(tmpdir(), "ainsights-clock-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+	const path = join(dir, "trace.sqlite");
+	const stage = new TraceStage(timed, new AbortController().signal);
+	stage.append({ actors: [{ id: "host", name: "Host", role: "system" }, { id: "agent", name: "Agent", role: "assistant" }] });
+	for (const [i, history] of (["current", "current", "inherited", "superseded"] as const).entries()) {
+		const clock = history === "current" ? "worker" : "other";
+		stage.append({ entities: [{
+			id: "row" + i, type: "event", sequence: i, kind: "sample", actor: i === 1 ? "agent" : "host",
+			scope: { stream: "main", segment: "log", history },
+			evidence: [{ root: "default", path: "data", resourceVersion: "v1", line: i + 1 }],
+			facts: [{ id: "f" + i, role: "execution", unit: "command", lifecycle: "ended", evidence: [0],
+				start: { clock, ms: 100 * i }, end: { clock, ms: 100 * i + 50 } }],
+		}] });
+	}
+	publishV2(path, "timed", timed, stage.finish(), []);
+	const store = new IndexStore(path);
+	try {
+		const guard = t.mock.method(store, "projection", () => assert.fail("禁止重建投影"));
+		const current = store.timeline({}, 10);
+		assert.deepEqual(current.clocks, ["worker", "sequence"]);
+		assert.deepEqual([current.start, current.end], [0, 150]);
+		assert.deepEqual(store.timeline({ clock: "worker", start: 105, end: 106 }, 10).items.map(row => row.id), ["row1"]);
+		assert.deepEqual(store.timeline({ actor: "agent", entity: "row2" }, 10).items.map(row => row.id), ["row1"]);
+		assert.deepEqual(store.timeline({ history: "inherited" }, 10).items.map(row => row.id), ["row2"]);
+		assert.equal(store.timeline({ history: "all", clock: "sequence" }, 10).items.length, 4);
+		assert.equal(guard.mock.callCount(), 0);
+	} finally {
+		store.close();
+	}
+});
+
+test("M6 同一载体的请求、分片、终回执与独立执行分轨，按事实和证据精确反查", () => {
+	const response = { entity: "shared", respondsTo: "request" };
+	const action = "command.run";
+	const data = snapshot([{ ...activity("shared", "sample"), endpoints: [
+		endpoint("reply", "receipt", 100, { ...response, terminal: true, evidence: [2] }),
+		endpoint("request", "invocation", 10, { entity: "shared", action, durationMs: 90 }),
+		endpoint("part", "receipt", 45, { ...response, evidence: [1] }),
+		endpoint("exec", "execution", undefined, { entity: "shared", action, start: { ms: 20, clock: "unix" }, end: { ms: 80, clock: "unix" } }),
+		endpoint("unknown", "receipt", undefined, response),
+	] }]);
+	const axis = axisFor(data);
+	const result = tracks(data, axis);
+	const call = result.find(track => track.key === "command")!.entries[0]!;
+	const execution = result.find(track => track.key === "execution.command")!.entries[0]!;
+	assert.deepEqual([call.start, call.end, execution.start, execution.end], [10, 100, 20, 80]);
+	assert.equal(axis.targets.get(call.id)?.endpoint?.fact, "request");
+	assert.equal(axis.targets.get(call.result!.id)?.endpoint?.fact, "reply");
+	assert.deepEqual(axis.targets.get(call.result!.id)?.endpoint?.evidence, [2]);
+	assert.deepEqual(call.markers?.map(marker => [marker.start, axis.targets.get(marker.id)?.endpoint?.fact]), [[45, "part"]]);
+	assert.equal(axis.facts.has("unknown"), false);
+	assert.equal(axisFor(data, "sequence").targets.size, 1);
+	const chart = layout({ tracks: result, full: axis.full, sequence: false });
+	assert.equal(chart.locations.get(axis.facts.get("part")!)?.root.id, call.id);
+	assert.equal(chart.locations.get(axis.facts.get("exec")!)?.root.id, execution.id);
+});
+
+test("M6 同一尝试的开始与结束只绘制一个跨度，两份原始阶段均可选择", () => {
+	const stage = { start: { clock: "worker", ms: 10 }, end: { clock: "worker", ms: 70 }, canonical: "open", action: "command.run" };
+	const data = snapshot([
+		{ ...activity("close", "command"), endpoints: [endpoint("close", "execution", undefined, { ...stage, lifecycle: "ended" })] },
+		{ ...activity("open", "command"), endpoints: [endpoint("open", "execution", undefined, { ...stage, lifecycle: "started" })] },
+	]);
+	const axis = axisFor(data);
+	const attempt = tracks(data, axis).flatMap(track => track.entries);
+	assert.deepEqual(attempt.map(item => [item.id, item.start, item.end]), [["open", 10, 70]]);
+	assert.deepEqual(attempt[0]!.markers?.map(item => [item.id, item.start, item.end]), [["close", 70, 70]]);
+});
+
+test("M6 不从卡片耗时或载体时间推算回执，异钟执行分别保留起止时点", () => {
+	const data = snapshot([
+		{ ...activity("job", "command"), endpoints: [endpoint("job", "execution", undefined, {
+			start: { clock: "host", ms: 100 }, end: { clock: "worker", ms: 45 },
+		})] },
+		{ ...activity("card", "command", 4), duration: 1000, endpoints: [endpoint("card", "observation")] },
+		{ ...activity("late", "tool.result", 5), endpoints: [endpoint("late", "receipt", undefined, { respondsTo: "request", terminal: true })] },
+	]);
+	assert.deepEqual(axisFor(data, "host").points.get("job"), [100, 100]);
+	assert.deepEqual(axisFor(data, "worker").points.get("job"), [45, 45]);
+	const axis = axisFor(data, "unix");
+	assert.deepEqual(axis.points.get("card"), [4, 4]);
+	assert.equal(axis.facts.has("late"), false);
+	assert.ok(axis.targets.has("late"));
+});
+
+test("仅有载体时点和类型不能把回执画在执行条上", () => {
+	const call = activity("call", "tool", 1, 4);
+	const reply = activity("reply", "tool.result", 4);
 
 	// 时钟冲突、单向引用、上报耗时推算、时间错位和后台启动都不能丢失独立记录
 	for (const rows of [
 		[call, { ...reply, clock: "other" }],
-		[call, { ...reply, peerId: undefined }],
+		[call, reply],
 		[{ ...call, end: undefined, duration: 3 }, reply],
 		[{ ...call, end: 3 }, reply],
 		[{ ...call, start: 4 }, reply],
@@ -266,22 +370,23 @@ test("请求累计、其他累计、快照、估算及不允许求和的读数�
 	}
 });
 
-test("扩展轨道保留命名，工具提议仅在执行卡片的计时完全一致时共用图形", () => {
+test("扩展轨道保留命名，原生复制计时字段不会合并提议和观察", () => {
 	const timing = { timingSource: "toolInvocationSerialized", timingEntity: "card", track: "model" };
 	const data = snapshot([
-		{ ...activity("proposal", "copilot.toolCall", 1, 3), attributes: timing },
-		{ ...activity("mismatch", "copilot.toolCall", 1, 4), attributes: timing },
-		{ ...activity("card", "tool", 1, 3), attributes: { toolId: "copilot_readFile", track: "tool" } },
+		{ ...activity("proposal", "copilot.toolCall", 1, 3), attributes: timing, endpoints: [endpoint("p", "proposal", 1)] },
+		{ ...activity("mismatch", "copilot.toolCall", 1, 4), attributes: timing, endpoints: [endpoint("p2", "proposal", 1)] },
+		{ ...activity("card", "tool", 1, 3), attributes: { toolId: "copilot_readFile", track: "tool" },
+			endpoints: [endpoint("card", "observation", 1, { action: "file.read" })] },
 		activity("vitest", "command", 2, 5),
 	]);
 	const axis = axisFor(data);
 	const result = tracks(data, axis, { tracks: [{ id: "tests", title: "测试命令", type: "span", kind: "command" }] });
-	assert.deepEqual([...axis.timingSources], [["proposal", "card"]]);
-	assert.deepEqual(result.find(t => t.key === "model")!.entries.map(e => e.id), ["mismatch"]);
+	assert.deepEqual(axis.points.get("proposal"), [1, 1]);
+	assert.deepEqual(result.find(t => t.key === "proposal.tool")!.entries.map(e => e.id), ["proposal", "mismatch"]);
 	assert.deepEqual(result.find(t => t.visual === "file")!.entries.map(e => e.id), ["card"]);
 	assert.equal(result.find(t => t.key === "ext.tests")?.title, "测试命令");
 	const sequence = axisFor(data, "sequence");
-	assert.equal(sequence.timingSources.size, 0);
+	assert.equal(sequence.targets.size, 4);
 	assert.deepEqual(tracks(data, sequence).find(t => t.key === "model")!.entries.map(e => e.id), ["proposal", "mismatch"]);
 });
 

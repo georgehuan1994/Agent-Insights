@@ -2,12 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IEntryPoint, ISessionDescriptor } from "@agent-insights/sdk";
-import { validateSessions } from "./contract.js";
-import { identity, IndexStore, readings, safe } from "./index-store.js";
+import { ContractError, type IEntryPoint, type ISessionDescriptor } from "@agent-insights/sdk";
+import { identity, IndexStore, readings } from "./index-store.js";
+import { jointProjection } from "./joint.js";
+import type { IProjection } from "./projection.js";
+import { visibleRecord } from "./redact.js";
 import { changed, editorLocation, type TStamps } from "./resources.js";
-import { run, type IInstallation, type IManifest, type IReport } from "./process.js";
-import type { ICatalog, TChanges, IDetail, IOverview, IPluginInfo, ISessionRow, ISnapshot } from "./protocol.js";
+import { BuildError, run, type IInstallation, type IManifest, type IReport } from "./process.js";
+import type { IBuildStatus, ICatalog, TChanges, IDetail, IOverview, IPluginInfo, ISessionRow, ISnapshot } from "./protocol.js";
 
 /** 已启用插件的本次发现结果 */
 interface ISource {
@@ -114,17 +116,14 @@ function supports(a: IManifest, b: IManifest, name: string) {
 }
 
 /**
- * 生成可安全经过目录遮盖规则的会话入口，兼容已保存的工作台链接
+ * 根据完整来源范围生成固定格式的浏览器入口键，隐藏宿主绑定的绝对路径
  * @param plugin 数据来源插件标识
  * @param root 已发现会话的实际数据根目录
  * @param session 插件给出的逻辑会话标识
  * @param entry 可打开的分支标识
  */
 export function entryKey(plugin: string, root: string, session: string, entry: string) {
-	// 仅当摘要偶然符合凭据格式时改用十六进制，避免公开目录和私有入口表使用不同的键
-	const digest = createHash("sha256").update(JSON.stringify([plugin, root, session, entry])).digest();
-	const key = digest.toString("base64url");
-	return safe(key) === key ? key : digest.toString("hex");
+	return createHash("sha256").update(JSON.stringify([plugin, root, session, entry])).digest("base64url");
 }
 
 /** 管理目录代次、不可变快照及跨来源关联的本机工作区 */
@@ -138,8 +137,20 @@ export class Workspace {
 	/** 各入口最近发布的版本 */
 	private readonly latest = new Map<string, ICached>();
 
+	/** 只保留最近一对显式打开的版本，避免为目录中所有组合常驻构图 */
+	private joint?: {
+		/** 两个快照按查询顺序组成的键 */
+		key: string;
+
+		/** 两边本地投影之外的联合索引 */
+		value: IProjection;
+	};
+
 	/** 正在构建的快照 */
 	private readonly builds = new Map<string, ITask>();
+
+	/** 仅保留本次目录中每个入口最后一次构建的状态 */
+	private readonly progress = new Map<string, IBuildStatus>();
 
 	/** 本轮无法打开的关联方，防止不断重试 */
 	private readonly failures = new Set<string>();
@@ -185,7 +196,9 @@ export class Workspace {
 		this.controller.abort();
 		for (const task of this.builds.values()) task.controller.abort();
 		this.builds.clear();
+		this.progress.clear();
 		this.latest.clear();
+		this.joint = undefined;
 		this.failures.clear();
 	}
 
@@ -219,34 +232,26 @@ export class Workspace {
 		for (const source of this.sources) {
 			const start = performance.now();
 
-			// 各数据根使用独立的只读服务，同一路径只扫描一次
-			const { additionalRoots = [], ...config } = source.config;
-			const roots = new Set([config.root, ...additionalRoots]);
-			const jobs = Array.from(roots, async root => ({ root, report: await run({ ...config, root }, signal, this.worker) }));
-			void Promise.allSettled(jobs).then(results => {
+			// 所有授权根交给同一个插件上下文，缺失的可选根由发现结果单独报告
+			void run(source.config, signal, this.worker).then(report => {
 				if (signal.aborted) return;
-				const available = results.flatMap(r => r.status === "fulfilled" ? [r.value] : []);
-				const partial = available.length !== results.length;
-				const missing = available.every(item => item.report.missing);
-				if (partial && missing) throw new Error("数据根读取失败");
-
-				// 按插件合并目录，跨根重名的会话仍须由插件提供可区分的标识
-				const { meta } = available[0]!.report;
-				const { id, name, version, diagnostic, contributes, translations } = meta;
-				if (this.sources.some(s => s !== source && s.meta?.id === id)) throw new Error("插件标识冲突");
-				for (const { root, report } of available) {
-					for (const session of report.sessions) source.sessions.set(session, root);
-				}
-				if (available.length > 1) validateSessions([...source.sessions.keys()]);
+				const { meta, missing, unavailable } = report;
+				const { id, name, version, diagnostic, contributes } = meta;
+				if (this.sources.some(s => s !== source && s.meta?.id === id)) throw new ContractError("plugin.identity");
+				for (const session of report.sessions) source.sessions.set(session, source.config.root);
 				source.meta = meta;
-				source.info = { id, name, version, diagnostic, contributes, translations, status: missing ? "missing" : "ready",
-					message: partial ? "部分数据根读取失败" : undefined,
+				source.info = { id, name, version, diagnostic, contributes, status: missing ? "missing" : "ready",
+					messages: meta.declaration.messages, unavailable: unavailable?.length ? unavailable : undefined,
 					count: source.sessions.size, elapsed: Math.round(performance.now() - start) };
 				this.project();
-			}).catch(() => {
+			}).catch(error => {
 				if (signal.aborted) return;
 				source.info.status = "error";
-				source.info.message = "目录读取失败，请检查数据根或运行 plugin check";
+				if (error instanceof ContractError) {
+					source.info.code = error.code;
+					source.info.args = error.args;
+				}
+				source.info.message = "source.directory";
 				source.sessions.clear();
 				this.project();
 			});
@@ -274,7 +279,10 @@ export class Workspace {
 			const verified = new Set(keys?.flatMap(k => source.meta?.provides?.includes(k.namespace) ? [...origins.get(identity(k)) ?? []] : []));
 			if (verified.size === 1) listed.client = [...verified][0];
 			for (const entry of entries) {
-				const key = entryKey(source.info.id, root, session.id, entry.id);
+				// 授权根影响入口身份，实际读取仍交给绑定主根及各命名根的同一个上下文
+				const name = "root" in entry && typeof entry.root === "string" ? entry.root : "default";
+				const identityRoot = name === "default" ? root : source.config.roots?.[name] ?? root;
+				const key = entryKey(source.info.id, identityRoot, session.id, entry.id);
 				const target = { source, root, session, entry, key };
 				this.targets.set(key, target);
 				listed.entries.push({ id: key, title: entry.title, titleMessage: entry.titleMessage });
@@ -290,11 +298,19 @@ export class Workspace {
 			sessions.push(listed);
 		}
 		sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-		this.catalog = safe({ sessions, plugins: this.sources.map(s => s.info) });
+		this.catalog = visibleRecord({ sessions, plugins: this.sources.map(s => s.info) });
 	}
 
 	/** 返回只含公开键的目录 */
 	list(): ICatalog { return this.catalog; }
+
+	/**
+	 * 查询入口进度，未开始时返回装载状态
+	 * @param key 宿主签发的入口键
+	 */
+	status(key: string) {
+		if (this.targets.has(key)) return this.progress.get(key) ?? { stage: "load", code: "build.load", args: {}, retryable: false };
+	}
 
 	/**
 	 * 获取一个已发布版本，已淘汰版本由 HTTP 层报告为失效
@@ -302,6 +318,7 @@ export class Workspace {
 	 */
 	get(id: string) {
 		const cached = this.cache.get(id);
+		if (cached && !cached.store.currentSchema()) return;
 		if (cached) cached.used = Date.now();
 		return cached;
 	}
@@ -311,7 +328,37 @@ export class Workspace {
 	 * @param cached 要检查的已发布版本
 	 */
 	stale(cached: ICached) {
-		return cached.generation !== this.generation || this.latest.get(cached.snap.entry) !== cached || changed(cached.stamps);
+		return cached.generation !== this.generation || this.latest.get(cached.snap.entry) !== cached || !cached.store.currentSchema() || changed(cached.stamps);
+	}
+
+	/**
+	 * 只为已打开且双方声明支持的会话建立联合索引，不更改任何一侧的本地统计
+	 * @param cached 调用方正在读取的快照
+	 * @param peerId 明确指定的第二个快照版本
+	 * @returns 过期或未经双方声明的关联不可用
+	 */
+	union(cached: ICached, peerId: string) {
+		const peer = this.get(peerId);
+		if (!peer || this.stale(cached) || this.stale(peer)) return;
+		const local = this.targets.get(cached.snap.entry);
+		const other = this.targets.get(peer.snap.entry);
+		const a = local?.source.meta, b = other?.source.meta;
+		if (!local || !other || !a || !b || a.id === b.id) return;
+		const keys = new Set(other.session.keys?.map(identity));
+		if (!local.session.keys?.some(k => keys.has(identity(k)) && supports(a, b, k.namespace))) return;
+
+		// 即使命中缓存也要先核验两个版本和目录授权，不能把历史会话挂到新版本
+		const key = JSON.stringify([cached.snap.id, peerId]);
+		if (this.joint?.key === key) return this.joint.value;
+		const left = cached.store.projection(), right = peer.store.projection();
+		if (!left || !right) return;
+		const manifests = new Map([[a.id, a], [b.id, b]]);
+		const value = jointProjection(left, right, a.id, b.id,
+			(source, ns) => !!manifests.get(source)?.provides?.includes(ns),
+			(source, ns) => !!manifests.get(source)?.consumes?.includes(ns));
+		if (this.stale(cached) || this.stale(peer)) return;
+		this.joint = { key, value };
+		return value;
 	}
 
 	/**
@@ -350,7 +397,11 @@ export class Workspace {
 		const target = this.targets.get(cached.snap.entry);
 		const evidence = cached.store.entity(id)?.evidence[index];
 		if (!target || !evidence || this.stale(cached)) return;
-		return editorLocation(target.root, cached.stamps, evidence.path, evidence.line);
+		// 根别名只从已核验的快照取值，目录绑定只允许来自此次安装配置
+		const alias = "root" in evidence ? evidence.root : "default";
+		const roots = target.source.config.roots;
+		const root = alias === "default" ? target.root : typeof alias === "string" && roots && Object.hasOwn(roots, alias) ? roots[alias] : undefined;
+		if (root) return editorLocation(root, cached.stamps, evidence.path, evidence.line);
 	}
 
 	/**
@@ -380,14 +431,29 @@ export class Workspace {
 		const start = performance.now();
 		const id = randomUUID();
 		const file = join(this.folder, id + ".sqlite");
-		const { count, stamps, version } = await run({ ...target.source.config, root: target.root, entry: target.entry, file }, signal, this.worker);
-		signal.throwIfAborted();
-		if (!version) throw new Error("数据根已失效");
-		const snap = { id, entry: target.key, count, elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size };
+		this.progress.delete(target.key);
+		const report = await run({ ...target.source.config, root: target.root, entry: target.entry, file, snapshotId: id }, signal, this.worker, {
+			progress: status => {
+				if (!signal.aborted && status.stage !== "ready") this.progress.set(target.key, status);
+			},
+		}).catch(error => {
+			if (error instanceof BuildError && this.builds.get(target.key)?.controller.signal === signal) this.progress.set(target.key, error.status);
+			throw error;
+		});
+		const { count, stamps, version, metrics } = report;
+		if (signal.aborted || !version) {
+			rmSync(file, { force: true });
+			signal.throwIfAborted();
+			throw new BuildError("read", "source.changed");
+		}
+		const snap = { id, entry: target.key, count, hasMessages: report.hasMessages,
+			elapsed: Math.round(performance.now() - start), created: Date.now(), resources: stamps.size, metrics };
 		const cached: ICached = { snap, file, stamps, store: new IndexStore(file), bytes: statSync(file).size, used: Date.now(),
 			version, checked: { entry: target.entry, stamps, result: { changed: false } },
 			generation: this.generation, readers: 0, analyses: new Map() };
+		this.joint = undefined;
 		this.latest.set(target.key, cached);
+		this.progress.set(target.key, { stage: "ready", code: "build.ready", args: {}, retryable: false, metrics });
 		this.cache.set(id, cached);
 		this.failures.delete(target.key);
 		this.prune(cached);
@@ -397,29 +463,55 @@ export class Workspace {
 	/**
 	 * 首次查询时按快照派发独立分析，故障作为局部诊断返回
 	 * @param cached 读取中的版本
+	 * @param compact 是否只读取首屏摘要
 	 */
-	summary(cached: ICached): IOverview {
-		const result = cached.store.summary();
-		const current = () => this.latest.get(cached.snap.entry) === cached && cached.generation === this.generation;
-		if (current()) {
-			result.pending = this.sources.some(s => s.info.status === "loading");
-			for (const { config, meta } of this.sources) {
-				if (!meta?.analyzer || cached.analyses.has(meta.id)) continue;
-				cached.analyses.set(meta.id, undefined);
-				cached.readers++;
-				void run({ ...config, input: cached.file }, this.controller.signal, this.worker).then(report => {
-					if (current()) cached.analyses.set(meta.id, report.analysis ?? {});
-				}).catch(() => {
-					if (current()) cached.analyses.set(meta.id, { diagnostics: [{ message: meta.id + " 分析失败", severity: "warning" }] });
-				}).finally(() => { cached.readers--; });
-			}
-		}
+	summary(cached: ICached, compact = false): IOverview {
+		const result = cached.store.summary(compact);
+		if (compact) return result;
+		result.pending = this.startAnalysis(cached);
 		for (const analysis of cached.analyses.values()) {
-			if (!analysis && current()) result.pending = true;
-			if (analysis?.measurements) result.measurements = result.measurements.concat(readings(analysis.measurements));
+			if (analysis?.measurements) result.measurements = result.measurements.concat(analysis.measurements);
 			if (analysis?.diagnostics) result.diagnostics = result.diagnostics.concat(analysis.diagnostics);
 		}
 		return result;
+	}
+
+	/**
+	 * 完整概览和单项详情共用同一批分析任务，任务结束后集中确定读数口径
+	 * @param cached 分析器持有的快照及已完成的报告
+	 * @returns 是否需要等待本版分析，已过期的版本不再调度
+	 */
+	private startAnalysis(cached: ICached) {
+		const current = () => this.latest.get(cached.snap.entry) === cached && cached.generation === this.generation;
+		if (current()) {
+			const owner = this.targets.get(cached.snap.entry)?.source;
+			for (const source of this.sources) {
+				const { config, meta } = source;
+				// 附带分析器只处理自身来源，独立分析器只接收能够完整表达的同协议快照
+				if (!meta || cached.analyses.has(meta.id)
+					|| !(meta.analyzer || meta.analyzeOwn && source === owner)) continue;
+				cached.analyses.set(meta.id, undefined);
+				cached.readers++;
+				void run({ ...config, input: cached.file, snapshotId: cached.snap.id }, this.controller.signal, this.worker).then(report => {
+					if (!current()) return;
+					const analysis = report.analysis ?? {};
+					// 同名诊断键由实际运行的分析器提供，不能沿用来源插件的词典
+					for (const item of analysis.diagnostics ?? []) {
+						if (item.messageRef) item.messageRef = { ...item.messageRef, plugin: meta.id };
+					}
+					if (analysis.measurements) analysis.measurements = readings(analysis.measurements);
+					cached.analyses.set(meta.id, analysis);
+				}).catch(error => {
+					const failure: IOverview["diagnostics"][number] = { message: "analysis.failed", analysisFailure: meta.id, severity: "warning" };
+					if (error instanceof ContractError) {
+						failure.code = error.code;
+						failure.args = error.args;
+					}
+					if (current()) cached.analyses.set(meta.id, { diagnostics: [failure] });
+				}).finally(() => { cached.readers--; });
+			}
+			return this.sources.some(s => s.info.status === "loading") || [...cached.analyses.values()].some(item => !item);
+		}
 	}
 
 	/**
@@ -428,6 +520,7 @@ export class Workspace {
 	 * @param signal 当前阅读请求的生命周期
 	 */
 	async open(key: string, signal?: AbortSignal) {
+		signal?.throwIfAborted();
 		const target = this.targets.get(key);
 		if (!target) throw new Error("入口无效");
 		const cached = this.latest.get(key);
@@ -445,13 +538,17 @@ export class Workspace {
 		}
 		const shared = task;
 		shared.active++;
-		const release = () => { if (--shared.active === 0) shared.controller.abort(); };
-		signal?.addEventListener("abort", release, { once: true });
-		try {
-			return await shared.promise;
-		} finally {
-			signal?.removeEventListener("abort", release);
-		}
+		if (!signal) return shared.promise;
+
+		// 单个读取者可以立即退出，最后一个读取者退出时才取消共享进程
+		return new Promise<ISnapshot>((resolve, reject) => {
+			const release = () => {
+				if (--shared.active === 0) shared.controller.abort();
+				reject(signal.reason);
+			};
+			signal.addEventListener("abort", release, { once: true });
+			void shared.promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", release));
+		});
 	}
 
 	/**
@@ -459,21 +556,27 @@ export class Workspace {
 	 * @param cached 选中对象所在的版本
 	 * @param id 对象标识
 	 * @param before 是否检查执行前的状态
+	 * @param compact 是否推迟读取完整材料和跨来源关联
 	 */
-	inspect(cached: ICached, id: string, before: boolean): IDetail | undefined {
-		const entity = cached.store.entity(id);
-		if (!entity) return;
-		const result: IDetail = { entity, state: cached.store.state(entity, before), related: [], pending: false };
+	inspect(cached: ICached, id: string, before: boolean, compact = false): IDetail | undefined {
+		const result = cached.store.detail(id, before, compact, cached.snap.count > 2000);
+		if (!result || compact) return result;
+		const { entity } = result;
 
-		// 工具返回可能没有跨来源关联键，先从当前快照补充已配对请求的脱敏参数
-		if (entity.kind === "tool.result") result.request = cached.store.request(id);
+		// 已展开的分页详情补齐分析器的读数，不把整个概览传给检查器
+		if (result.materials) {
+			result.pending = !!this.startAnalysis(cached);
+			for (const analysis of cached.analyses.values()) {
+				for (const row of analysis?.measurements ?? []) if (row.subject === id) result.materials.measurements.push(row);
+			}
+		}
 
 		// 跨来源核对依赖对方支持的关联键，旧快照仍可查看自身记录
 		const local = this.targets.get(cached.snap.entry);
 		const keys = cached.store.keys(id);
 		if (!keys.length) return result;
-		if (!local || this.stale(cached)) return { ...result, notice: "已保留原快照，请刷新后核对关联" };
-		result.pending = this.sources.some(s => s.info.status === "loading");
+		if (!local || this.stale(cached)) return { ...result, notice: "snapshot.stale" };
+		result.pending ||= this.sources.some(s => s.info.status === "loading");
 		const candidates = new Set((local.session.keys ?? []).flatMap(k => this.peers.get(identity(k)) ?? []));
 		let executions = 0;
 		for (const peer of candidates) {
@@ -481,7 +584,7 @@ export class Workspace {
 			const usable = keys.filter(k => supports(local.source.meta!, peer.source.meta!, JSON.parse(k)[0]));
 			if (!usable.length) continue;
 			if (this.failures.has(peer.key)) {
-				result.notice = "部分关联来源读取失败，可刷新目录重试";
+				result.notice = "association.partial";
 				continue;
 			}
 			const other = this.latest.get(peer.key);

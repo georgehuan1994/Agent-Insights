@@ -1,3 +1,4 @@
+import { workbenchQuery } from "../../../packages/engine/workbench-query.js";
 import { DemoReader } from "./reader.js";
 import type { IQueryReply, IQueryRequest } from "./protocol.js";
 
@@ -11,11 +12,11 @@ const pending = new Map<number, AbortController>();
  */
 async function load(request: IQueryRequest) {
 	const response = await fetch(request.url);
-	if (!response.ok) throw new Error("演示会话加载失败");
+	if (!response.ok) throw new Error("demoLoadFailed");
 	const data = await response.arrayBuffer();
 	const hash = await crypto.subtle.digest("SHA-256", data);
 	const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
-	if (digest !== request.digest) throw new Error("演示数据已更新，请刷新页面");
+	if (digest !== request.digest) throw new Error("demoUpdated");
 	return DemoReader.open(new Uint8Array(data));
 }
 
@@ -33,11 +34,15 @@ async function query(request: IQueryRequest, signal: AbortSignal) {
 	signal.throwIfAborted();
 	const { params } = request;
 	switch (request.endpoint) {
-		case "summary": return reader.summary();
-		case "events": return reader.page(params.q ?? "", Number(params.offset ?? 0), Number(params.limit ?? 500), signal);
+		case "summary": return reader.summary(params.compact === "1");
+		case "timeline": case "events": case "statistics": {
+			const { visibleRows, ...query } = params;
+			return workbenchQuery(reader, request.endpoint, new URLSearchParams(query), signal, request.count,
+				visibleRows ? JSON.parse(visibleRows) : undefined);
+		}
 		case "inspect": return reader.inspect(params.entity ?? "", params.side === "before");
 		case "revision": return reader.revision(params.id ?? "");
-		default: throw new Error("未知演示查询");
+		default: throw new Error("demoUnsupported");
 	}
 }
 
@@ -53,9 +58,11 @@ globalThis.onmessage = async ({ data }: MessageEvent<IQueryRequest | number>) =>
 	const reply: IQueryReply = { id };
 	try {
 		reply.result = await query(data, controller.signal);
-		if (reply.result === undefined) reply.error = "找不到演示记录";
+		if (reply.result === undefined) reply.error = "demoNotFound";
 	} catch (cause) {
-		reply.error = cause instanceof Error ? cause.message : "演示查询失败";
+		// Worker 只传递可识别的稳定原因码，主界面在当前地区下生成文案
+		const code = cause instanceof Error ? cause.message : undefined;
+		reply.error = code === "demoLoadFailed" || code === "demoUpdated" || code === "demoUnsupported" ? code : "demoQueryFailed";
 	} finally {
 		pending.delete(id);
 		if (!controller.signal.aborted) postMessage(reply);

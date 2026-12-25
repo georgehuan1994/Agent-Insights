@@ -1,6 +1,7 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { translations } from "./translations.js";
-import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { localized, translations } from "./translations.js";
+import { semantics } from "./semantics.js";
+import { defineProduct, type ISourceDecoder, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
 import { observe } from "./observe.js";
 import { identifier, protectLine } from "./payload.js";
@@ -149,7 +150,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 	for (const [session, items] of files) {
 		const id = "changes~" + session;
 		yield { id, title: "文件追踪 · " + session, diagnostic: "files", client: "UED", updatedAt: Math.max(...items.map(file => file.mtime)),
-			titleMessage: { key: "trackedSession", defaultMessage: "文件追踪 · {session}", args: { session } },
+			titleMessage: { key: "trackedSession", args: { session } },
 			entries: [{ id, data: { session, files: items.map(file => file.key) } }] };
 	}
 }
@@ -172,7 +173,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 			}
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ message: "无法读取会话历史", evidence: [{ path }] });
+			trace.diagnostics.push({ ...localized("message", "unableToReadSessionHistory"), evidence: [{ path }] });
 		}
 	}
 	for (const path of entry.resource ? [entry.resource] : Array.isArray(data?.logs) ? data.logs : []) {
@@ -180,7 +181,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 			observe(trace, path, await ctx.files.text(path), entry.resource ? undefined : entry.id);
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ message: "无法读取窗口日志", evidence: [{ path }] });
+			trace.diagnostics.push({ ...localized("message", "unableToReadWindowLog"), evidence: [{ path }] });
 		}
 	}
 	for (const path of Array.isArray(data?.files) ? data.files : []) {
@@ -188,22 +189,25 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 			await changes(trace, ctx, path, String(data?.session));
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ message: "无法验证变更索引", evidence: [{ path }] });
+			trace.diagnostics.push({ ...localized("message", "unableToVerifyChangeIndex"), evidence: [{ path }] });
 		}
 	}
 	yield trace;
 }
 
-export default definePlugin({
-	id: "ued", name: "UED", version: pluginPackage.version, apiVersion: 1, diagnostic: true, source: { discover, open },
+export const decoder = {
+	id: "ued", name: "UED", version: pluginPackage.version, diagnostic: true, source: { discover, open },
 	consumes: ["claude.session", "claude.tool", "claude.message", "codex.session", "codex.tool", "codex.message", "codex.item"],
 	translations,
 	contributes: {
-		fields: ["method", "channel", "session", "inner", "toolCallId", "messageId", "origin"].map(id => ({ id, title: id, type: "string", searchable: true })),
-		metrics: [{ id: "context.tokens", title: "宿主上下文", mode: "gauge", unit: "token", aggregation: "last" }],
-		tracks: [{ id: "permission", title: "权限", kind: "permission", type: "event" },
-			{ id: "usage", title: "上下文", type: "counter", metric: "context.tokens" }],
-		columns: [{ id: "method", title: "ACP 方法", field: "method" }],
-		inspectors: [{ id: "acp", title: "宿主关联", type: "properties", fields: ["channel", "session", "inner", "toolCallId", "messageId", "origin"] }],
+		fields: (["method", "channel", "session", "inner", "toolCallId", "messageId", "origin"] as const)
+			.map(id => ({ id, ...localized("title", id), type: "string", searchable: true })),
+		metrics: [{ id: "context.tokens", ...localized("title", "hostContext"), mode: "gauge", unit: "token", aggregation: "last" }],
+		tracks: [{ id: "permission", ...localized("title", "permission"), kind: "permission", type: "event" },
+			{ id: "usage", ...localized("title", "context"), type: "counter", metric: "context.tokens" }],
+		columns: [{ id: "method", ...localized("title", "acpMethod"), field: "method" }],
+		inspectors: [{ id: "acp", ...localized("title", "hostRelations"), type: "properties", fields: ["channel", "session", "inner", "toolCallId", "messageId", "origin"] }],
 	},
-});
+} satisfies ISourceDecoder;
+
+export default defineProduct(decoder, semantics);

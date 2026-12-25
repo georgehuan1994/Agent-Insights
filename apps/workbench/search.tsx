@@ -28,6 +28,7 @@ export interface ISearchContext {
  */
 function matchLabel(field?: string) {
 	switch (field) {
+		case "visible": return tr("web.visibleHit", "显示摘要", "Displayed summary");
 		case "command": case "input": case "output": case "text": case "title": case "arguments":
 		case "error": case "evidence": case "toolName": case "preview": case "track": return w(field);
 		case "stdout": return w("standardOutput");

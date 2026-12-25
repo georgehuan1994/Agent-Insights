@@ -45,9 +45,10 @@ Personal sessions open in “Conversation” at the first message of the main th
 
 - Search previews of questions and replies in the **Message list**. Select “Include progress” to include the assistant’s progress messages from the conversation. The timeline marks user messages with ◆ and assistant messages with ●. Click overlapping markers to choose a message.
 - As you scroll through **Conversation**, the current question and latest assistant message stay at the top once their headings scroll out of view. Click either preview to jump back to the message.
-- Expand an **activity group** between messages to see commands, tool calls, and subagent records. A tool request and its uniquely matched result appear together. Click the title to inspect the request or “Result” below it to inspect the response. Collapsing the group keeps the selected activity in the inspector.
-- **Events** opens in **Operations**, ordered by start time. Each request shares a row with its uniquely matched response. The result column shows one detail, such as the lines read, match count, or current task status. A check mark indicates success when there’s no summary. Errors appear directly in the row. Click a result or check mark to inspect the response, or expand the row to compare timestamps, record numbers, and summaries.
-- Switch to **Sequence** to check which concurrent call finished first. Each request ↗ and its response ↙ appear on separate rows with the same request number. Switching views keeps your selection. Use the tree view button to inspect parent and child events or collapse the activities following a message.
+- Expand an **activity group** between messages to see commands, tool calls, and subagent records. You can expand a request to inspect its linked attempts and responses. Click the title to inspect the request or “Result” below it to inspect the response. Collapsing the group keeps the selected activity in the inspector.
+- **Events** opens in **Operations**, ordered by start time. A row groups a request with the attempts and responses linked to it. The result column shows one detail, such as the lines read, match count, or current task status. A check mark indicates success when there’s no summary. Errors appear directly in the row. Click a result or check mark to inspect the response, or expand the row to compare timestamps, record numbers, and summaries.
+- Switch to **Sequence** to check which concurrent call finished first. Each source record has one row. Requests and responses in the same record remain individually selectable. Switching views keeps your selection. Use the tree view button to inspect parent and child events or collapse the activities following a message.
+- Switch to **Executions** to see documented attempts. If an attempt fails and a later attempt succeeds under the same request, `executionStatus:failed` finds the failed attempt. Use “Scope and grouping” to select a history or participant, or to separate inferred links.
 
 In “Conversation” and “Operations”, consecutive auxiliary records such as token balance reminders stay collapsed until you expand them or a search matches them. Full paths wrap below the action. Common commands and simple combinations show a summary and a one-line preview. For example, `git diff --stat` appears as “View file statistics for unstaged changes”. “Agent description” identifies a summary supplied by the assistant. Click “Expand” beside a long command to check the recorded command in place.
 
@@ -63,13 +64,13 @@ In “TAA ghosting when the render resolution changes”, press `Ctrl+F` and try
 | --- | --- |
 | `command:python3` | The `Bash` request that calculates the sampling offset |
 | `output:-320` | The result containing `[-320, -180]` |
-| `command:python3 output:-320` | The request and result for the same call appear together and count as one match. Navigation takes you to the result. |
+| `command:python3 output:-320` | Two matches for the same call, one in the request containing `python3` and one in the result containing `-320` |
 
-Press `Enter` to jump to the result, then click “View details” to check the command that calculated the offset. Close the details panel and replace `python3` with `ctest`, keeping `output:-320`. The terms now occur in different calls, so the match count should drop to 0.
+Press `Enter` to switch between the request and the result. The list counts one operation and opens on the result, the second of two matching endpoints. Click “View details” to check the command that calculated the offset. Close the details panel and replace `python3` with `ctest`, keeping `output:-320`. The terms now occur in different calls, so the match count should drop to 0.
 
 [Try activity search](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search)
 
-A keyword found only in the input matches the request. A keyword found only in the output matches the result. If each record matches on its own, as when you search for the tool name `Bash`, each counts separately. The workbench counts a pair as one match only when the request and result of the same call must be combined to match all keywords. Both records must also pass the type, status, selected range, and “Issues only” filters.
+A keyword found only in the input matches the request. A keyword found only in the output matches the result. A combined query can match fields across records that belong to the same confirmed call. The counter uses the selected view’s unit. This example counts as one operation or two chronological records. The execution view counts only attempts supported by execution evidence.
 
 ### Read matches in context
 
@@ -112,17 +113,21 @@ In the TAA session, search for `command:ctest` to find the same test command bef
 3. “Details” shows the comparison automatically. In “Evidence”, click “Compare” to review differences in duration, attributes, and output. Use the back button to return to “Evidence” and continue checking the source.
 4. Clear the filter and switch to “Files”. Select the relevant path and version, then inspect “Diff”, “Before”, and “After”. If the content is redacted or a full version is unavailable, check the edit description and file evidence.
 
+The file list distinguishes request targets from confirmed effects. Search for `effect:read file:TAAHistory.hlsli` and open “Files” to check the returned range. Click the effect to see the record that confirms the read. Baselines and snapshots have separate entries, so a file may have more versions than edits.
+
 The following filters apply to the separate [SDK tutorial](architecture/plugin-development.md#第一次调试), “Fix the picking offset at negative coordinates” (修复负坐标下的拾取偏移). Run `pnpm dev plugin dev ./examples/my-agent` from the source repository to open it. Each grid cell is 32 pixels wide. A point at x = −33 incorrectly selects column −1. Check how the rounding method changed between the two test runs.
 
 Activity filters support multiple conditions. Separate them with spaces to require all of them. Enclose phrases containing spaces in double quotes.
 
 | Goal | Example filter |
 | --- | --- |
-| Find failed activities that took more than two seconds | `status:failed duration:>2s` |
-| Show only the successful grid test run | `type:command status:success "vitest run grid"` |
+| Find failed attempts that ran for more than two seconds | `executionStatus:failed executionDuration:>2s` |
+| Show only the successful grid test run | `executionStatus:success command:vitest` |
 | Find tool calls by the review subagent | `agent:review type:tool` |
-| Find edits to the grid picking logic | `file:src/grid.ts` |
-| Locate the failed command recorded on line 5 | `demo.log:5` |
+| Find edits to the grid picking logic | `effect:modify file:src/grid.ts` |
+| Locate the failed attempt in the second batch | `demo.log:2 executionStatus:failed` |
+
+This sample records execution times and lacks separate request and receipt timestamps. Use `executionDuration:` for the duration of one attempt, `duration:` for the time between a request and its unique terminal response, and `reportedDuration:` for a value supplied by the source. Choose “Find localized summaries” in “Scope and grouping” to search generated text. This search updates when you change languages.
 
 When you see “Source changed”, the page still shows the original snapshot. Click “Reload” to see the latest records.
 
@@ -132,7 +137,7 @@ In local mode, you can open a text source file in VS Code if it hasn’t changed
 
 [Open the full demo](https://georgehuan1994.github.io/Agent-Insights/demo/) and find the purple `Explore` bar in the TAA session. Click one of the short bars inside it to inspect a call made by the subagent. Check the file and command tracks to see when the main assistant runs `CaptureProbe` and reads the frame capture.
 
-When a uniquely matched response arrives at the recorded end of a tool call, a dot marks the end of its bar. Click the bar to inspect the request and the dot to inspect the response. If they’re too close together, choose from the list. A response confirming the start of a background task appears separately. The sequence axis keeps requests and responses at their original positions.
+A request bar extends from submission to the unique terminal response on the same channel. Click the dot at its end to inspect the response. Execution attempts use their own start and end times. A single known timestamp appears as a point. Intermediate responses and host observations also have their own markers. Choose from the list when several markers overlap.
 
 The compact timeline groups overlapping subagents. Choose “Enlarge timeline panel” to give each one a separate row. “Restore timeline panel” returns to the previous height. Both actions keep your selection, bookmarks and visible time range.
 
@@ -142,7 +147,9 @@ If the session only has output counts, the track starts on output. Zero is a val
 
 When you zoom out, each stacked column totals the recorded increments over one interval. Green shows the main assistant’s contribution and purple shows the subagents’ share. Click a stack to inspect individual contributions and their sources.
 
-Hold `Shift` and drag on the timeline to select a range. Switch to “Statistics” to see the activity breakdown and usage. “Combined intervals” counts overlapping time only once. “Total duration” includes nested and parallel intervals, so it can exceed elapsed time. If timestamps are missing, switch to “Sequence” to locate events by number. This view makes no assumptions about duration.
+Hold `Shift` and drag on the timeline to select a range. The range includes its start and excludes its end. A response outside the range can still confirm a request inside it and appears as context. In “Statistics”, expand “Request success rate” to inspect the numerator, denominator and exclusions. Click a member to open the request. If no independent execution evidence is available, the number of executions is unknown.
+
+For each clock, work time adds up the portions of executions inside the range. Busy time counts overlaps once. Record spans also include nested activities and host observations. If timestamps are missing, use the sequence axis to locate events by number.
 
 In both views, scroll to move up and down through tracks. To pan horizontally, hold `Shift` while scrolling, swipe sideways on a trackpad, drag the canvas horizontally, or drag the slider at the bottom. Hold `Ctrl` and scroll to zoom around the pointer.
 

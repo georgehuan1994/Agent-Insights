@@ -1,11 +1,22 @@
-import { pluginText, quantity, w } from "./messages.ts";
+import { pluginField, pluginText, quantity, w } from "./messages.ts";
 import { tr } from "../../packages/i18n/index.ts";
 import { commandText } from "./command-text.ts";
 import { receiptText } from "./receipt-text.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
+import { redactionMarker } from "../../packages/engine/redact.ts";
+import { primaryPoint } from "./operation-members.ts";
 
 /** 列表摘要和完整活动提供的标题字段，工具名仅在已核实的结果摘要中提供 */
-type TActivityName = Pick<IRow, "title" | "attributes" | "titleMessage" | "kind" | "toolName">;
+type TActivityName = Pick<IRow, "title" | "attributes" | "titleMessage" | "kind" | "toolName" | "endpoints" | "units">;
+
+/**
+ * 只为提议端加上原计划标记，不改变同行观察和回执的来源
+ * @param row 已核验的展示行
+ */
+function proposal(row: TActivityName) {
+	const action = row.endpoints?.find(item => item.role !== "receipt" && item.role !== "effect");
+	return (action ?? row.units?.[0])?.role === "proposal";
+}
 
 /**
  * 翻译插件提供的活动用途，保留配对和统计依赖的原始标题
@@ -16,10 +27,10 @@ function activityPurpose(row: TActivityName): string {
 	if (typeof name !== "string" || !name.trim()) return row.kind === "command" && !row.titleMessage ? row.title : pluginText(row.title, row.titleMessage);
 
 	// 先翻译工具用途，再由语言包决定结果标题的语序，后台启动有独立的回执标题
-	const title = pluginText(name, row.titleMessage);
-	if (row.kind === "tool.result" && row.attributes?.sourceType === "tool_result" && !row.attributes.backgroundTask)
+	const title = pluginField(name, row.attributes?.displayNameKey);
+	if (row.kind === "tool.result" && !row.attributes?.backgroundTask)
 		return tr("web.toolResultTitle", "{tool}结果", "{tool} result", { tool: title });
-	if (row.kind === "copilot.toolCall")
+	if (proposal(row))
 		return tr("web.toolProposalTitle", "提议{tool}", "Proposed: {tool}", { tool: title });
 	return title;
 }
@@ -39,6 +50,8 @@ export function activityTitle(row: TActivityName): string {
  * @param row 当前活动，无需依赖原生调用名或其顺序
  */
 export function failureKey(row: IRow): string {
+	const point = primaryPoint(row);
+	if (point) return point.respondsTo ?? point.canonical;
 	const owner = row.attributes?.callEntity;
 	return typeof owner === "string" && owner ? owner : row.id;
 }
@@ -56,7 +69,7 @@ export function failuresIn(rows: IRow[]) {
 
 		// 仅命中回执时仍能跳转，调用本身可见时优先定位调用
 		const key = failureKey(row);
-		if (!targets.has(key) || key === row.id) targets.set(key, row);
+		if (!targets.has(key) || key === row.id || primaryPoint(row)?.canonical === key) targets.set(key, row);
 	}
 	const count = targets.size;
 	const label = count === matched.length ? quantity("issues", count) : quantity("issuesGrouped", count) + " · " + quantity("records", matched.length);
@@ -162,29 +175,34 @@ export function pinnedMessages(chat: IConversation, lines: IReadingLine[], heigh
  * @param row 已脱敏的活动摘要
  */
 export function messageRole(row: IRow) {
-	if (row.type === "observation" || row.title === "派发输入") return;
+	if (row.type === "observation" || row.message?.stage === "delegatedInput") return;
+	if (row.message) return row.message.speaker === "user" || row.message.speaker === "assistant" ? row.message.speaker : undefined;
 	if (row.kind === "message.user") return "user";
 	if (row.kind === "message.assistant") return "assistant";
 }
 
 /**
- * 识别 Copilot 的交付标记与 Claude Code 的排队补充
+ * 根据插件标记的发言阶段识别用户补充，旧记录沿用交付标记
  * @param row 已确认角色为用户的主线发言
  */
 function isSupplement(row: IRow) {
-	return row.attributes?.delivery === "steering" || row.title === "用户补充";
+	return row.message ? row.message.stage === "followUp" : !row.endpoints && row.attributes?.delivery === "steering";
 }
 
 /**
  * 按明确的来源标记说明发言阶段，缺失时保留角色
- * @param row 消息活动，Codex 的回复阶段取自属性而非宿主观察阶段
+ * @param row 已确认属于主线的消息活动
  */
 export function messageLabel(row: IRow): string {
 	switch (messageRole(row)) {
 		case "user":
 			if (isSupplement(row)) return w("followUp");
-			return row.title === "图片输入" ? w("userImageInput") : w("user");
+			return row.attributes?.inputKind === "image" ? w("userImageInput") : w("user");
 		case "assistant":
+			if (row.message?.stage === "progress") return w("assistantProgress");
+			if (row.message?.stage === "final") return w("assistantFinalAnswer");
+			if (row.message?.stage === "turnEnd") return tr("web.assistantTurnEnd", "助手 · 轮次结束", "Assistant · Turn end");
+			if (row.message || row.endpoints) return w("assistant");
 			switch (row.attributes?.phase) {
 				case "commentary": return w("assistantProgress");
 				case "partial_answer": return w("assistantPartialAnswer");
@@ -212,8 +230,10 @@ export function activityHeading(row: IRow): string | undefined {
 	if (command) {
 		const action = commandText(command);
 		const source = command.agent ? tr("web.agentDescription", "Agent 说明", "Agent description") : undefined;
-		const proposal = row.kind === "copilot.toolCall" ? tr("web.commandProposal", "提议", "Proposed") : undefined;
-		return [proposal, source, action].filter(Boolean).join(" · ");
+		const planned = proposal(row) ? tr("web.commandProposal", "提议", "Proposed") : undefined;
+		const note = command.inferredPurpose && tr("web.inferredProposalPurpose", "提议用途（推断关联）{purpose}",
+			"Proposed purpose (inferred link) {purpose}", { purpose: command.inferredPurpose });
+		return [planned, source, action, note].filter(Boolean).join(" · ");
 	}
 	if (!path && !pattern && !glob) return;
 
@@ -256,9 +276,9 @@ export function activityParts(row: IRow, chat?: IConversation) {
 
 	// 环境状态只在详情说明字段遮盖范围，列表为可核对的变更摘要留出空间
 	let protection = "";
-	if (a?.masked === true && source !== "world_state") {
-		protection = preview === "内容受保护" ? w("protectedContent") : w("redacted");
-		if (preview === "内容受保护" || preview === "已遮盖" || preview === "〔内容已遮盖〕") preview = "";
+	if (a?.masked === true && !a.stateDelta) {
+		protection = a.previewKey === "protectedContent" ? w("protectedContent") : w("redacted");
+		if (a.previewKey === "protectedContent" || preview === redactionMarker) preview = "";
 	}
 	return { source: source === title ? "" : source, title, role, child, preview, protection };
 }
@@ -284,7 +304,8 @@ export function processSummary(rows: IRow[]): string {
 	const other = new Set<string>();
 	for (const row of rows) {
 		// 返回活动会沿用对应命令或代理的轨道，折叠摘要只统计一次调用
-		if (row.kind === "tool.result" || row.kind === "copilot.editBoundary" || row.kind === "copilot.messageFragment") continue;
+		const point = primaryPoint(row);
+		if (row.auxiliaryKind || row.kind === "tool.result" || point?.role === "receipt" || point?.role === "effect") continue;
 		const title = oneLine(activityTitle(row));
 		const a = row.attributes;
 		const heading = activityHeading(row);
@@ -292,18 +313,18 @@ export function processSummary(rows: IRow[]): string {
 		else if (heading) actions.add(heading);
 		else if (row.kind === "command" || a?.track === "command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
 		else if (row.kind === "file") actions.add(a?.path ? w("file") + oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);
-		else if (row.kind === "copilot.textEditGroup" || row.kind === "copilot.notebookEditGroup") {
+		else if (typeof a?.editCount === "number") {
 			const file = typeof a?.resource === "string" ? oneLine(a.resource).split(/[\\/]/).at(-1) : undefined;
 			actions.add([title, file, typeof a?.editCount === "number" ? quantity("edits", a.editCount) : undefined].filter(Boolean).join(" · "));
 		}
 		else if (row.kind === "agent" || a?.track === "agent") {
 			if (agents.size < 2) agents.add(a?.activity === "started" ? w("delegateToSubagent") : title);
-		} else if (row.kind === "tool" && (row.previewMessages || a?.preview || !/^(exec|exec_command|工具调用)$/.test(title))) {
+		} else if (row.kind === "tool" && (row.previewMessages || a?.preview || a?.displayName || point?.action)) {
 			// 折叠后优先指出操作对象，展开时再展示调用协议
 			const { preview } = activityParts(row);
 			actions.add(preview ? title + " " + preview : title);
 		} else if (other.size < 3 && !["session", "turn"].includes(row.kind)) {
-			// 有中文用途的队列和状态记录按操作区分，保留 Codex 上下文原有的分组名称
+			// 有明确用途的队列和状态记录按操作区分，保留上下文原有的分组名称
 			const source = a?.sourceType;
 			if (row.kind === "context" && !a?.displayName) other.add(typeof source === "string" && source !== "message" ? oneLine(source) : title);
 			else {
@@ -369,7 +390,7 @@ function readingContext(row: IRow, scope: IScope, latest: Map<IRow | string, IRe
 	else if (role === "user") {
 		if (isSupplement(row)) context = { ...context, supplement: row };
 		else if (!scope.turn) context = { question: row };
-		else if (!context?.question || row.title !== "图片输入") context = { turn: scope.turn, question: row };
+		else if (!context?.question || row.attributes?.inputKind !== "image") context = { turn: scope.turn, question: row };
 	}
 
 	// 无轮次时只让当前提问及其后续发言更新来源前文，旧提问下迟到的记录保留自己的范围
@@ -406,10 +427,10 @@ export function conversation(rows: IRow[], byId: Map<string, IRow>, parent: Map<
 		let scope: IScope = current ? scopes.get(current.id)! : { source: path.at(-1)?.actor };
 		for (const part of path.reverse()) {
 			if (part.kind === "session") scope = { source: part.id, session: part, agent: scope.agent };
-			else if (part.kind === "agent" && !scope.agent) {
-				// Claude 的子代理日志独立追加在主流之后，沿已确认的包含关系回到派发工具所在的执行段
-				const dispatch = byId.get(parent.get(part.id) ?? "");
-				scope = { ...scope, agent: dispatch?.kind === "tool" ? dispatch.id : part.id };
+			else if ((part.kind === "agent" || part.delegatedBy) && !scope.agent) {
+				// 优先采用已确认的委派，缺少派发所在页时不把子流的消息认作主线
+				const dispatch = byId.get(part.delegatedBy ?? parent.get(part.id) ?? "");
+				scope = { ...scope, agent: dispatch && (part.delegatedBy || dispatch.kind === "tool") ? dispatch.id : part.id };
 			}
 			else if (part.kind === "turn") scope = { ...scope, turn: part };
 			else if (!scope.turn && messageRole(part) === "user" && !isSupplement(part)) scope = { ...scope, question: part };

@@ -1,9 +1,28 @@
-import type { ILocalizedMessage, TTranslations } from "@agent-insights/sdk";
+import { pluginLabels, type ILocalizedMessage, type TTranslations } from "@agent-insights/sdk";
+export { localizePreview } from "@agent-insights/sdk";
 
 // 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
 export const translations = {
 	numberedModelTurn: { zh: "模型轮次 {index}", en: "Model turn {index}" },
 	numberedRequest: { zh: "请求 {index}", en: "Request {index}" },
+	turnLabel: { zh: "轮次 {id}", en: "Turn {id}" },
+	proposalCount: { zh: "{count} 项提议", en: "Proposals: {count}" },
+	toolProposalCount: { zh: "{count} 项工具提议", en: "Tool proposals: {count}" },
+	inputCount: { zh: "输入 {count}", en: "Input: {count}" },
+	outputCount: { zh: "输出 {count}", en: "Output: {count}" },
+	cacheHitCount: { zh: "缓存命中 {count}", en: "Cache hits: {count}" },
+	requestedLimit: { zh: "请求上限 {count} 轮", en: "Requested turn limit: {count}" },
+	questionCount: { zh: "{count} 个问题", en: "Questions: {count}" },
+	replyCount: { zh: "{count} 条答复记录", en: "Answer records: {count}" },
+	statusChange: { zh: "{before} → {after}", en: "{before} → {after}" },
+	queueChange: { zh: "补充输入 · {before} → {after}", en: "Additional input · {before} → {after}" },
+	indexResponse: { zh: "索引记录的响应状态为{status}", en: "Response state in index: {status}" },
+	relatedQuestion: { zh: "{summary}。子代理归属来自同一交互标识的提问工具", en: "{summary} Subagent attribution comes from the question tool with the same interaction ID." },
+	relatedEdit: { zh: "{summary}。子代理归属来自同组编辑地址的委派标识", en: "{summary} Subagent attribution comes from the delegation ID on the same edit target." },
+	proposalInPreviousRequest: { zh: "{summary}。提议来自确认回复之前的请求，关联按会话、工具名称和调用标识推断", en: "{summary} The preceding request contains the proposal. The match uses session, tool name and call ID." },
+	cardInNextRequest: { zh: "{summary}。对应卡片保存在确认回复所在的下一请求中", en: "{summary} The next request contains the confirmation and the matching card." },
+	requiresExecutionEvidence: { zh: "{summary}。工具提议只表示模型发出请求，执行情况需核对工具记录", en: "{summary} A proposal records a request. Check the tool log for execution." },
+	missingStart: { zh: "{summary}。没有唯一的开始记录，无法确认耗时", en: "{summary} No unique start record is available to establish duration." },
 	inProgress: { zh: "进行中", en: "In progress" },
 	complete: { zh: "完成", en: "Complete" },
 	canceled: { zh: "已取消", en: "Canceled" },
@@ -143,6 +162,7 @@ export const translations = {
 	onlyTheRecognizedTypeAndLog: { zh: "仅保留可识别的事件类型和日志位置", en: "Only the recognized type and log location are shown." },
 	subagent: { zh: "子代理", en: "Subagent" },
 	permission: { zh: "权限 ·", en: "Permission ·" },
+	permissionKind: { zh: "权限 · {kind}", en: "Permission · {kind}" },
 	tool: { zh: "工具", en: "Tool" },
 	missingExecutionIdOrMultiplePending: { zh: "执行标识缺失或存在多个未完成的同名调用", en: "Missing execution ID or multiple pending calls with the same name" },
 	permissionResult: { zh: "权限结果", en: "Permission result" },
@@ -290,7 +310,7 @@ export const translations = {
 	unexpectedWorkbenchSnapshotVersionOnlyKnown: { zh: "工作台快照版本与已验证格式不同，仅解释已知字段", en: "Unexpected workbench snapshot version. Only known fields are interpreted." },
 	cannotRestoreEditState: { zh: "无法还原编辑状态", en: "Cannot restore edit state" },
 	cannotReadWorkbenchSnapshot: { zh: "无法读取工作台快照", en: "Cannot read workbench snapshot" },
-	invalidOperationOnThisLineOnly: { zh: "行操作无效，仅还原此前的有效前缀", en: "Invalid operation on this line. Only the valid prefix was restored." },
+	invalidOperationOnThisLineOnly: { zh: "第 {line} 行操作无效，仅还原此前的有效前缀", en: "Invalid operation on line {line}. Only the valid prefix was restored." },
 	missingInitialObject: { zh: "缺少初始对象", en: "Missing initial object" },
 	viewFileOrDirectory: { zh: "查看文件或目录", en: "View file or directory" },
 	editFile: { zh: "编辑文件", en: "Edit file" },
@@ -327,7 +347,33 @@ export const translations = {
 	permissionDecisionsDescribeAuthorizationSeeThe: { zh: "权限决定仅说明是否允许操作，实际执行结果由工具记录确认", en: "Permission decisions describe authorization. See the tool result for the outcome." },
 	subagentBoundariesAreMatchedByDispatch: { zh: "子代理按派发调用标识核对结束记录，父代理标识用于区分嵌套任务", en: "Subagent boundaries are matched by dispatch call ID. Parent IDs distinguish nested tasks." },
 	toolResult2: { zh: "记录工具返回的结果", en: "Tool result." },
+	progressExtra: { zh: "{count} 条附加进度", en: "{count} additional updates" },
+	editCount: { zh: "{count} 项编辑", en: "{count} edits" },
+	modificationCount: { zh: "{count} 处修改", en: "Changes: {count}" },
+	summaryRounds: { zh: "{count} 轮", en: "Turns: {count}" },
+	previousResourceCount: { zh: "{count} 项含原资源", en: "{count} with a previous resource" },
+	newResourceCount: { zh: "{count} 项含新资源", en: "{count} with a new resource" },
+	editEventNumber: { zh: "事件编号 {id}", en: "Event number {id}" },
+	retryCount: { zh: "{count} 次", en: "{count} retries" },
+	matchedOption: { zh: "后续请求对应第 {index} 项", en: "Subsequent request matches option {index}" },
+	cardTimer: { zh: "工具卡片计时 · {field}", en: "Tool card timing · {field}" },
+	verifiedHash: { zh: "已核验摘要 {hash}", en: "Verified digest {hash}" },
+	initialContentsFor: { zh: "初始内容 · {path}", en: "Initial contents · {path}" },
+	checkpointNumber: { zh: "检查点 {index}", en: "Checkpoint {index}" },
+	recentSnapshotFor: { zh: "最近快照 · {path}", en: "Recent snapshot · {path}" },
 } satisfies TTranslations;
+
+/**
+ * 从同一份语义引用生成固定检索字段，用户切换语言只重新求值展示字段
+ * @param key 已登记的局部模板名
+ * @param args 未格式化的标量或技术标识
+ */
+export function indexed(key: keyof typeof translations, args: Record<string, string | number>) {
+	return translations[key].zh.replace(/\{(\w+)\}/g, (_, name: string) => String(args[name]));
+}
+
+/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
+export const localized = pluginLabels(translations, "zh");
 
 /**
  * 引用由客户端按显示语言格式化的 Copilot 工具消息
@@ -335,5 +381,18 @@ export const translations = {
  * @param args 经过校验的工具读数或范围
  */
 export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
-	return { key, defaultMessage: translations[key].zh, args };
+	return { key, args };
+}
+
+/**
+ * 把补充说明与此前已声明的说明作为两层消息保留，固定索引中仍能搜索完整句子
+ * @param fields 当前活动属性
+ * @param key 含有 `{summary}` 占位符的补充说明键
+ */
+export function extendExplanation(fields: Record<string, unknown>, key: keyof typeof translations) {
+	if (typeof fields.explanationKey !== "string") return;
+	const summary = { key: fields.explanationKey, args: fields.explanationArgs };
+	fields.explanationArgs = { summary };
+	fields.explanationKey = key;
+	fields.explanation = translations[key].zh.replace("{summary}", () => String(fields.explanation));
 }

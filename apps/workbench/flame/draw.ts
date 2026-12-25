@@ -1,7 +1,16 @@
-import { tr } from "../../../packages/i18n/index.ts";
-import { tokenCount, w } from "../messages.ts";
+import { getLocale, number, tr } from "../../../packages/i18n/index.ts";
+import { quantity, tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameEntry, type IFlameTrack, type TFlameInterval } from "./contract.ts";
 import { buckets, failed, firstVisible, step, type IRowLayout, type ISpan } from "./layout.ts";
+
+/**
+ * 同时列出过程标记和唯一终回执，普通活动无标记
+ * @param entry 请求或执行条
+ */
+function markers(entry: IFlameEntry) {
+	if (!entry.result) return entry.markers ?? [];
+	return entry.markers ? [...entry.markers, entry.result] : [entry.result];
+}
 import type { IRegion } from "./hit-test.ts";
 
 /** 两套主题共用同一语义，文字和浅色背景上的颜色分别调整对比度 */
@@ -64,15 +73,30 @@ const small = '11px Consolas,"SFMono-Regular",monospace';
 const tokenFont = '10px Consolas,"SFMono-Regular",monospace';
 const sans = '12px "Segoe UI","Microsoft YaHei UI",sans-serif';
 
-// 所有用量柱复用英文紧凑格式，截断到当前精度，避免在单位边界提前进位
-const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", roundingMode: "trunc" });
+// 同一批用量柱复用格式器，避免在单位边界提前进位
+let options: Intl.NumberFormatOptions = { notation: "compact", roundingMode: "trunc" };
+let compactTokens: Intl.NumberFormat | undefined;
+let compactLocale = "";
+
+/**
+ * 切换用量刻度的格式选项并丢弃旧的数字格式器
+ * @param next 主页面使用的紧凑数值格式
+ */
+export function configureScale(next: Intl.NumberFormatOptions) {
+	options = next;
+	compactTokens = undefined;
+}
 
 /**
  * 缩写柱顶和刻度上的 Token 数，悬停明细仍显示完整读数
  * @param value 单次用量或区间合计，如 `22578` 显示为 `22k`
  */
 export function formatTokens(value: number) {
-	return compactTokens.format(value).replace("K", "k");
+	if (!compactTokens || compactLocale !== getLocale()) {
+		compactLocale = getLocale();
+		compactTokens = new Intl.NumberFormat(compactLocale, options);
+	}
+	return compactTokens.format(value);
 }
 
 /**
@@ -81,8 +105,9 @@ export function formatTokens(value: number) {
  * @param sequence 是否按顺序展示
  */
 export function formatTime(value: number, sequence: boolean) {
-	if (sequence) return "#" + Math.round(value);
-	return Math.abs(value) >= 1000 || !value ? +(value / 1000).toFixed(3) + " s" : +value.toFixed(2) + " ms";
+	if (sequence) return "#" + number(Math.round(value));
+	return Math.abs(value) >= 1000 || !value ? tr("web.seconds", "{n} s", "{n} s", { n: +(value / 1000).toFixed(3) }) :
+		tr("web.milliseconds", "{n} ms", "{n} ms", { n: +value.toFixed(2) });
 }
 
 /**
@@ -240,10 +265,10 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 			const { result, peak } = groups;
 
 			// 相邻缩放档位的峰值可能缩写相同，按完整数值更新刻度和悬停提示
-			const rangeLabel = "0–" + tokenCount.format(peak);
+			const rangeLabel = number(0) + "–" + tokenCount.format(peak);
 			if (scale && scale.title !== rangeLabel) {
 				scale.title = rangeLabel;
-				scale.textContent = "0–" + formatTokens(peak);
+				scale.textContent = number(0) + "–" + formatTokens(peak);
 			}
 
 			const bottom = top + h - 2;
@@ -292,16 +317,16 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					ctx.strokeStyle = colors.active;
 					ctx.strokeRect(a - 1.5, bottom - amount - 1.5, bw + 3, amount + 2);
 				}
-				const value = tokenCount.format(total);
+				const value = quantity("tokens", total);
 				drawn.push([a + bw / 2, amount, formatTokens(total), chosen]);
-				const range = sequence ? "#" + bin.start + "–" + Math.min(full[1], bin.start + size - 1) :
+				const range = sequence ? "#" + number(bin.start) + "–" + number(Math.min(full[1], bin.start + size - 1)) :
 					formatTime(bin.start - full[0], false) + "–" + formatTime(bin.end - full[0], false);
 				targets.push({
 					left: a - 2, right: a + bw + 2, top, bottom: top + h, entry, track,
 					candidates: multiple ? () => entries.slice(bin.first, bin.first + bin.count).map(e => e.id) : undefined,
 					detail: track.title + " · " + (multiple ? range + (sequence ? "" : " (" + formatTime(bin.end - bin.start, false) + ")") +
-						" · " + value + " Tokens · " + w("mainAssistant") + " " + tokenCount.format(bin.main) + " · " + w("subagent") + " " + tokenCount.format(bin.child) :
-						(entry.child ? w("subagent") : w("mainAssistant")) + " · " + value + " Tokens")
+						" · " + value + " · " + w("mainAssistant") + " " + tokenCount.format(bin.main) + " · " + w("subagent") + " " + tokenCount.format(bin.child) :
+						(entry.child ? w("subagent") : w("mainAssistant")) + " · " + value)
 				});
 			}
 
@@ -344,22 +369,23 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 		}
 
 		/**
-		 * 为可辨认的执行条登记独立末端，短条无法可靠分开两端时保留双方候选
+		 * 为每个阶段登记可独立选择的标记，短条无法可靠分开两端时保留双方候选
 		 * @param target 调用的可选区域
 		 * @param cy 条带中心的纵坐标，单位为 CSS 像素
 		 * @returns 文字标签需为标记预留的像素数
 		 */
 		function endpoint(target: IRegion, cy: number) {
-			const result = target.entry.result;
-			if (!result || result.start < lo || result.start > hi) return 0;
-			const px = x(result.start);
-			resultDot(result, cy);
-			target.endpoint = {
-				entry: result, parent: target.parent, track: target.track,
-				left: px - 4, right: px + 4, top: cy - 5, bottom: cy + 5,
-				candidates: px - x(target.entry.start) < 10 ? () => [target.entry.id, result.id] : undefined
-			};
-			return 4;
+			for (const marker of markers(target.entry)) {
+				if (marker.start < lo || marker.start > hi) continue;
+				const px = x(marker.start);
+				resultDot(marker, cy);
+				(target.endpoints ??= []).push({
+					entry: marker, parent: target.parent, track: target.track,
+					left: px - 4, right: px + 4, top: cy - 5, bottom: cy + 5,
+					candidates: px - x(target.entry.start) < 10 ? () => [target.entry.id, marker.id] : undefined,
+				});
+			}
+			return target.endpoints ? 4 : 0;
 		}
 
 		/**
@@ -455,20 +481,20 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					// 只根据视窗内的真实成员恢复候选，条身的像素容差不能带入已经离屏的回执
 					target.candidates = (px, py) => lane.slice(start, stop).flatMap(item => item.members ?? [item.entry])
 						.filter(item => item.start <= hi && item.end >= lo && x(item.start) <= px + 3 && x(item.end) >= px - 3)
-						.flatMap(item => item.result && item.end <= hi && Math.abs(x(item.end) - px) <= 3 && Math.abs(py - cy) < 5
-							? [item.id, item.result.id] : [item.id]);
+						.flatMap(item => [item.id, ...markers(item).filter(marker => marker.start >= lo && marker.start <= hi &&
+							Math.abs(x(marker.start) - px) <= 3 && Math.abs(py - cy) < 5).map(marker => marker.id)]);
 
 					// 同一像素仅画代表项，跨多列的重叠区间按各自的结束时刻标记
 					ctx.fillStyle = ink;
 					ctx.fillRect(a, cy - Math.floor(barHeight / 2), dense ? 1 : space, barHeight);
 					if (dense) {
-						if (e.result && e.end >= lo && e.end <= hi) resultDot(e.result, cy);
+						for (const marker of markers(e)) if (marker.start >= lo && marker.start <= hi) resultDot(marker, cy);
 					} else if (overflow) {
 						const dots = new Map<number, IFlameEntry>();
-						for (const item of overflow) {
-							if (!item.result || item.end < lo || item.end > hi) continue;
-							const col = Math.round(x(item.end));
-							if (!dots.has(col) || item.result.id === selected) dots.set(col, item.result);
+						for (const item of overflow) for (const marker of markers(item)) {
+							if (marker.start < lo || marker.start > hi) continue;
+							const col = Math.round(x(marker.start));
+							if (!dots.has(col) || marker.id === selected) dots.set(col, marker);
 						}
 						for (const dot of dots.values()) resultDot(dot, cy);
 					}
@@ -546,7 +572,7 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 					block(right, cy - 9, button, 18, colors.prompt);
 					ctx.fillStyle = hiddenError ? colors.error : colors.agent;
 					ctx.fillText(extra, right + 6, cy);
-					targets.push({ ...target, endpoint: undefined, left: right, right: right + button, expand: true, detail: w("expandTimeline") });
+					targets.push({ ...target, endpoints: undefined, left: right, right: right + button, expand: true, detail: w("expandTimeline") });
 				}
 				ctx.font = casual || kind === "file" || h < 24 ? small : mono;
 				const title = e.label ?? e.title;

@@ -3,28 +3,34 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { IEntity } from "@agent-insights/sdk";
+import type { IEntity, IRelation } from "@agent-insights/sdk";
 import { emptyTrace, validateTrace } from "./contract.js";
 import { IndexStore, publish } from "./index-store.js";
-import { hasSearchText } from "./search.js";
+import { hasSearchText, searchable } from "./search.js";
 
 /**
  * 发布一份独立快照，关闭数据库后再删除临时目录
  * @param t 当前测试
  * @param entities 合成的工具和消息活动
- * @param plugin 模拟的已核验来源插件 ID
+ * @param links 模拟插件核实后的响应，省略时根据夹具中设置的本地回连生成
  */
-function snapshot(t: TestContext, entities: IEntity[], plugin = "claude") {
+function snapshot(t: TestContext, entities: IEntity[], links?: IRelation[]) {
 	const directory = mkdtempSync(join(tmpdir(), "insights-search-"));
 	const file = join(directory, "trace.sqlite");
 	const trace = { ...emptyTrace(), entities };
+	trace.actors = [...new Set(entities.flatMap(row => row.actor ? [row.actor] : []))].map(id => ({ id, name: id }));
+	trace.relations = links ?? entities.flatMap(item => {
+		const call = item.attributes?.callEntity;
+		if (typeof call !== "string" || !entities.some(row => row.id === call)) return [];
+		return [{ from: item.id, to: call, kind: "respondsTo", confidence: "confirmed" as const }];
+	});
 	let db: IndexStore;
 	t.after(() => {
 		db?.close();
 		rmSync(directory, { recursive: true, force: true });
 	});
 	validateTrace(trace);
-	publish(file, trace, plugin);
+	publish(file, trace);
 	db = new IndexStore(file);
 	return { db, file };
 }
@@ -55,7 +61,8 @@ test("输入和输出按归属检索，工具原名两侧可见，全文与摘�
 	const output = "B".repeat(500) + "\n尾部结果\t共享";
 	const rows = pair("one", 0, input, output);
 	const { db } = snapshot(t, rows);
-	const original = snapshot(t, structuredClone(rows), "other").db;
+	// 私有属性即使完全相同，也不能在插件未提交响应关系时自行配对
+	const original = snapshot(t, structuredClone(rows), []).db;
 	const all = (await db.page("", 0, 10)).items;
 	assert.deepEqual(all.map(row => row.anchor), (await original.page("", 0, 10)).items.map(row => row.anchor));
 	assert.deepEqual(all.map(row => row.toolName), [undefined, "Bash"]);
@@ -78,7 +85,6 @@ test("输入和输出按归属检索，工具原名两侧可见，全文与摘�
 		assert.doesNotMatch(found.items[0]?.match?.text ?? "", /[\t\n]/);
 	}
 	assert.equal((await db.page("Bash", 0, 5)).total, 2);
-	assert.equal((await db.page("Bash 尾部结果", 0, 5)).items[0]?.match?.target, undefined);
 	assert.equal((await db.page("Bash 尾部结果", 0, 5)).total, 1);
 	assert.equal((await db.page("sourcetype:tool_result", 0, 5)).items[0]?.match, undefined);
 	assert.equal((await db.page("demo.jsonl:11", 0, 5)).total, 2);
@@ -86,7 +92,7 @@ test("输入和输出按归属检索，工具原名两侧可见，全文与摘�
 	assert.equal(original.request("one-result"), undefined);
 });
 
-test("同一对的互补条件共用结果导航，跨页保序且结构条件须各自满足", async t => {
+test("互补条件分别定位已确认响应的两端，跨页保序且结构条件须各自满足", async t => {
 	const [a, ar] = pair("a", 0, "alpha shared", "omega shared");
 	const [b, br] = pair("b", 1, "beta", "delta");
 	const { db } = snapshot(t, [a, b, ar, br]);
@@ -96,7 +102,7 @@ test("同一对的互补条件共用结果导航，跨页保序且结构条件�
 		assert.equal(first.total, 2);
 		assert.equal(first.items[0]?.id, "a");
 		assert.equal(next.items[0]?.id, "a-result");
-		assert.deepEqual([first.items[0]?.match, next.items[0]?.match].map(match => match?.target), ["a-result", "a-result"]);
+		assert.ok(first.items[0]?.match && next.items[0]?.match);
 		assert.equal(first.items[0]?.match?.field, q.startsWith("input:") ? "input" : "command");
 		assert.equal(next.items[0]?.match?.field, "output");
 	}
@@ -104,7 +110,7 @@ test("同一对的互补条件共用结果导航，跨页保序且结构条件�
 	// 两侧各自命中的同文不能折成一个，另一调用、类型过滤和未知字段均不能代替缺失条件
 	const shared = await db.page("shared", 0, 5);
 	assert.equal(shared.total, 2);
-	assert.ok(shared.items.every(row => !row.match?.target));
+	assert.ok(shared.items.every(row => row.match?.terms?.includes("shared")));
 	for (const q of ["alpha delta", "beta omega", "type:tool alpha omega", "type:tool type:tool.result", "unknown:alpha omega"]) {
 		assert.equal((await db.page(q, 0, 5)).total, 0);
 	}
@@ -128,19 +134,22 @@ test("跨扫描批次的配对可取消后重新查询，查询缓存不改变�
 	const first = await db.page("echo 完成检查", 0, 2);
 	assert.equal(first.total, 3);
 	assert.deepEqual(first.items.map(row => row.id), ["far", "row300"]);
-	assert.equal(first.items[1]?.match?.target, undefined);
-	assert.equal((await db.page("echo 完成检查", 2, 2)).items[0]?.match?.target, result.id);
+	assert.equal((await db.page("echo 完成检查", 2, 2)).items[0]?.id, result.id);
 	assert.equal((await db.page("input:D:\\demo\\task.ts output:完成检查", 0, 2)).total, 2);
 });
 
 test("缺失、冲突和重复配对保持原状，遮盖优先于索引、详情和片段截取", async t => {
 	const [call, result] = pair("bad", 0, "query", "return");
-	for (const entities of [[result], [call, { ...result, attributes: { ...result.attributes, assistant: "different" } }],
-		[call, result, { ...result, id: "copy" }], [call, { ...result, sequence: -1 }]]) {
+	for (const entities of [[result], [call, { ...result, actor: "different" }], [call, result, { ...result, id: "copy" }]]) {
 		const { db } = snapshot(t, entities);
 		assert.equal(db.request(result.id), undefined);
 		assert.ok((await db.page("", 0, 10)).items.every(item => !item.toolName));
 	}
+	// 完全相同的响应边可重复投递，出现另一个已确认请求时两者均不能借用返回
+	const edge: IRelation = { kind: "respondsTo", from: result.id, to: call.id, confidence: "confirmed" };
+	assert.ok(snapshot(t, [call, result], [edge, edge]).db.request(result.id));
+	const conflict = snapshot(t, [call, { ...call, id: "other" }, result], [edge, { ...edge, to: "other" }]);
+	assert.equal(conflict.db.request(result.id), undefined);
 	const secret = "password=never_visible";
 	const [query, answer] = pair("ok", 0, secret, secret);
 	const { db, file } = snapshot(t, [query, answer]);
@@ -151,9 +160,12 @@ test("缺失、冲突和重复配对保持原状，遮盖优先于索引、详�
 
 test("普通会话的长正文也能生成可定位片段，结构化筛选保留原有行为", async t => {
 	// 证据片段必须沿用全文检索的块范围，不能混入同一行的其他活动
-	const evidence = { path: "demo.jsonl", block: 0, raw: JSON.stringify({ message: { content: ["当前块", "其他块"] } }) };
+	const evidence = { path: "demo.jsonl", block: 0, pointer: "/a~1b/0", raw: JSON.stringify({ "a/b": ["当前块", "其他块"] }) };
+	assert.equal(searchable({ ...evidence, projected: true, raw: "已投影片段" }), "已投影片段");
+	assert.equal(searchable({ ...evidence, pointer: undefined }), "");
+	assert.equal(searchable({ ...evidence, pointer: "/a~1b/length" }), "");
 	const { db } = snapshot(t, [{ id: "message", sequence: 0, title: "用户", kind: "message.user", type: "event",
-		text: "普通段落".repeat(120) + "最后一段", evidence: [evidence] }], "other");
+		text: "普通段落".repeat(120) + "最后一段", evidence: [evidence] }]);
 	const page = await db.page("type:message.user 最后一段", 0, 5);
 	assert.equal(page.items[0]?.match?.field, "text");
 	assert.match(page.items[0]?.match?.text ?? "", /最后一段/);

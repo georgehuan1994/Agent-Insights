@@ -1,6 +1,6 @@
-import { number } from "./i18n.ts";
+import { getLocale, tr } from "./i18n.ts";
 import { embedded } from "./host.ts";
-import { labelText, w } from "./messages.ts";
+import { w } from "./messages.ts";
 import { useEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { Dialog as Modal, Popover, Tabs as Tab, Tooltip } from "radix-ui";
 import { buttonWeight, CaretRight, Check, Copy, CopyFailed, groups, statusIcons, X, type Icon } from "./icons.ts";
@@ -9,7 +9,7 @@ import { marked } from "marked";
 import type { IEntity } from "@agent-insights/sdk";
 
 /** 展示状态不改变插件的结果判定 */
-export const outcomes = { success: "成功", failed: "失败", pending: "等待", cancelled: "取消", denied: "拒绝", unknown: "未知" };
+export const outcomes = { success: "success", failed: "failed", pending: "pending", cancelled: "canceled2", denied: "denied3", unknown: "unknown" } as const;
 
 /**
  * 用插件明确标记的操作用途分配图标和轨道，缺省时沿用事实类型和活动类别
@@ -40,10 +40,13 @@ export function elapsed(row: Pick<IEntity, "duration" | "start" | "end" | "attri
  */
 export function duration(value?: number): string {
 	if (value === undefined || !Number.isFinite(value)) return "—";
-	if (Math.abs(value) < 1_000) return `${number(+value.toFixed(2))} ms`;
-	if (Math.abs(value) < 60_000) return `${number(+(value / 1_000).toFixed(2))} s`;
-	return `${Math.trunc(value / 60_000)}m ${Math.floor(Math.abs(value % 60_000) / 1_000)}s`;
+	if (Math.abs(value) < 1_000) return tr("web.milliseconds", "{n} ms", "{n} ms", { n: +value.toFixed(2) });
+	if (Math.abs(value) < 60_000) return tr("web.seconds", "{n} s", "{n} s", { n: +(value / 1_000).toFixed(2) });
+	return tr("web.minutesSeconds", "{m}m {s}s", "{m}m {s}s", { m: Math.trunc(value / 60_000), s: Math.floor(Math.abs(value % 60_000) / 1_000) });
 }
+
+let formatter: Intl.DateTimeFormat | undefined;
+let timeLocale = "";
 
 /**
  * 保留时钟类别，禁止将局部时刻解作 UTC 时间
@@ -51,9 +54,17 @@ export function duration(value?: number): string {
  */
 export function time(row: Pick<IEntity, "clock" | "start">): string {
 	if (row.start === undefined) return "—";
-	if (row.clock && row.clock !== "unix") return `${row.start} ms`;
-	const d = new Date(row.start);
-	return d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0");
+	if (row.clock && row.clock !== "unix") return tr("web.milliseconds", "{n} ms", "{n} ms", { n: row.start });
+
+	// 跨大量可见行复用当前语言的时间格式器，明确使用本机时区及毫秒精度
+	if (!formatter || timeLocale !== getLocale()) {
+		timeLocale = getLocale();
+		formatter = new Intl.DateTimeFormat(timeLocale, {
+			timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, hourCycle: "h23",
+			hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3
+		});
+	}
+	return formatter.format(row.start);
 }
 
 /**
@@ -151,7 +162,7 @@ export function Status({ value }: {
 	/** 插件确认的结果，缺失时显示占位符 */
 	value: IEntity["outcome"];
 }) {
-	return <span className={"outcome " + (value ?? "unknown")}>{value && statusIcons[value]}{value ? labelText(outcomes[value]) : "—"}</span>;
+	return <span className={"outcome " + (value ?? "unknown")}>{value && statusIcons[value]}{value ? w(outcomes[value]) : "—"}</span>;
 }
 
 /**
@@ -165,22 +176,22 @@ export function CopyButton({ text, label = w("copyContent") }: {
 	/** 指明复制目标的操作名 */
 	label?: string;
 }) {
-	const [state, setState] = useState("");
+	const [state, setState] = useState<"" | "copied" | "copyFailed">("");
 	useEffect(() => {
 		if (!state) return;
 		const timer = window.setTimeout(() => setState(""), 1600);
 		return () => clearTimeout(timer);
 	}, [state]);
 	return <span className="copy">
-		<IconButton label={state ? labelText(state) : label} icon={state === "已复制" ? Check : state ? CopyFailed : Copy} onClick={async () => {
+		<IconButton label={state ? w(state) : label} icon={state === "copied" ? Check : state ? CopyFailed : Copy} onClick={async () => {
 			try {
 				await navigator.clipboard.writeText(text);
-				setState("已复制");
+				setState("copied");
 			} catch {
-				setState("复制失败");
+				setState("copyFailed");
 			}
 		}}/>
-		<span className="sr-only" role="status">{labelText(state)}</span>
+		<span className="sr-only" role="status">{state && w(state)}</span>
 	</span>;
 }
 
@@ -210,7 +221,7 @@ interface ITabs<T extends string> {
 	leading?: ReactNode;
 
 	/** 自定义页签标题，省略时直接显示视图名称 */
-	renderItem?: (item: T) => ReactNode;
+	renderItem: (item: T) => ReactNode;
 
 	/** 需要提示新内容的视图 */
 	dot?: T;
@@ -232,7 +243,7 @@ export function Tabs<T extends string>({ items, value, onChange, label, leading,
 			{leading}
 			<Tab.List aria-label={label}>
 				{items.map(item => <Tab.Trigger key={item} value={item}>
-					{renderItem ? renderItem(item) : labelText(item)}{item === dot && <span className="dot"/>}
+					{renderItem(item)}{item === dot && <span className="dot"/>}
 				</Tab.Trigger>)}
 			</Tab.List>
 			{children}

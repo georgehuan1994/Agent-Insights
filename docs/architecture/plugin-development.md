@@ -1,451 +1,258 @@
 # Agent Insights 插件开发教材
 
-## 第一章　工作台与插件
+本教程使用 **Plugin API 2**。V3 是整体设计名称，包版本、插件版本、插件 API 和快照格式分别管理。示例里的 `0.1.0` 是演示插件自己的发行版本。请使用同批构建的 CLI、[SDK](../../packages/sdk/index.ts) 和[测试工具](../../packages/testing/index.ts)。本文没有假定公共 npm 仓库已发布这些版本。
 
-Agent Insights 从本机日志还原一次任务。用户先在会话目录中选择任务，再通过对话和事件检查模型、工具、文件和证据。不同 Agent 保存这些材料的方式各不相同。插件负责识别原生格式，将有依据的事实交给工作台。
+完成本教程后，可以让只保留任务快照的产品在工作台中显示活动、查询交错请求、核对工具结果、查看执行轨道和证据，并通过独立 JSON 补充日语。业务解码只在插件中实现。宿主负责根目录、版本证据和发布，引擎负责关联、计量和查询，工作台负责阅读与选择。
 
-一次最小接入只需实现两个操作。`discover` 列出可供用户选择的会话。用户选择其中一个入口后，`open` 读取所需材料，依次交出解析结果。宿主负责启动插件进程、校验结果、建立查询索引和展示界面。
-
-本书以关卡编辑器的网格拾取为例。地图工具用 TypeScript 将世界横坐标 `x` 转换为网格列号。每格宽 `32` 像素，`x = -33` 落在区间 `[-64, -32)`，应该选中第 `-2` 列。原实现用 `Math.trunc(-33 / 32)` 得到 `-1`，选中了右边一格。助手将取整方式改为 `Math.floor`，补充边界用例，再次运行同一条测试命令。插件需要保留两次执行的结果及其各自的日志位置。
+## 第一章　运行示例
 
 ### 开发环境
 
-仓库要求 Node.js 22.23.2 或更高版本，依赖由 pnpm 管理。在仓库根目录执行以下命令。
+Node.js 需要 22.23.2 或更高版本。若在源码仓库内工作，先安装依赖，运行以下命令。
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
-node dist/cli.mjs plugin create grid-agent
-node dist/cli.mjs plugin check ./grid-agent
+node dist/cli.mjs plugin check ./examples/my-agent
+node dist/cli.mjs plugin check ./examples/my-agent --bind archive=./examples/my-agent/archive
+node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-agent/archive
 ```
 
-`pnpm build` 生成命令行程序、Worker、SDK 和开发模板。`plugin create` 在当前目录新建项目，已有的同名目录会阻止创建。使用已安装的命令行程序时，可将后续命令中的 `node dist/cli.mjs` 替换成 `ainsights`。
+在仓库外，如果已安装配套 CLI，可以在空目录创建独立插件。以下章节均以这个新项目为例，命令在创建项目的父目录执行。
 
-```text
-grid-agent/
-├── package.json
-├── index.ts
-└── fixtures/
-    └── demo.log
+```sh
+ainsights plugin create map-agent
+ainsights plugin check ./map-agent
+ainsights plugin check ./map-agent --bind archive=./map-agent/archive
+ainsights plugin dev ./map-agent --bind archive=./map-agent/archive
 ```
 
-`package.json` 声明包名、插件标识和入口。`index.ts` 提供解析器及展示规则。`fixtures/demo.log` 保存示例日志，每个非空行是一条 JSON 记录。SDK 由命令行程序在构建时提供，运行模板无需先从公共仓库下载 SDK。
-
-检查通过时，终端会报告插件名称、入口数量、活动数量和耗时。当前模板有一个入口、16 个活动。
+检查命令会执行插件代码。只对可信源码使用 `check`、`dev` 和下文的本地测试。默认检查得到 1 个入口、16 条活动。显式绑定后得到 2 个入口、20 条活动。开发模式监听源码变化。修改合成数据后可手动刷新目录，结束时按 Ctrl+C。
 
 ### 第一次调试
 
-```sh
-node dist/cli.mjs plugin dev ./grid-agent --port 0
-```
+打开“修复负坐标下的拾取偏移”，在“事件”里选择“平铺执行”，输入 `command:vitest`。两次命令相同，第一次执行失败，第二次成功。试试 `type:command status:success stage:回归`，还会找到并行执行的类型检查。文件页可比较 `src/grid.ts` 的修改前后版本。
 
-`--port 0` 让操作系统选择空闲端口。命令会输出本机地址并打开浏览器。附加 `--no-open` 可以保留终端地址并关闭自动打开浏览器的行为。开发工作台只载入当前调试的插件。
+这个来源记录了运行实例、起止和结果，没有记录三条命令各自的请求提交。使用 `executionDuration:>2s` 可以查执行耗时。仅凭运行记录无法得到请求响应时间 `duration:`。
 
-打开“修复负坐标下的拾取偏移”，切到“事件”，在默认的“操作清单”中找到两次 `vitest run grid`。分别选中两行，在检查器中核对正文与证据位置。切到“逐条时序”可对照原始顺序，点击层级视图按钮可检查活动归属。这两条命令来自合成日志，阅读示例无需安装 Vitest。
+打开“Batch preview”查看另一种记录形式。每个物理行是一批快照，每个 `tasks` 元素是一条载体。
 
-| 活动标识 | 耗时 | 结果 | 证据位置 |
-| --- | --- | --- | --- |
-| `first` | 2,390 毫秒 | 失败，`Expected -2, received -1` | `demo.log` 第 5 行 |
-| `second` | 1,820 毫秒 | 成功，`6 passed` | `demo.log` 第 13 行 |
+| 证据 | 来源记录 | 映射结果 |
+| --- | --- | --- |
+| 第 1 行 `/tasks/0` | 渲染请求 A，目标 `render://atlas/sector-7` | 1 个提交，动作 `plugin.map-agent.render` |
+| 第 1 行 `/tasks/1` | 检查请求 B，同一对象保存运行编号、失败输出和终止标记 | 1 个提交、1 次执行、1 份终回执 |
+| 第 2 行 `/tasks/0` | A 的第 0 个响应分片 | 1 份部分回执 |
+| 第 3 行 `/tasks/0` | A 的第 1 个响应分片，明确成功 | 1 份终回执 |
 
-沿着两次运行之间的活动查看变更。第 11 行记录了 `src/grid.ts` 的取整修复，第 12 行记录了 `tests/grid.test.ts` 新增的五个边界用例。第二次运行期间还启动了 `tsc --noEmit`，可以在时间线上看到两个命令的重叠区间。
+操作清单有 2 个操作，逐条时序有 4 条实体，平铺执行有 1 次尝试。请求成功率为 1/2，终回执覆盖率为 2/2。3 份交付中有 1 份中间结果。A 只提供远端 URI，宿主无须下载目标，也没有本机文件修改证据。
 
-将 `index.ts` 内的会话标题改为“网格拾取回归测试”并保存。开发命令会重建模块、核对目录并通知工作台刷新。打开新入口查看新版本。先前打开的快照仍记录原来的分析结果。修改日志样本后可以手动刷新目录。按 `Ctrl+C` 结束开发进程。
+用 `action:plugin.map-agent.render file:sector-7 output:tiles-ready` 检查 A 的提交和最终结果。用 `command:terrain-check output:tiles-ready` 检查交错条件，结果应为 0。若运行仓库中的原版示例，插件 ID 为 `my-agent`，扩展动作相应改用 `plugin.my-agent.render`。
 
-## 第二章　清单与入口
+## 第二章　声明、发现和只读访问
 
 ### 包清单
 
-生成器创建的包使用 ES 模块。下面是本例的清单。
+`plugin create` 写入 `package.json`、`index.ts`、`fixtures/demo.log`、`archive/batch.log` 和 `ja.json`。保留生成器写入的 SDK 依赖。清单中控制入口的部分如下。
 
 ```json
 {
-  "name": "grid-agent",
+  "name": "map-agent",
   "version": "0.1.0",
   "type": "module",
   "main": "index.ts",
   "agentInsights": {
-    "id": "grid-agent",
+    "id": "map-agent",
+    "apiVersion": 2,
     "entry": "index.ts"
-  },
-  "dependencies": {
-    "@agent-insights/sdk": "^0.1.0"
   }
 }
 ```
 
-`agentInsights.entry` 指向包内入口文件。省略时依次查找 `main` 和 `index.ts`。`agentInsights.id` 省略时，命令行使用去掉 npm 作用域的包名。例如，`@example/grid-agent` 对应 `grid-agent`。插件默认导出的 `id` 必须与安装标识相同。
-
-命令行接受以小写英文字母开头、由小写字母、数字、点和连字符组成的标识。长度不超过 100 个字符，末尾不能是点。`codex`、`claude`、`copilot` 和 `ued` 留给内置插件。发布后的标识参与入口定位，升级版本时应保持稳定。
+默认导出调用 `definePlugin`，符合 `IPluginV2`。声明中的 `id`、`version` 和 `apiVersion` 与包及市场信息一致。入口路径在插件包内。ID 以小写字母开头，可使用数字、连字符和分段点号。不要复用内置插件 ID。角色至少提供 `source` 或 `analyze` 中的一项。除生命周期函数外，清单和交付批次只放可序列化的普通数据。可选值不存在时省略字段。
 
 ### 最小数据源
 
-下面的完整示例适用于只记录用户与助手对话的 Agent。若要单独练习，可以再执行 `node dist/cli.mjs plugin create chat-reader`，将 `chat-reader/index.ts` 和 `chat-reader/fixtures/demo.log` 分别替换为下面两段内容。
+下面是只读取消息的最小替代入口。假设每个 `.log` 文件的每一行包含一份 `{"text":"..."}`，与批次快照示例的输入不同。类型和辅助函数全部来自公开的 SDK。
 
-```typescript
+```ts
 import { definePlugin } from "@agent-insights/sdk";
 
 export default definePlugin({
-    id: "chat-reader",
-    name: "本地对话",
-    version: "0.1.0",
-    apiVersion: 1,
-    source: {
-        /** 将每个日志文件登记为一个独立会话
-         * @param ctx 当前来源提供的读取服务
-         */
-        async *discover(ctx) {
-            for await (const file of ctx.files.glob("*.log")) {
-                yield ctx.session.fromFile(file);
-            }
-        },
-
-        /** 将日志行还原为带证据的对话消息
-         * @param ctx 当前来源提供的读取服务
-         * @param entry 在目录中选定的入口
-         */
-        async *open(ctx, entry) {
-            const path = await ctx.files.resolve(entry);
-            for await (const { value, ref } of ctx.jsonl(path)) {
-                const role = value?.role;
-                if (role !== "user" && role !== "assistant") continue;
-                if (typeof value.text !== "string") continue;
-                yield ctx.events.message({ role, text: value.text, evidence: ref });
-            }
-        }
-    }
-});
+  id: "map-agent", name: "Map Agent", apiVersion: 2, version: "0.1.0",
+  source: {
+    async *discover(ctx) {
+      for await (const file of ctx.files.glob("*.log")) yield ctx.session.fromFile(file)
+    },
+    async *open(ctx, entry) {
+      const path = await ctx.files.resolve(entry)
+      for await (const { value, ref } of ctx.jsonl(path)) {
+        ctx.signal.throwIfAborted()
+        yield ctx.events.message({
+          role: "assistant", stage: "progress", text: value.text, evidence: ref,
+        })
+      }
+    },
+  },
+})
 ```
 
-```jsonl
-{"role":"user","text":"关卡编辑器每格宽 32 像素，为什么点在 x = -33 时会选中第 -1 列？"}
-{"role":"assistant","text":"Math.trunc 向零截断得到 -1。用 Math.floor 向下取整，结果才是 -2。"}
-```
-
-执行 `node dist/cli.mjs plugin check ./chat-reader`，预期得到一个入口和两个活动。`async *` 声明异步生成器，`yield` 每次交出一项结果。`discover` 交出 `ISessionDescriptor`，`open` 交出 `ITraceBatch`。宿主会合并各批次并检查完整追踪。
-
-`ctx.events.message` 接收必填的 `role`、`text`、`evidence` 和可选的毫秒时刻 `time`，生成 `message.user` 或 `message.assistant` 等类别。辅助函数使用证据路径、行、块和指针构造标识。一个物理行中有多条消息时，必须为每条消息补充不同的定位信息。
-
-### 插件声明
-
-`definePlugin` 接收 `IPlugin` 对象，模块以默认导出返回该对象。下表中带 `?` 的字段可以省略。
-
-| 字段 | 含义 |
-| --- | --- |
-| `id`、`name` | 稳定的机器标识与工作台显示名 |
-| `version`、`apiVersion` | 插件自身的语义版本和 SDK 契约版本，当前契约版本为数字 `1` |
-| `source?` | 实现 `discover(ctx)` 和 `open(ctx, entry)` 的数据源 |
-| `analyze?` | 读取已构造的追踪，返回包含 `measurements` 或 `diagnostics` 的对象，可异步返回 |
-| `contributes?` | 字段、指标、轨道、列和检查器声明 |
-| `provides?`、`consumes?` | 插件提供或使用的关联键命名空间数组 |
-| `diagnostic?` | 当前插件是否提供独立的宿主诊断数据 |
-
-`source` 和 `analyze` 至少提供一个。兼具两者时，插件在自己的数据源完成还原后对副本执行分析。只有 `analyze` 的插件可以参与其他来源的分析。主快照发布后，宿主在独立进程中交给每个分析器一份已遮盖的追踪副本，只接收新增的计量和诊断。分析失败会在对应版本显示诊断，原始活动仍可阅读。独立分析器应能处理空追踪。
-
-### 会话和执行入口
-
-会话是 Agent 自己定义的连续交流身份。一次会话可以包含多个分支。入口代表用户本次选择查看的分支。一个入口可以同时读取主日志、历史前缀、子代理和备份文件。
-
-| `ISessionDescriptor` 字段 | 说明 |
-| --- | --- |
-| `id`、`title` | 来源内唯一的会话标识和目录标题 |
-| `entries` | 执行入口数组，无法消解冲突时可以为空 |
-| `preferred?` | 已核实的默认入口 ID，必须出现在 `entries` 中 |
-| `workspace?`、`client?` | 工作区和有依据的发起客户端 |
-| `updatedAt?`、`archived?` | 最近活动的毫秒时间戳和归档标记 |
-| `parent?` | 父会话 ID |
-| `diagnostic?` | 诊断目录分类，可取 `window`、`session` 或 `files` |
-| `keys?` | 用于发现关联会话的键 |
-| `origin?`、`originKeys?` | 能确认的创建来源，以及适用的会话键子集。省略子集时使用全部会话键 |
-| `notice?` | 入口缺失、冲突的原因或选择分支的提示 |
-
-每个 `IEntryPoint` 有必填的 `id`。可选的 `title` 是分支名，`resource` 是相对数据根的文件路径，`data` 保存额外的解析参数。目录发现和入口解析可能在不同进程运行，插件应把可序列化的定位数据放在入口中。
-
-例如，一条线程的两份日志分别为 `base.log` 和 `retry.log`。仅当索引明确指向后者时，才把 `retry` 标成默认入口。
-
-```typescript
-yield {
-    id: "grid",
-    title: "修复负坐标下的拾取偏移",
-    entries: [
-        { id: "base", title: "初始历史", resource: "base.log" },
-        { id: "retry", title: "回退后继续", resource: "retry.log" }
-    ],
-    preferred: "retry"
-};
-```
-
-## 第三章　资源与证据
+完整的[批次快照插件](../../examples/my-agent/index.ts)按记录类型组织事实。发现阶段只读首批标题并返回 `ISessionDescriptorV2`。同一会话可包含多个 `IEntryPointV2`，用 `preferred` 标明首选入口。用户标题用 `label: { raw: ... }`，生成名称用 `label: { message: { key: ... } }`。目录身份应取稳定来源标识，避免使用枚举位置、译文或列表排序。
 
 ### 读取服务
 
-`IPluginContext` 是宿主传给两个入口函数的上下文。数据根目录由运行配置提供。开发和检查默认使用插件下的 `fixtures`。开发者也可以执行 `node dist/cli.mjs plugin check ./grid-agent --root ./grid-agent/fixtures`，显式选择同一目录。
-
-以内置的 [`copilot` 插件](../copilot.md)为例，应用启动时分别为 SDK 和 VS Code 用户目录创建只读服务。插件通过 `ctx.files.glob("session-state/*/events.jsonl")` 枚举 SDK 日志，核对 `session.start` 和目录名。工作台本地聊天按窗口配对会话文件、索引和编辑状态。集成测试启动应用前，将 `COPILOT_HOME` 与 `VSCODE_USER_HOME` 分别指向临时目录，避免读取真实会话。
-
-| 服务 | 结果 |
+| 接口 | 用法 |
 | --- | --- |
-| `ctx.files.glob(pattern)` | 异步枚举文件，例如 `sessions/**/*.jsonl`。每项资源有相对路径 `key`、文件名 `name`、字节数 `size`、毫秒修改时间 `mtime` |
-| `ctx.files.resolve(entry)` | 核验单文件入口并返回相对路径 |
-| `ctx.files.text(path, maxBytes?)` | UTF-8 文本，支持 `.zst` 自动解压和字节前缀采样 |
-| `ctx.files.bytes(path, maxBytes?)` | 文件原始字节，结果为 `Uint8Array` |
-| `ctx.json(path)` | 解析完整 JSON 文档 |
-| `ctx.jsonl(path)` | 按物理行提供 `value`、`ref` 和 `endOffset` |
-| `ctx.sqlite.openReadonly(path, sql, params?)` | 以只读方式执行 `SELECT` 或以 `WITH` 开始的查询，参数数组只含字符串或数字，返回行对象数组 |
-| `ctx.signal` | 取消信号，长循环可定期调用 `throwIfAborted()` |
-| `ctx.session.fromFile(file)` | 使用资源键生成一个单入口的会话 |
-| `ctx.events.message(message)` | 生成包含一条消息的追踪批次 |
+| `ctx.files.glob(pattern)` | 异步枚举当前授权根的文件。保留相对键 `key`、大小和修改时点 |
+| `ctx.files.resolve(entry)` | 在入口所属根核验资源，取得相对键 |
+| `ctx.jsonl(key)` | 逐物理行交付 `value`、`ref` 和 `endOffset`。适合追加日志 |
+| `ctx.files.chunks(key)` | 对自定义分段格式逐块解压和解码。块可以断在 UTF-8 字符或记录中间 |
+| `ctx.files.bytes`、`ctx.files.text`、`ctx.json` | 适合小文件或指定范围，整段返回会占用对应的内存 |
+| `ctx.sqlite.openReadonly(key, sql, params)` | 通过只读查询获取已有索引，参数单独绑定 |
+| `ctx.evidence(key)` | 为已经读取的资源取得宿主签发的版本与位置 |
+| `ctx.signal.throwIfAborted()` | 尤其适合长批次、二次扫描和关联计算中的主动取消 |
 
-路径采用相对数据根的正斜线格式。直接使用枚举得到的 `file.key` 可以减少路径拼接错误。SQLite 索引中的绝对路径应与已枚举的文件核对。查询值通过参数传递，例如 `await ctx.sqlite.openReadonly("index.sqlite", "SELECT title FROM sessions WHERE id = ?", [entry.id])`。
-
-当前文件服务单次读取上限为 256 MiB，压缩文本的解压结果也受限制。`jsonl` 以异步迭代方式交出行，当前实现会先读取整份文本。目录发现阶段适合采样标题和客户端，完整解析留给用户选定的入口。处理无效 JSON 时要区分数据错误和可选索引缺失，避免把损坏的日志描述成空会话。
+附加根在清单声明 `roots: [{ id: "archive", required: false, purpose: { key: "archive" } }]`。访问时通过 `ctx.root("archive")` 获取独立的读取服务。未绑定时结果为空，只跳过归档部分。打开入口时使用 `ctx.root(entry.root ?? "default")` 取得原根，然后调用其 `files.resolve`。即使两个根的相对文件同名，也不能混用证据。
 
 ### 证据定位
 
-`IEvidenceRef` 保存一个结果的出处。`path` 是必填相对路径。`line` 从 1 开始，`block` 从 0 开始，`offset` 是原始记录在解压后内容中的起始字节位置。`ISourceLine.endOffset` 是包含换行符的排他结束位置。中文 UTF-8 字节数与 JavaScript 字符串长度可能不同。
+每个 `IEntityV2` 持有 `IEvidenceRefV2[]`。从 `jsonl` 得到的证据包含根、资源版本、路径、行号、偏移和原始行。可以在保留原字段的前提下附加真实 JSON Pointer，例如 `{ ...ref, pointer: "/tasks/1" }`。物理行从 1 起，数组下标与解压后的字节偏移从 0 起。重放得到的逻辑路径用 `logicalPointer` 表达，不能借此访问文件。
 
-`pointer` 指向 JSON 内部字段，`label` 说明证据用途。`raw` 保存允许展示的内容。`projected` 标明只保留了部分字段，`masked` 标明有敏感值被遮盖。含有思考内容、注入指令、令牌或图像数据时，应在插件内先提取可公开的最小内容，宿主还会进行遮盖处理。
+事实 `evidence: [0]` 表示使用该载体的第一份证据。B 的三个事实共享同一份证据，各自仍有独立 ID。换语言不会改变这些 ID。
 
-假设第 38 行第一个块是内部思考，第二个块才是工具调用。展示工具时仍使用下标 `1`。
-
-```typescript
-const evidence = {
-    ...ref,
-    block: 1,
-    pointer: "/message/content/1",
-    label: "调用声明",
-    raw: JSON.stringify({ id: block.id, name: block.name }),
-    projected: true
-};
-```
-
-一次工具执行可能有两份证据。第一份定位声明块，第二份定位结果块。只有在执行流、协议和调用 ID 均吻合时，才把对应结果附到调用上。重复标识和缺失键应保留诊断。
-
-## 第四章　执行追踪
+## 第三章　还原一次操作
 
 ### 对象和顺序
 
-`ITraceBatch` 包含七个可选数组。`actors` 登记执行者，`entities` 登记活动，`relations` 连接对象，`artifacts` 和 `revisions` 保存文件及版本，`measurements` 保存度量，`diagnostics` 记录数据缺口。跨批次的前向引用会在还原完成后统一校验。
+`source.open` 是异步生成器，每次 `yield` 一个 `ITraceBatchV2`。批次可交付参与者、实体、文件、修订、关系、原生引用、测量和诊断。局部标识在同一入口和集合内唯一，事实 ID 在入口所有实体间唯一。批次之间允许引用晚到的对象。宿主收齐并通过校验后才原子发布。异常或取消时，上一份完整快照仍可读取。
 
-`IActor` 用 `id`、`name`、可选的 `role` 表示参与者。主代理与子代理各自拥有执行流。两个代理碰巧使用相同的工具调用 ID 时，应把执行流身份纳入本地对象键。
-
-`IEntity` 表示插件从选定入口还原的一条活动记录。例如，命令从启动到退出是一段区间，宿主回放这次执行的结果时会产生一条观察记录。统计命令执行次数时只计一次。
-
-| `IEntity` 字段 | 说明 |
-| --- | --- |
-| `id` | 入口内稳定的对象标识，重复读取相同材料时保持一致 |
-| `type` | `event` 表示离散事件，`span` 表示区间，`observation` 表示宿主对原生执行的观察 |
-| `kind`、`title` | 语义类别和可读标题。常见类别包括 `turn`、`model`、`tool`、`command`、`agent`、`file`、`permission`、`context`、`compaction` |
-| `titleMessage?`、`previewMessages?` | 标题的翻译引用与按展示顺序排列的预览短语，分别使用 `ILocalizedMessage` 和 `IPreviewMessage[]` |
-| `sequence` | 整数展示顺序，允许与时间先后不同 |
-| `actor?` | 执行者 ID |
-| `start?`、`end?`、`duration?` | 时刻或起点、终点、明确报告的耗时，单位均为毫秒 |
-| `clock?` | 时钟域，有时间戳时缺省为 `unix`。相对时钟应单独命名 |
-| `outcome?` | `success`、`failed`、`cancelled`、`denied`、`pending` 或 `unknown` |
-| `phase?` | 观察阶段，可取 `live`、`replay`、`restore` 或 `unknown` |
-| `text?`、`attributes?` | 正文及结构化属性，例如 `input`、`output`、`command`、`exitCode`、`model`、`path` |
-| `keys?`、`evidence` | 可选跨来源键和必填证据数组 |
-
-`grid-agent` 采用日志中的 `id` 作为活动标识。根活动 `grid` 包含两次 `vitest run grid`。它们的标识分别是 `first` 和 `second`，因此可以独立选择。若按命令文字生成标识，第二次运行就会与第一次冲突。
-
-`sequence` 负责排列记录。只有可核对的时刻才应写入 `start` 和 `end`。并行命令耗时求和得到累计工作量，最晚结束与最早开始之差得到覆盖区间。两种结果可以同时成立。
-
-### 关系和诊断
-
-`IRelation` 的 `from` 和 `to` 分别引用起点和终点的活动或文件标识。`kind: "contains"` 表示归属，方向从上级指向下级。`confidence` 的值为 `confirmed` 或 `inferred`。确认的归属用于组织事件树。关系可附带独立的 `evidence`，也可以由关联的活动提供依据。
-
-`IDiagnostic` 只有 `message` 必填。`entity` 指向相关活动，`severity` 可以是 `info`、`warning` 或 `error`。`candidates` 保存候选对象 ID 数组，`evidence` 保存诊断证据。多个未完成调用都覆盖某条命令时，可以列出候选并保留独立的命令活动。仅凭时间重叠无法确认调用方。
-
-### 文件版本
-
-`IArtifact` 用 `id` 和 `path` 登记被分析的文件。这里的 `path` 是 Agent 操作的工作区路径。证据中的 `path` 仍指向记录这些操作的日志。一次追踪中，同一文件只需登记一次。
-
-每个 `IRevision` 都要提供自身的 `id`、文件标识 `artifact` 和引起该版本的活动标识 `entity`。`before`、`after` 和 `patch` 分别表示修改前内容、修改后内容和局部差异。只保存统一补丁的日志可以仅填 `patch`。空字符串表示已知空文件，省略表示内容未知。
-
-`epoch` 表示版本的位置，`checkpoint` 标识检查点，`active` 表示当前是否生效，`evidence` 提供版本依据。执行失败、被撤销或缺少基线时，插件应保留已知事实。当前工作目录可能已经多次变化，不能据此补写历史文件。
-
-## 第五章　计量与展示声明
-
-### 读数口径
-
-一条 `IMeasurement` 需要 `metric`、`subject`、`value`、`unit`、`mode`、`scope`。它们分别表示指标标识、所属活动 ID、有限数值、单位、读数口径和统计覆盖范围。可选的 `deduplicationKey` 用于识别同一份读数，`evidence` 用于追溯来源。
-
-| `mode` | 典型读数 | 处理方式 |
-| --- | --- | --- |
-| `delta` | 一次模型响应的输出 Token | 在同一范围内去重后可相加 |
-| `cumulative` | 当前线程到此刻累计使用的 Token | 通常取末次值 |
-| `gauge` | 压缩后的上下文占用 | 查看当前值或最大值 |
-| `estimate` | 客户端估算的费用 | 保留估算范围和计价依据 |
-
-工作台按覆盖范围、指标、单位和口径分组。在组内，同一个去重键保留最后提交的读数。省略去重键时，每条读数分别保留，再按指标声明的规则汇总。插件要在提交前确认读数的时间含义。
-
-一条模型消息分六行保存，六行都报告输出 727 Token。插件可将这六行归入同一模型对象，保留全部证据，只提交一次 `tokens.output`。若同一消息的读数从 0 更新为 353，应同时保留变化过程和采用末次读数的依据。主代理汇总和子代理明细可能覆盖同一批请求，应分别说明范围。
-
-### 工作台声明
-
-插件将展示需求放在 `contributes` 中。以下片段可以放入 `definePlugin` 的参数对象。活动通过 `attributes.stage` 提供阶段，模型通过 `measurements` 提供输出 Token。
-
-```typescript
-contributes: {
-    fields: [
-        { id: "stage", type: "string", title: "阶段", searchable: true, sortable: true }
-    ],
-    columns: [
-        { id: "stage-column", field: "stage", title: "阶段" }
-    ],
-    inspectors: [
-        { id: "stage-panel", title: "执行阶段", type: "properties", fields: ["stage"] }
-    ],
-    metrics: [
-        { id: "tokens.output", title: "输出", unit: "token", mode: "delta", aggregation: "sum" }
-    ],
-    tracks: [
-        { id: "tests", title: "测试命令", type: "span", kind: "command" },
-        { id: "output", title: "输出量", type: "counter", metric: "tokens.output" }
-    ]
-}
-```
-
-每组声明各自要求唯一的 `id` 和可读的 `title`。五类声明均为可选数组。
-
-| 数组 | 字段与约束 |
-| --- | --- |
-| `fields` | `id` 对应 `attributes` 的完整键。`type` 可选 `string`、`number`、`integer`、`boolean`，可选标记 `searchable` 与 `sortable` 描述检索和排序能力 |
-| `columns` | `field` 引用已注册字段 |
-| `inspectors` | `fields` 数组引用已注册字段。`type` 可选 `properties`、`json`、`code`、`markdown`、`diff`、`terminal` 或 `table` |
-| `metrics` | `unit` 与 `mode` 应与读数一致。`aggregation` 可选 `sum`、`last`、`max` 或 `none`，只有 `delta` 可声明 `sum` |
-| `tracks` | `type` 为 `event` 或 `span` 时用 `kind` 选择活动。`counter` 用 `metric` 绑定已注册指标 |
-
-插件提供声明和可序列化的数据，组件由工作台渲染。检查器没有执行插件前端脚本或修改页面 DOM 的入口。
+- `scope.stream` 确定来源流，`segment` 标识物理段，`history` 可选 `current`、`inherited`、`superseded`、`unknown`。默认查询只含当前历史。复制前缀的原始归属有明确依据时保留 `origin`。
+- `sequence` 是来源顺序，不能代替因果关系。真实时点使用 `{ clock: "unix", ms: ... }` 等时钟坐标。没有时点的记录仍可使用顺序轴。
+- `message.speaker` 和 `message.stage` 明确区分用户输入、补充、代理委派输入、助手进度、轮次结束与最终答复。无法确定时保留未知。仅对来源明确标出的镜像、分片、提醒、边界和元数据设置 `auxiliary`。
+- 每个 `TFact` 只声明一种角色。模型提议 `proposal`、实际提交 `invocation`、运行实例 `execution`、宿主观察 `observation`、回执 `receipt` 和确认影响 `effect` 分开计数。仅凭卡片、用户输入或命令文本无法证实执行。
 
 ### 操作摘要与回执
 
-有完整文件路径时，将它放在活动的 `attributes.path` 中。命令活动用 `kind: "command"` 和 `attributes.command` 保留原文。若日志把命令和用途保存在同一个请求里，可一并保留 `attributes.input.command` 和 `attributes.input.description`。工作台优先解释能确认的操作，无法可靠解析时才引用同一请求的用途说明。日志明确截断命令时，应标记 `attributes.commandTruncated: true`。
+命令使用 `action.kind: "command.run"` 和 `action.command.raw`，可提供 shell、工作目录、参数数组及公开的 `analyzeCommand` 解析结果。静态步骤属于意图。描述由谁提供、有什么作用，可用 `purposes` 的 `source` 和 `role` 说明。文件目标的 `basis` 区分实参、静态推导、提示和观测。扩展动作使用 `plugin.<id>.<name>`。
 
-通过 `IPlugin.translations` 声明词典，在活动的 `previewMessages` 中引用短语。以下示例取自 Claude Code 搜索回执的两个计数。每个短语只引用一项事实，原始输出仍保留在回执中。
+响应模型把提交、交付与结果分开。A 的提交声明 `response: { channel: "tool", coverage: "observable" }`。第一个分片使用 `stage: "partial"`、`part: 0`，最后一片声明 `stage: "completed"`、`finalForRequest: true`。部分回执不改变终回执覆盖率分子。命令实际运行时间取同钟有序的 `start` 与 `end`，来源提供的耗时原值和单位另存 `reported`。
+
+`result.output` 保存原始输出，`result.outcome` 表示可核实状态。若需要简短说明，`result.summaries` 使用命名消息引用，其中至多一个短语可标为 `primary: true`。原始数据中的长文本、路径和代码按原文呈现，不能通过翻译文本推断成功或失败。
+
+### 关系和诊断
+
+关系端点是带类型的引用。例如第 3 行确认回复 A。
 
 ```ts
-import type { IPreviewMessage } from "@agent-insights/sdk";
-
-const previewMessages: IPreviewMessage[] = [
-    { key: "matchedFiles", defaultMessage: "{count} 个文件", args: { count: 4 } },
-    { key: "matchedItems", defaultMessage: "匹配 {count} 项", args: { count: 12 }, primary: true }
-];
+const relation = {
+  kind: "respondsTo", confidence: "confirmed", basis: "nativeReference",
+  from: { type: "fact", id: "reply:complete" },
+  to: { type: "fact", id: "call:A" },
+} as const
 ```
 
-当宿主已核实请求和回执的唯一配对时，“操作清单”用 `primary: true` 指定的短语显示主结果“匹配 12 项”。展开后可见“4 个文件 · 匹配 12 项”。一条回执最多标记一个主结果。配对依据和执行状态仍分别由来源记录与 `outcome` 提供。给这些短语增加其他语言时，只需补充[语言包的消息键](../localization.md#翻译事件与工具回执)。
+| 关系 | 方向 |
+| --- | --- |
+| `submittedAs` | 提议 → 提交 |
+| `executes` | 执行 → 提交 |
+| `respondsTo` | 回执 → 直接请求，模型回执也可指向提议 |
+| `produces`、`materializes` | 请求或执行 → 确认影响 → 文件修订 |
+| `delegates` | 派发主体 → 已确认委派对象 |
+| `observes` | 观察 → 被观察事实 |
+| `sameAs` | 已确认的同一身份的不同载体，不能用来表示一次重试 |
 
-## 第六章　跨插件关联
+已知目标的本地 ID 时使用 `relations`。仅知道原生键时，声明 `provides`、`consumes` 中的命名空间，涉及的事实携带 `identity`，`references` 提供 `targetRole` 和 `key`。键的命名空间、作用域和值均需保留，标识符相同但作用域不同的对象必须分开。缺失和歧义保留在诊断中。推断关系可辅助阅读，不能改变规范身份或成功率。
 
 ### 会话键和活动键
 
-当一个宿主通过 ACP 调用外部 Agent 时，原生执行日志与宿主展示记录可能分别保存。工作台分两步关联。会话键先限定可查询的目录范围，活动键再核对某个声明、返回或展示对象。
+跨插件关联分两步进行。以任务来源和记录它的宿主为例，来源声明 `provides: ["batch.session", "batch.task"]`，宿主声明对应的 `consumes`。两边在会话的 `keys` 中提供 `{ namespace: "batch.session", scope: "", value: "demo" }`。工作区先核对会话键与声明方向，再用双方已发布的快照匹配活动。只知道来自同一个会话时，不能把其中的同名任务合并。
 
-`ICorrelationKey` 包含 `namespace`、`scope`、`value` 和可选的 `version`。缺省版本为 1。四项都相同才是同一键。提供者在插件清单的 `provides` 中列出命名空间，使用者在 `consumes` 中声明所需命名空间。
+来源用 `{ namespace: "batch.task", scope: "demo", value: "A", version: 1 }` 标识提交事实。若宿主仅记录了对任务 A 的观察，宿主应使用自己的事实身份，通过 `references` 指向上述键并指定 `targetRole: "invocation"`。四元键的 `version` 默认为 1，改变键的解释方式时需要调整版本。观察不能另算一次提交。目录的 `origin` 与 `originKeys` 只用于有证据证明会话创建方的场合，单纯观察该会话时应省略。
 
-下面是一组可以同时出现在两侧的键。其值全部来自合成日志。
+### 文件、计量和分析器
 
-```typescript
-const sessionKey = {
-    namespace: "claude.session",
-    scope: "",
-    value: "123e4567-e89b-42d3-a456-426614174010"
-};
+真实文件变化分为资源 `artifacts`、影响事实和版本 `revisions`。基线和快照可单独查看。只有来源确实记录了变更时才使用 `kind: "change"`，并通过 `materializes` 连接证据。仅有请求路径时记录目标。
 
-const toolKey = {
-    namespace: "claude.tool",
-    scope: sessionKey.value,
-    value: "toolu_grid_01"
-};
+计量声明主体、范围、值、单位、模式和证据。示例的 `tokens.output` 是 `delta`，可求和。`cumulative` 取末值或同一范围的有效差值，`gauge` 取末值或极值，`estimate` 单独显示。更正需要来源保证的 `deduplicationKey` 和 `sourceOrder`。
+
+分析器实现 `async *analyze(view, signal)`。通过 `await view.page("entities", 0, 50)` 等方式分页读取同一版本，输出只允许自身命名空间内的诊断和计量。每次交付都要引用已有实体并沿用真实证据。分析器不能重写事实、身份或关系。独立分析测试使用 `readAnalysisV2`。
+
+## 第四章　工作台与独立补译
+
+`contributes` 可声明字段、列、检查器、轨道和指标。列和检查器通过字段 ID 取值，例如 `stage` 从 `attributes.stage` 读取。对短标量字段显式启用 `searchable` 后，可以和操作条件组合查询。多行正文或结构化工具参数应使用相应事实字段。显示组件由工作台提供，插件不注入前端代码。
+
+所有生成文案通过 `messages` 定义。声明项用局部键，独立语言包用带组件前缀的完整键。
+
+```ts
+const messages = {
+  tests: {
+    defaultMessage: "Test commands", args: {}, context: "Timeline track",
+    translations: { zh: "测试命令" },
+  },
+}
+const track = { id: "tests", type: "span", kind: "command", label: { key: "tests" } }
 ```
 
-会话描述符的 `keys` 包含 `sessionKey`，工具活动的 `keys` 包含 `toolKey`。宿主的多条展示记录可以携带同一 `toolKey`，它们应标记为 `observation`。首次显示可使用 `live`，历史重放使用 `replay`，恢复时使用 `restore`。重复显示一条结果不会产生新的原生工具执行。
+[独立日语包](../../examples/my-agent/ja.json)声明目标组件、版本范围和完整性。创建 `map-agent` 后，生成器将动作和语言键替换成新插件的命名空间。安装受信任的插件后可单独校验、安装这个 JSON，不需要重新构建插件。切换语言时，检查命令原文保持不变，轨道名称从“Test commands”变为“テストコマンド”。更多参数、复数和回退规则见[本地化指南](../localization.md)。
 
-原生插件还提供 `claude.message`、`codex.session`、`codex.message`、`codex.tool` 和 `codex.item`。同一字符串出现在不同命名空间时仍属于不同种类的标识。多个原生执行都能匹配时，工作台会保留歧义。
-
-### 来源标注
-
-`client` 保存原生文件中能确认的客户端。宿主若能证明某个会话由自己创建，可以提交 `origin` 和 `originKeys`。只有多个来源一致或只有一个明确来源时，目录才采用该来源名。加载历史会话或观察到一次执行，不足以确认创建者。
-
-检查器可以先显示本地证据，等关联方完成解析后再显示对应记录。数据刷新时需要重新核对关联，旧快照继续保留原有内容。
-
-## 第七章　验证与排障
+## 第五章　验证与安装
 
 ### 自动化测试
 
-在仓库根目录生成的 `grid-agent` 中创建 `index.test.ts`。以下示例使用工作区提供的 `@agent-insights/testing` 包。独立发布的项目需要将该包和测试运行器作为开发依赖。
+把下面的脚本放在已生成的 `map-agent` 旁边。测试进程与插件均需能解析配套的 `@agent-insights/sdk` 与 `@agent-insights/testing`。Node.js 22.23.2 可通过 `node --experimental-strip-types verify.mjs` 运行。
 
-```typescript
-import assert from "node:assert/strict";
-import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { readPlugin } from "@agent-insights/testing";
-import plugin from "./index.js";
+```js
+import assert from "node:assert/strict"
+import { readPluginV2 } from "@agent-insights/testing"
+import plugin from "./map-agent/index.ts"
 
-test("网格拾取测试保留失败、重试及各自的物理位置", async () => {
-    const root = fileURLToPath(new URL("./fixtures", import.meta.url));
-    const { sessions, trace } = await readPlugin(plugin, root);
-    assert.equal(sessions.length, 1);
-    const runs = trace.entities.filter(item => item.title === "vitest run grid");
-    assert.deepEqual(runs.map(item => item.outcome), ["failed", "success"]);
-    assert.deepEqual(runs.map(item => item.evidence[0]?.line), [5, 13]);
-    assert.match(runs[0]!.text!, /Expected -2, received -1/);
-    assert.match(runs[1]!.text!, /6 passed/);
-});
+const sample = await readPluginV2(plugin, "./map-agent/fixtures", {
+  roots: { archive: "./map-agent/archive" }, entryId: "archive:batch.log",
+})
+assert.equal(sample.sessions.length, 2)
+assert.equal(sample.trace.entities.length, 4)
+assert.equal(sample.operations.length, 2)
+assert.deepEqual(sample.issues, [])
+assert.deepEqual(sample.unresolved, [])
 ```
 
-```sh
-node --import tsx --test grid-agent/index.test.ts
-node dist/cli.mjs plugin check ./grid-agent
-```
-
-`readPlugin(plugin, root, entryId?)` 在当前 Node.js 进程内运行插件，返回 `sessions` 和已合并的 `trace`。省略入口时只打开首个可用入口。多分支样例应为每个入口单独编写断言。测试工具还导出 `context`、`emptyTrace`、`merge`、`validatePlugin`、`validateSessions` 和 `validateTrace`，便于分步骤检查。
-
-`plugin check` 使用独立进程重复发现目录、打开每个样例入口并比较活动标识序列，随后验证取消路径。它会检查契约版本、引用、证据位置及展示声明。它不能证明业务配对正确，也不会替代 TypeScript 类型检查。建议额外构造乱序返回、同键冲突、重复用量、缺少备份、部分写入和敏感字段样例。
-
-### 常见错误
-
-| 现象 | 检查方法 |
-| --- | --- |
-| 插件身份已变化 | 比对清单 `agentInsights.id`、包名与默认导出的 `id` |
-| 没有可解析的示例入口 | 检查 `--root`、`glob` 模式、会话过滤和 `entries` |
-| 对象标识重复或不稳定 | 核对执行流、物理位置、原始块下标，避免使用随机数或当前时间生成 ID |
-| 关系引用未知对象 | 检查所有批次合并后两端对象是否都存在，特别留意被过滤的内部块 |
-| 未注册的展示字段 | 核对列和检查器引用的完整字段名 |
-| 证据位置无效 | 确认文件路径相对数据根、行号从 1 开始、块下标从 0 开始 |
-| 分析期间来源持续变化 | 在静止的合成样本上复现。宿主会在解析期间检测到变化时重读一次 |
-| 插件进程异常退出或超时 | 缩小测试数据，排查无限递归、过大的中间数组和过量重复证据 |
-
-## 第八章　安装与发布
+测试每次只打开一个入口。若两个会话含同名入口，使用 `sessionId` 与 `entryId` 一起限定。建议另加缺少归档、重复身份、乱序交付、缺失关联、空结果和取消等合成样本。不要把私人会话打进仓库或最终安装包。
 
 ### 本机安装
 
 ```sh
-node dist/cli.mjs plugin install ./grid-agent
-node dist/cli.mjs plugin list
-node dist/cli.mjs plugin enable grid-agent --trust
-node dist/cli.mjs --no-open
+ainsights plugin install ./map-agent --root ./map-agent/fixtures
+ainsights plugin list
+ainsights plugin enable map-agent --trust --bind archive=./map-agent/archive
+ainsights language check ./map-agent/ja.json --installed
+ainsights language install ./map-agent/ja.json
+ainsights
 ```
 
-安装命令读取包清单、打包模块并记录 SHA-256 摘要。新安装的第三方插件默认禁用。启用时，`--trust` 表示用户已经审阅并信任插件代码及其依赖。启用后，正在运行的工作台会重新读取安装清单。使用已安装的应用时，可将 `node dist/cli.mjs` 换成 `ainsights`。
+先核对来源、代码和摘要，再执行 `enable`。需要绑定特定制品时附带 `--digest` 及已核对的值。安装新版本后，另行确认新制品。新加的命名根必须显式授权。只读服务约束资源读取，外部插件仍是以本机账户权限运行的代码。参见[插件安装与信任](../plugins.md)。
 
-`plugin dev` 和 `plugin check` 都会立即执行所指定的插件。`readPlugin` 还会在测试进程内直接运行代码。只对可信代码执行这些命令。独立 Worker 提供故障隔离和资源限制，插件代码仍具有本机账户权限。SDK 的路径约束只覆盖经由 SDK 发起的资源读取。
+### 独立安装验收
 
-CLI 从目录安装时，默认读取原项目的 `fixtures` 目录。安装或启用时可通过 `--root` 指定真实的数据目录。安装的模块是构建时的副本，编辑原项目后可继续用开发命令调试。正式更新时运行 `ainsights plugin update grid-agent ./grid-agent`，旧版继续工作，核对新版后运行 `ainsights plugin confirm grid-agent --trust`。
+维护者可在仓库根目录用新建的空目录保存候选 tarball。以下命令不会发布包。安装测试需要 npm、工作台浏览器测试所用的 Chromium 和可解析的第三方运行依赖。
 
 ```sh
-node dist/cli.mjs plugin disable grid-agent
-node dist/cli.mjs plugin remove grid-agent
+pnpm build
+node scripts/pack-release.mjs ../m7-candidates
+AGENT_INSIGHTS_PACK_DIR=../m7-candidates node --import tsx --test tests/installation/m7-install.test.ts
 ```
 
-禁用会保留安装信息。移除会删除清单项和校验通过的受管模块，原项目和用户数据保留。默认配置目录为 `~/.agent-insights`，可用 `AGENT_INSIGHTS_HOME` 覆盖。`plugins.json` 保存安装状态，`plugins` 目录保存编译后的模块。模块内容改变时，原有信任失效。
+PowerShell 下先执行 `$env:AGENT_INSIGHTS_PACK_DIR = "../m7-candidates"`，再单独执行上面的 `node --import tsx --test` 命令。若要再次打包，请另外指定空目录。
 
-### npm 包
+[验收脚本](../../tests/installation/m7-install.test.ts)在仓库外新建目录，分别从 tarball 安装 CLI、SDK 和测试工具，运行脚手架和严格 TypeScript 编译。然后通过已安装的启动器验证发现、两根回放、扩展动作、远端 URI、命中端点、统计、独立语言包与浏览器证据定位。
 
-独立插件可以将 TypeScript 编译为 ES 模块，再将 `main` 和 `agentInsights.entry` 都指向发布包中实际存在的文件，例如 `dist/index.js`。插件只应依赖公开 SDK，测试代码单独依赖测试工具。发布前检查打包清单，排除真实会话、用户配置、备份和任何凭据。
+### 升级排障
 
-安装已发布的插件时，将 `plugin install` 的目录参数替换为实际包名或带版本的包名，并用 `--root` 明确指定本机数据根。命令行使用 npm 下载到临时目录，禁用安装脚本，随后把入口及可打包依赖构建为单个模块。需要安装脚本、原生二进制或运行时额外资源的依赖应先单独验证。npm 包缺省数据根为配置目录内的 `data/<插件标识>`，不会自动复制发布包里的用户数据。
+| 现象 | 检查项 |
+| --- | --- |
+| API 或版本不匹配 | 同步更新包的 `agentInsights`、默认导出、SDK 和市场清单。旧 API 需要迁移生命周期与批次数据，仅改版本字段不足以完成升级 |
+| 归档没有出现 | 先在 `plugin check` 显式绑定 `archive`，核对本机环境和安装后授权是否一致 |
+| 关系在收尾阶段失败 | 检查本地 ID、端点类型、方向和直接响应通道。没有确切本地目标时使用带作用域的原生键 |
+| 证据无效 | 使用实际读取服务给出的 `ref`，核对资源版本、物理行和指针。不要用回放生成的虚拟行号冒充物理证据 |
+| 有输出但没有执行耗时 | 核对是否存在真实运行实例与可比较的起止时点。单独的结果或上报耗时不足以构造执行条 |
+| 补译没有生效 | 确认插件已受信任且启用，检查组件名、目标版本、占位符和 `language check --installed` 报告 |
 
-网页与 CLI 的市场安装、离线导入、版本确认和官方发布步骤见[插件安装与发布](../plugins.md)。
-
-本教程涉及的参考实现保存在 [示例插件](../../examples/my-agent/index.ts)、[SDK 类型声明](../../packages/sdk/index.ts) 和 [测试工具](../../packages/testing/index.ts) 中。仓库的本地构建与安装流程可以独立验证，公共仓库是否已有对应版本仍需以实际发布情况为准。
+升级时保留用户原始记录和配置，让宿主重建派生索引。无需尝试读取旧快照的私有表结构。完整设计与证据规则见 [V3 设计](design-v3.md)。

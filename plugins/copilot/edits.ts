@@ -1,3 +1,4 @@
+import { indexed, localizePreview, localized, phrase, translations } from "./translations.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { IEntity, IEvidenceRef, IPluginContext } from "@agent-insights/sdk";
@@ -188,9 +189,9 @@ interface IVersion {
 }
 
 /** 文件时间线中可验证的操作，未知类别沿用原名 */
-const operationNames = new Map([
-	["textEdit", "修改文本"], ["notebookEdit", "编辑笔记本"], ["rename", "重命名文件"],
-	["create", "创建文件"], ["delete", "删除文件"],
+const operationNames = new Map<string, keyof typeof translations>([
+	["textEdit", "editText"], ["notebookEdit", "editNotebook"], ["rename", "renameFile"],
+	["create", "createFile"], ["delete", "deleteFile"],
 ]);
 
 /**
@@ -210,11 +211,11 @@ async function content(ctx: IPluginContext, path: string, hash: unknown, trace: 
 		const file = path.slice(0, -"state.json".length) + "contents/" + hash;
 		const bytes = await ctx.files.bytes(file);
 		if (!createHash("sha1").update(bytes).digest("hex").startsWith(hash)) throw new Error();
-		entity.evidence.push({ path: file, label: "已核验摘要 " + hash });
+		entity.evidence.push({ path: file, label: indexed("verifiedHash", { hash }), labelMessage: phrase("verifiedHash", { hash }) });
 		return Buffer.from(bytes).toString("utf8");
 	} catch {
 		ctx.signal.throwIfAborted();
-		trace.diagnostics.push({ entity: entity.id, message: "内容文件缺失或摘要不符" });
+		trace.diagnostics.push({ entity: entity.id, ...localized("message", "missingFileOrDigestMismatch") });
 		return;
 	}
 }
@@ -230,7 +231,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	// 只有已知格式才能用游标推断文件修改的生效范围
 	const state = await ctx.json(path);
 	if (state?.version !== 2) {
-		trace.diagnostics.push({ message: "未知的编辑状态版本", evidence: [{ path }] });
+		trace.diagnostics.push({ ...localized("message", "unknownEditStateVersion"), evidence: [{ path }] });
 		return;
 	}
 	const timeline = record(state.timeline);
@@ -243,7 +244,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	const artifacts = new Map<string, string>();
 
 	/**
-	 * 获取同一资源的稳定标识，改名时沿用原文件身份
+	 * 按地址获取资源标识，改名后保留两端的独立身份
 	 * @param uri 规范化的资源地址，如 `file:///d:/books/a.ts`
 	 */
 	function artifact(uri: string): string {
@@ -259,12 +260,13 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	/**
 	 * 创建以结构化位置为证据的编辑观察
 	 * @param pointer 在 state.json 内的位置，如 `/timeline/operations/0`
-	 * @param title 展示名称
+	 * @param title 原始协议名称或已明确声明引用的标题
 	 * @param attributes 可展示字段
 	 * @param kind 观察类型
 	 */
-	function add(pointer: string, title: string, attributes: TRecordData, kind = "file"): IEntity {
-		const entity: IEntity = { id: "edit" + pointer, title, attributes: { track: "file", ...attributes }, kind, type: "observation", sequence: trace.entities.length,
+	function add(pointer: string, title: string | Pick<IEntity, "title" | "titleMessage">, attributes: TRecordData, kind = "file"): IEntity {
+		const entity: IEntity = { id: "edit" + pointer, ...(typeof title === "string" ? { title } : title),
+			attributes: { track: "file", ...attributes }, kind, type: "observation", sequence: trace.entities.length,
 			evidence: [{ path, pointer, projected: true, raw: JSON.stringify(projected(attributes)) }] };
 		trace.entities.push(entity);
 
@@ -272,7 +274,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		if (attributes.requestId) {
 			const matches = turns.filter(turn => turn.attributes?.requestId === attributes.requestId);
 			if (matches.length === 1) trace.relations.push({ from: matches[0]!.id, to: entity.id, kind: "contains", confidence: "confirmed" });
-			else trace.diagnostics.push({ entity: entity.id, message: "编辑请求缺失或不唯一", candidates: matches.map(item => item.id) });
+			else trace.diagnostics.push({ entity: entity.id, ...localized("message", "missingOrAmbiguousEditRequest"), candidates: matches.map(item => item.id) });
 		}
 		return entity;
 	}
@@ -281,9 +283,11 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	for (const [i, pair] of list(state.initialFileContents).entries()) {
 		const uri = resource(pair?.[0]);
 		if (!uri) continue;
-		const entity = add("/initialFileContents/" + i, "初始内容 · " + uri, {
-			path: uri, hash: pair[1], displayName: "文件初始版本", sourceType: "initialFileContents",
-			explanation: "编辑会话首次跟踪文件时保存的版本，后续审阅可能使用不同的比较基准",
+		const entity = add("/initialFileContents/" + i, {
+			title: indexed("initialContentsFor", { path: uri }), titleMessage: phrase("initialContentsFor", { path: uri }),
+		}, {
+			path: uri, hash: pair[1], ...localized("displayName", "initialFileVersion"), sourceType: "initialFileContents",
+			...localized("explanation", "versionSavedWhenTheFileWas"),
 		});
 		const text = await content(ctx, path, pair[1], trace, entity);
 		const file = artifact(uri);
@@ -294,10 +298,12 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	// 同一撤销标识可能出现在不同请求，必须同时核对请求标识
 	for (const [i, raw] of list(timeline.checkpoints).entries()) {
 		const { requestId, undoStopId, checkpointId, epoch, label } = record(raw);
-		const checkpoint = add("/timeline/checkpoints/" + i, typeof label === "string" ? label : "检查点 " + i,
+		const checkpoint = add("/timeline/checkpoints/" + i, typeof label === "string" ? label : {
+			title: indexed("checkpointNumber", { index: i }), titleMessage: phrase("checkpointNumber", { index: i }),
+		},
 			{ requestId, undoStopId, checkpointId, epoch, currentEpoch: cursor,
-				sourceType: "checkpoints", displayName: "编辑检查点", preview: typeof label === "string" ? label : checkpointId,
-				explanation: "编辑时间线上可返回的位置，只有请求标识和撤销边界标识都匹配时才能关联响应" }, "copilot.checkpoint");
+				sourceType: "checkpoints", ...localized("displayName", "editCheckpoint"), preview: typeof label === "string" ? label : checkpointId,
+				...localized("explanation", "restorablePositionInEditHistoryBoth") }, "copilot.checkpoint");
 		checkpoints.push(checkpoint);
 		if (typeof requestId !== "string" || !requestId || typeof undoStopId !== "string" || !undoStopId) continue;
 		const key = JSON.stringify([requestId, undoStopId]);
@@ -314,7 +320,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 			trace.relations.push({ from: matches[0]!.id, to: checkpoint.id, kind: "references", confidence: "confirmed" });
 		} else {
 			boundaries.delete(key);
-			trace.diagnostics.push({ entity: checkpoint.id, message: "撤销边界或检查点缺失或不唯一", candidates: matches.map(item => item.id) });
+			trace.diagnostics.push({ entity: checkpoint.id, ...localized("message", "missingOrAmbiguousUndoBoundaryOr"), candidates: matches.map(item => item.id) });
 		}
 	}
 	checkpoints.sort((a, b) => Number(a.attributes?.epoch) - Number(b.attributes?.epoch));
@@ -328,7 +334,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 			const epoch = count(data.epoch);
 			const pointer = "/timeline/" + field + "/" + i + (baseline ? "/1" : "");
 			if (epoch === undefined || !Number.isSafeInteger(epoch)) {
-				trace.diagnostics.push({ message: "缺少有效编辑序号", evidence: [{ path, pointer }] });
+				trace.diagnostics.push({ ...localized("message", "invalidEditNumber"), evidence: [{ path, pointer }] });
 				continue;
 			}
 			actions.push({ data, epoch, baseline, pointer });
@@ -342,7 +348,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	for (const { data, epoch, baseline, pointer } of actions.sort((a, b) => a.epoch - b.epoch)) {
 		const uri = resource(data.uri ?? data.oldUri);
 		if (!uri) {
-			trace.diagnostics.push({ message: "编辑操作缺少资源地址", evidence: [{ path, pointer }] });
+			trace.diagnostics.push({ ...localized("message", "missingResourceAddressForEdit"), evidence: [{ path, pointer }] });
 			continue;
 		}
 
@@ -350,18 +356,21 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		const version = versions.get(uri);
 		const file = version?.artifact ?? artifact(uri);
 		if (baseline) {
-			add(pointer, "请求文件基线", { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
-				explanation: "本次请求修改文件前的起点，用于还原后续操作，本身不计为文件修改" }, "copilot.fileBaseline");
-			versions.set(uri, { text: typeof data.content === "string" ? data.content : undefined, artifact: file, ref: { path, pointer } });
+			const entity = add(pointer, localized("title", "requestFileBaseline"), { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
+				...localized("explanation", "stateBeforeEditsInThisRequest") }, "copilot.fileBaseline");
+			const text = typeof data.content === "string" ? data.content : undefined;
+			versions.set(uri, { text, artifact: file, ref: { path, pointer } });
+			trace.revisions.push({ id: entity.id, entity: entity.id, artifact: file, after: text, epoch, evidence: entity.evidence });
 			continue;
 		}
 
 		const { requestId, type } = data;
 		const active = cursor === undefined ? undefined : epoch < cursor;
 		const next = type === "rename" ? resource(data.newUri) : uri;
+		const target = next && type === "rename" ? artifact(next) : file;
 		const entity = add(pointer, String(type) + " · " + uri, { type, path: uri, requestId, epoch, active, currentEpoch: cursor,
-			sourceType: type, displayName: operationNames.get(type), preview: next && type === "rename" ? uri + " → " + next : uri,
-			explanation: "工作台跟踪的编辑操作，只有序号早于当前游标时才生效，删除文件和清空内容分别记录",
+			sourceType: type, ...(operationNames.has(type) ? localized("displayName", operationNames.get(type)!) : {}), preview: next && type === "rename" ? uri + " → " + next : uri,
+			...localized("explanation", "onlyEditsBeforeTheCurrentCursor"),
 			newUri: type === "rename" ? next : undefined, edits: type === "textEdit" || type === "notebookEdit" ? data.edits : undefined });
 
 		// 只根据已保存的内容和操作恢复版本，缺失正文时保留未知
@@ -376,15 +385,15 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 			after = applyText(before, data.edits);
 		} else if (type === "rename" && next) {
 			after = before;
-			artifacts.set(next, file);
+			entity.attributes!.previousArtifact = file;
 		}
 		if (type !== "delete" && after === undefined) {
-			trace.diagnostics.push({ entity: entity.id, message: type === "notebookEdit" ? "笔记本修改保留为结构化操作" : "缺少基线或无法还原编辑范围" });
+			trace.diagnostics.push({ entity: entity.id, ...localized("message", type === "notebookEdit" ? "notebookEditsRetainedAsStructuredOperations" : "missingBaselineOrInvalidEditRange") });
 		}
 
-		// 改名沿用原文件标识，删除后清空该地址的可用版本
+		// 改名沿用原文件正文并切换到新地址，删除后清空该地址的可用版本
 		versions.delete(uri);
-		if (next && type !== "delete") versions.set(next, { text: after, artifact: file, ref: entity.evidence[0]! });
+		if (next && type !== "delete") versions.set(next, { text: after, artifact: target, ref: entity.evidence[0]! });
 		if (version && type !== "create") entity.evidence.push(version.ref);
 
 		// 由响应组核对撤销点，编辑数组没有原生关联标识，关系保留为推断
@@ -407,7 +416,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 			trace.relations.push({ from: entity.id, to: following.id, kind: "precedes", confidence: "confirmed" });
 		}
 		const checkpoint = groups?.groupedRequests.has(requestId) ? boundary : following;
-		trace.revisions.push({ id: entity.id, entity: entity.id, artifact: file, before, after, epoch, active,
+		trace.revisions.push({ id: entity.id, entity: entity.id, artifact: target, before, after, epoch, active,
 			checkpoint: checkpoint?.attributes?.checkpointId as string | undefined, evidence: entity.evidence });
 	}
 
@@ -416,13 +425,16 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		const { originalHash, currentHash, state: review, isDeleted } = record(raw);
 		const uri = resource(raw?.resource);
 		if (!uri) continue;
-		const reviewStatus = Number.isInteger(review) ? ["已修改，待审阅", "已接受", "已拒绝"][review] : undefined;
-		const entity = add("/recentSnapshot/entries/" + i, "最近快照 · " + uri, {
-			path: uri, originalHash, currentHash, review, reviewStatus, isDeleted,
-			sourceType: "recentSnapshot", displayName: "文件审阅快照",
-			preview: [uri, isDeleted === true ? "已删除" : undefined, reviewStatus].filter(Boolean).join(" · "),
-			explanation: "最近保存的比较基准和审阅结果，接受修改不能证明已提交到版本库",
+		const status = Number.isInteger(review) ? (["modifiedPendingReview", "accepted", "rejected"] as const)[review] : undefined;
+		const entity = add("/recentSnapshot/entries/" + i, {
+			title: indexed("recentSnapshotFor", { path: uri }), titleMessage: phrase("recentSnapshotFor", { path: uri }),
+		}, {
+			path: uri, originalHash, currentHash, review, ...(status && localized("reviewStatus", status)), isDeleted,
+			sourceType: "recentSnapshot", ...localized("displayName", "fileReviewSnapshot"),
+			preview: [uri, isDeleted === true && translations.deleted.zh, status && translations[status].zh].filter(Boolean).join(" · "),
+			...localized("explanation", "latestSavedBaselineAndReviewOutcome"),
 		});
+		localizePreview(entity, uri, isDeleted === true ? phrase("deleted") : undefined, status && phrase(status));
 		const before = await content(ctx, path, originalHash, trace, entity);
 		const after = isDeleted ? undefined : await content(ctx, path, currentHash, trace, entity);
 		trace.revisions.push({ id: entity.id, entity: entity.id, artifact: artifact(uri), before, after, evidence: entity.evidence });

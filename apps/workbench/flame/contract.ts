@@ -1,3 +1,5 @@
+import type { ILanguagePack } from "../../../packages/i18n/index.ts";
+
 /** 同一时钟内的起止毫秒或从 1 开始的顺序轴编号 */
 export type TFlameInterval = [number, number];
 
@@ -33,8 +35,11 @@ export interface IFlameEntry {
 	/** 确认归属于本次派发的子调用，空数组表示未观测到调用 */
 	children?: IFlameEntry[];
 
-	/** 与执行条在同一时钟上同时结束的工具回执，保留可独立定位的原始活动标识 */
+	/** 同一请求主通道上唯一的真实终回执 */
 	result?: IFlameEntry;
+
+	/** 具有独立时点的中间回执或执行阶段，同刻的多个标记也可分别选择 */
+	markers?: IFlameEntry[];
 
 	/** 消息发言者，仅用于区分用户和助手标记，其他活动及计量读数省略 */
 	role?: "user" | "assistant";
@@ -71,6 +76,24 @@ export function isTokenMetric(visual: IFlameTrack["visual"]): visual is TTokenMe
 
 /** 仅当快照、时钟或轨道配置变化时重新传入的数据 */
 export interface IFlameData {
+	/** 同源页面的语言资源，离线布局测试可以省略 */
+	language?: {
+		/** 主文档当前显示的地区 */
+		locale: string;
+
+		/** 文字书写方向，时间正向仍从左到右 */
+		dir: "ltr" | "rtl";
+
+		/** 地区或词典变化时递增的版本 */
+		revision: number;
+
+		/** 仅包含工作台资源的纯文本词典 */
+		packs: ILanguagePack[];
+
+		/** 用量刻度缩写策略，悬停时保留完整数值 */
+		compact: Intl.NumberFormatOptions;
+	};
+
 	/** 当前可见的有序轨道 */
 	tracks: IFlameTrack[];
 

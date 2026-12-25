@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readPlugin } from "@agent-insights/testing";
+import { readDecoder } from "@agent-insights/testing";
 import { activityLabel, activityParts, activityTitle } from "../apps/workbench/conversation.ts";
 import { previewValue } from "../apps/workbench/inspector-code.tsx";
 import { selectPlugin } from "../apps/workbench/messages.ts";
@@ -11,18 +11,19 @@ import { IndexStore, publish } from "../packages/engine/index-store.ts";
 import type { IRow } from "../packages/engine/protocol.ts";
 import { Workspace } from "../packages/engine/workspace.ts";
 import { getLocale, setLocale } from "../packages/i18n/index.ts";
-import claude from "../plugins/claude-code/index.ts";
+import claude, { decoder } from "../plugins/claude-code/index.ts";
+import { localized } from "../plugins/claude-code/translations.ts";
 
 test("单列和分栏标题各显示一次工具名，翻译操作用途时保留专属回执标题", t => {
 	const previous = getLocale();
 	t.after(() => {
-		selectPlugin("");
+		selectPlugin();
 		setLocale(previous);
 	});
-	selectPlugin(claude.id, claude.translations);
+	selectPlugin(claude);
 	setLocale("zh-CN");
 	const row: IRow = { id: "result", anchor: "test", sequence: 2, kind: "tool.result", type: "event", title: "工具返回", toolName: "Bash",
-		attributes: { sourceType: "tool_result", displayName: "执行命令", callEntity: "call", preview: "done" } };
+		attributes: { sourceType: "tool_result", ...localized("displayName", "runCommand"), callEntity: "call", preview: "done" } };
 	assert.equal(activityTitle(row), "Bash · 执行命令结果");
 	assert.equal(activityLabel(row), "Bash · 执行命令结果 · done");
 	assert.equal(activityParts(row).source, "Bash");
@@ -30,7 +31,7 @@ test("单列和分栏标题各显示一次工具名，翻译操作用途时保�
 	// 先翻译操作用途再填入结果标题，明确的后台启动回执沿用整句翻译
 	setLocale("en");
 	assert.equal(activityLabel(row), "Bash · Run command result · done");
-	const receipt = { ...row, attributes: { ...row.attributes, displayName: "后台命令启动回执", backgroundTask: true } };
+	const receipt = { ...row, attributes: { ...row.attributes, ...localized("displayName", "backgroundCommandLaunchReceipt"), backgroundTask: true } };
 	assert.equal(activityTitle(receipt), "Bash · Background command launch receipt");
 	assert.equal(row.attributes?.sourceType, "tool_result");
 });
@@ -62,10 +63,10 @@ test("UED 并行请求只在对应结果详情补齐已脱敏的完整输入，�
 	];
 	mkdirSync(project, { recursive: true });
 	writeFileSync(join(project, sessionId + ".jsonl"), rows.map(row => JSON.stringify({ sessionId, ...row })).join("\n") + "\n");
-	const { trace, sessions } = await readPlugin(claude, root);
+	const { trace, sessions } = await readDecoder(decoder, root);
 	assert.equal(sessions[0]?.client, "UED");
 	const file = join(root, "trace.sqlite");
-	publish(file, trace, claude.id);
+	publish(file, trace);
 	store = new IndexStore(file);
 
 	// 使用同一只读索引模拟检查器，无需构建插件或读取本机目录

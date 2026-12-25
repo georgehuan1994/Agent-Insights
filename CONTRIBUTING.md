@@ -4,19 +4,37 @@
 
 ## 模块边界
 
-- `packages/sdk` 声明插件接口。外部插件只依赖公开接口，测试使用 `@agent-insights/testing`。
+[V3 设计](docs/architecture/design-v3.md)定义一次操作、事实关联、统计口径和本地化。V3 使用插件 API 2，具体协议号与包版本分别维护。
+
+- [`packages/sdk`](packages/sdk/README.md) 声明插件接口。外部插件只依赖公开接口，用 [`@agent-insights/testing`](packages/testing/README.md) 的 `readPluginV2` 验证来源、`readAnalysisV2` 验证分析器。
 - `packages/engine` 管理资源版本、契约校验、快照、关联和 SQLite 查询。插件只提交本地标识，浏览器按入口、快照和对象组合定位。
 - `plugins` 存放四个可单独发行的预装插件。新增格式时先用最小样本描述原生事实，再给出可复验的归属、计量及证据位置。
 - `apps/cli` 负责启动器、本机和个人服务器、管理接口和 CLI 命令。`apps/workbench` 统一解释展示声明，禁止插件注入脚本或外部资源。
 - `packages/i18n` 负责语言选择、模板参数与回退规则。维护语言资源时参考[本地化说明](docs/localization.md)。
 - `examples/demo` 生成游戏开发场景的合成日志。演示启动时按客户端的原生格式写入临时目录，由随包插件解析。请保持调用、回执、文件版本与时间戳一致，并核对 UED 和 Claude Code 的会话及工具标识。
-- `examples/my-agent` 提供独立的 TypeScript 教学插件。运行 `pnpm dev plugin dev ./examples/my-agent` 调试负坐标拾取案例，接入流程见[插件开发教材](docs/architecture/plugin-development.md)。
+- `examples/my-agent` 提供独立的 TypeScript 教学插件和配套日语词典。开发教材、脚手架、打包清单和离线安装测试应与该示例同步，接入流程见[插件开发教材](docs/architecture/plugin-development.md)。
 
 四份产品教材按产品原生格式维护。有关 Agent Insights 本身的设计、协议和贡献说明放在 `docs/architecture` 或本指南。
 
+## 验证插件和语言资源
+
+从仓库根目录执行下列命令。`--manifest` 运行可信插件入口并输出声明。普通检查以默认根读取负坐标拾取案例，绑定 `archive` 后再读取分批任务快照。检查输出应从一个入口和 16 个实体变成两个入口和 20 个实体。`plugin dev` 仅加载被调试的插件，请在检查完成后用 `Ctrl+C` 停止服务。
+
+```sh
+pnpm build
+node dist/cli.mjs plugin check ./examples/my-agent --manifest
+node dist/cli.mjs plugin check ./examples/my-agent
+node dist/cli.mjs plugin check ./examples/my-agent --bind archive=./examples/my-agent/archive
+node dist/cli.mjs language export
+node dist/cli.mjs language check market/ja.json --preview
+node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-agent/archive --port 0
+```
+
+预览包允许缺译，`complete: true` 的独立翻译包必须覆盖所有目标组件必需键。验证第三方词典时按[独立日语包示例](docs/localization.md#验证独立日语包)使用隔离配置和普通工作台。协议升级时核对[插件授权与恢复](docs/plugins.md)及 [V3 第 13.3 节](docs/architecture/design-v3.md#133-第三方与破坏性升级验收)。`tests/m1-cli.test.ts` 和 `tests/m7-upgrade.browser.ts` 覆盖旧制品拒载、授权以及置顶保留。
+
 ## TypeScript 约定
 
-接口、类型别名和枚举分别以 `I`、`T` 和 `E` 开头，后接 PascalCase 名称，例如 `IEntity`、`TTrace` 和 `EStatus`。相邻接口声明之间留一行空行，JSDoc 紧贴对应声明。
+接口、类型别名和枚举分别以 `I`、`T` 和 `E` 开头，后接 PascalCase 名称，例如 `IEntityV2`、`TFact` 和 `EStatus`。相邻接口声明之间留一行空行，JSDoc 紧贴对应声明。
 
 同一行内，逗号、分号和字段冒号后留空格，例如 `new Map<string, IGroup>()`。二元运算符和箭头两侧留空格，例如 `s => s.plugin !== host` 和 `Date.now() - period * 86400000`。
 
@@ -72,11 +90,16 @@ node scripts/pack-release.mjs .local/packages
 
 脚本按各自的 `package.json` 版本生成 CLI、SDK、测试工具和四个官方插件的七份 `.tgz`，并打印 SHA-256 摘要。它会核对工作区依赖解析结果、入口、MIT 许可证、插件与预装代码的一致性，以及工作台和时间轴所需的离线资源。
 
-用仓库外的空目录验证安装。将下方路径和版本替换为本次产物。验证脚本从该目录的 `node_modules` 启动真实应用，隔离本机配置，检查命令、插件构建、演示会话、离线时间轴和四个预装来源。
+用仓库外的空目录验证安装。下例使用 PowerShell。验证脚本从该目录的 `node_modules` 启动应用，隔离本机配置，检查命令、插件构建、演示会话、离线时间轴和四个预装来源。
 
-```sh
-npm install --ignore-scripts --no-fund --no-audit --prefix ../ainsights-test ./.local/packages/agent-insights-cli-0.1.1.tgz
+```powershell
+$cli = Get-Item ./.local/packages/agent-insights-cli-*.tgz
+npm install --ignore-scripts --no-fund --no-audit --prefix ../ainsights-test $cli.FullName
 node scripts/verify-install.mjs ../ainsights-test
+$env:AGENT_INSIGHTS_PACK_DIR = (Resolve-Path ./.local/packages).Path
+node --import tsx --test tests/installation/m7-install.test.ts
 ```
+
+最后一项测试在独立临时目录安装本次打包的 CLI、SDK 和测试工具，装入脚手架插件与日语包并在浏览器中检查实际回放。它依赖上一步构建的归档，需在 `pnpm test` 之外单独执行。上述本地命令不发布任何包。
 
 普通提交、PR 和合并均不会触发发版工作流。可在 GitHub Actions 手动运行 `Validate release packages` 验证 Windows、macOS 和 Linux。维护者在干净的 `main` 上运行 `pnpm release --dry-run` 查看版本和更新日志，再用 `pnpm release` 发版。范围选择、npm 授权和市场同步见[发布指南](docs/release.md)。

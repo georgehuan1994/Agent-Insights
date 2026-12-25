@@ -2,9 +2,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ContractError } from "@agent-insights/sdk";
 import { type ManagementService, message } from "./management.js";
+import { languageLimit } from "./settings.js";
 import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
+import { BuildError } from "../../packages/engine/process.js";
+import { operationPage } from "../../packages/engine/operation-query.js";
+import { statistics } from "../../packages/engine/statistics.js";
+import { operationOptions, workbenchQuery } from "../../packages/engine/workbench-query.js";
 
 const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
 const language = new AsyncLocalStorage<ReturnType<typeof localeContext>>();
@@ -35,25 +41,16 @@ function asset(path: string, response: ServerResponse, options: IServerOptions) 
 }
 
 /**
- * 限制查询的行窗口，不接受负数和非整数
- * @param raw 查询参数
- * @param fallback 参数缺省值
- * @param max 上限
- */
-function size(raw: string | null, fallback: number, max: number) {
-	const value = Number(raw ?? fallback);
-	return Number.isSafeInteger(value) && value >= 0 ? Math.min(value, max) : fallback;
-}
-
-/**
  * 统一处理所有插件的目录、活动、文件、状态与证据查询
  * @param workspace 拥有当前索引的工作区
  * @param url 仅含不透明入口键和对象键的查询
  * @param response 当前响应
+ * @param visible 显示语言检索的快照内行号，禁止作为 SQL 文本
  */
-async function query(workspace: Workspace, url: URL, response: ServerResponse) {
+async function query(workspace: Workspace, url: URL, response: ServerResponse, visible?: number[]) {
 	const params = url.searchParams;
 	const route = url.pathname.slice(5);
+	if (route === "progress") return workspace.status(params.get("entry") ?? "");
 	if (route === "catalog") {
 		if (params.get("refresh") === "1") workspace.refresh();
 		return workspace.list();
@@ -69,20 +66,31 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse) {
 		return { error: tr("cli.server.stale", "快照已失效", "Snapshot expired.") };
 	}
 	const { store } = cached;
+	const compact = params.get("compact") === "1";
+	if (route === "events" || route === "timeline" || route === "statistics" && params.get("workbench") === "1") {
+		const request = new AbortController();
+		response.once("close", () => request.abort());
+		const { signal } = request;
+		cached.readers++;
+		try {
+			return await workbenchQuery(store, route, params, signal, cached.snap.count, visible);
+		} finally {
+			cached.readers--;
+		}
+	}
 	switch (route) {
 		case "changes": return workspace.changes(cached);
-		case "summary": return workspace.summary(cached);
-		case "events": {
-			const request = new AbortController();
-			response.once("close", () => request.abort());
-			cached.readers++;
-			try {
-				return await store.page(params.get("q") ?? "", size(params.get("offset"), 0, 1e9), size(params.get("limit"), 500, 2000), request.signal);
-			} finally {
-				cached.readers--;
-			}
+		case "summary": return workspace.summary(cached, compact);
+		case "statistics": case "operations": {
+			const peer = params.get("peer");
+			const projection = peer === null ? store.projection() : workspace.union(cached, peer);
+			if (!projection) return;
+			const options = operationOptions(params);
+			if (route === "operations") return operationPage(projection, options);
+			const { history, actors, sources, streams, window, subtree } = options;
+			return statistics(projection, { history, actors, sources, streams, window, subtree });
 		}
-		case "inspect": return workspace.inspect(cached, params.get("entity") ?? "", params.get("side") === "before");
+		case "inspect": return workspace.inspect(cached, params.get("entity") ?? "", params.get("side") === "before", compact);
 		case "revision": return store.revision(params.get("id") ?? "");
 		case "editor": {
 			const uri = workspace.editor(cached, params.get("entity") ?? "", Number(params.get("index")));
@@ -110,12 +118,13 @@ interface IServerOptions {
 /**
  * 逐块限制管理请求大小，不依赖客户端声明的长度
  * @param req 已核验来源的 HTTP 请求
- * @param upload 是否接收压缩包字节
+ * @param route 管理接口，只有两个上传入口允许直接传递原始字节
  */
-async function body(req: IncomingMessage, upload: boolean): Promise<unknown> {
+async function body(req: IncomingMessage, route: string): Promise<unknown> {
+	const upload = route === "upload" || route === "language-upload";
 	const type = req.headers["content-type"]?.split(";")[0]?.trim();
 	if (type !== (upload ? "application/octet-stream" : "application/json")) throw new Error(tr("cli.server.type", "不支持此请求格式", "Unsupported content type."));
-	const limit = upload ? 16 * 1024 * 1024 : 16 * 1024;
+	const limit = route === "language-upload" ? languageLimit : upload || route === "positions" ? 16 * 1024 * 1024 : 16 * 1024;
 	const chunks: Buffer[] = [];
 	let size = 0;
 	for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -178,9 +187,16 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 			res.setHeader("Content-Type", "application/json; charset=utf-8");
 			const route = url.pathname.slice(5);
 			let data: unknown;
-			if (write) {
-				if (!service || !/^\/api\/(visible|plugin|upload|language|settings|update)$/.test(url.pathname)) return res.writeHead(403).end();
-				const input = await body(req, route === "upload");
+			if (write && (route === "statistics" || route === "events") && url.searchParams.get("workbench") === "1") {
+				// 大量行号通过同源请求体传输，只允许严格递增的非负位置，不在服务端持久化
+				const positions = await body(req, "positions");
+				if (!Array.isArray(positions) || positions.some((n, i) => !Number.isSafeInteger(n) || n < 0 || i && n <= positions[i - 1])) {
+					throw new ContractError("query.range");
+				}
+				data = await query(workspace, url, res, positions);
+			} else if (write) {
+				if (!service || !/^\/api\/(visible|plugin|upload|language|language-upload|settings|update)$/.test(url.pathname)) return res.writeHead(403).end();
+				const input = await body(req, route);
 				if (route === "visible") data = service.pulse();
 				else {
 					await service.execute(route, input);
@@ -198,8 +214,15 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 			if (data === undefined) res.statusCode = 404;
 			res.end(JSON.stringify(data ?? { error: tr("cli.server.unknown", "未知对象", "Unknown object.") }));
 		} catch (error) {
-			if (!res.headersSent) res.writeHead(400);
-			res.end(JSON.stringify({ error: write ? message(error) : tr("cli.server.read", "无法完成读取，请检查入口或刷新目录", "Read failed. Check the entry or refresh the catalog.") }));
+			if (res.destroyed) return;
+			const diagnostic = error instanceof BuildError ? error.status : error instanceof ContractError ? { code: error.code, args: error.args } : undefined;
+			const code = diagnostic?.code;
+			const status = code === "resource.timeout" ? 504 : code === "resource.memory" || code === "resource.limit" ? 507
+				: code === "source.changed" ? 409 : code === "worker.unknown" ? 500 : code === "source.format" ? 422
+				: code === "worker.cancelled" ? 499 : 400;
+			if (!res.headersSent) res.writeHead(status);
+			res.end(JSON.stringify({ ...diagnostic,
+				error: write ? message(error) : tr("cli.server.read", "无法完成读取，请检查入口或刷新目录", "Read failed. Check the entry or refresh the catalog.") }));
 		}
 	}
 	app.once("close", () => service?.close());

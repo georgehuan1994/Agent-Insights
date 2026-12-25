@@ -118,6 +118,9 @@ test("同轮摘要仅在正文、用量和耗时均相同的情况下标记疑�
 	const trace = await replay([{ kind: 0, v: { requests } }]);
 	const items = trace.entities.filter(e => e.kind === "compaction");
 	assert.deepEqual(items.map(e => e.attributes?.preview), ["后台 · 成功", "疑似重复记录", "仅记录摘要位置"]);
+	assert.deepEqual(items.map(e => e.previewMessages?.map(ref => ref.key)), [
+		["background", "success"], ["possibleDuplicate"], ["summaryLocationOnly"],
+	]);
 	assert.equal(JSON.parse(items[0]!.evidence[0]!.raw!).durationMs, 500);
 	assert.equal(trace.relations.filter(r => r.kind === "summarizes").length, 3);
 	assert.equal(trace.relations.filter(r => r.kind === "references" && r.confidence === "inferred").length, 1);
@@ -140,9 +143,12 @@ test("轮次上限确认后的下一请求可承接末轮卡片，计时证据�
 	const confirmation = trace.entities.find(e => e.kind === "copilot.confirmation")!;
 	assert.equal(confirmation.attributes?.matchedButton, 1);
 	assert.equal(confirmation.evidence[1]?.pointer, "/v/0/confirmation");
-	assert.equal(proposal.attributes?.timingEntity, target.id);
-	assert.equal(proposal.evidence.at(-1)?.pointer, "/v/0/response/0/completedAt");
-	assert.equal(target.attributes?.path, "price.ts");
+	assert.equal(proposal.attributes?.timingEntity, undefined);
+	assert.equal(proposal.attributes?.path, "price.ts");
+	assert.equal(target.evidence.at(-1)?.pointer, "/v/0/response/0");
+	assert.deepEqual([target.start, target.end, target.attributes?.path], [100, 150, undefined]);
+	assert.deepEqual(trace.relations.filter(r => r.kind === "observes"),
+		[{ from: target.id, to: proposal.id, kind: "observes", confidence: "inferred" }]);
 	assert.equal(trace.diagnostics.length, 0);
 
 	// 缺少确认、会话不符、调用被复用或属于子流时，禁止沿用上一请求的参数
@@ -152,7 +158,9 @@ test("轮次上限确认后的下一请求可承接末轮卡片，计时证据�
 		{ ...next, result: { metadata } }, { ...next, response: [{ ...card, subAgentInvocationId: "child" }] },
 	]) {
 		const other = await replay([{ kind: 0, v: { requests: [first, replacement] } }]);
-		assert.equal(other.entities.find(e => e.kind === "copilot.toolCall")!.attributes?.timingEntity, undefined);
+		const original = other.entities.find(e => e.kind === "copilot.toolCall")!;
+		assert.equal(original.attributes?.timingEntity, undefined);
+		assert.equal(other.relations.some(r => r.kind === "observes" && r.to === original.id), false);
 	}
 });
 
@@ -220,8 +228,9 @@ test("按同请求、同文件、同修改核对撤销点，后续点保留时�
 	const edit = trace.entities.find(e => e.attributes?.sourceType === "textEdit")!;
 	const source = trace.entities.find(e => e.kind === "copilot.textEditGroup")!;
 	const next = trace.entities.find(e => e.attributes?.checkpointId === "cp-2")!;
-	assert.equal(trace.revisions[0]?.after, "新\n");
-	assert.equal(trace.revisions[0]?.checkpoint, "cp-1");
+	assert.equal(trace.revisions[0]?.after, original);
+	assert.equal(trace.revisions[1]?.after, "新\n");
+	assert.equal(trace.revisions[1]?.checkpoint, "cp-1");
 	assert.equal(edit.attributes?.undoCheckpointId, "cp-1");
 	assert.equal(edit.attributes?.nextCheckpointId, "cp-2");
 	assert.equal(source.attributes?.undoStopId, "before");
@@ -250,7 +259,7 @@ test("重复的撤销检查点不按顺序补配，仍保留编辑组与后续�
 	const checkpoints = [...timeline.checkpoints, { requestId, epoch: 2, undoStopId: "before", checkpointId: "cp-copy" }];
 	const trace = await replay([{ kind: 0, v: { requests: [{ requestId, response }] } }], { ...timeline, checkpoints });
 	const edit = trace.entities.find(e => e.attributes?.sourceType === "textEdit")!;
-	assert.equal(trace.revisions[0]?.checkpoint, undefined);
+	assert.equal(trace.revisions.find(row => row.entity === edit.id)?.checkpoint, undefined);
 	assert.equal(edit.attributes?.undoCheckpointId, undefined);
 	assert.equal(edit.attributes?.nextCheckpointId, "cp-2");
 	assert.ok(trace.relations.some(r => r.to === edit.id && r.kind === "observes"));

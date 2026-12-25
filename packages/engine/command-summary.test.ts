@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { commandSummary, commandText } from "./command-summary.js";
+import { commandSummary } from "./command-summary.js";
 import { safe } from "./index-store.js";
 
 /**
@@ -9,7 +9,8 @@ import { safe } from "./index-store.js";
  * @param description 跟随本次请求的 Agent 说明
  */
 function bash(command: string, description?: string) {
-	return { kind: "tool", title: "Bash", attributes: { track: "command", command, input: { command, description } } };
+	return { kind: "command.run" as const, command: { raw: command },
+		purposes: description ? [{ role: "description" as const, source: "agent" as const, text: description }] : [] };
 }
 
 test("索引只保存动作、参数与连接符，切换显示语言无需重新解析命令", () => {
@@ -51,20 +52,13 @@ test("无法完整解析时只采用同次命令的 Agent 说明，不从其他�
 	assert.deepEqual(second.steps, [{ operator: "", action: { kind: "powershell", file: "check.ps1" } }]);
 	assert.equal(second.agent, undefined);
 
-	// 同一条终端卡片可同时携带不同的原始命令和编辑版本，后者的说明不能移给前者
-	const attrs = { command, description, input: { command: "edited", description }, forDisplay: "edited", output: "done" };
-	assert.equal(commandSummary({ kind: "command", title: "终端", attributes: attrs })?.agent, undefined);
-	const card = { command, inputSource: "工作台卡片", input: { command, description } };
-	assert.equal(commandSummary({ kind: "command", title: "终端", attributes: card })?.agent, undefined);
-	assert.equal(commandSummary({ kind: "copilot.toolCall", title: "run_in_terminal", attributes: { input: { command, description } } })?.agent, true);
-	const sdk = { command: "git status", arguments: { command: "pnpm test" } };
-	assert.deepEqual(commandSummary({ kind: "command", title: "终端", attributes: sdk })?.steps[0]?.action,
-		{ kind: "script", task: "test", target: "" });
-	for (const kind of ["tool.result", "permission", "message.user"]) {
-		assert.equal(commandText({ kind, title: "Bash", attributes: { ...attrs, track: "command" } }), undefined);
+	// 原生工具名、宿主提示、权限理由均不能作为命令证据或 Agent 用途
+	for (const nativeName of ["Bash", "exec_command", "run_in_terminal", "custom"]) {
+		assert.equal(commandSummary({ kind: "command.run", nativeName, input: command }), undefined);
+		const proposal = commandSummary({ ...bash(command), nativeName, purposes: [{ source: "agent", role: "justification", text: description }] });
+		assert.equal(proposal?.agent, undefined);
 	}
-	assert.equal(commandSummary({ kind: "tool", title: "自定义工具", attributes: attrs }), undefined);
-	assert.equal(commandSummary({ kind: "command", title: "检查工作区", attributes: { output: command } }), undefined);
+	assert.deepEqual(commandSummary(bash("pnpm test"))?.steps[0]?.action, { kind: "script", task: "test", target: "" });
 });
 
 test("组合步骤、变量和重定向无法确认时不把首段解释为整条命令", () => {
@@ -83,19 +77,19 @@ test("预览省略、来源截断和内容遮盖彼此独立", () => {
 	assert.equal(row.expandable, true);
 	assert.equal(row.incomplete, undefined);
 	assert.equal(row.preview, "rg " + "x".repeat(235) + "…");
-	assert.equal(commandText(long), long.attributes.command);
+	assert.equal(long.command.raw.length, 244);
 
 	const multiple = bash("git status\npnpm test");
 	assert.equal(commandSummary(multiple)?.preview, "git status pnpm test");
 	assert.equal(commandSummary(multiple)?.expandable, true);
-	assert.equal(commandText(multiple), multiple.attributes.command);
-	const partial = commandSummary({ kind: "command", title: "终端", attributes: { command: "git status", commandTruncated: true } });
+	assert.equal(multiple.command.raw, "git status\npnpm test");
+	const partial = commandSummary({ kind: "command.run", command: { raw: "git status", truncated: true } });
 	assert.equal(partial?.incomplete, true);
 	assert.deepEqual(partial?.steps, [{ operator: "", action: { kind: "run" } }]);
 
 	// 先交由真实宿主遮盖，再验证命令和用途没有通过派生说明重新出现
 	const masked = safe(bash("rg token=hidden_value src", "核对隐藏的目标"));
-	assert.equal(commandText(masked), "〔内容已遮盖〕");
+	assert.equal(masked.command.raw, "〔内容已遮盖〕");
 	assert.doesNotMatch(JSON.stringify(commandSummary(masked)), /hidden_value|核对隐藏/);
 	assert.equal(commandSummary(safe(bash("custom-tool", "password=hidden_value")))?.agent, undefined);
 });

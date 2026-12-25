@@ -71,6 +71,9 @@ html[data-updates] #show-plugin::after { position: absolute; top: 4px; right: 3p
 .manage .scroll button, .manage form input, .manage input[type=search] { height: 29px; }
 .manage .scroll button { border: 1px solid var(--edge); padding: 0 10px; }
 .manage form input { min-width: 158px; }
+.manage .manage-priority input { min-width: 0; width: 6.5em; margin-inline-start: 6px; }
+.manage .manage-conflicts { margin: 12px 0; }
+.manage .manage-conflicts article { padding: 8px; }
 .manage form button[type=submit], .manage .manage-settings { color: var(--accent); }
 .manage .manage-settings:not(:first-child) { margin-top: 12px; }
 .manage button.remove:hover { color: var(--danger); }

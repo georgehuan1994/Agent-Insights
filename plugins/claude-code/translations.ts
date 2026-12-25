@@ -1,4 +1,4 @@
-import type { ILocalizedMessage, TTranslations } from "@agent-insights/sdk";
+import { pluginLabels, type ILocalizedMessage, type TTranslations } from "@agent-insights/sdk";
 
 // 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
 export const translations = {
@@ -380,6 +380,13 @@ export const translations = {
 	responseMarkedStopped: { zh: "标记停止响应", en: "Response marked stopped" },
 	queueDeliveryAndRemovalCouldNot: { zh: "排队交付与移除记录无法唯一对应", en: "Queue delivery and removal could not be paired uniquely" },
 	taskNotification: { zh: "任务通知", en: "Task notification" },
+	turnInterrupted: { zh: "{reason}，收到用户中断标记", en: "{reason} The user interrupted this turn." },
+	turnStopped: { zh: "{reason}，助手以 {status} 标记停止响应", en: "{reason} The assistant stopped with {status}." },
+	queueMatched: { zh: "通过命令标识和交付批次确认此操作对应一条{kind}", en: "Matched by command ID and delivery batch to {kind}." },
+	taskNoticeSummary: { zh: "已按任务标识核对原调用，通知报告{subject}{state}，其中的用量不重复统计", en: "Matched the original request by task ID. The notice reports {subject} as {state}. Usage counts only once." },
+	taskEndSummary: { zh: "后台任务{state}，结果来自后续通知。调用计时截至收到启动回执", en: "A later notice reports the background task as {state}. Call timing ends at the launch receipt." },
+	taskReceiptSummary: { zh: "回执确认后台任务已启动，后续通知报告任务{state}", en: "The receipt confirms launch. A later notice reports the task as {state}." },
+	subagentStartTime: { zh: "{reason}，时间定位到子代理日志首条有时间的记录", en: "{reason} Time comes from the first timestamped entry in the subagent log." },
 	userFollowUp: { zh: "人工补充", en: "User follow-up" },
 	peerMessage: { zh: "同伴消息", en: "Peer message" },
 	matchedByCommandIdAndDelivery: { zh: "通过命令标识和交付批次确认此操作对应一条", en: "Matched by command ID and delivery batch" },
@@ -434,6 +441,12 @@ export const translations = {
 	contextCompaction: { zh: "上下文压缩", en: "Context compaction" },
 	cumulativeClientEstimateBasedOnKnown: { zh: "这是客户端按已知定价保存的累计估算，实际计费以账单为准", en: "Cumulative client estimate based on known prices. Check billing for actual charges." },
 	incompletePricing: { zh: "定价不完整", en: "Incomplete pricing" },
+	estimatedCost: { zh: "{amount} USD", en: "USD {amount}" },
+	trackedFileCount: { zh: "跟踪 {count} 个文件", en: "Tracked files: {count}" },
+	backupNumber: { zh: "备份 v{version}", en: "Backup v{version}" },
+	beforeTokens: { zh: "压缩前 {count} Token", en: "Tokens before compaction: {count}" },
+	afterTokens: { zh: "压缩后 {count} Token", en: "Tokens after compaction: {count}" },
+	retryDelay: { zh: "{ms} ms 后重试", en: "Retry in {ms} ms" },
 	estimatedClientCostToDate: { zh: "客户端累计费用估算", en: "Estimated client cost to date" },
 	theModelRequestFailedRetryDelay: { zh: "模型请求发生异常，重试延迟表示计划等待的时长，无法据此确认重试结果", en: "The model request failed. Retry delay is the planned wait. The retry outcome is unknown." },
 	msUntilRetry: { zh: "ms 后重试", en: "ms until retry" },
@@ -501,13 +514,16 @@ export const translations = {
 	senderRecipientAndDeliveredMessageMatch: { zh: "已核对发送方、接收方和交付内容，可定位接收记录，无法据此确认已读", en: "Sender, recipient, and delivered message match. Read status is unknown." },
 } satisfies TTranslations;
 
+/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
+export const localized = pluginLabels(translations, "zh");
+
 /**
  * 声明一条由工作台在当前语言下格式化的预览短语
  * @param key 插件词典键，第三方语言包需加 `plugin.claude.` 前缀
  * @param args 与源模板占位符对应的可公开参数
  */
 export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
-	return { key, defaultMessage: translations[key].zh, args };
+	return { key, args };
 }
 
 /**

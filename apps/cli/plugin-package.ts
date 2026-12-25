@@ -9,13 +9,16 @@ import { build, type BuildOptions } from "esbuild";
 import { Header, Pax } from "tar";
 import { valid } from "semver";
 import { tr } from "../../packages/i18n/index.js";
-import { official, packageName, type IMarketItem } from "./market.js";
+import { apiUpgrade, official, packageName, type IMarketItem } from "./market.js";
 
 const sdk = fileURLToPath(new URL("./sdk.mjs", import.meta.url));
 const maximum = 16 * 1024 * 1024;
 
 /** 安装、检查及开发调试共用的静态清单 */
 export interface IPackageInfo {
+	/** 静态声明的 SDK 协议，加载时再次与插件入口核对 */
+	apiVersion: 2;
+
 	/** 稳定插件标识，如 `reader` */
 	id: string;
 
@@ -38,7 +41,7 @@ export interface IPackageInfo {
  * @param trusted 是否来自宿主核验的官方发行目录
  */
 export function checkId(id: string, trusted = false) {
-	if (typeof id !== "string" || !/^[a-z][a-z0-9.-]{0,99}$/.test(id) || id.endsWith(".") || (!trusted && official.has(id))) {
+	if (typeof id !== "string" || !/^[a-z][a-z0-9.-]{0,99}$/.test(id) || id.endsWith(".") || id.includes("..") || (!trusted && official.has(id))) {
 		throw new Error(tr("cli.plugin.id", "插件标识无效或已由官方插件保留", "Invalid or reserved plugin ID."));
 	}
 }
@@ -144,21 +147,25 @@ export async function npmPlugin(spec: string, dir?: string): Promise<string> {
 export function inspect(dir: string, root?: string, listing?: IMarketItem): IPackageInfo {
 	const directory = realpathSync(dir);
 	const pkg = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
-	const id = pkg.agentInsights?.id ?? pkg.name?.split("/").pop();
+
+	// 包、市场和后续运行声明均须明确给出同一协议，检查阶段不执行入口代码
+	const { id, apiVersion, entry: declared } = pkg?.agentInsights ?? {};
+	if (apiVersion !== 2 || listing && listing.apiVersion !== apiVersion) throw new Error(apiUpgrade());
 	checkId(id, listing?.kind === "official");
-	const name = pkg.name ?? id;
-	const version = pkg.version ?? "0.0.0";
-	if (!packageName(name) || !valid(version) || (pkg.agentInsights?.apiVersion ?? 1) !== 1
+	const { name, version } = pkg;
+	if (!version) throw new Error("plugin.packageVersion");
+	if (typeof declared !== "string" || !declared) throw new Error("plugin.entry");
+	if (!packageName(name) || !valid(version)
 		|| listing?.kind !== "official" && [...official.values()].some(item => item.package === name)
 		|| listing && (listing.id !== id || listing.version !== version || listing.package && listing.package !== name)) {
 		throw new Error(tr("cli.plugin.identity", "插件身份、版本或协议不匹配", "Plugin identity, version or API mismatch."));
 	}
-	const entry = realpathSync(resolve(directory, pkg.agentInsights?.entry ?? pkg.main ?? "index.ts"));
+	const entry = realpathSync(resolve(directory, declared));
 	const rel = relative(directory, entry);
 	if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || !statSync(entry).isFile()) {
 		throw new Error(tr("cli.plugin.entry", "插件入口必须位于包内", "The plugin entry point must be inside its package."));
 	}
-	return { id, name, version, entry, root: root ? resolve(root) : join(directory, "fixtures") };
+	return { id, name, version, apiVersion, entry, root: root ? resolve(root) : join(directory, "fixtures") };
 }
 
 /**
@@ -204,7 +211,7 @@ export async function compile(pkg: IPackageInfo, dir?: string, archiveDigest?: s
 	}
 
 	// 将包身份和原始归档摘要绑定到产物，防止版本或归档变化后继承旧授权
-	config.banner = { js: "// " + pkg.name + "@" + pkg.version + " " + (archiveDigest ?? "") };
+	config.banner = { js: "// API " + pkg.apiVersion + " " + pkg.id + " " + pkg.name + "@" + pkg.version + " " + (archiveDigest ?? "") };
 	const result = await build(config).catch(() => {
 		throw new Error(tr("cli.plugin.build", "插件编译失败，请核对入口和依赖是否已打包", "Cannot build the plugin. Check its entry point and bundled dependencies."));
 	});

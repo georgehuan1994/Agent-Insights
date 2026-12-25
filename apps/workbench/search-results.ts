@@ -1,29 +1,5 @@
-import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
+import type { IRow } from "../../packages/engine/protocol.ts";
 import type { IConversation, IProcessGroup } from "./conversation.ts";
-
-/**
- * 从当前允许分析的范围中取出命中行，组合匹配的任一端越界时双方都不计入
- * @param scope 区间或异常筛选允许的活动
- * @param matches 分页查询返回的完整匹配信息
- */
-export function matchingRows(scope: IRow[], matches?: ReadonlyMap<string, IRowMatch>) {
-	if (!matches) return scope;
-	const paired = new Set<string>();
-	const complete = new Set<string>();
-	const rows = scope.filter(row => {
-		const match = matches.get(row.id);
-		if (match?.target) {
-			if (paired.has(match.target)) complete.add(match.target);
-			paired.add(match.target);
-		}
-		return !!match;
-	});
-	if (!paired.size) return rows;
-	return rows.filter(row => {
-		const target = matches.get(row.id)?.target;
-		return !target || complete.has(target);
-	});
-}
 
 /** 在对话中原地展开的连续省略区段 */
 interface IChatGap {

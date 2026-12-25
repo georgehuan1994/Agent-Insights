@@ -4,13 +4,17 @@ import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ContractError } from "@agent-insights/sdk";
 import { Workspace } from "../../packages/engine/workspace.js";
 import type { IInstallation } from "../../packages/engine/process.js";
 import { setLanguagePacks, setLocale, tr } from "../../packages/i18n/index.js";
 import { ManagementService } from "./management.js";
+import { catalogCommand } from "./language-catalog.js";
+import { records } from "./plugin-registry.js";
 import { activeLanguages, preferenceCommand, settings } from "./settings.js";
 import { applicationCommand, applicationReady, onApplicationRestart } from "./updates.js";
 import { server } from "./server.js";
+import { apiUpgrade } from "./market.js";
 import { extensions, installed } from "./extensions.js";
 
 const args = process.argv.slice(2);
@@ -111,12 +115,20 @@ async function main() {
 	if (args.includes("--help") || args.includes("-h")) {
 		console.log([
 			"Agent Insights · " + tr("cli.help.title", "查看本机会话或启动个人服务器", "Explore local sessions or run a personal server"),
-			"ainsights [--demo] [--no-open] [--port 4317] [--lang en|zh-CN]",
+			"ainsights [--demo] [--no-open] [--port 4317] [--lang locale]",
 			"ainsights serve [--host 127.0.0.1] [--port 4317] [--public-url https://insights.example.org]",
 			"ainsights plugin list|search|updates|create|dev|check|enable|disable|confirm|cancel|remove|restore [id] [--trust] [--digest sha256] [--root path]",
+			"ainsights plugin check <dir> [--manifest] [--root path] [--bind id=path ...]",
+			"ainsights plugin dev <dir> [--root path] [--bind id=path ...]",
+			"ainsights plugin enable|confirm <id> --trust [--bind id=path ... | --clear-bindings]",
 			"ainsights plugin install <market:id|npm-name[@version]|dir|file.tgz>",
 			"ainsights plugin update <id> [dir|file.tgz]",
-			"ainsights language list|market|install|update|remove|use [locale]",
+			"ainsights language list|market|use [locale]",
+			"ainsights language install <locale[:id]|file.json>",
+			"ainsights language enable|disable|update|remove <locale[:id]>",
+			"ainsights language priority <locale:id> <integer>",
+			"ainsights language export [catalog.json] [--installed | --plugin declaration.json]",
+			"ainsights language check <file.json> [--preview] [--installed | --plugin declaration.json]",
 			"ainsights settings [check|app|plugins|languages on|off]",
 			"ainsights update check|status|install [version]|restart|rollback [--json]",
 			"ainsights --version",
@@ -124,6 +136,9 @@ async function main() {
 		return;
 	}
 	if (args[0] === "plugin") return extensions(home, args.slice(1), launch);
+	if (args[0] === "language" && (args[1] === "export" || args[1] === "check")) {
+		return catalogCommand(args, args.includes("--installed") ? records(home) : undefined);
+	}
 	if (args[0] === "settings" || args[0] === "language") return preferenceCommand(home, args);
 	if (await applicationCommand(home, args)) return;
 	for (let index = ["serve", "start"].includes(args[0] ?? "") ? 1 : 0; index < args.length; index++) {
@@ -134,6 +149,10 @@ async function main() {
 	await launch();
 }
 main().catch(error => {
-	console.error(error instanceof Error ? error.message : tr("cli.start", "启动失败", "Startup failed."));
+	if (error instanceof ContractError && error.code === "plugin.apiVersion") console.error(apiUpgrade());
+	else if (error instanceof ContractError && error.code === "contract.relationTarget") {
+		console.error(tr("cli.plugin.relationTarget", "关系引用了未知对象", "The relation references an unknown object."));
+	} else if (error instanceof ContractError && Object.keys(error.args).length) console.error(error.code, JSON.stringify(error.args));
+	else console.error(error instanceof Error ? error.message : tr("cli.start", "启动失败", "Startup failed."));
 	process.exit(1);
 });

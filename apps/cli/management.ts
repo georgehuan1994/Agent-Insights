@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Workspace } from "../../packages/engine/workspace.js";
-import { setLanguagePacks, tr } from "../../packages/i18n/index.js";
+import { packConflicts, setLanguagePacks, tr } from "../../packages/i18n/index.js";
 import { checkPlugins, managePlugin, type IPluginRequest } from "./extensions.js";
 import { installed, plugins, type IPluginInfo } from "./plugin-registry.js";
-import { market, type IMarketItem } from "./market.js";
-import { activeLanguages, checkLanguages, languages, manageLanguage, settings } from "./settings.js";
+import { apiUpgrade, market, type IMarketItem } from "./market.js";
+import { activeLanguages, checkLanguages, installLanguage, languageProjection, languages, manageLanguage, settings } from "./settings.js";
 import { applicationStatus, checkApplication, prepareApplication, restartApplication, rollbackApplication } from "./updates.js";
 
 /** 浏览器提交的管理操作，二进制包单独走限长上传 */
@@ -16,6 +16,9 @@ interface IRequest {
 
 	/** 插件标识、包名、应用版本或语言标签 */
 	target?: string;
+
+	/** 用户设置的语言包优先级，数值越高越优先 */
+	priority?: number;
 
 	/** 是否已明确接受此版本的第三方代码 */
 	trust?: boolean;
@@ -32,6 +35,7 @@ interface IRequest {
  * @param error 任务失败原因
  */
 export function message(error: unknown) {
+	if (error instanceof Error && error.message === "plugin.apiVersion") return apiUpgrade();
 	return error instanceof Error ? error.message : tr("cli.manage.failed", "操作失败，请重试", "Operation failed. Try again.");
 }
 
@@ -117,7 +121,8 @@ export class ManagementService {
 			setLanguagePacks(this.languages());
 			this.languageStamp = dictionary;
 			const packs = languages(this.home);
-			this.dictionaries = this.dictionaries.filter(item => packs.some(pack => pack.locale === item.locale && pack.version !== item.version));
+			this.dictionaries = this.dictionaries.filter(item => packs.some(pack =>
+				pack.fromMarket && pack.locale === item.locale && pack.id === item.id && pack.version !== item.version));
 		}
 		if (this.revision !== next) {
 			this.workspace.refresh(installed(this.home));
@@ -151,9 +156,16 @@ export class ManagementService {
 			const known = this.available.find(entry => entry.id === item.id && entry.version === item.version);
 			if (known?.update && !item.pending) item.update = known.update;
 		}
+		// 冲突只在启用且通过组件版本检查的译文之间产生
+		const installed = languages(this.home);
+		const rows = languageProjection(this.home, installed);
 		return {
 			plugins: list, app: applicationStatus(this.home), settings: settings(this.home),
-			packs: languages(this.home).map(({ locale, name, version }) => ({ locale, name, version })),
+			packs: installed.map(({ locale, id, name, version, enabled, priority }, index) => {
+				const { incompatible, rejected } = rows[index]!;
+				return { locale, id, name, version, enabled, priority, incompatible, rejected };
+			}),
+			conflicts: packConflicts(rows.flatMap(row => row.active ?? [])),
 			dictionaries: this.dictionaries, errors: this.errors,
 			busy: this.busy, remote: this.remote, instance: this.instance,
 		};
@@ -214,6 +226,10 @@ export class ManagementService {
 				await managePlugin(this.home, { action: "install", target: "", archive: input });
 				return;
 			}
+			if (route === "language-upload" && input instanceof Uint8Array) {
+				installLanguage(this.home, input);
+				return;
+			}
 			const invalid = tr("cli.manage.invalid", "管理请求无效", "Invalid management request.");
 			const data = input as IRequest;
 			if (!data || typeof data.action !== "string") throw new Error(invalid);
@@ -223,8 +239,7 @@ export class ManagementService {
 				if (digest !== undefined && typeof digest !== "string") throw new Error(invalid);
 				await managePlugin(this.home, { action: action as IPluginRequest["action"], target, trust: trust === true, digest });
 			} else if (route === "language" && target) {
-				await manageLanguage(this.home, action, target);
-				this.dictionaries = this.dictionaries.filter(item => item.locale !== target);
+				await manageLanguage(this.home, action, target, data.priority);
 			} else if (route === "settings" && action === "save" && data.settings) {
 				settings(this.home, data.settings);
 			} else if (route === "update" && action === "check") {

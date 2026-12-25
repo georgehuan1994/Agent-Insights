@@ -1,5 +1,6 @@
 import type { IRow } from "../../packages/engine/protocol.ts";
 import type { TChatLine } from "./search-results.ts";
+import { groupOperations } from "./operation-members.ts";
 
 /** 对话中一段连续的客户端辅助记录，展开后每条记录仍可独立定位 */
 interface IAuxiliaryGroup {
@@ -26,37 +27,35 @@ type TDisplayLine = TChatLine | IAuxiliaryGroup;
  */
 export function auxiliary(row: IRow, warnings: ReadonlySet<string>) {
 	if (warnings.has(row.id) || row.outcome && row.outcome !== "success" && row.outcome !== "unknown") return false;
-	const type = row.attributes?.sourceType;
-	return row.kind === "claude.record" && (type === "last-prompt" || type === "atis-latch") ||
-		row.kind === "claude.attachment" && type === "total_tokens_reminder";
+	return !!row.auxiliaryKind && !row.units?.length && !row.endpoints?.length && !row.message;
 }
 
 /**
- * 在可见记录中合并工具调用与唯一回执，并将原本连续的辅助记录归组
+ * 按操作归属收拢请求、尝试和回执，并将原本连续的辅助记录归组
  * @param lines 经过分段、筛选和搜索窗口裁剪的行
  * @param expanded 用户展开的辅助组
  * @param warnings 需要单独展示的诊断活动
  * @param hits 临时揭示的搜索命中，未搜索时省略
  * @param reveal 跨视图跳转时要揭示的原始活动
+ * @param inferred 是否收拢引擎核实的推断观察
  */
 export function compactLines(lines: TChatLine[], expanded: ReadonlySet<string>, warnings: ReadonlySet<string>,
-	hits?: ReadonlySet<string>, reveal?: string) {
+	hits?: ReadonlySet<string>, reveal?: string, inferred = true) {
 	const items: TDisplayLine[] = [];
-	const calls = new Map<string, IRow>();
+	const members = new Map<string, IRow[]>();
 	const results = new Map<string, IRow>();
 	const owners = new Map<string, string>();
 
-	// 只有两端均在当前可见范围时才合并，单独命中或筛选留下的回执仍可直接访问
+	// 执行段按钮与搜索省略区都是边界，不把另一段的活动带到当前段
+	const segment: IRow[] = [];
 	for (const line of lines) {
-		// 发言或轮次已切换时保留原位，避免回执离开所属的执行段
-		if ("activities" in line) calls.clear();
-		if (!("kind" in line) || !line.peerId) continue;
-		if (line.kind === "tool") calls.set(line.id, line);
-		else if (line.kind === "tool.result" && calls.get(line.peerId)?.peerId === line.id) {
-			results.set(line.peerId, line);
-			owners.set(line.id, line.peerId);
+		if ("kind" in line) segment.push(line);
+		else if (segment.length) {
+			groupOperations(segment, inferred, members, owners, results);
+			segment.length = 0;
 		}
 	}
+	if (segment.length) groupOperations(segment, inferred, members, owners, results);
 
 	for (let index = 0; index < lines.length; index++) {
 		const line = lines[index]!;
@@ -70,7 +69,9 @@ export function compactLines(lines: TChatLine[], expanded: ReadonlySet<string>, 
 		while (index + 1 < lines.length) {
 			const next = lines[index + 1]!;
 			if (!("kind" in next) || next.actor !== line.actor || next.sequence !== line.sequence + group.auxiliary.length ||
-				!auxiliary(next, warnings)) break;
+				line.auxiliaryKind === "boundary" || next.auxiliaryKind === "boundary" ||
+				line.scope?.stream !== next.scope?.stream || line.scope?.turn !== next.scope?.turn ||
+				line.scope?.segment !== next.scope?.segment || line.scope?.history !== next.scope?.history || !auxiliary(next, warnings)) break;
 			group.auxiliary.push(next);
 			index++;
 		}
@@ -84,5 +85,5 @@ export function compactLines(lines: TChatLine[], expanded: ReadonlySet<string>, 
 		items.push(group);
 		if (group.open) for (const member of group.auxiliary) items.push(member);
 	}
-	return { items, results, owners };
+	return { items, results, owners, members };
 }

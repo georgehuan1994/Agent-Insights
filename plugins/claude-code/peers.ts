@@ -1,3 +1,4 @@
+import { localized } from "./translations.js";
 import { createHash } from "node:crypto";
 import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
 import { taskKey } from "./activity.js";
@@ -104,6 +105,6 @@ export function linkPeers(trace: Required<ITraceBatch>, parents: Map<string, str
 		trace.relations.push({ from: delivery.id, to: call.id, kind: "references", confidence: "confirmed" });
 		delivery.attributes!.callEntity = call.id;
 		call.attributes!.deliveryEntity = delivery.id;
-		call.attributes!.explanation = "已核对发送方、接收方和交付内容，可定位接收记录，无法据此确认已读";
+		Object.assign(call.attributes!, localized("explanation", "senderRecipientAndDeliveredMessageMatch"));
 	}
 }

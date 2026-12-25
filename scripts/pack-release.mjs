@@ -55,6 +55,7 @@ function archive(path, dir) {
 			assert.equal(entry.type, "File", entry.path);
 			assert.ok(entry.path.startsWith("package/") && !entry.path.includes("\\") && posix.normalize(entry.path) === entry.path, entry.path);
 			const name = entry.path.slice("package/".length);
+			assert.doesNotMatch(name, /\.(?:sqlite|sqlite-wal|sqlite-shm|map|jsonl|zst)$/i, "归档不得包含本地缓存、源映射或会话文件 " + name);
 			assert.ok(!files.has(name), "重复归档路径 " + name);
 			const chunks = [];
 			entry.on("data", chunk => chunks.push(chunk));
@@ -107,6 +108,12 @@ function verifyLibrary(read, manifest) {
 	const declarations = new Set(["dist/index.d.ts"]);
 	for (const path of declarations) {
 		const text = read(path).toString();
+		assert.doesNotMatch(text, /\b(?:interface IPlugin|function readPlugin(?:Files)?)\b/, "声明仍暴露旧 API " + path);
+		if (path === "dist/index.d.ts" && manifest.name === "@agent-insights/sdk") {
+			assert.match(text, /function definePlugin\(plugin: IPluginV2\): IPluginV2/);
+			assert.match(text, /interface IPluginV2\b/);
+		}
+		if (path === "dist/testing/index.d.ts") assert.match(text, /function readPluginV2\(/);
 		for (const [, specifier] of text.matchAll(/(?:from\s+|import\()["'](\.[^"']+)["']/g)) {
 			const file = posix.join(posix.dirname(path), specifier.replace(/\.js$/, ".d.ts"));
 			assert.ok(file.startsWith("dist/"), "声明文件引用包外源码 " + file);
@@ -126,7 +133,8 @@ function verifyCli(read, manifest, stage) {
 	assert.ok(read("CHANGELOG.md").equals(readFileSync(join(root, "CHANGELOG.md"))), "随包更新日志与当前发行记录不一致");
 	assert.match(read(manifest.bin.ainsights).toString(), /^#!\/usr\/bin\/env node\r?\n/);
 	for (const path of [
-		"cli.mjs", "worker.mjs", "sdk.mjs", "demo.mjs", "plugins/my-agent.mjs", "example/index.ts", "example/fixtures/demo.log",
+		"cli.mjs", "worker.mjs", "sdk.mjs", "demo.mjs", "language-catalog.json", "plugins/my-agent.mjs", "example/index.ts", "example/fixtures/demo.log",
+		"example/archive/batch.log", "example/ja.json",
 		"web/THIRD_PARTY_LICENSES.md", "web/LOBE-ICONS-LICENSE.txt", "web/flame/index.html", "web/flame/frame.js",
 	]) read("dist/" + path);
 
@@ -141,11 +149,17 @@ function verifyCli(read, manifest, stage) {
 	}
 	for (const file of readdirSync(join(root, "dist/web/assets"))) read("dist/web/assets/" + file);
 
-	// 时间轴独立打包，旧版升级器要求固定路径，静态站点还要求从子目录加载相对脚本
+	// 工作台时间轴独立打包，静态站点也需从子目录加载相对脚本
 	assert.deepEqual(readdirSync(join(root, "dist/web/flame")).sort(), ["frame.js", "index.html"]);
 	assert.match(read("dist/web/flame/index.html").toString(), /<script\b[^>]*src="\.\/frame\.js"/);
 
 	const catalog = JSON.parse(read("market.json"));
+	const official = catalog.filter(item => item.kind === "official");
+	assert.deepEqual(official.map(item => item.id).sort(), [...plugins.values()].sort());
+	for (const item of official) {
+		assert.equal(item.apiVersion, 2);
+		assert.equal(Boolean(item.sha256), Boolean(item.url), "市场归档必须同时记录位置和摘要");
+	}
 	const language = catalog.find(item => item.kind === "language" && item.locale === "ja");
 	assert.equal(digest(read("market/ja.json")), language?.sha256);
 	assert.ok(read("dist/market/ja.json").equals(read("market/ja.json")));
@@ -167,7 +181,7 @@ function verifyCli(read, manifest, stage) {
 async function verifyPlugin(name, manifest, read, cli) {
 	const id = plugins.get(name);
 	assert.equal(manifest.main, "dist/index.js");
-	assert.deepEqual(manifest.agentInsights, { id, apiVersion: 1, entry: manifest.main });
+	assert.deepEqual(manifest.agentInsights, { id, apiVersion: 2, entry: manifest.main });
 	const entry = join(root, "plugins", name, manifest.main);
 	const code = read(manifest.main);
 	assert.ok(code.equals(cli("dist/plugins/" + name + ".mjs")), name + " 独立插件与预装代码不同");

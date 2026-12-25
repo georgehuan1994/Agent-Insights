@@ -1,3 +1,4 @@
+import { extendExplanation, localized } from "./translations.js";
 import type { IEntity } from "@agent-insights/sdk";
 import type { TTrace } from "./conversation.js";
 
@@ -11,8 +12,8 @@ const editGroups = new Set(["copilot.textEditGroup", "copilot.notebookEditGroup"
 function inheritAgent(item: IEntity, marker: IEntity) {
 	if (item.attributes?.subAgentInvocationId !== undefined) return;
 	item.attributes!.subAgentInvocationId = marker.attributes!.subAgentInvocationId;
-	item.attributes!.explanation += "。子代理归属来自同组编辑地址的委派标识";
-	item.evidence.push({ ...marker.evidence[0]!, label: "子代理归属 · 编辑目标文件" });
+	extendExplanation(item.attributes!, "relatedEdit");
+	item.evidence.push({ ...marker.evidence[0]!, ...localized("label", "subagentAttributionEditTarget") });
 }
 
 /**
@@ -109,9 +110,9 @@ export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 		if (!boundary) continue;
 		item.kind = "copilot.editBoundary";
 		item.type = "observation";
-		item.title = "编辑代码块边界";
+		Object.assign(item, localized("title", "editCodeBlockBoundary"));
 		delete item.text;
-		Object.assign(item.attributes!, { track: "file", explanation: "工作台用代码围栏标记编辑片段的边界，原始标记保留在证据中" });
+		Object.assign(item.attributes!, { track: "file", ...localized("explanation", "theWorkbenchMarksEditBoundariesWith") });
 		if (boundary !== true) inheritAgent(item, boundary);
 	}
 
@@ -129,8 +130,8 @@ export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 			text.push(referenceText(ref), tail.text);
 			tail.kind = "copilot.messageFragment";
 			tail.type = "observation";
-			tail.title = "助手正文续段";
-			Object.assign(tail.attributes!, { track: "message", explanation: "行内引用之后的原始正文片段，已在对话中与前文一起展示" });
+			Object.assign(tail, localized("title", "assistantTextContinuation"));
+			Object.assign(tail.attributes!, { track: "message", ...localized("explanation", "originalTextFollowingAnInlineReference") });
 			for (const fragment of [ref, tail]) {
 				first.evidence.push(...fragment.evidence);
 				trace.relations.push({ from: first.id, to: fragment.id, kind: "references", confidence: "confirmed" });
@@ -139,6 +140,6 @@ export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 		}
 		if (text.length === 1) continue;
 		first.text = text.join("");
-		first.attributes!.explanation = "按原始顺序连接行内引用两侧的正文，引用位置、各段文字及其来源见关联与证据";
+		Object.assign(first.attributes!, localized("explanation", "inlineReferenceFragmentsAreJoinedIn"));
 	}
 }

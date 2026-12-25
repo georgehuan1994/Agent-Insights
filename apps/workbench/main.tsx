@@ -1,4 +1,4 @@
-import { initializeLanguage, languageQuery, setWebLanguagePacks, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
+import { initializeLanguage, languageQuery, refreshWebLanguages, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
 import { localizedContributions, pluginText, quantity, sessionTitle, w } from "./messages.ts";
 import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -6,11 +6,11 @@ import { createRoot } from "react-dom/client";
 import { Dialog as Sheet, Toolbar, Tooltip } from "radix-ui";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { ArrowLeft, ArrowRight, Alert, Extensions, Info, IconContext, iconDefaults, Sidebar, Refresh, Search, Sessions, Warning, X } from "./icons.ts";
-import { api, boot, load, open, openSettings, select, showSession, startDemo, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
+import { api, boot, cancelLoad, load, open, openSettings, progressLabel, select, showSession, startDemo, switchView, update, useApp, useSummary, views, type ILoaded } from "./model.ts";
 import { embedded, pagesMode, previewRevision } from "./host.ts";
 import { Example } from "./example.tsx";
 import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "./display.tsx";
-import { Timeline, axisFor, eventWindow } from "./timeline.tsx";
+import { Timeline, useTimelinePage, eventWindow } from "./timeline.tsx";
 import { failuresIn } from "./conversation.ts";
 import { Inspector } from "./inspector.tsx";
 import { Browser } from "./events.tsx";
@@ -136,7 +136,7 @@ function Analysis({ data, layout, patch, expanded, setExpanded, extensions, shor
 	const clock = useApp(s => s.at.clock);
 	const [locate, setLocate] = useState(0);
 	useSummary(data.snap.id, data.info.pending);
-	const axis = useMemo(() => axisFor(data, clock), [data, clock]);
+	const { data: timeline, axis } = useTimelinePage(data, clock, layout.collapsed);
 
 	// 临时放大期间沿用原先的高度偏好，还原时按新窗口的可用空间重新计算
 	const height = layout.height || overviewHeight;
@@ -177,7 +177,7 @@ function Analysis({ data, layout, patch, expanded, setExpanded, extensions, shor
 		}}>
 			<Panel id="overview" panelRef={chart} minSize={106} maxSize={expandedHeight} defaultSize={layout.collapsed ? 32 : expanded ? expandedHeight : height}
 				collapsible collapsedSize={32} groupResizeBehavior={layout.height && !expanded ? "preserve-pixel-size" : "preserve-relative-size"}>
-				<Timeline data={data} axis={axis} extensions={extensions} light={layout.light} shortcut={shortcut} locate={locate}
+				<Timeline data={timeline} axis={axis} extensions={extensions} light={layout.light} shortcut={shortcut} locate={locate}
 					expanded={expanded} expand={value => {
 						setExpanded(value);
 						chart.current?.resize(value ? expandedHeight : height);
@@ -301,7 +301,7 @@ function App() {
 	// 来源检查失败时保留上次确认的版本，恢复后再决定是否展示更新
 	const field = checkError ? "checkError" : summaryError && !summaryError.dismissed ? "summaryError" : "change";
 	const warning = state[field];
-	const message = error || notice || (!warning?.dismissed && warning?.message);
+	const message = error?.() || notice?.() || (!warning?.dismissed && warning?.message());
 
 	/** 只关闭当前可见的提示，避免其他消息遮挡期间误确认来源更新 */
 	function dismiss() {
@@ -376,8 +376,8 @@ function App() {
 	</nav>;
 	const inspector = data && <Inspector data={data} extensions={extensions} large={large} toggle={() => update({ large: !large })} onClose={closeInspector}/>;
 	const diagnostics = data?.info.diagnostics ?? [];
-	const notes = diagnostics.filter(d => d.severity === "info").length;
-	const issues = diagnostics.length - notes;
+	const notes = data?.info.noteCount ?? diagnostics.filter(d => d.severity === "info").length;
+	const issues = (data?.info.diagnosticCount ?? diagnostics.length) - notes;
 	const failures = useMemo(() => failuresIn(data?.rows ?? []), [data?.rows, language]);
 
 	// 在线试用从品牌入口返回项目主页，并标明演示数据对应的主分支版本
@@ -400,7 +400,7 @@ function App() {
 					<small className="truncate">{current.workspace?.split(/[\\/]/).filter(Boolean).at(-1) || current.agent}</small><span className="slash">/</span>
 					<span className="truncate" title={title}>{title}</span>
 					{current.entries.length > 1 && <select aria-label={w("entryPoint")} value={at.entry} onChange={e => open(e.target.value)}>
-						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{pluginText(entry.title ?? w("entry") + (i + 1), entry.titleMessage)}</option>)}
+						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{pluginText(entry.title ?? tr("web.entryNumber", "入口 {index}", "Entry {index}", { index: i + 1 }), entry.titleMessage)}</option>)}
 					</select>}
 				</div>}
 				<i/>
@@ -432,7 +432,8 @@ function App() {
 							<Panel id="central" minSize={narrow ? 0 : 390}>
 								{data ? <Analysis data={data} chart={chart} key={data.snap.id} layout={layout} patch={patch} expanded={expanded}
 									setExpanded={setExpanded} extensions={extensions} shortcut={shortcut}/> :
-									<div className="empty landing"><b>{busy ? pagesMode ? w("loading") : w("loadingSessions") : w("selectASessionToStart")}</b>
+									<div className="empty landing"><b>{busy ? state.stage ? progressLabel(state.stage) : pagesMode ? w("loading") : w("loadingSessions") : w("selectASessionToStart")}</b>
+										{busy && state.stage && <button onClick={cancelLoad}>{w("cancelRead")}</button>}
 										<button onClick={focusLibrary}>{w("sessionBrowser")}</button>
 										<button onClick={focusPlugins}>{w("viewPluginStatus")}</button></div>}
 							</Panel>
@@ -448,11 +449,15 @@ function App() {
 			</Group>
 			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer === "inspect" ? inspector : library}{notification}</Drawer>}
 			<footer className="row"><span>{pagesMode ? preview : host}</span>
-				{data && <><span>{quantity("activities", data.rows.length)}</span><span>{quantity("actors", data.info.actors.length)}</span>
-					{failures.count > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>{failures.label}</span>}
-					<button onClick={() => switchView("统计")}>{issues > 0 && <Warning className="warn"/>}{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}</button>
-					<i/><span className="mono truncate" title={data.snap.id}>{w("snapshot2")}{data.snap.id.slice(0, 8)} · {duration(data.snap.elapsed)}</span></>}
-				{busy && <span>{w("loading2")}</span>}
+				{data && <><span>{quantity("activities", data.snap.count)}</span><span>{quantity("actors", data.info.actors.length)}</span>
+					{(data.info.issues ?? failures.count) > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>
+						{data.page ? quantity("issues", data.info.issues ?? 0) : failures.label}</span>}
+					<button onClick={() => switchView("stats")}>{issues > 0 && <Warning className="warn"/>}
+						{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}
+					</button>
+					<i/><span className="mono truncate" title={data.snap.id}>{tr("web.snapshotId", "快照 {id}", "Snapshot {id}", { id: data.snap.id.slice(0, 8) })} · {duration(data.snap.elapsed)}</span></>}
+				{busy && <span role="status">{state.stage ? progressLabel(state.stage) : w("loading2")}</span>}
+				{busy && state.stage && data && <button onClick={cancelLoad}>{w("cancelRead")}</button>}
 				{data?.info.pending && <span>{w("analyzing")}</span>}
 			</footer>
 			{modal === "command" && <Commands theme={theme} reset={reset} focusLibrary={focusLibrary} focusPlugins={focusPlugins} focusQuery={focusQuery}/>}
@@ -463,7 +468,7 @@ function App() {
 
 // 首屏使用离线内置文案，市场资源加载失败时不阻断会话浏览
 initializeLanguage();
-void api<ILanguagePack[]>("languages", {}).then(setWebLanguagePacks).catch(() => undefined);
+void refreshWebLanguages(() => api<ILanguagePack[]>("languages", {})).catch(() => undefined);
 createRoot(document.getElementById("root")!).render(
 	<IconContext.Provider value={iconDefaults}>{embedded ? <Example/> : <App/>}</IconContext.Provider>
 );

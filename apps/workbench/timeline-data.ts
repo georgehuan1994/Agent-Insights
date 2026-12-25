@@ -1,23 +1,35 @@
 import type { IContributions, IMeasurement } from "@agent-insights/sdk";
-import type { IRow } from "../../packages/engine/protocol.ts";
+import type { IRow, IRowEndpoint, ITimelinePage } from "../../packages/engine/protocol.ts";
+import { timeMarks } from "../../packages/engine/timeline.ts";
+import { tr } from "./i18n.ts";
+import { roleLabels } from "./operation-members.ts";
 import { activityLabel, activityParts, messageLabel, messageRole, oneLine } from "./conversation.ts";
 import { group } from "./display.tsx";
 import type { IFlameEntry, IFlameTrack, TTokenMetric } from "./flame/contract.ts";
 import { groups } from "./icons.ts";
 import { summarize } from "./measurements.ts";
-import { labelText, w } from "./messages.ts";
+import { pluginText, w } from "./messages.ts";
 import type { ILoaded, TInterval } from "./model.ts";
 
 /** 时间轴只读取列表摘要、已核实的包含关系和快照中的计量 */
 type TTimeline = Pick<ILoaded, "rows" | "info" | "parent" | "byId" | "chat">;
 
-// 操作日志中的历史变化只能按写入位置定位，不影响会话初次打开时的时钟选择
-const untimedHistory = new Set([
-	"copilot.modelState", "copilot.pendingRequests", "copilot.hasPendingEdits",
-	"copilot.editedFileEvents", "copilot.customTitle", "copilot.toolInputRetry"
-]);
+/** 图表上能独立选中的真实端点或原始记录 */
+interface ITarget {
+	/** 图表内部键，同一载体出现多次时区分端点 */
+	id: string;
 
-/** 单个时钟域内的坐标及事件索引 */
+	/** 当前行的只读索引 */
+	row: IRow;
+
+	/** 需要在检查器中揭示的精确事实 */
+	endpoint?: IRowEndpoint;
+
+	/** 当前时钟的起止值 */
+	point: TInterval;
+}
+
+/** 单个时钟域内的坐标及端点索引 */
 export interface IAxis {
 	/** 轴类型 */
 	name: string;
@@ -25,11 +37,14 @@ export interface IAxis {
 	/** 按页签顺序排列的全部时钟域，最后一项为顺序轴 */
 	clocks: string[];
 
-	/** 当前所有可比较的坐标 */
+	/** 每条记录的首个坐标，供消息与同一载体的采样定位 */
 	points: Map<string, TInterval>;
 
-	/** 共用计时的记录及其来源，顺序轴上的记录各自占位 */
-	timingSources: Map<string, string>;
+	/** 图形到原始实体及其独立端点的反向定位 */
+	targets: Map<string, ITarget>;
+
+	/** 事实到当前时钟图形的定位键 */
+	facts: Map<string, string>;
 
 	/** 可缩放的完整区间 */
 	full: TInterval;
@@ -39,41 +54,49 @@ export interface IAxis {
  * 独立时钟禁止按时间拼接，未计时活动总能在顺序轴中访问
  * @param data 分析快照
  * @param clock 用户选择的时钟域
+ * @param layer 大入口当前可见的时间层，保留全域坐标，不按采样后的位置重新编号
  */
-export function axisFor(data: Pick<ILoaded, "rows" | "byId">, clock?: string): IAxis {
+export function axisFor(data: Pick<ILoaded, "rows" | "byId">, clock?: string,
+	layer?: Pick<ITimelinePage, "clock" | "start" | "end" | "clocks">): IAxis {
 	const domains = new Map<string, number>();
 	let candidates = 0;
-	for (const row of data.rows) {
-		// 中间状态只有操作顺序，保存次数不应影响原会话的默认时钟
-		if (row.start === undefined && untimedHistory.has(row.kind)) continue;
+	const groups = data.rows.map(timeMarks);
+	for (const [i, marks] of groups.entries()) {
+		// 只有顺序信息的辅助记录不应影响真实活动的默认时钟
+		if (!marks.length && data.rows[i]!.auxiliaryKind) continue;
 		candidates++;
-		const key = row.clock ?? "unix";
-		if (row.start !== undefined) domains.set(key, (domains.get(key) ?? 0) + 1);
+		for (const key of new Set(marks.map(mark => mark.clock))) domains.set(key, (domains.get(key) ?? 0) + 1);
 	}
 	const clocks = [...domains].sort((a, b) => b[1] - a[1]).map(([key]) => key);
 	const primary = clocks[0] ?? "";
 	const preferred = (domains.get(primary) ?? 0) >= candidates * 0.5 && primary ? primary : "sequence";
 	clocks.push("sequence");
-	const name = clock && clocks.includes(clock) ? clock : preferred;
+	const name = layer?.clock ?? (clock && clocks.includes(clock) ? clock : preferred);
 	const points = new Map<string, TInterval>();
-	const timingSources = new Map<string, string>();
+	const targets = new Map<string, ITarget>();
+	const facts = new Map<string, string>();
 	let lo = Infinity, hi = -Infinity;
 	for (const [i, row] of data.rows.entries()) {
-		if (name !== "sequence" && (row.start === undefined || (row.clock ?? "unix") !== name)) continue;
-		const start = name === "sequence" ? i + 1 : row.start!;
-		const end = name === "sequence" ? start : Math.max(start, row.end ?? start + (row.duration ?? 0));
-		lo = Math.min(lo, start);
-		hi = Math.max(hi, end);
-		points.set(row.id, [start, end]);
-
-		// 同一工具的模型提议与实际执行卡片共享时间，仅在两端坐标一致时共用一条图形
-		const source = row.attributes?.timingEntity;
-		if (name !== "sequence" && row.attributes?.timingSource === "toolInvocationSerialized" && typeof source === "string" && source !== row.id) {
-			const owner = data.byId.get(source);
-			if (owner && owner.start === row.start && owner.end === row.end && owner.clock === row.clock) timingSources.set(row.id, source);
+		// 每条原始记录保留一个顺序位置，内联的多个事实在真实时钟下可分别定位
+		const seq = layer || row.scope ? row.sequence : i + 1;
+		const marks = name === "sequence" ? [{ start: seq, end: seq, endpoint: undefined }] : groups[i]!.filter(mark => mark.clock === name);
+		for (const [position, { start, end, endpoint }] of marks.entries()) {
+			const point: TInterval = [start, end];
+			lo = Math.min(lo, start);
+			hi = Math.max(hi, end);
+			let id = row.id;
+			if (!position) points.set(id, point);
+			else {
+				// 内联回执与请求共享实体 ID，内部键不写入历史链接或传给宿主
+				id = JSON.stringify([row.id, endpoint?.fact, position]);
+				while (data.byId.has(id)) id = "_" + id;
+			}
+			targets.set(id, { id, row, endpoint, point });
+			if (endpoint && !facts.has(endpoint.fact)) facts.set(endpoint.fact, id);
 		}
 	}
-	return { name, clocks, points, timingSources, full: points.size ? [lo, Math.max(hi, lo + 1)] : [0, 1] };
+	return { name, clocks: layer?.clocks ?? clocks, points, targets, facts,
+		full: layer ? [layer.start, Math.max(layer.end, layer.start + 1)] : points.size ? [lo, Math.max(hi, lo + 1)] : [0, 1] };
 }
 
 /**
@@ -89,13 +112,13 @@ export function timelineLabel(data: Pick<ILoaded, "chat">, row: IRow, preview = 
 }
 
 /**
- * 识别真正的派发，排除同轨的协作消息、目录查询、启动状态和工具回执
+ * 只使用标准委派动作，旧来源的代理跨度仍可按确认的包含关系绘制
  * @param row 已脱敏的活动摘要
+ * @param endpoint 当前图形对应的规范端点
  */
-function dispatch(row: IRow) {
-	const a = row.attributes;
-	if (row.kind === "agent") return row.type === "span" || a?.track === "agent";
-	return row.kind === "tool" && a?.track === "agent" && (row.title === "Agent" || row.title === "Task" || !!a.agentType);
+function dispatch(row: IRow, endpoint?: IRowEndpoint) {
+	if (!row.endpoints) return row.kind === "agent" && row.type === "span";
+	return (endpoint ? [endpoint] : row.endpoints).some(item => item.action === "agent.delegate" && item.role !== "proposal");
 }
 
 /**
@@ -118,34 +141,30 @@ function dispatchOwners(data: TTimeline) {
 		// 经过子代理日志、轮次和模型时继承上级派发，嵌套派发只接收自己的直接子调用
 		let owner = current && scopes.get(current.id);
 		for (const item of path.reverse()) {
-			if (dispatch(item) || item.kind === "agent" && !owner) owner = item.id;
+			if (dispatch(item)) owner = item.id;
 			scopes.set(item.id, owner);
 		}
 	}
 
-	// 派发自身属于上一级，只有沿包含关系找到的下级活动属于本次派发
-	return (id: string) => scopes.get(data.parent.get(id) ?? "");
+	// 派发自身属于上一级，只有沿确认关系找到的下级活动属于本次派发
+	return (id: string) => data.byId.get(id)?.delegatedBy ?? scopes.get(data.parent.get(id) ?? "");
 }
 
-// 只认工具协议中的文件操作，不根据正文、路径或本地化标题推测用途
-const fileTools = new Set([
-	"read", "grep", "glob", "edit", "multiedit", "write", "notebookedit", "applypatch",
-	"readfile", "createfile", "replacestringinfile", "multireplacestringinfile",
-	"findtextinfiles", "findfiles", "listdirectory", "grepsearch", "filesearch", "listdir",
-]);
-
 /**
- * 为执行条选择展示语义，无法放到条末的回执保留在工具轨
+ * 按标准动作区分专用轨道，不从产品名、原始工具或自然语言标题推断
  * @param row 当前活动
+ * @param endpoint 当前图形对应的端点
  */
-function visualFor(row: IRow) {
-	if (dispatch(row)) return "agent";
-	const a = row.attributes;
-	if (row.kind === "command" || row.kind === "tool" && a?.track === "command") return "command";
-	if (row.kind === "file" || a?.track === "file" && row.kind !== "tool.result") return "file";
-	if (row.kind !== "tool" || a?.track && a.track !== "tool") return;
-	const name = a?.toolName ?? a?.toolId ?? row.title;
-	if (typeof name === "string" && fileTools.has(name.replace(/^copilot_/, "").replaceAll("_", "").toLowerCase())) return "file";
+function visualFor(row: IRow, endpoint?: IRowEndpoint) {
+	if (dispatch(row, endpoint)) return "agent";
+	const action = endpoint?.action;
+	if (action?.startsWith("command.")) return "command";
+	if (action?.startsWith("file.") || action === "text.search") return "file";
+	if (row.kind === "command" || row.kind === "file") return row.kind;
+	if (!row.endpoints && row.kind === "tool") {
+		if (row.attributes?.track === "command" || row.activity?.command) return "command";
+		if (row.attributes?.track === "file" || row.activity?.path || row.activity?.pattern || row.activity?.glob) return "file";
+	}
 }
 
 /**
@@ -158,14 +177,15 @@ function shortLabel(row: IRow, visual: IFlameTrack["visual"]) {
 	if (a?.masked === true) return w("protectedContent");
 	let label: unknown;
 	if (visual === "prompt") label = activityParts(row).preview;
-	if (visual === "agent") label = a?.agentType ?? a?.agentName ?? row.title;
-	if (visual === "file") label = a?.toolName ?? a?.toolId ?? row.title;
+	if (visual === "agent") label = a?.agentType ?? a?.agentName ?? pluginText(row.title, row.titleMessage);
+	if (visual === "file") label = a?.toolName ?? a?.toolId ?? pluginText(row.title, row.titleMessage);
 	if (visual === "command") {
-		// 只在无引号和转义的简单命令链中提取末段，避免把字符串中的分隔符误当成新命令
-		const command = oneLine(typeof a?.command === "string" ? a.command : row.title);
-		const last = /["'\\]/.test(command) ? command : command.split(/\s+&&\s+/).at(-1)!;
-		const program = last.split(/\s+/)[0]!.split(/[\\/]/).at(-1);
-		label = typeof a?.command !== "string" ? command : last.match(/^git\s+[\w-]+/)?.[0] ?? program;
+		// 短标签直接取共享解析结果，子命令按已确认的标准动作显示
+		const command = row.activity?.command;
+		const kind = command?.steps.at(-1)?.action.kind;
+		label = kind?.startsWith("gitDiff") ? "git diff" : kind === "gitLog" ? "git log" :
+			kind === "gitShow" ? "git show" : kind === "gitStatus" ? "git status" :
+			command?.program || command?.preview || a?.command || pluginText(row.title, row.titleMessage);
 	}
 	if (typeof label !== "string") return;
 	const line = oneLine(label);
@@ -180,7 +200,7 @@ function shortLabel(row: IRow, visual: IFlameTrack["visual"]) {
 function promptEnds(data: TTimeline, axis: IAxis) {
 	const ends = new Map<string, number>();
 	for (const row of data.rows) {
-		// Claude 与 Codex 的提问位于轮次内部，Copilot 一条提问可以包含多轮助手执行
+		// 提问可以位于轮次内部，也可以包含多轮助手执行
 		if (row.kind !== "turn" && row.kind !== "message.user") continue;
 		const context = data.chat.context.get(row.id);
 		if (!context?.question || !context.turn) continue;
@@ -276,66 +296,96 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 		byKind.set(t.kind, items);
 	}
 
-	// 先核对双方原始坐标，不用上报耗时推算回执时刻，插件显式指定的轨道仍逐条展示
-	const results = new Map<string, IFlameEntry>();
-	if (!sequence) for (const row of data.rows) {
-		if (row.kind === "tool.result" && row.peerId && row.type === "event" && !byKind.has(row.kind) && !byKind.has("tool")) {
-			const call = data.byId.get(row.peerId);
-			const point = axis.points.get(row.id);
-			if (!point || point[0] !== point[1] || call?.kind !== "tool" || call.type !== "span" || call.peerId !== row.id) continue;
+	// 先核验完整的时点，再按规范身份挂接回执，允许结果先于请求写入
+	const entries = new Map<string, IFlameEntry>();
+	const requests = new Map<string, IFlameEntry>();
+	const attempts = new Map<string, IFlameEntry>();
+	const grouped = new Set<string>();
+	for (const { id, row, endpoint, point: [start, end] } of axis.targets.values()) {
+		const visual = sequence ? undefined : visualFor(row, endpoint);
+		const title = timelineLabel(data, row);
+		const entry: IFlameEntry = {
+			id, start, end, label: visual && shortLabel(row, visual),
+			title: endpoint ? w(roleLabels[endpoint.role]) + " · " + title : title,
+			outcome: endpoint ? endpoint.outcome : row.outcome,
+			role: !endpoint && !delegated(row) ? messageRole(row) : undefined,
+		};
+		entries.set(id, entry);
+		if (sequence) continue;
+		if (visual === "agent") {
+			entry.children = [];
+			parents.set(row.id, entry);
+		}
+		if (!endpoint || endpoint.conflict) continue;
+		const { canonical, role } = endpoint;
+		if (role === "invocation" && (!requests.has(canonical) || canonical === endpoint.fact)) requests.set(canonical, entry);
+		if (role === "execution" && (!attempts.has(canonical) || endpoint.lifecycle === "started")) attempts.set(canonical, entry);
+	}
 
-			// 双方都须在当前时钟独立可定位，后台启动回执不能充当执行结束
-			if (!axis.points.has(call.id) || axis.timingSources.has(call.id) || axis.timingSources.has(row.id)) continue;
-			if (call.start === undefined || call.start >= point[0] || call.end !== point[0] || call.outcome === "pending" || row.outcome === "pending") continue;
-			results.set(call.id, { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row), outcome: row.outcome });
+	for (const { id, row, endpoint } of axis.targets.values()) {
+		if (sequence || byKind.has(row.kind)) continue;
+		const entry = entries.get(id)!;
+		if (endpoint?.role === "execution" && !endpoint.conflict) {
+			// 进程启动与终态可以来自不同实体，合并的跨度只画一次，保留各阶段的反查入口
+			const attempt = attempts.get(endpoint.canonical);
+			if (attempt && attempt !== entry && attempt.start === entry.start && attempt.end === entry.end) {
+				const time = endpoint.lifecycle === "ended" ? entry.end : endpoint.at?.clock === axis.name ? endpoint.at.ms : entry.start;
+				if (time < entry.start || time > entry.end) continue;
+				(attempt.markers ??= []).push({ ...entry, start: time, end: time });
+				grouped.add(id);
+			}
 			continue;
 		}
 
-		// 派发可以比子调用晚写入，提前登记有真实坐标的父条
-		if (!dispatch(row) || (row.kind === "tool" && byKind.has(row.kind))) continue;
-		const point = axis.points.get(row.id);
-		if (point && !axis.timingSources.has(row.id)) {
-			parents.set(row.id, { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row),
-				label: shortLabel(row, "agent"), outcome: row.outcome, children: [] });
+		// 主通道唯一终回执必须落在请求末端，中间交付只按各自的真实时刻标记
+		if (endpoint?.role === "receipt" && endpoint.respondsTo && !endpoint.conflict) {
+			const call = requests.get(endpoint.respondsTo);
+			if (!call || call.start > entry.start || entry.end > call.end || call.start === call.end &&
+				axis.targets.get(call.id)?.endpoint?.durationMs === undefined) continue;
+			if (endpoint.terminal) {
+				if (call.end !== entry.start || call.result) continue;
+				call.result = entry;
+			} else (call.markers ??= []).push(entry);
+			grouped.add(id);
 		}
 	}
 
-	// 顺序轴不推算跨度或折叠单独的记录
-	for (const row of data.rows) {
-		const point = axis.points.get(row.id);
-		if (!point || axis.timingSources.has(row.id) || (row.peerId && results.get(row.peerId)?.id === row.id)) continue;
-		const visual = sequence ? undefined : visualFor(row);
-		const role = !delegated(row) ? messageRole(row) : undefined;
-		const entry: IFlameEntry = parents.get(row.id) ?? { id: row.id, start: point[0], end: point[1], title: timelineLabel(data, row),
-			label: visual && shortLabel(row, visual), role, outcome: row.outcome };
-
-		// 仅修改图表投影，保留双方在时间轴上的原始坐标与活动标识
-		const resultPoint = results.get(row.id);
-		if (resultPoint) entry.result = resultPoint;
-
-		// 后台启动回执不会覆盖后续执行，越界、异钟及未配对的工具仍在独立轨道可见
+	for (const { row, endpoint, id } of axis.targets.values()) {
+		if (grouped.has(id)) continue;
+		const entry = entries.get(id)!;
+		const visual = sequence ? undefined : visualFor(row, endpoint);
 		const matches = byKind.get(row.kind);
 		const parent = parents.get(ownerOf(row.id) ?? "");
-		if (!matches && parent && (row.kind === "tool" || row.kind === "command" || visual === "agent") &&
-			row.attributes?.sourceType !== "tool.execution_complete" && parent.start < parent.end &&
+		const role = endpoint?.role;
+		const nested = role ? role === "invocation" :
+			row.kind === "tool" || row.kind === "command" || visual === "agent";
+
+		// 只有同钟、完整落在明确派发区间内的子请求可内嵌，执行尝试始终在独立泳道
+		if (!matches && nested && parent && parent !== entry && parent.start < parent.end &&
 			entry.start >= parent.start && entry.end <= parent.end) {
 			parent.children!.push(entry);
 			continue;
 		}
 
-		// 主线提问同时提供转到原消息的入口，插件显式指定的轨道优先
-		if (matches) {
-			// 工具类扩展可能混排文件、命令和普通调用，不能按首条记录决定整轨样式
+		// 用户声明的轨道仍按来源类别筛选，尝试、观察与提议和请求各自分轨
+		const separate = role === "execution" || role === "proposal" || role === "observation" || role === "receipt";
+		if (separate && endpoint) {
+			const key = matches?.[0]?.id ?? visual ?? "tool";
+			const base = matches?.[0]?.title ?? (visual && names[visual]);
+			const name = w(roleLabels[endpoint.role]);
+			const title = base ? tr("web.timelineRoleTrack", "{track} · {role}", "{track} · {role}", { track: base, role: name }) : name;
+			append(role + "." + key, title, entry, visual);
+		} else if (matches) {
 			for (const t of matches) append("ext." + t.id, t.title, entry, visual === row.kind ? visual : undefined);
 		} else if (visual) {
 			append(visual, names[visual], entry, visual);
 		} else {
-			if (ends && role === "user") {
+			if (ends && entry.role === "user") {
 				append("prompt", names.prompt, { ...entry, role: undefined, end: ends.get(row.id) ?? entry.end, label: shortLabel(row, "prompt") }, "prompt");
 			}
 			const key = !sequence && row.kind === "tool.result" ? "tool" : group(row);
 			const track = parents.size && key === "agent" ? "agent.events" : key;
-			append(track, labelText(groups[key]![0]), entry);
+			append(track, w(groups[key]![0]), entry);
 		}
 	}
 
@@ -348,8 +398,7 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 		const additive = item.mode === "delta" && item.unit === "token" && rule === "sum";
 
 		// 插件指定的轨道标题优先，通用的输入和输出指标补足单位
-		const name = titles.get(item.metric) ?? (direction && (title === item.metric || title === w(direction))
-			? w(direction === "input" ? "inputTokens" : "outputTokens") : title);
+		const name = titles.get(item.metric) ?? (direction ? w(direction === "input" ? "inputTokens" : "outputTokens") : title);
 		for (const m of values) {
 			const point = axis.points.get(m.subject), row = data.byId.get(m.subject);
 			if (!point || !row) continue;

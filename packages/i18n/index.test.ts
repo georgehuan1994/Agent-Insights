@@ -46,7 +46,7 @@ test("语言包更新拒绝脚本和控制字符，失败后保留旧版，敏�
 	for (const invalid of [
 		{ ...french, entry: "index.js" },
 		{ ...french, dependencies: { demo: "1" } },
-		{ ...french, locale: "zh-CN" },
+		{ ...french, locale: "zh--CN" },
 		{ ...french, messages: { "web.settings": { nested: "text" } } },
 		{ ...french, messages: { "web.settings": "<img src=x>" } },
 		{ ...french, messages: { "web.settings": "\u001b[2J" } },
@@ -58,16 +58,15 @@ test("语言包更新拒绝脚本和控制字符，失败后保留旧版，敏�
 	assert.equal(w("settings"), "Paramètres");
 
 	// 即使模板语法正确，也不允许删除或添加源文案里的参数
-	setLanguagePacks([{ ...french, messages: {
-		"cli.greeting": "Bonjour {unknown}",
-		"web.openOriginalFileInVsCode": "Afficher les détails",
-	} }]);
+	assert.throws(() => setLanguagePacks([{ ...french, messages: { "web.openOriginalFileInVsCode": "Afficher les détails" } }]));
+	setLanguagePacks([{ ...french, messages: { "cli.greeting": "Bonjour {unknown}" } }]);
 	assert.equal(w("openOriginalFileInVsCode"), "Open original file in VS Code");
 	assert.equal(tr("cli.greeting", "你好 {name}", "Hello {name}", { name: "Ada" }), "Hello Ada");
 });
 
 test("语言包可分别限制应用和插件版本，拒绝未知组件、空词典和畸形范围", () => {
-	const targets = { app: "^0.1.0", "plugin.my-agent": ">=2.0.0 <3", "plugin.example.v2": "*" };
+	const targets = { app: "^0.1.0", "plugin.my-agent": ">=2.0.0 <3", "plugin.example.v2": "*", "plugin.example": "*" };
+	assert.throws(() => validateLanguagePack({ ...french, targets: { app: "*" } }));
 	assert.deepEqual(validateLanguagePack({ ...french, targets }).targets, targets);
 	assert.throws(() => validateLanguagePack({ ...french, messages: {} }));
 	for (const invalid of [null, [], {}, "app", { web: "*" }, { "plugin.": "*" }, { app: "" }, { app: "later" }, { app: 2 }]) {
@@ -75,42 +74,47 @@ test("语言包可分别限制应用和插件版本，拒绝未知组件、空�
 	}
 });
 
-test("市场译文与插件版本隔离，旧插件原文不变，卸载词典后恢复作者默认文案", () => {
-	const translations = { load: { zh: "打开 {name}", en: "Open {name}" }, metric: { zh: "耗时", en: "Duration" } };
-	const ref = { key: "load", args: { name: "demo.log" }, defaultMessage: "Load {name}" };
+test("市场译文按插件隔离，切换来源清空词典，卸载语言包后恢复组件默认文案", t => {
+	t.after(() => selectPlugin());
+	const example = { id: "example", version: "1.0.0", name: "Example", status: "ready" as const, messages: {
+		load: { defaultMessage: "Open {name}", context: "File", args: { name: "raw" as const }, translations: { zh: "打开 {name}" } },
+		metric: { defaultMessage: "Duration", context: "Metric", args: {}, translations: { zh: "耗时" } },
+	} };
+	const ref = { key: "load", args: { name: "demo.log" } };
 	setLanguagePacks([french]);
 	setLocale("fr");
-	selectPlugin("example", translations);
+	selectPlugin(example);
 	assert.equal(pluginText("Load demo.log", ref), "Ouverture de demo.log");
 	const columns = [{ id: "duration", title: "耗时", field: "duration", titleMessage: { key: "metric" } }];
-	const result = localizedContributions({ id: "example", version: "1.0.0", name: "Example", status: "ready", translations, contributes: { columns } });
+	const result = localizedContributions({ ...example, contributes: { columns } });
 	assert.equal(result?.columns?.[0]?.title, "Duration");
 	assert.equal(columns[0]!.title, "耗时");
 
-	// 切换到没有同名译文的插件时，不得串用上一份声明
-	selectPlugin("other", { load: { zh: "打开 {name}" } });
-	assert.equal(pluginText("Load demo.log", ref), "Load demo.log");
-	selectPlugin("legacy");
+	// 仅宿主显式标注插件归属的诊断能使用另一已注册组件的目录
+	selectPlugin({ id: "other", messages: { load: { ...example.messages.load, defaultMessage: "Load {name}" } } }, [example]);
+	assert.equal(pluginText("demo.log", ref), "Load demo.log");
+	assert.equal(pluginText("demo.log", { ...ref, plugin: "example" }), "Ouverture de demo.log");
+	selectPlugin();
+	assert.equal(pluginText("demo.log", { ...ref, plugin: "example" }), "demo.log");
 	assert.equal(pluginText("耗时"), "耗时");
 	setLanguagePacks([]);
-	selectPlugin("example", translations);
+	selectPlugin(example);
 	assert.equal(pluginText("Load demo.log", ref), "Open demo.log");
 
 	// 会话标题可能是用户提问，只有目录行显式声明消息时才能替换
-	const plugins = [{ id: "example", version: "1.0.0", name: "Example", status: "ready" as const, translations }];
 	const row = { id: "demo", title: "耗时", plugin: "example", agent: "Example", entries: [] };
-	assert.equal(sessionTitle(row, plugins), "耗时");
-	assert.equal(sessionTitle({ ...row, titleMessage: { key: "metric" } }, plugins), "Duration");
+	assert.equal(sessionTitle(row, [example]), "耗时");
+	assert.equal(sessionTitle({ ...row, titleMessage: { key: "metric" } }, [example]), "Duration");
 });
 
 test("补充动态标题译文保留旧链接定位，原始标题变动仍使定位失效", async t => {
 	const root = mkdtempSync(join(tmpdir(), "agent-insights-i18n-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const trace = emptyTrace();
-	const titleMessage = { key: "turn", defaultMessage: "轮次 {index}", args: { index: 1 } };
+	const titleMessage = { key: "turn", args: { index: 1 } };
 	const anchors = [];
 
-	// 在三个独立索引中重放同一条活动，分别模拟旧插件、补充译文和原始活动被替换
+	// 在三个独立索引中重放同一条活动，分别模拟原文标题、补充译文和原始活动被替换
 	for (const i of [0, 1, 2]) {
 		const file = join(root, i + ".sqlite");
 		trace.entities = [{ id: "demo", type: "event", kind: "turn", sequence: 0, evidence: [],

@@ -4,9 +4,9 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { readPlugin } from "@agent-insights/testing";
+import { readDecoder } from "@agent-insights/testing";
 import { sampleHost } from "./fixture.js";
-import plugin from "./index.js";
+import { decoder as plugin } from "./index.js";
 
 /**
  * 创建本次测试专用的宿主数据目录
@@ -44,7 +44,7 @@ test("一次实时展示与两次历史重放共享原生键，仅实时声明�
 		receive + "Response 'session/load' (1) result={}",
 	]);
 
-	const { sessions, trace } = await readPlugin(plugin, root, "claude~demo");
+	const { sessions, trace } = await readDecoder(plugin, root, "claude~demo");
 	assert.equal(sessions.filter(item => item.diagnostic === "window").length, 2);
 	assert.deepEqual(sessions.find(item => item.id === "claude~demo")?.keys?.map(key => key.value), ["demo", "native"]);
 	assert.equal(sessions.some(item => item.origin), false);
@@ -76,7 +76,7 @@ test("重叠的两个 prompt 只产生 589 个声明，六条保留双候选", a
 		...calls(35, 554),
 		receive + 'Response \'session/prompt\' (2) result={"stopReason":"end_turn"}',
 	]);
-	const { trace } = await readPlugin(plugin, root, "claude~outer");
+	const { trace } = await readDecoder(plugin, root, "claude~outer");
 	assert.equal(trace.entities.filter(item => item.kind === "tool").length, 589);
 	const ambiguous = trace.diagnostics.filter(item => item.candidates?.length === 2);
 	assert.equal(ambiguous.length, 6);
@@ -93,7 +93,7 @@ test("计划续接保留外层会话和两次初始化身份，创建来源只�
 		receive + 'Response \'session/new\' (9) result={"sessionId":"outer"}',
 		receive + 'Response \'session/new\' (8) result={"sessionId":"unknown"}',
 	].join("\n"));
-	const { trace, sessions } = await readPlugin(plugin, root, "claude~outer");
+	const { trace, sessions } = await readDecoder(plugin, root, "claude~outer");
 	const descriptor = sessions.find(item => item.id === "claude~outer")!;
 	assert.equal(descriptor.origin, "UED");
 	assert.deepEqual(descriptor.keys?.map(key => key.value), ["outer", "native-a", "native-b"]);
@@ -113,7 +113,7 @@ test("分片文件索引优先，校验代次和比较键，保留局部补丁",
 	writeFileSync(join(dir, "index.json"), JSON.stringify({ data: { sessionId: "outer", schemaVersion: 2, files: [valid, invalid] } }));
 	const hunks = [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ["-left", "+right"] }];
 	writeFileSync(join(dir, "files", hash(valid.key) + ".aa12.json"), JSON.stringify({ data: { batches: [{ toolCallId: "read-left", hunks }] } }));
-	const { trace } = await readPlugin(plugin, root, "changes~outer");
+	const { trace } = await readDecoder(plugin, root, "changes~outer");
 	assert.equal(trace.artifacts.length, 2);
 	assert.equal(trace.revisions.length, 1);
 	assert.equal(trace.revisions[0]?.patch, "@@ -2,1 +2,1 @@\n-left\n+right");
@@ -132,7 +132,7 @@ test("Codex 分块只在同一请求中合并，列表和加载都不证明创�
 		receive + 'Response \'session/prompt\' (2) result={"stopReason":"end_turn"}',
 		receive + 'Response \'session/list\' (3) result={"sessions":[{"sessionId":"unrelated"}]}',
 	].map(line => line.replace("claude-code#", "codex#")));
-	const { sessions, trace } = await readPlugin(plugin, root, "codex~codex-id");
+	const { sessions, trace } = await readDecoder(plugin, root, "codex~codex-id");
 	assert.equal(sessions.some(item => item.id.includes("unrelated") || item.origin), false);
 	const messages = trace.entities.filter(item => item.kind === "message.assistant");
 	assert.deepEqual(messages.map(item => item.text), ["保留 空白", "实时"]);
@@ -155,7 +155,7 @@ test("清单保留缺失索引，独立窗口保留无状态更新中的差异�
 		} } } }),
 		receive + "Response 'session/prompt' (1) result=" + JSON.stringify({ stopReason: "end_turn" }),
 	]);
-	const { trace, sessions } = await readPlugin(plugin, root, "claude~demo");
+	const { trace, sessions } = await readDecoder(plugin, root, "claude~demo");
 	assert.equal(sessions.some(item => item.id === "changes~demo"), true);
 	assert.match(trace.diagnostics[0]!.message, /清单/);
 	assert.deepEqual(trace.artifacts.map(item => item.path), ["demo.ts"]);

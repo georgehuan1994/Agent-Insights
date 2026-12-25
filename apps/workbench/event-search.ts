@@ -1,6 +1,8 @@
 import type { VirtualItem } from "@tanstack/react-virtual";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { auxiliary, compactLines } from "./chat-lines.ts";
+import type { IReadingOperation } from "./operation-members.ts";
+export { expandableOperation, operationStep } from "./operation-members.ts";
 
 /** 搜索时可原地展开的一段连续省略内容 */
 interface IEventGap {
@@ -15,13 +17,7 @@ interface IEventGap {
 }
 
 /** 一项活动在当前展开、筛选和排序结果中的位置 */
-export interface IOutlineItem {
-	/** 原始活动摘要，省略按钮借用区段首项确定位置，不参与选择 */
-	row: IRow;
-
-	/** 操作清单中与当前请求唯一配对的可见回执 */
-	result?: IRow;
-
+export interface IOutlineItem extends IReadingOperation {
 	/** 辅助组标题包含的原始活动，组内各行独立参与选择 */
 	auxiliary?: IRow[];
 
@@ -56,10 +52,9 @@ export interface IOutlineItem {
  * @param warnings 应单列显示的诊断对象
  */
 function structural(row: IRow, warnings: ReadonlySet<string>) {
-	if (warnings.has(row.id) || row.outcome && row.outcome !== "success" && row.outcome !== "unknown") return false;
+	if (warnings.has(row.id) || row.auxiliaryKind || row.endpoints?.length || row.outcome && row.outcome !== "success" && row.outcome !== "unknown") return false;
 	if (row.kind === "session" || row.kind === "turn") return true;
-	return row.kind === "model" && row.attributes?.sourceType === "assistant" && !row.text &&
-		[undefined, "end_turn", "tool_use", "stop_sequence"].includes(row.attributes.stopReason as string | undefined);
+	return row.kind === "model" && !row.endpoints && !row.text && !row.attributes?.stopReason;
 }
 
 /**
@@ -78,10 +73,11 @@ export function operationAnchor(row: IRow | undefined, warnings: ReadonlySet<str
  * @param warnings 警告或错误涉及的活动
  * @param hits 查询命中的活动，未查询时省略
  * @param reveal 需要临时展开的定位目标
+ * @param inferred 是否收拢引擎核实的推断观察
  */
 export function operationOutline(rows: IRow[], expanded: ReadonlySet<string>, warnings: ReadonlySet<string>,
-	hits?: ReadonlySet<string>, reveal?: string) {
-	const { items, results } = compactLines(rows, expanded, warnings, hits, reveal);
+	hits?: ReadonlySet<string>, reveal?: string, inferred = true) {
+	const { items, results, members } = compactLines(rows, expanded, warnings, hits, reveal, inferred);
 	const outline: IOutlineItem[] = [];
 	const hasMessages = rows.some(row => row.kind === "message.user" || row.kind === "message.assistant");
 	for (const [index, item] of items.entries()) {
@@ -93,7 +89,7 @@ export function operationOutline(rows: IRow[], expanded: ReadonlySet<string>, wa
 					(item.kind === "turn" ? next.kind === "message.user" : next.kind === "message.assistant" || next.kind === "tool")) continue;
 			}
 			const result = results.get(item.id);
-			outline.push({ row: item, result, level: 0, children: false, closed: false });
+			outline.push({ row: item, result, members: members.get(item.id), level: 0, children: false, closed: false });
 		} else if ("auxiliary" in item) {
 			outline.push({ row: item.auxiliary[0]!, auxiliary: item.auxiliary, level: 0, children: false, closed: !item.open });
 		}
@@ -107,7 +103,7 @@ export function operationOutline(rows: IRow[], expanded: ReadonlySet<string>, wa
  * @param id 选择或跳转的原始活动标识
  */
 export function containsEvent(item: IOutlineItem, id?: string) {
-	return !!id && !item.gap && !item.auxiliary && (item.row.id === id || item.result?.id === id);
+	return !!id && !item.gap && !item.auxiliary && (item.row.id === id || item.result?.id === id || !!item.members?.some(row => row.id === id));
 }
 
 /**
@@ -116,7 +112,7 @@ export function containsEvent(item: IOutlineItem, id?: string) {
  * @param hits 参与查询命中的活动标识
  */
 export function eventHit(item: IOutlineItem, hits: ReadonlySet<string>) {
-	return hits.has(item.row.id) || !!item.result && hits.has(item.result.id);
+	return hits.has(item.row.id) || !!item.result && hits.has(item.result.id) || !!item.members?.some(row => hits.has(row.id));
 }
 
 /**
@@ -178,7 +174,7 @@ export function focusEvents(items: IOutlineItem[], hits: ReadonlySet<string>, ow
 		const index = result.length;
 		if (parent !== undefined) result[parent]!.lastChild = index;
 		if (!gap) parents[item.level] = index;
-		result.push({ row: item.row, result: item.result, auxiliary: item.auxiliary, level: item.level, children: !gap && item.children, parent, gap, branch,
+		result.push({ row: item.row, result: item.result, members: item.members, auxiliary: item.auxiliary, level: item.level, children: !gap && item.children, parent, gap, branch,
 			closed: branch ? !open.has(branch) : item.closed });
 	}
 

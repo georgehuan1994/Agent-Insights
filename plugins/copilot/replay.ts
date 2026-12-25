@@ -1,3 +1,4 @@
+import { indexed, localized, phrase } from "./translations.js";
 import type { IDiagnostic, IEvidenceRef } from "@agent-insights/sdk";
 
 /** 工作台存储的无固定模式对象，仅在逐项校验后解释字段 */
@@ -56,6 +57,8 @@ export function count(value: unknown): number | undefined {
  */
 export function projected(attributes: TRecordData) {
 	const { displayName, sourceType, explanation, preview, track, masked, confirmationLabel, responseStatus, reviewStatus,
+		displayNameKey, explanationKey, explanationArgs, previewKey, previewOriginal, previewGenerated, responseStatusKey, confirmationLabelKey,
+		inputSourceKey, outputSourceKey, parameterSourceKey, inputFromHost, reviewStatusKey, availabilityKey,
 		inputSource, outputSource, parameterSource, availability, editCount, editGroups, callEntity, timingEntity,
 		questionCount, responseCount, buttonCount, progressCount, workspaceEditCount, oldResourceCount, newResourceCount,
 		timingSource, undoCheckpointId, nextCheckpointId, ...fields } = attributes;
@@ -117,7 +120,7 @@ export class Replay {
 				if (state !== record(state)) throw new Error();
 				this.state = state;
 			} catch {
-				this.issue = { message: "无法读取工作台快照", evidence: [this.base] };
+				this.issue = { ...localized("message", "cannotReadWorkbenchSnapshot"), evidence: [this.base] };
 			}
 			return;
 		}
@@ -142,11 +145,12 @@ export class Replay {
 					this.base = ref;
 				} else this.apply(op, ref);
 			} catch {
-				this.issue = { message: "第 " + line + " 行操作无效，仅还原此前的有效前缀", evidence: [{ path, line, offset: ref.offset }] };
+				this.issue = { message: indexed("invalidOperationOnThisLineOnly", { line }),
+					messageRef: phrase("invalidOperationOnThisLineOnly", { line }), evidence: [{ path, line, offset: ref.offset }] };
 				break;
 			}
 		}
-		if (!this.state && !this.issue) this.issue = { message: "缺少初始对象", evidence: [{ path }] };
+		if (!this.state && !this.issue) this.issue = { ...localized("message", "missingInitialObject"), evidence: [{ path }] };
 	}
 
 	/**
@@ -322,7 +326,7 @@ export class Replay {
 			&& old.subAgentInvocationId === value.subAgentInvocationId;
 		if (card || question) {
 			const previous = this.history.get(old) ?? [];
-			previous.push({ ...before, label: question ? "较早的提问" : "已替换的卡片" });
+			previous.push({ ...before, ...localized("label", question ? "previousQuestion" : "supersededCard") });
 			this.history.set(value, previous);
 		}
 		const fields = this.locations.get(node) ?? new Map<TKey, IEvidenceRef>();
@@ -342,6 +346,11 @@ export class Replay {
 		let node: any = this.state;
 		let ref = this.base;
 		for (const key of keys) {
+			// 消息等可选字段可能未写入，物理证据只能停留在已存在的父对象
+			if (node == null || !Object.hasOwn(node, key)) {
+				const logicalPointer = keys.reduce<IEvidenceRef>(child, { path: ref.path }).pointer;
+				return [{ ...ref, logicalPointer, projected: true, raw: JSON.stringify(projection) }];
+			}
 			ref = this.locations.get(node)?.get(key) ?? child(ref, key);
 			node = node?.[key];
 		}

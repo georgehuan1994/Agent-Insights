@@ -1,5 +1,5 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
-import { commandText, type ICommandSummary } from "../../packages/engine/command-summary.ts";
+import type { ICommandSummary } from "../../packages/engine/command-summary.ts";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { CaretDown, CaretRight } from "./icons.ts";
 import { tr } from "./i18n.ts";
@@ -37,7 +37,7 @@ function CommandPreview({ row, command, match, expanded, onToggle }: IBodyProps 
 	const snapshot = useApp(s => s.data?.snap.id ?? "");
 	const load = expanded && command.expandable;
 	const [, detail, error] = useDetail(snapshot, load ? row.id : "");
-	const original = detail && commandText(detail.entity);
+	const original = detail?.entity.commandRaw;
 	const text = original ?? command.preview;
 	const code = useRef<HTMLElement>(null);
 	const [overflow, setOverflow] = useState(false);

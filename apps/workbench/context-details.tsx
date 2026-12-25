@@ -1,4 +1,5 @@
-import { labelText, pluginText, quantity, w } from "./messages.ts";
+import { pluginField, pluginText, quantity, w, type TKey } from "./messages.ts";
+import type { IMessageRef } from "@agent-insights/sdk";
 import { Summary } from "./display.tsx";
 import { ArrowRight } from "./icons.ts";
 
@@ -32,7 +33,7 @@ export function ToolDeclarations({ groups }: {
 			return <details key={i} className="tool-group">
 				<Summary>
 					<code>{typeof group.name === "string" ? group.name : w("unknownName")}</code>
-					{typeof group.purpose === "string" && <span>{group.purpose}</span>}
+					{typeof group.purpose === "string" && <span>{pluginField(group.purpose, group.purposeKey)}</span>}
 					<i/><small>{quantity("items", children.length)}</small>
 				</Summary>
 				{children.map((tool, index) => <ToolLine key={index} entry={tool}/>)}
@@ -52,12 +53,12 @@ function ToolLine({ entry }: {
 }) {
 	return <div className="tool-line">
 		<code>{typeof entry.name === "string" ? entry.name : w("unknownName")}</code>
-		<span>{typeof entry.purpose === "string" ? pluginText(entry.purpose) : w("unknownPurpose")}</span>
+		<span>{typeof entry.purpose === "string" ? pluginField(entry.purpose, entry.purposeKey) : w("unknownPurpose")}</span>
 	</div>;
 }
 
-const labels = new Map([
-	["add", "新增"], ["remove", "移除"], ["change", "修改"], ["record", "记录"], ["snapshot", "快照"]
+const labels = new Map<string, TKey>([
+	["add", "added"], ["remove", "removed"], ["change", "changed"], ["record", "record"], ["snapshot", "snapshot"]
 ]);
 
 /**
@@ -88,14 +89,14 @@ export function WorldChanges({ entries, full }: {
 			const action = String(entry.action);
 			return <div key={i} className="world-row" data-action={action}>
 				<div className="world-key">
-					<div className="row">{!full && <span className="world-action">{labelText(labels.get(action) ?? "记录")}</span>}
-						<span>{pluginText(display(entry.label))}</span></div>
+					<div className="row">{!full && <span className="world-action">{w(labels.get(action) ?? "record")}</span>}
+						<span>{pluginField(display(entry.label), entry.labelKey, entry.labelArgs)}</span></div>
 					<code>{display(entry.path)}</code>
 				</div>
 				<div className="world-values">
-					{entry.before !== undefined && <span className="world-old">{display(entry.before)}</span>}
+					{entry.before !== undefined && <span className="world-old">{pluginText(display(entry.before), entry.beforeMessage as IMessageRef | undefined)}</span>}
 					{action === "change" && <ArrowRight aria-label={w("changedTo")}/>}
-					{action !== "remove" && <span className="world-new">{entry.after === undefined ? w("deletionRequested") : display(entry.after)}</span>}
+					{action !== "remove" && <span className="world-new">{entry.after === undefined ? w("deletionRequested") : pluginText(display(entry.after), entry.afterMessage as IMessageRef | undefined)}</span>}
 				</div>
 			</div>;
 		})}

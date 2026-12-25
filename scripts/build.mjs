@@ -1,8 +1,9 @@
 import { build as esbuild } from "esbuild";
 import { buildWorkbench } from "./workbench.mjs";
 import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, relative, sep } from "node:path";
 import ts from "typescript";
+import { isBuiltin } from "node:module";
 
 const options = {
 	platform: "node", format: "esm", target: "node22", bundle: true, legalComments: "inline",
@@ -22,6 +23,33 @@ async function build(config) {
 	}
 }
 
+/**
+ * 检查插件的源码依赖，包括打包时会被擦除的类型导入
+ * @param directory 插件自有源码根目录
+ */
+function verifyImports(directory) {
+	const queue = new Set([resolve(directory, "index.ts")]);
+	for (const file of queue) {
+		const code = readFileSync(file, "utf8");
+		for (const { fileName } of ts.preProcessFile(code, true, true).importedFiles) {
+			if (fileName === "@agent-insights/sdk" || isBuiltin(fileName)) continue;
+			const dependency = resolve(dirname(file), fileName.replace(/\.js$/, ".ts"));
+			const path = relative(directory, dependency);
+			if (!fileName.startsWith(".") || path === ".." || path.startsWith(".." + sep) || resolve(directory, path) !== dependency) {
+				throw new Error(directory + " 插件依赖未公开的模块 " + fileName);
+			}
+			if (!path.endsWith(".json")) queue.add(dependency);
+		}
+	}
+}
+
+for (const directory of ["plugins/codex", "plugins/claude-code", "plugins/copilot", "plugins/ued", "examples/my-agent"]) verifyImports(directory);
+
+// 增量构建不得把旧版声明、模板和插件入口带入发行包
+for (const directory of ["packages/sdk/dist", "packages/testing/dist", "dist/plugins", "dist/example"]) {
+	rmSync(directory, { recursive: true, force: true });
+}
+
 // 应用及子进程使用固定相对路径，使打包安装后的命令与源码仓库一致
 await Promise.all([
 	build({ ...options, entryPoints: ["apps/cli/launcher.ts"], outfile: "dist/launcher.mjs", banner: { js: "#!/usr/bin/env node" } }),
@@ -37,8 +65,9 @@ await Promise.all([
 	})),
 ]);
 
-// 本地聊天已并入 copilot，增量构建时清除旧版独立插件产物
-rmSync("dist/plugins/vscode-copilot.mjs", { force: true });
+// 使用与本次发行完全相同的插件声明生成离线翻译目录
+await import("./language-catalog.mjs");
+
 chmodSync("dist/cli.mjs", 0o755);
 chmodSync("dist/launcher.mjs", 0o755);
 
@@ -48,8 +77,7 @@ for (const name of ["codex", "claude-code", "copilot", "ued"]) {
 	cpSync("dist/plugins/" + name + ".mjs", "plugins/" + name + "/dist/index.js");
 }
 mkdirSync("dist/example", { recursive: true });
-cpSync("examples/my-agent/index.ts", "dist/example/index.ts");
-cpSync("examples/my-agent/fixtures/demo.log", "dist/example/fixtures/demo.log");
+for (const path of ["index.ts", "fixtures/demo.log", "archive/batch.log", "ja.json"]) cpSync("examples/my-agent/" + path, "dist/example/" + path);
 cpSync("market/ja.json", "dist/market/ja.json");
 
 // 只向发布目录写入声明及测试工具所需的私有类型，使用者无需引用仓库源码
@@ -59,12 +87,12 @@ const program = ts.createProgram(["packages/sdk/index.ts", "packages/testing/ind
 });
 const result = program.emit();
 if (result.emitSkipped || result.diagnostics.length) throw new Error("公开接口的类型声明生成失败");
-cpSync("packages/testing/dist/sdk/index.d.ts", "packages/sdk/dist/index.d.ts");
+cpSync("packages/testing/dist/sdk", "packages/sdk/dist", { recursive: true });
 writeFileSync("packages/testing/dist/index.d.ts", 'export * from "./testing/index.js";\n');
 
 await buildWorkbench(resolve("dist/web"));
 
-// 旧版升级器在激活候选版本前会核验这两个时间轴入口
+// 独立时间轴框架由本地服务和静态演示以相同的相对地址加载
 mkdirSync("dist/web/flame", { recursive: true });
 await build({ entryPoints: ["apps/workbench/flame/frame.ts"], outfile: "dist/web/flame/frame.js", format: "esm", target: "es2022", bundle: true });
 cpSync("apps/workbench/flame/index.html", "dist/web/flame/index.html");

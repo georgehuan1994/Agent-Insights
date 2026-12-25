@@ -10,7 +10,8 @@ import { setLanguagePacks, setLocale } from "../packages/i18n/index.ts";
  * @param description 跟随本次请求的 Agent 说明
  */
 function bash(command: string, description?: string) {
-	return { kind: "tool", title: "Bash", attributes: { track: "command", command, input: { command, description } } };
+	return { kind: "command.run" as const, command: { raw: command },
+		purposes: description ? [{ role: "description" as const, source: "agent" as const, text: description }] : [] };
 }
 
 /**
@@ -38,8 +39,8 @@ test("文件名模式、内容搜索和管道内的引号保留各自的含义",
 test("PowerShell 按请求范围说明读取上限，脚本外壳和空格路径不改变起始行", () => {
 	// Codex 的调用输入保留在 cmd，执行项另行记录启动程序和命令
 	const cmd = 'Get-Content -LiteralPath "D:\\测试 项目\\Quest.ts" | Select-Object -Skip 99 -First 40';
-	const call = { kind: "tool", title: "exec_command", attributes: { input: { cmd } } };
-	const run = { kind: "command", title: "pwsh", attributes: { command: "pwsh -NoProfile -Command '" + cmd + "'", truncated: true } };
+	const call = bash(cmd);
+	const run = bash("pwsh -NoProfile -Command '" + cmd + "'");
 	for (const row of [call, run]) {
 		const result = commandSummary(row)!;
 		assert.equal(commandText(result), "从 Quest.ts 第 100 行起，最多读取 40 行");

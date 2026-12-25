@@ -29,6 +29,9 @@ test("工作台固定进度短语保留先后顺序，压缩提示和错误恢�
 		"正在压缩对话", "已压缩对话", "已优化工具选择", "已从请求错误中恢复",
 	]);
 	assert.deepEqual(parts.map(item => item.attributes?.progressCount), [undefined, 0, 0, 0]);
+	assert.deepEqual(parts.map(item => item.previewMessages?.[0]?.key), [
+		"compactingConversation", "conversationCompacted", "toolSelectionOptimized", "recoveredFromRequestError",
+	]);
 	assert.deepEqual(parts.map(item => item.attributes?.sourceType), response.map(part => part.kind));
 	assert.deepEqual(parts.map(item => item.evidence[0]?.pointer), response.map((_, i) => "/requests/0/response/" + i));
 	assert.ok(parts.every(item => item.attributes?.track === "event" && !item.outcome && !item.start && !item.end));
@@ -46,6 +49,9 @@ test("进度正文混入工具输入或未知对象只保留附加条数，不�
 	]);
 	const attrs = trace.entities.filter(item => item.attributes?.responseKind).map(item => item.attributes!);
 	assert.deepEqual(attrs.map(item => item.progressCount), [2, undefined, undefined, undefined]);
+	const first = trace.entities.find(item => item.attributes?.progressCount === 2)!;
+	assert.deepEqual(first.previewMessages?.[0]?.args, { count: 2 });
+	assert.equal(first.previewMessages?.[0]?.key, "progressExtra");
 	assert.deepEqual(attrs.map(item => item.preview), ["2 条附加进度", "进度正文已省略", "进度正文已省略", "进度正文已省略"]);
 	assert.doesNotMatch(JSON.stringify(trace), /private-|toolInput|Compacted conversation|Optimized tool selection/);
 });

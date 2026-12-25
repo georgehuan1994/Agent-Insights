@@ -185,7 +185,7 @@ async function workbench(t: TestContext) {
 				continue;
 			}
 			assert.deepEqual(data.plugins.map(item => item.id).sort(), ["claude", "codex", "copilot", "ued"]);
-			assert.ok(data.plugins.every(item => item.status === "ready"), JSON.stringify(data.plugins));
+			assert.ok(data.plugins.every(item => item.status === "ready"), JSON.stringify(data.plugins.map(({ id, status, message }) => ({ id, status, message }))));
 			return data.sessions;
 		}
 		throw new Error("目录发现超时");
@@ -380,6 +380,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	await api("catalog", { refresh: "1" });
 	sessions = await catalog();
 	assert.deepEqual(sessions.filter(item => item.plugin === "copilot").map(item => item.id), [local]);
+	assert.deepEqual((await api<ICatalog>("catalog")).plugins.find(item => item.id === "copilot")?.unavailable, ["default"]);
 	assert.equal((await open(local)).items.filter(item => item.kind === "message.user").length, 1);
 
 	// 替换会话材料并刷新目录后，旧对象仍可检查但不得读到新版本的展示
@@ -391,7 +392,7 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	assert.ok(fresh.related.every(item => item.entity.title.includes("new-version")));
 	const stale = await detail(first.snapshot, first.entity);
 	assert.equal(stale.related.length, 0);
-	assert.match(stale.notice ?? "", /快照/);
+	assert.equal(stale.notice, "snapshot.stale");
 	assert.equal(stale.entity.attributes?.output, "主会话v1");
 	assert.doesNotMatch(JSON.stringify(stale), /new-version/);
 });

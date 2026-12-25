@@ -34,11 +34,19 @@ jobs:
         run: |
           pnpm exec playwright-core install --with-deps chromium
           node -p "'CHROME_PATH=' + require('playwright-core').chromium.executablePath()" >> "$GITHUB_ENV"
+      - run: git diff --check
       - run: pnpm check
       - run: pnpm test
+      - run: node dist/cli.mjs language check market/ja.json
       - run: pnpm test:web
-        timeout-minutes: 5
+        timeout-minutes: 10
       - run: pnpm test:pages
+      - name: Inspect all seven packages and run the standalone API 2 sample
+        env:
+          AGENT_INSIGHTS_PACK_DIR: ${{ runner.temp }}/candidate
+        run: |
+          node scripts/pack-release.mjs "$AGENT_INSIGHTS_PACK_DIR"
+          node --import tsx --test tests/installation/m7-install.test.ts
 
       # 直接归档通过静态浏览器测试的完整目录，包括 Git 忽略的示例数据库和时间轴资源
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1

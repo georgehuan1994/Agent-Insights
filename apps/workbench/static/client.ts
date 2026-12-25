@@ -1,3 +1,5 @@
+import { snapshotSchema } from "../../../packages/engine/protocol.ts";
+import { w } from "../messages.ts";
 import type { IDemoManifest, IPublicSnapshot, IQueryReply, IQueryRequest } from "./protocol.js";
 
 const root = new URL("./data/", document.baseURI);
@@ -11,11 +13,11 @@ const pending = new Map<number, (reply: IQueryReply) => void>();
 async function directory(): Promise<IDemoManifest> {
 	// 清单名称跨版本不变，每次进入页面时复核，已缓存的内容寻址数据库可继续复用
 	const response = await fetch(new URL("manifest.json", root), { cache: "no-cache" });
-	if (!response.ok) throw new Error("无法加载演示目录");
+	if (!response.ok) throw new Error(w("demoDirectoryFailed"));
 	const data: IDemoManifest = await response.json();
-	if (!data.catalog || !data.scenes || !Array.isArray(data.snapshots) ||
+	if (data.schema !== snapshotSchema || !data.catalog || !data.scenes || !Array.isArray(data.snapshots) ||
 		!data.snapshots.every(row => /^[a-f0-9]{32}$/.test(row.id) && /^[a-f0-9]{64}$/.test(row.digest))) {
-		throw new Error("演示目录无效");
+		throw new Error(w("demoDirectoryInvalid"));
 	}
 	return data;
 }
@@ -24,7 +26,7 @@ async function directory(): Promise<IDemoManifest> {
  * 结束旧查询并一次性释放该会话的 SQLite 堆和未完成的下载
  * @param error 需要反馈给尚未取消的调用方的原因
  */
-function stop(error: string) {
+function stop(error: NonNullable<IQueryReply["error"]>) {
 	worker?.terminate();
 	worker = undefined;
 	current = undefined;
@@ -37,12 +39,12 @@ function stop(error: string) {
  */
 function thread(snapshot: string) {
 	if (worker && current === snapshot) return worker;
-	stop("演示会话已切换");
+	stop("demoSwitched");
 	const next = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
 	next.onmessage = ({ data }: MessageEvent<IQueryReply>) => pending.get(data.id)?.(data);
 	next.onerror = event => {
 		event.preventDefault();
-		if (worker === next) stop("无法启动演示查询，请重试");
+		if (worker === next) stop("demoWorkerFailed");
 	};
 	current = snapshot;
 	worker = next;
@@ -62,7 +64,7 @@ function query<T>(snapshot: IPublicSnapshot, endpoint: string, params: Record<st
 
 	// 同一会话的宿主关联或索引结构变化也会改变文件摘要，活动引用仍使用快照标识
 	const url = new URL(snapshot.digest + ".sqlite", root).href;
-	const request: IQueryRequest = { id, endpoint, params, url, digest: snapshot.digest };
+	const request: IQueryRequest = { id, endpoint, params, url, count: snapshot.count, digest: snapshot.digest };
 	return new Promise<T>((resolve, reject) => {
 		const abort = () => {
 			pending.delete(id);
@@ -73,7 +75,7 @@ function query<T>(snapshot: IPublicSnapshot, endpoint: string, params: Record<st
 		pending.set(id, reply => {
 			pending.delete(id);
 			signal?.removeEventListener("abort", abort);
-			if (reply.error) reject(new Error(reply.error));
+			if (reply.error) reject(new Error(w(reply.error)));
 			else resolve(reply.result as T);
 		});
 		instance.postMessage(request);
@@ -100,9 +102,9 @@ export async function staticApi<T>(endpoint: string, params: Record<string, stri
 
 	// 跳转前仅核验同一批数据中登记的目标，不在检查关联时抢先释放当前会话
 	const snapshot = data.snapshots.find(row => endpoint === "open" ? row.entry === params.entry : row.id === params.snapshot);
-	if (!snapshot) throw new Error("演示入口已失效");
+	if (!snapshot) throw new Error(w("demoEntryExpired"));
 	if (endpoint === "open") return snapshot as T;
 	if (endpoint === "changes") return { changed: false } as T;
-	if (!["summary", "events", "inspect", "revision"].includes(endpoint)) throw new Error("不支持此演示操作");
+	if (!["summary", "events", "inspect", "revision", "statistics", "timeline"].includes(endpoint)) throw new Error(w("demoUnsupported"));
 	return query<T>(snapshot, endpoint, params, signal);
 }

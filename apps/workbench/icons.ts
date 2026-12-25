@@ -1,3 +1,4 @@
+import type { TKey } from "./messages.ts";
 import { createElement, type ReactElement } from "react";
 import type { Icon, IconProps, IconWeight } from "@phosphor-icons/react";
 import type { IEntity } from "@agent-insights/sdk";
@@ -88,17 +89,17 @@ export const fileIcon = symbol(FileTextIcon);
 export const bookmarkIcon = symbol(BookmarkIcon);
 
 /** 轨道和检查器共用类别名称，权限只表示活动类型，授权结果由状态列说明 */
-export const groups: Record<string, [string, ReactElement]> = {
-	turn: ["轮次", symbol(StackIcon)],
-	message: ["消息", symbol(ChatCircleDotsIcon)],
-	model: ["模型", symbol(CubeIcon)],
-	agent: ["代理", symbol(RobotIcon)],
-	tool: ["工具", symbol(ToolboxIcon)],
-	command: ["命令", symbol(TerminalIcon)],
-	permission: ["权限", symbol(KeyIcon)],
-	file: ["文件", fileIcon],
-	observation: ["观察", symbol(EyeIcon)],
-	event: ["事件", symbol(DiamondIcon)],
+export const groups: Record<string, [TKey, ReactElement]> = {
+	turn: ["turn", symbol(StackIcon)],
+	message: ["message", symbol(ChatCircleDotsIcon)],
+	model: ["model", symbol(CubeIcon)],
+	agent: ["agent", symbol(RobotIcon)],
+	tool: ["tool", symbol(ToolboxIcon)],
+	command: ["command", symbol(TerminalIcon)],
+	permission: ["permission", symbol(KeyIcon)],
+	file: ["files", fileIcon],
+	observation: ["observation", symbol(EyeIcon)],
+	event: ["events", symbol(DiamondIcon)],
 };
 
 /** 仅为需要关注的执行状态添加图形，其他结果保留文字 */

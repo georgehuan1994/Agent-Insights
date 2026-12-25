@@ -1,5 +1,5 @@
 import initialize, { type Sqlite3Static } from "@sqlite.org/sqlite-wasm";
-import type { IDetail } from "../../../packages/engine/protocol.js";
+import { snapshotSchema, type IDetail } from "../../../packages/engine/protocol.js";
 import { SnapshotReader, type IQueryDatabase, type TBinding } from "../../../packages/engine/snapshot-reader.js";
 
 /** 一个线程只初始化一次 SQLite，启动失败后允许重新加载 */
@@ -18,6 +18,10 @@ function connect(sqlite: Sqlite3Static, bytes: Uint8Array): IQueryDatabase {
 		// 只读缓冲区的所有权留给分配它的 WASM 模块，关闭数据库之后再释放
 		db.checkRc(capi.sqlite3_deserialize(db.pointer!, "main", pointer, bytes.length, bytes.length, capi.SQLITE_DESERIALIZE_READONLY));
 		db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF");
+
+		// 清单和文件可能分别命中旧缓存，拒绝按新协议解码旧索引
+		if (db.selectValue("PRAGMA user_version") !== snapshotSchema ||
+			db.selectValue("SELECT schema FROM snapshot_v2") !== snapshotSchema) throw new Error("demoUpdated");
 	} catch (error) {
 		db.close();
 		wasm.dealloc(pointer);
@@ -58,12 +62,10 @@ export class DemoReader extends SnapshotReader {
 	 * @returns 活动详情，找不到相应活动时返回 undefined
 	 */
 	inspect(id: string, before: boolean): IDetail | undefined {
-		const entity = this.entity(id);
-		if (!entity) return;
+		const detail = this.detail(id, before);
+		if (!detail) return;
 		const row = this.db.prepare("SELECT body FROM related WHERE id=?").get(id);
-		const related = row ? JSON.parse(String(row.body)) : [];
-		const detail: IDetail = { entity, state: this.state(entity, before), related, pending: false };
-		if (entity.kind === "tool.result") detail.request = this.request(id);
+		if (row) detail.related = JSON.parse(String(row.body));
 		return detail;
 	}
 }
