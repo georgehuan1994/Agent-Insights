@@ -1,6 +1,7 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, phrase, phrases, tally, translations } from "./translations.js";
-import { definePlugin, localizePreview, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type IPluginContextV2, type IPreviewMessage, type ITraceBatch } from "@agent-insights/sdk";
+import { semantics } from "./semantics.js";
+import { defineProduct, type ISourceDecoder, localizePreview, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type IPluginContextV2, type IPreviewMessage, type ITraceBatch } from "@agent-insights/sdk";
 import { linkNotifications, rememberNotification } from "./notifications.js";
 import { linkPeers, rememberPeer } from "./peers.js";
 import { attachmentActivity, count, fields, flag, hidden, inspectors, preview, queueActivity, recordActivity, string, taskKey, taskStates, toolActivity, toolInput } from "./activity.js";
@@ -583,6 +584,42 @@ function linkStops(trace: TTrace, launched: TCandidates, stops: [IEntity, IEntit
 }
 
 /**
+ * 核验缺少行级回执时的原生 Read 输出，保留实际连续行数
+ * @param call 同流唯一配对的文件读取请求
+ * @param result 已确认成功的原始字符串结果，如 `12\tleft\n13\tright`
+ * @param path 工具参数给出的唯一目标
+ */
+function numberedRead(call: IEntity, result: IEntity, path: string) {
+	const attrs = result.attributes!;
+	const output = string(attrs.output);
+	if (!attrs.assistant || attrs.contentString !== true || !output) return;
+	const input = call.attributes!.input as Record<string, unknown>;
+	const start = input.offset === undefined ? 1 : count(input.offset);
+	const limit = input.limit === undefined ? Infinity : count(input.limit);
+	if (!start || !limit) return;
+
+	// 子流常仅保留制表符分隔的原生行号，逐行验证起点、连续性与上限，不接受任意文本或拼接片段
+	const prefix = / *([1-9]\d*)\t/y;
+	let lines = 0;
+	for (let offset = 0; offset < output.length;) {
+		prefix.lastIndex = offset;
+		const match = prefix.exec(output);
+		if (!match || Number(match[1]) !== start + lines || lines >= limit) return;
+		lines++;
+		const next = output.indexOf("\n", prefix.lastIndex);
+		if (next < 0) break;
+		offset = next + 1;
+	}
+	const end = count(start + lines - 1);
+	if (!end) return;
+	const fields = { readPath: path, readStartLine: start, readLineCount: lines, readSource: "numberedOutput" };
+	Object.assign(call.attributes!, fields);
+	Object.assign(attrs, fields);
+	const summary = lines === 1 ? phrase("readLine", { line: start }) : phrase("readRange", { start, end });
+	result.previewMessages = [{ ...summary, primary: true }];
+}
+
+/**
  * 校验工具声明和返回的唯一性，结合结构化回执还原工具及文件操作
  * @param trace 本次追踪
  * @param calls 声明索引
@@ -598,7 +635,8 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 		const result = outputs[0]!;
 		const source = result.attributes?.assistant;
 		if (!call || candidates.length !== 1 || outputs.length !== 1 || call.sequence >= result.sequence || (source && source !== call.attributes?.uuid)) {
-			for (const output of outputs) trace.diagnostics.push({ ...localized("message", "theToolReceiptHasMultipleDeclarations"), entity: output.id, candidates: candidates.map(item => item.id) });
+			for (const output of outputs) trace.diagnostics.push({ code: "source.ambiguousRequest",
+				...localized("message", "theToolReceiptHasMultipleDeclarations"), entity: output.id, candidates: candidates.map(item => item.id) });
 			continue;
 		}
 
@@ -680,7 +718,8 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 
 		// 读取保留到文件的关联和证据，只有实际编辑才生成修改版本
 		if (call.title === "Read") {
-			trace.relations.push({ from: call.id, to: path, kind: "reads", confidence: "confirmed" });
+			if (!receipt) numberedRead(call, result, rawPath);
+			if (result.attributes?.readPath) trace.relations.push({ from: call.id, to: path, kind: "reads", confidence: "confirmed" });
 			continue;
 		}
 
@@ -707,6 +746,8 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
  */
 async function stream(ctx: TReader, trace: TTrace, session: string, path: string, queues: IQueueIndex, agentId?: string): Promise<IStream> {
 	const scope = agentId ?? session;
+	// 宿主以会话 ID 引用主流，子流必须同时限定主会话与执行者，避免复用的工具 ID 跨流合并
+	const nativeScope = agentId ? JSON.stringify([session, agentId]) : session;
 	const evidence: IEvidenceRef[] = [{ path }];
 	let meta;
 	if (agentId) {
@@ -976,7 +1017,7 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 			if (model) model.evidence.push(reference);
 			else {
 				model = emit("model", string(msg?.model) ?? localized("title", "modelResponse"), reference, {
-					keys: messageId ? [{ namespace: "claude.message", scope: session, value: messageId }] : [],
+					keys: messageId ? [{ namespace: "claude.message", scope: nativeScope, value: messageId }] : [],
 					attributes: { sourceType: row.type, ...localized("displayName", "modelResponse"), model: string(msg?.model), messageId, samples: [],
 						...localized("explanation", "usageSamplesAreMergedByResponse") }
 				});
@@ -1052,10 +1093,10 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 				const name = rawName ?? localized("title", "toolCall").title;
 				const input = toolInput(block.input);
 				const { previewMessages, ...description } = toolActivity(name, input);
-				const attributes = { input, uuid: row.uuid, callId: block.id, sourceType: string(block.name) ?? block.type, ...description };
+				const attributes = { input, uuid: row.uuid, callId: block.id, cwd: string(row.cwd), sourceType: rawName ?? block.type, ...description };
 				const entity = emit("tool", rawName ?? localized("title", "toolCall"), project(ref, { type: block.type, name: block.name, id: block.id, input }, index), {
 					type: "span", outcome: "pending", attributes, previewMessages,
-					keys: string(block.id) ? [{ namespace: "claude.tool", scope: session, value: block.id }] : []
+					keys: string(block.id) ? [{ namespace: "claude.tool", scope: nativeScope, value: block.id }] : []
 				}, model);
 				add(calls, block.id, entity);
 				if (name === "SendMessage") rememberPeer(entity, block);
@@ -1067,7 +1108,7 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 				const facts = { output: text(block.content), assistant: string(row.sourceToolAssistantUUID), error: flag(block.is_error),
 					callId: string(block.tool_use_id), denialKind, receipt };
 				const rule = denialKind === "permission-rule";
-				const attributes = { ...facts, sourceType: block.type, status: receipt?.status,
+				const attributes = { ...facts, sourceType: block.type, status: receipt?.status, contentString: typeof block.content === "string",
 					interrupted: denialKind === "interrupted" ? true : receipt?.interrupted,
 					denied: rule || denialKind === "user-rejected" ? true : undefined,
 					exitCode: receipt?.exitCode,
@@ -1100,10 +1141,13 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 	}
 	pair(trace, calls, results, owners);
 
-	// 停止原因可能出现在同一响应的末行，只有明确派发工具的发言才归入进度
+	// 停止原因可能出现在同一响应的末行，结束轮次与显式最终答复分开
 	for (const reply of replies) {
 		const reason = owners.get(reply)?.attributes?.stopReason;
-		if (reason === "tool_use") reply.attributes!.phase = "commentary";
+		if (reason === "tool_use") {
+			reply.attributes!.phase = "commentary";
+			reply.message!.stage = "progress";
+		} else if (reason === "end_turn" || reason === "stop_sequence") reply.message!.stage = "turnEnd";
 	}
 
 	// 权限钩子必须位于已确认的一对调用和回执之间，不能根据相邻位置推测授权对象
@@ -1195,9 +1239,9 @@ export async function* open(ctx: TReader, entry: IEntryPoint) {
 	yield trace;
 }
 
-export default definePlugin({
-	id: "claude", name: "Claude Code", apiVersion: 1, version: pluginPackage.version,
-	provides: ["claude.session", "claude.message", "claude.tool"],
+export const decoder = {
+	id: "claude", name: "Claude Code", version: pluginPackage.version,
+	provides: ["claude.session", "claude.message", "claude.tool", "claude.task"],
 	source: { discover, open },
 	translations,
 	contributes: {
@@ -1213,4 +1257,17 @@ export default definePlugin({
 			{ id: "cost.usd", ...localized("title", "clientCostEstimate"), unit: "USD", aggregation: "last", mode: "estimate" }
 		]
 	}
-});
+} satisfies ISourceDecoder;
+
+/**
+ * 按实际注册的插件标识限定扩展关系的命名空间
+ * @param id 来源标识，缺省使用官方插件名
+ */
+export function createSource(id = decoder.id) {
+	return defineProduct({ ...decoder, id }, semantics, {
+		turnInterrupted: ["reason"], turnStopped: ["reason"], queueMatched: ["kind"], taskNoticeSummary: ["subject", "state"],
+		taskEndSummary: ["state"], taskReceiptSummary: ["state"], subagentStartTime: ["reason"],
+	});
+}
+
+export default createSource();

@@ -6,9 +6,10 @@ import { test, type TestContext } from "node:test";
 import type { ILink, IPluginV2, TFact, TFactOf } from "@agent-insights/sdk";
 import { readPluginV2 } from "@agent-insights/testing";
 import { IndexStore } from "../packages/engine/index-store.js";
+import { project } from "../packages/engine/projection.js";
 import { openSnapshotV2, publishV2 } from "../packages/engine/snapshot-v2.js";
 import { TraceStage, type TStagedTrace } from "../packages/engine/staging.js";
-import source from "../plugins/claude-code/source-v2.js";
+import source, { createSource } from "../plugins/claude-code/index.js";
 import { claudeReadFiles, claudeTimingFiles } from "./fixtures/m0/claude.js";
 import { inline } from "./fixtures/m1/plugins.js";
 
@@ -93,6 +94,16 @@ function receipt(id: string, ms = 25): TFactOf<"receipt"> {
 	return { id, role: "receipt", at: clock(ms), channel: "tool", finalForRequest: true, stage: "completed",
 		result: { outcome: "success", output: "success_value" }, evidence: [0] };
 }
+
+test("M5 同一物理证据内的不同重建位置分别保留，重复地址只计一次", () => {
+	const links = ["/a", "/b", "/b"].map(logicalPointer => ({
+		...edge("respondsTo", "result", "call"),
+		evidence: [{ root: "default", path: "events.jsonl", line: 1, resourceVersion: "v1", logicalPointer }],
+	}));
+	const trace = staged([[request("call")], [receipt("result")]], links);
+	const graph = project(trace).graph;
+	assert.deepEqual(graph.relations.flatMap(edge => edge.evidence?.map(ref => ref.logicalPointer)).sort(), ["/a", "/b"]);
+});
 
 test("M2 G02 多片段和重复交付只产生一个主结果，原始证据均可查", async t => {
 	const fragments = [0, 1].map(part => ({ ...receipt("part" + part, 12 + part), stage: "partial" as const, finalForRequest: false, part }));
@@ -183,7 +194,7 @@ test("M2 G01/G13/G15 Claude 与替换 ID 的等价插件跨页保留逆序定位
 
 		// 更换产品 ID 并交换交付顺序，规范操作和命中端点仍须完全相同
 		const results = [];
-		for (const plugin of [source, { ...source, id: "unlisted" }]) {
+		for (const plugin of [source, createSource("unlisted")]) {
 			const { trace, operations: expected, issues, unresolved } = await readPluginV2(plugin, root);
 			assert.ok(trace);
 			assert.deepEqual(issues, []);
@@ -200,7 +211,9 @@ test("M2 G01/G13/G15 Claude 与替换 ID 的等价插件跨页保留逆序定位
 			assert.deepEqual(operations, store.projection()!.operations);
 			assert.deepEqual(store.operations({ sources: [plugin.id] }), store.operations());
 			assert.equal(store.operations({ sources: ["other"] })?.total, 0);
-			results.push([operations, store.operations()]);
+			// 产品扩展的命名空间随注册名变化，仅消除该前缀后逐字段比较
+			results.push(JSON.parse(JSON.stringify([operations, store.operations()], (key, value) =>
+				key === "kind" && typeof value === "string" ? value.replace("plugin." + plugin.id + ".", "plugin.sample.") : value)));
 			if (operations.length === 2) {
 				const q = "input:demo.ts output:line12";
 				assert.deepEqual((await view.page("operations", 1, 1))[0], operations[1]);

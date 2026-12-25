@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import type { IPlugin } from "@agent-insights/sdk";
+import type { ISourceDecoder } from "@agent-insights/sdk";
 import { readPluginFiles, validateTrace } from "@agent-insights/testing";
 import type { TTrace } from "../packages/engine/contract.js";
 import { IndexStore, publish } from "../packages/engine/index-store.js";
@@ -40,7 +40,7 @@ export async function publishFixture(t: TestContext, trace: TTrace) {
  * @param files 完全合成的原生文件集合
  * @param entryId 多入口样本中要打开的分支
  */
-export async function replayFixture(t: TestContext, plugin: IPlugin, files: Record<string, string>, entryId?: string) {
+export async function replayFixture(t: TestContext, plugin: ISourceDecoder, files: Record<string, string>, entryId?: string) {
 	const parsed = await readPluginFiles(plugin, files, entryId);
 	assert.ok(parsed.sessions.some(session => session.entries.length), "合成来源必须能发现可打开入口");
 	return { ...parsed, ...await publishFixture(t, parsed.trace) };

@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import type { ICorrelationKey, IEntity, IEvidenceRef, IMeasurement } from "@agent-insights/sdk";
+import type { IAction, ICorrelationKey, IEntity, IEvidenceRef, IMeasurement } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
 import type { IActivitySummary, IOverview, IRow } from "./protocol.js";
 import { commandSummary } from "./command-summary.js";
@@ -10,6 +10,15 @@ import { SnapshotReader } from "./snapshot-reader.js";
 import { safe, safeActor, visibleRecord } from "./redact.js";
 
 export { safe } from "./redact.js";
+
+/** 发布单行列表时可见的本端语义及独立的推断说明 */
+interface IActivityInput {
+	/** 该行唯一的本端动作 */
+	action: IAction;
+
+	/** 来自唯一候选提议的用途，仅作展示提示 */
+	inferredPurpose?: string;
+}
 
 /**
  * 将完整字段经宿主遮盖后的可见部分压缩为单行，避免截断凭据后漏过检查
@@ -38,8 +47,17 @@ function operationPreview(row: Omit<IEntity, "keys" | "evidence">): string | und
 /**
  * 从已保护的原始字段提取列表信息，在通用预览截断之前保留完整路径
  * @param row 已完成宿主脱敏的单条活动
+ * @param semantic 生成本行摘要所需的已遮盖语义
  */
-function activitySummary(row: Omit<IEntity, "keys" | "evidence">): IActivitySummary | undefined {
+function activitySummary(row: Omit<IEntity, "keys" | "evidence">, semantic?: IActivityInput): IActivitySummary | undefined {
+	if (semantic) {
+		const { action, inferredPurpose } = semantic;
+		const command = commandSummary(row, action, inferredPurpose);
+		if (command) return { command };
+		const path = action.targets?.find(item => ["file", "directory", "other"].includes(item.kind))?.value;
+		if (path || action.pattern || action.glob) return { path, pattern: shortPreview(action.pattern), glob: shortPreview(action.glob) };
+		return;
+	}
 	const a = row.attributes;
 	if (!a || !["command", "tool", "file", "copilot.toolCall"].includes(row.kind)) return;
 	const command = commandSummary(row);
@@ -103,8 +121,10 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * @param trace 已校验的完整事实
  * @param extra 在同一事务内写入扩展协议表，失败时整个候选快照不可用
  * @param sample 当前进程的资源采样和取消检查
+ * @param action 仅在生成当前行的展示摘要时提取本端动作和可选提示
  */
-export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void): void {
+export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void,
+	action?: (id: string) => IActivityInput | undefined): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=DELETE;
@@ -140,7 +160,8 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 				}
 				delete row.previewMessages;
 			}
-			const activity = activitySummary(row);
+			const semantic = action?.(item.id);
+			const activity = activitySummary(row, semantic && visibleRecord(semantic));
 
 			// 插件可传入长路径、查询表达式等完整字段，列表只保留遮盖后的短预览
 			if (row.attributes && typeof row.attributes.preview === "string" && row.attributes.preview.length > 256) {

@@ -118,8 +118,9 @@ test("预装插件的卸载与禁用跨进程生效，恢复时保留双来源�
 	assert.equal(cli("enable", "copilot").status, 0);
 	assert.match(cli("list").stdout, /copilot Enabled/);
 	const config = installation(home, records(home).find(item => item.id === "copilot")!);
-	assert.equal(config.additionalRoots?.length, 1);
-	assert.notEqual(config.root, config.additionalRoots![0]);
+	assert.equal(config.apiVersion, 2);
+	assert.ok(config.roots?.vscode);
+	assert.notEqual(config.root, config.roots.vscode);
 });
 
 test("旧版安装清单迁移时保留用户数据根，不能根据同名标识推测 npm 来源", async t => {

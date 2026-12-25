@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { readPluginV2 } from "@agent-insights/testing";
 import { project } from "../packages/engine/projection.js";
 import { statistics } from "../packages/engine/statistics.js";
-import source from "../plugins/claude-code/source-v2.js";
+import source from "../plugins/claude-code/index.js";
 import { claudeDelegationFiles, claudeReadFiles, claudeTimingFiles } from "./fixtures/m0/claude.js";
 
 /**
@@ -38,7 +38,7 @@ test("M2 Claude A2 G01/G15 逆序回执只关联本次请求，读取范围与�
 	assert.deepEqual(facts.map(fact => fact.role), ["invocation", "invocation", "receipt", "receipt", "effect"]);
 	assert.deepEqual(requests.map(fact => fact.identity?.value), ["read", "blocked"]);
 	assert.deepEqual(receipts.map(fact => [fact.result?.outcome, fact.finalForRequest]), [["denied", true], ["success", true]]);
-	assert.deepEqual(trace.relations.map(edge => [edge.kind, edge.from.id, edge.to.id]), [
+	assert.deepEqual(trace.relations.filter(edge => ["respondsTo", "produces"].includes(edge.kind)).map(edge => [edge.kind, edge.from.id, edge.to.id]), [
 		["respondsTo", receipts[0]!.id, requests[1]!.id],
 		["respondsTo", receipts[1]!.id, requests[0]!.id],
 		["produces", requests[0]!.id, effects[0]!.id],
@@ -82,10 +82,11 @@ test("M2 Claude A3 G13 消息时刻相隔 16198 毫秒，回执上报 11107 毫�
 	assert.equal(reply.at!.ms - request.at!.ms, 16198);
 	assert.equal(request.reported, undefined);
 	assert.deepEqual(reply.reported, [{ source: "toolUseResult.durationMs", value: 11107, unit: "ms", ms: 11107 }]);
-	assert.deepEqual(request.action?.command, { raw: "pnpm test demo-build", shell: "bash" });
+	assert.deepEqual(request.action?.command, { raw: "pnpm test demo-build", shell: "bash",
+		analysis: { coverage: "complete", steps: [{ operator: "", start: 0, end: 20, targets: [], kind: "command.run", operation: "test" }] } });
 	assert.deepEqual(request.action?.purposes, [{ source: "agent", role: "description", text: "运行演示构建测试" }]);
 	assert.deepEqual(reply.result, { outcome: "success", output: "demo-build complete", exitCode: 0 });
-	assert.deepEqual(trace.relations.map(edge => [edge.kind, edge.from.id, edge.to.id]), [["respondsTo", reply.id, request.id]]);
+	assert.deepEqual(trace.relations.filter(edge => ["respondsTo", "produces"].includes(edge.kind)).map(edge => [edge.kind, edge.from.id, edge.to.id]), [["respondsTo", reply.id, request.id]]);
 	const projection = project(trace);
 	assert.deepEqual(projection.operations.map(row => row.durationMs), [16198]);
 	assert.deepEqual(statistics(projection).durations.map(row => [row.kind, row.fact, row.ms]), [
@@ -112,7 +113,7 @@ test("M2 Claude 来源 UUID 存在反证时，保留独立回执并阻止借用�
 	const [path, records] = Object.entries(claudeReadFiles())[0]!;
 	const trace = await replay({ [path]: records.replaceAll('"sourceToolAssistantUUID":"a1"', '"sourceToolAssistantUUID":"other"') });
 	assert.deepEqual(trace.entities.flatMap(row => row.facts?.map(fact => fact.role) ?? []), ["invocation", "invocation", "receipt", "receipt"]);
-	assert.deepEqual(trace.relations, []);
+	assert.deepEqual(trace.relations.filter(edge => edge.from.type === "fact"), []);
 	assert.deepEqual(trace.references, []);
 	assert.deepEqual(trace.diagnostics.map(row => row.code), ["source.ambiguousRequest", "source.ambiguousRequest"]);
 });
@@ -121,7 +122,7 @@ test("M2 Claude 缺失声明时保留未决原生键，缺失时区时不能生�
 	const [path, records] = Object.entries(claudeTimingFiles())[0]!;
 	const orphan = await replay({ [path]: records.replace('"tool_use_id":"build"', '"tool_use_id":"other"') });
 	assert.deepEqual(project(orphan).graph.unresolved.map(ref => ref.key.value), ["other"]);
-	assert.deepEqual(orphan.relations, []);
+	assert.deepEqual(orphan.relations.filter(edge => edge.from.type === "fact"), []);
 	const unknown = await replay({ [path]: records.replace('17.198Z"', '17.198"') });
 	assert.deepEqual(project(unknown).operations.map(row => row.durationMs), [undefined]);
 });

@@ -32,7 +32,7 @@ const names = new Map<string, keyof typeof translations>([
 	["activatebranchmanagementtools", "enableBranchManagementTools"], ["activatebasicgitoperations", "enableBasicGitOperations"],
 ]);
 
-/** 只补齐卡片缺失的参数，字段同时用于检验提议与卡片是否冲突 */
+/** 可供卡片与模型提议独立提取并相互核对的参数 */
 export const parameterFields = ["path", "startLine", "endLine", "query", "includePattern", "isRegexp"] as const;
 
 /** 一侧已遮盖时无法核对参数，不能归入已证实的参数冲突 */
@@ -80,6 +80,17 @@ export function parameters(input: unknown, data: TRecordData = {}) {
 function masked(value: unknown): boolean {
 	if (typeof value === "string") return value.includes("〔内容已遮盖〕");
 	return !!value && typeof value === "object" && Object.values(value).some(masked);
+}
+
+/**
+ * 仅提取补丁协议中的原生文件头，忽略普通上下文、增删行和被遮盖的正文
+ * @param patch 工具输入中的完整补丁
+ */
+export function patchTargets(patch: unknown) {
+	if (typeof patch !== "string" || masked(patch) || !/^\*\*\* Begin Patch\r?\n/.test(patch)) return [];
+	const headers = patch.matchAll(/^\*\*\* (?:(?:Add|Delete|Update) File|Move to): ([^\r\n]+)\r?$/gm);
+	const values = Array.from(headers, match => resource(match[1])).filter((item): item is string => !!item);
+	return [...new Set(values)];
 }
 
 /**
@@ -157,13 +168,8 @@ function target(tool: string, args: TRecordData, messages: ILocalizedMessage[], 
 		}
 		case "geterrors":
 			return files(list(args.filePaths), messages);
-		case "applypatch": {
-			// 仅识别补丁协议中的文件头，普通上下文、增删行和代码片段不能用作目标文件
-			const patch = args.input;
-			if (typeof patch !== "string" || masked(patch) || !/^\*\*\* Begin Patch\r?\n/.test(patch)) break;
-			const headers = patch.matchAll(/^\*\*\* (?:Add|Delete|Update) File: ([^\r\n]+)\r?$/gm);
-			return files(Array.from(headers, match => match[1]), messages);
-		}
+		case "applypatch":
+			return files(patchTargets(args.input ?? args.patch), messages);
 		case "managetodolist": {
 			if (!Array.isArray(args.todoList)) break;
 			const states = args.todoList.map((item: unknown) => record(item).status);
@@ -209,7 +215,7 @@ function hint(title: string, tool?: string): string {
  * @param attrs 卡片或提议的活动属性
  * @param proposal 是否为模型提议，提议本身不能证明执行
  * @param fallback 卡片提供的展示文字，缺少结构化参数时使用
- * @returns 由工作台按当前语言渲染的短语，重新配对时替换此前的提示
+ * @returns 由工作台按当前语言渲染的短语
  */
 export function describeTool(attrs: TRecordData, proposal: boolean, fallback?: string): ILocalizedMessage[] | undefined {
 	const original = typeof attrs.toolId === "string" ? attrs.toolId : undefined;

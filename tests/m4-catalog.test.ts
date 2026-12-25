@@ -52,7 +52,8 @@ test("M4 · 发行目录的所有普通键都可由单个纯文本包独立覆�
 	assert.ok(result.valid && result.coverage.every(group => group.required === group.translated));
 	const preview = run(0, "check", "market/ja.json", "--preview");
 	assert.equal(preview.valid, true);
-	assert.ok(preview.coverage.length === 2 && preview.missingCount === preview.missing.length && preview.missingCount > 0);
+	assert.ok(preview.coverage.length === 3 && preview.missingCount === preview.missing.length && preview.missingCount > 0);
+	assert.ok(!preview.missing.includes("plugin.ued.toolCallId"));
 	assert.ok(preview.missing.includes("web.command.read"));
 	assert.ok(!preview.missing.includes("web.manage.trustRisk"));
 	const japanese = JSON.parse(readFileSync("market/ja.json", "utf8"));

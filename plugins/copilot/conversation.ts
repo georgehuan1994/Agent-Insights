@@ -102,14 +102,16 @@ function card(entity: IEntity, part: TRecordData): void {
 	const data = record(part.toolSpecificData);
 	const details = record(part.resultDetails);
 	const confirmed = part.isConfirmed?.type;
-	const exitCode = Number.isInteger(data.terminalCommandState?.exitCode) ? data.terminalCommandState.exitCode : undefined;
+	const terminalState = record(data.terminalCommandState);
+	const exitCode = Number.isSafeInteger(terminalState.exitCode) ? terminalState.exitCode : undefined;
 	const command = markdown(data.commandLine?.original ?? data.commandLine);
 	const terminal = data.kind === "terminal" || part.toolId === "run_in_terminal";
 	const delegate = data.kind === "subagent" || part.toolId === "runSubagent";
 
 	// 原始命令用于核对模型提议，展示文案和编辑版本不能单独证明实际执行的命令
 	entity.kind = terminal ? "command" : delegate ? "agent" : "tool";
-	const title = command || markdown(data.description) || markdown(part.invocationMessage) || markdown(part.toolId);
+	const invocation = markdown(part.invocationMessage);
+	const title = command || markdown(data.description) || invocation || markdown(part.toolId);
 	if (title) entity.title = title;
 	else Object.assign(entity, localized("title", "toolCard"));
 
@@ -128,6 +130,8 @@ function card(entity: IEntity, part: TRecordData): void {
 	const error = typeof part.resultError === "boolean" ? undefined : protectToolData(part.resultError);
 	const output = protectToolData(data.terminalCommandOutput?.text ?? data.result ?? details.output ?? error);
 	const fields = parameters(input, data);
+	// 链接只说明卡片提及了资源，与结构化路径和文件返回证据分别保留
+	const hints = Array.from(invocation?.matchAll(/\]\((file:\/\/[^)]+)\)/gi) ?? [], match => resource(match[1])).filter(Boolean);
 	const attrs = entity.attributes!;
 	Object.assign(attrs, {
 		track: entity.kind, ...confirmationLabel(part.isConfirmed),
@@ -136,6 +140,8 @@ function card(entity: IEntity, part: TRecordData): void {
 			: "theSavedToolCardSConfirmation"),
 		toolId: part.toolId, toolName: part.toolId, toolCallId: part.toolCallId, subAgentInvocationId: part.subAgentInvocationId,
 		confirmation: protectToolData(part.isConfirmed), complete: part.isComplete, error, command, exitCode,
+		terminalTimestamp: timestamp(terminalState.timestamp), terminalDuration: count(terminalState.duration),
+		uriHints: hints.length ? hints : undefined,
 		resultError: typeof part.resultError === "boolean" ? part.resultError : undefined,
 		userEdited: markdown(data.commandLine?.userEdited), toolEdited: markdown(data.commandLine?.toolEdited),
 		forDisplay: markdown(data.commandLine?.forDisplay), cwd: resource(data.cwd), terminalCommandId: visible(data.terminalCommandId),
@@ -435,6 +441,14 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 	const root = ["requests", row, "result", "metadata"];
 	const results = record(metadata.toolCallResults);
 	const issued: TCandidates = new Map();
+	// 结果字典的键没有轮次信息，同请求复用完整标识时不能把一份结果发给多个提议
+	const occurrences = new Map<string, number>();
+	for (const round of list(metadata.toolCallRounds)) {
+		for (const call of list(round?.toolCalls)) {
+			const id = call?.id;
+			if (typeof id === "string" && id && !id.includes("〔内容已遮盖〕")) occurrences.set(id, (occurrences.get(id) ?? 0) + 1);
+		}
+	}
 	for (const [position, round] of list(metadata.toolCallRounds).entries()) {
 		if (round !== record(round)) continue;
 		const ref = [...root, "toolCallRounds", position];
@@ -460,10 +474,15 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		for (const [i, call] of list(round.toolCalls).entries()) {
 			if (call !== record(call)) continue;
 			const full = typeof call.id === "string" ? call.id : "";
-			const result = full && Object.hasOwn(results, full) ? results[full] : undefined;
+			const paired = occurrences.get(full) === 1 && Object.hasOwn(results, full);
+			const result = paired ? results[full] : undefined;
 			const input = protectToolData(argumentsOf(call.arguments));
 			const output = toolOutput(result);
+
+			// 重用完整标识时按模型轮次和调用槽位区分提议，两级下标均从 0 开始
 			const info = { toolCallId: full, toolId: call.name, input, output, ...parameters(input),
+				modelCallSlot: (occurrences.get(full) ?? 0) > 1 ? [position, i] : undefined,
+				modelResultsAvailable: metadata.toolCallResults === results, modelError: typeof result?.isError === "boolean" ? result.isError : undefined,
 				...(input != null ? localized("inputSource", "modelToolProposal") : {}), ...(output != null ? localized("outputSource", "modelToolResult") : {}),
 				subAgentInvocationId: call.subAgentInvocationId, track: "model",
 				...localized("explanation", "toolProposedByTheModelResults") };
@@ -473,11 +492,28 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 				kind: "copilot.toolCall", ...(name === undefined ? localized("title", "modelToolCall") : { title: name }),
 				attributes: info, actor: turn.actor, previewMessages,
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
-			if (result) proposal.evidence.push(...log.evidence([...root, "toolCallResults", full], { output }));
+			if (paired) {
+				proposal.attributes!.modelResultFrom = proposal.evidence.length;
+				proposal.evidence.push(...log.evidence([...root, "toolCallResults", full], { output }));
+			}
 			trace.entities.push(proposal);
 			trace.relations.push({ from: id, to: proposal.id, kind: "contains", confidence: "confirmed" });
 			index(issued, full.replace(/__vscode-\d+$/, ""), proposal);
 		}
+	}
+
+	// 孤立或有多个候选的模型回执独立展示，既不忽略空内容，也不从短标识猜测提议
+	for (const [full, result] of Object.entries(results)) {
+		if (occurrences.get(full) === 1) continue;
+		const id = turn.id + "/result/" + fingerprint(full);
+		const output = toolOutput(result);
+		const isError = record(result).isError;
+		trace.entities.push({ id, kind: "copilot.modelResult", type: "event", ...localized("title", "toolResult"), actor: turn.actor,
+			attributes: { toolCallId: full, output, sourceType: "toolCallResults", modelError: typeof isError === "boolean" ? isError : undefined },
+			sequence: trace.entities.length, evidence: log.evidence([...root, "toolCallResults", full], { output }) });
+		trace.relations.push({ from: turn.id, to: id, kind: "contains", confidence: "confirmed" });
+		const candidates = issued.get(full.replace(/__vscode-\d+$/, ""))?.filter(item => item.attributes?.toolCallId === full);
+		trace.diagnostics.push({ entity: id, candidates: candidates?.map(item => item.id), ...localized("message", "noUniqueMatchingStartEvent") });
 	}
 
 	// 旧版单数记录可能与数组中的同一份摘要并存，数组内同轮多次摘要仍需分别保留

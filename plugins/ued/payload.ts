@@ -26,7 +26,7 @@ const restricted = /^(?:encrypted_content|raw_content|thinking|signature|redacte
 
 /** 文本中可能包含内部指令、凭据或私钥的特征 */
 const embedded = /(?:<\|(?:im_start|channel)\|>|<system-reminder>|"role"\s*:\s*"(?:system|developer)"|-----BEGIN [\w ]*PRIVATE KEY-----|(?:sk|ghp|gho|github_pat)[-_][\w-]{24,}|Bearer\s+[\w.-]{20,}|(?:api[_-]?key|password|access_token)\s*[:=]\s*["']?[a-z0-9._-]{16,})/i;
-const hidden = "〔内容已遮盖〕";
+export const hidden = "〔内容已遮盖〕";
 
 /**
  * 判断字符串是否含有需要遮盖的私密内容

@@ -26,6 +26,9 @@ type TDisplayLine = TChatLine | IAuxiliaryGroup;
  */
 export function auxiliary(row: IRow, warnings: ReadonlySet<string>) {
 	if (warnings.has(row.id) || row.outcome && row.outcome !== "success" && row.outcome !== "unknown") return false;
+	if (row.units || row.auxiliaryKind) return !!row.auxiliaryKind && !row.units?.length;
+
+	// 尚未携带语义标记的旧格式记录仅沿用已验证的提醒类型
 	const type = row.attributes?.sourceType;
 	return row.kind === "claude.record" && (type === "last-prompt" || type === "atis-latch") ||
 		row.kind === "claude.attachment" && type === "total_tokens_reminder";
@@ -70,7 +73,9 @@ export function compactLines(lines: TChatLine[], expanded: ReadonlySet<string>, 
 		while (index + 1 < lines.length) {
 			const next = lines[index + 1]!;
 			if (!("kind" in next) || next.actor !== line.actor || next.sequence !== line.sequence + group.auxiliary.length ||
-				!auxiliary(next, warnings)) break;
+				line.auxiliaryKind === "boundary" || next.auxiliaryKind === "boundary" ||
+				line.scope?.stream !== next.scope?.stream || line.scope?.turn !== next.scope?.turn ||
+				line.scope?.segment !== next.scope?.segment || line.scope?.history !== next.scope?.history || !auxiliary(next, warnings)) break;
 			group.auxiliary.push(next);
 			index++;
 		}

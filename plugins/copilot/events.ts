@@ -1,4 +1,4 @@
-import { localized } from "./translations.js";
+import { indexed, localized, phrase } from "./translations.js";
 import type { IEntity, IEntryPoint, IEvidenceRef, IPluginContext, ISourceLine, ITraceBatch } from "@agent-insights/sdk";
 import { argumentsOf, describe, visible } from "./sdk-display.js";
 
@@ -214,7 +214,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 			// 消息正文单独渲染，避免再将全文复制到属性表和检索字段
 			const { content, ...attributes } = fields;
 			const item: IEntity = { id, type: "event", kind, ...(typeof title === "string" ? { title } : title), sequence: line.ref.line!, start, actor,
-				text: string(content), attributes: { sourceType: type, eventId: id, agentId, ...attributes }, evidence: [evidence(line, fields)] };
+				text: string(content), attributes: { sourceType: type, eventId: id, agentId, parentToolCallId: caller, ...attributes }, evidence: [evidence(line, fields)] };
 			trace.entities.push(item);
 			if (owner) trace.relations.push({ from: owner.id, to: id, kind: "contains", confidence: "confirmed" });
 			return item;
@@ -309,7 +309,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 			const usage = type === "assistant.usage";
 			const text = usage ? undefined : visible(data.content);
 			const requests = !usage && Array.isArray(data.toolRequests) ? data.toolRequests.map(tool => ({
-				name: visible(tool?.name), toolCallId: string(tool?.toolCallId) })) : undefined;
+				name: visible(tool?.name), toolCallId: string(tool?.toolCallId), arguments: argumentsOf(tool?.arguments) })) : undefined;
 			const item = add(text ? "message.assistant" : "model", text ? "Copilot" : localized("title", usage ? "modelUsage" : requests?.length ? "requestedTools" : "modelResponse"),
 				{ content: text, toolRequests: requests, model: visible(data.model), messageId: string(data.messageId),
 					apiCallId: string(data.apiCallId), inputTokens: tokens(data.inputTokens), outputTokens: tokens(data.outputTokens),
@@ -343,16 +343,20 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 		const token = JSON.stringify([kind, agent ? "" : actor, key]);
 		if (type === "tool.execution_start" || type === "permission.requested" || type === "subagent.started") {
 			const name = visible(data.toolName);
-			const command = visible(data.shellToolInfo?.displayCommand) ?? visible(data.arguments?.command);
+			const displayCommand = visible(data.shellToolInfo?.displayCommand);
+			const command = visible(data.arguments?.command) ?? displayCommand;
 			const shell = !!data.shellToolInfo || /^(bash|powershell|shell|run_in_terminal|execute_command)$/i.test(name ?? "");
-			const label = visible(data.agentDisplayName) ?? visible(data.agentName) ?? "子代理";
+			const label = visible(data.agentDisplayName) ?? visible(data.agentName);
 			const permissionKind = visible(data.permissionRequest?.kind);
-			const title = permission ? "权限 · " + (permissionKind ?? "请求")
-				: agent ? label : (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? "工具";
-			const fields = permission ? { requestId, toolCallId, permissionRequest: { kind: permissionKind }, commandSummary: visible(data.commandSummary) }
+			const title = permission ? permissionKind ? {
+				title: indexed("permissionKind", { kind: permissionKind }), titleMessage: phrase("permissionKind", { kind: permissionKind }),
+			} : localized("title", "permissionRequest")
+				: agent ? label ?? localized("title", "subagent") : (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? localized("title", "tool");
+			const fields = permission ? { requestId, toolCallId, permissionRequest: { kind: permissionKind,
+				path: visible(data.permissionRequest?.path), fileName: visible(data.permissionRequest?.fileName) }, commandSummary: visible(data.commandSummary) }
 				: agent ? { toolCallId, agentName: visible(data.agentName), agentDisplayName: visible(data.agentDisplayName),
 					model: visible(data.model), parentId: string(data.parentId) }
-				: { toolName: name, toolCallId, arguments: argumentsOf(data.arguments), command, turnId };
+				: { toolName: name, toolCallId, arguments: argumentsOf(data.arguments), command, displayCommand, turnId };
 
 			// 子代理启动数据中的 parentId 指向派发者，与外层事件前驱的含义不同
 			const owner = string(data.parentId) ? "agent:" + data.parentId : "copilot";
@@ -375,7 +379,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 				if (agent) {
 					agents.set("call:" + key, item);
 					if (agentId) {
-						actors.set(actor, label);
+						actors.set(actor, label ?? agentId);
 						agents.set(actor, item);
 					}
 				}
@@ -389,7 +393,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 		const errorCode = visible(data.error?.code);
 		const content = !permission && !agent ? visible(data.result?.content) : undefined;
 		const detailedContent = !permission && !agent ? visible(data.result?.detailedContent) : undefined;
-		const exitCode = !permission && !agent && Number.isInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : undefined;
+		const exitCode = !permission && !agent && Number.isSafeInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : undefined;
 
 		// 数组保留原始位置，防止路径缺失时其余文件的证据错位
 		const fileEdits = !permission && !agent && Array.isArray(data.fileEdits) ? data.fileEdits.map(edit => ({

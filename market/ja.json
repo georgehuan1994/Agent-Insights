@@ -2,10 +2,11 @@
   "id": "lang-ja",
   "locale": "ja",
   "name": "日本語",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "targets": {
     "app": "*",
-    "plugin.claude": "^1.0.0"
+    "plugin.claude": "^1.0.0",
+    "plugin.ued": "^1.0.0"
   },
   "messages": {
     "web.sessions": "セッション",
@@ -14,6 +15,7 @@
     "web.settings": "設定",
     "web.followBrowser": "ブラウザーに合わせる",
     "web.operationList": "操作一覧",
+    "web.inferredProposalPurpose": "提案の目的（推定した関連）{purpose}",
     "web.count.activities.other": "{count} 件のアクティビティ",
     "web.executionTracks": "実行トラック",
     "web.executionTimeline": "実行タイムライン",
@@ -53,6 +55,13 @@
     "cli.update.running": "この設定ディレクトリではすでにワークベンチが実行中です",
     "plugin.claude.matchedItems.other": "{count} 件一致",
     "plugin.claude.matchedFiles.other": "{count} ファイル",
-    "plugin.claude.readFile": "ファイルの読み取り"
+    "plugin.claude.readFile": "ファイルの読み取り",
+    "plugin.ued.method": "メソッド",
+    "plugin.ued.channel": "チャンネル",
+    "plugin.ued.session": "セッション",
+    "plugin.ued.inner": "内部セッション",
+    "plugin.ued.toolCallId": "ツール呼び出し ID",
+    "plugin.ued.messageId": "メッセージ ID",
+    "plugin.ued.origin": "発生元"
   }
 }

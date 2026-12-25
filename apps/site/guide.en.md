@@ -63,13 +63,13 @@ In “TAA ghosting when the render resolution changes”, press `Ctrl+F` and try
 | --- | --- |
 | `command:python3` | The `Bash` request that calculates the sampling offset |
 | `output:-320` | The result containing `[-320, -180]` |
-| `command:python3 output:-320` | The request and result for the same call appear together and count as one match. Navigation takes you to the result. |
+| `command:python3 output:-320` | Two matches for the same call, one in the request containing `python3` and one in the result containing `-320` |
 
-Press `Enter` to jump to the result, then click “View details” to check the command that calculated the offset. Close the details panel and replace `python3` with `ctest`, keeping `output:-320`. The terms now occur in different calls, so the match count should drop to 0.
+Press `Enter` to switch between the request and the result. The example opens on the result and shows `2 / 2`. Click “View details” to check the command that calculated the offset. Close the details panel and replace `python3` with `ctest`, keeping `output:-320`. The terms now occur in different calls, so the match count should drop to 0.
 
 [Try activity search](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search)
 
-A keyword found only in the input matches the request. A keyword found only in the output matches the result. If each record matches on its own, as when you search for the tool name `Bash`, each counts separately. The workbench counts a pair as one match only when the request and result of the same call must be combined to match all keywords. Both records must also pass the type, status, selected range, and “Issues only” filters.
+A keyword found only in the input matches the request. A keyword found only in the output matches the result. A combined query can match fields across records that belong to the same confirmed call. The counter tracks the locations you can visit, so two matches can point to a single operation.
 
 ### Read matches in context
 

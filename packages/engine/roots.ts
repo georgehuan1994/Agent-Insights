@@ -42,6 +42,19 @@ function evidenceStore() {
 		/** 独立于插件可变缓冲区的只读副本 */
 		body: Buffer;
 	} | undefined;
+	let parsed: {
+		/** 目录内独立的资源序号 */
+		slot: number;
+
+		/** 本条 JSON 的起始字节 */
+		start: number;
+
+		/** 解析时的交付边界，不含该字节 */
+		end: number;
+
+		/** 同一物理记录的只读解析结果，绝不传给插件 */
+		value: unknown;
+	} | undefined;
 	return {
 		/**
 		 * 同一物理日志可以多次采样或从头扫描，仅读入前缀之外的新字节
@@ -79,7 +92,19 @@ function evidenceStore() {
 			}
 			return result.toString("utf8");
 		},
-		close: () => db.close(),
+		/**
+		 * 多条证据经常指向同一快照文档，只保留最近一次解析且不跨交付边界复用
+		 * @param source 已读取的物理资源
+		 * @param start 原始字节起点
+		 * @param end 原始字节开区间终点
+		 */
+		document(source: IReadResource, start: number, end: number): unknown {
+			if (parsed?.slot !== source.slot || parsed.start !== start || parsed.end !== end) {
+				parsed = { slot: source.slot, start, end, value: JSON.parse(this.read(source, start, end)) };
+			}
+			return parsed.value;
+		},
+		close: () => { parsed = undefined; db.close(); },
 	};
 }
 
@@ -113,7 +138,8 @@ function checkLocation(source: IReadResource, ref: IEvidenceRefV2, store?: Retur
 	if (pointer !== undefined) {
 		let value: unknown;
 		try {
-			value = JSON.parse(store?.read(source, start, end) ?? "");
+			if (!store) throw new ContractError("evidence.location");
+			value = store.document(source, start, end);
 		} catch {
 			throw new ContractError("evidence.pointer");
 		}
@@ -148,17 +174,20 @@ export function rootDirectory(path?: string) {
  * @param roots 宿主额外授权的逻辑根与本机路径
  * @param signal 父任务取消信号
  * @param stamps 从实际访问的绝对路径到首次读取版本的内部映射
+ * @param fallbackRoot 宿主明确允许独立使用的已授权根，保留自身别名和证据归属
  */
-export function createContextV2(plugin: IPluginV2, root: string, roots: Record<string, string>, signal: AbortSignal, stamps: TStamps = new Map()) {
+export function createContextV2(plugin: IPluginV2, root: string, roots: Record<string, string>, signal: AbortSignal, stamps: TStamps = new Map(), fallbackRoot?: string) {
 	signal.throwIfAborted();
 	const declarations = plugin.roots ?? [];
 	if (Object.keys(roots).some(id => !declarations.some(declared => declared.id === id))) throw new ContractError("root.undeclared");
 	const primary = rootDirectory(root);
-	if (!primary) throw new ContractError("root.required", { root: "default" });
+	if (!primary && !fallbackRoot) throw new ContractError("root.required", { root: "default" });
 
 	// 授权来自宿主绑定记录，插件声明用途不能自行获得目录权限
-	const paths = new Map([["default", primary]]);
+	const paths = new Map<string, string>();
 	const missing: string[] = [];
+	if (primary) paths.set("default", primary);
+	else missing.push("default");
 	for (const { id, required } of declarations) {
 		const path = rootDirectory(Object.hasOwn(roots, id) ? roots[id] : undefined);
 		if (path) paths.set(id, path);
@@ -166,6 +195,9 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 		else missing.push(id);
 	}
 
+	// 可独立读取的命名根仍使用自己的别名，不冒充缺失的默认根
+	const activeRoot = primary ? "default" : fallbackRoot;
+	if (!activeRoot || !paths.has(activeRoot)) throw new ContractError("root.required", { root: "default" });
 	const boundary = new ReadBoundary();
 	const partial: IEvidenceRefV2[] = [];
 	const controls = new AbortController();
@@ -375,7 +407,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 
 	const bindings = new Map([...paths].map(([id, path]) => [id, bind(id, path)]));
 	const ctx: IPluginContextV2 = {
-		...bindings.get("default")!, signal: active,
+		...bindings.get(activeRoot)!, signal: active,
 		root: id => {
 			active.throwIfAborted();
 			if (!bindings.has(id) && !missing.includes(id)) throw new ContractError("root.undeclared");

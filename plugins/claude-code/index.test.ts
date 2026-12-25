@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { readPlugin } from "@agent-insights/testing";
-import plugin from "./index.js";
+import { decoder as plugin } from "./index.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174010";
 const prompt = { type: "user", uuid: "u1", cwd: "D:\\demo", entrypoint: "universe-editor", message: { content: "检查库存" } };

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { buildSync } from "esbuild";
-import source from "../plugins/claude-code/source-v2.js";
+import source from "../plugins/claude-code/index.js";
 import { launchBrowser } from "./browser.js";
 import { onCleanup, startCliServer } from "./cli-server.js";
 import { claudeReadFiles, claudeTimingFiles } from "./fixtures/m0/claude.js";
@@ -23,7 +23,7 @@ async function workbench(t: TestContext, files: Record<string, string>) {
 	}));
 	buildSync({
 		stdin: {
-			contents: 'import source from "./plugins/claude-code/source-v2.ts"; export default { ...source, id: "' + id + '", name: "Sample" };',
+			contents: 'import { createSource } from "./plugins/claude-code/index.ts"; export default { ...createSource("' + id + '"), name: "Sample" };',
 			resolveDir: process.cwd(),
 		},
 		platform: "node", bundle: true, format: "esm", outfile: join(root, "index.mjs"),

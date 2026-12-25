@@ -17,8 +17,8 @@ const sessionFields = ["id", "label", "entries", "preferred", "workspace", "clie
 	"keys", "origin", "originKeys", "notice"];
 const entryFields = ["id", "label", "root", "resource", "data"];
 const entityFields = ["id", "type", "kind", "sequence", "actor", "start", "end", "clock", "duration", "phase", "text", "attributes",
-	"keys", "scope", "label", "message", "auxiliary", "facts", "evidence"];
-const evidenceFields = ["root", "path", "resourceVersion", "line", "offset", "block", "pointer", "label", "raw", "projected", "masked"];
+	"keys", "scope", "label", "message", "auxiliary", "facts", "evidence", "annotations", "status"];
+const evidenceFields = ["root", "path", "resourceVersion", "line", "offset", "block", "pointer", "logicalPointer", "label", "raw", "projected", "masked"];
 const measurementFields = ["id", "metric", "subject", "value", "unit", "mode", "scope", "deduplicationKey", "sourceOrder", "at", "evidence"];
 const diagnosticFields = ["code", "message", "entity", "severity", "candidates", "evidence"];
 const roles = ["proposal", "invocation", "execution", "observation", "receipt", "effect"] as const;
@@ -167,7 +167,7 @@ function evidence(plugin: IPluginV2, refs: IEvidenceRefV2[] | undefined, verify?
 			&& identifier(ref.root) && (fromSnapshot || knownRoot(plugin, ref.root))
 			&& identifier(ref.resourceVersion) && relativePath(ref.path)
 			&& (ref.line === undefined || position(ref.line, 1)) && (ref.offset === undefined || position(ref.offset))
-			&& (ref.block === undefined || position(ref.block)) && strings(ref.raw, ref.pointer)
+			&& (ref.block === undefined || position(ref.block)) && strings(ref.raw, ref.pointer, ref.logicalPointer)
 			&& (ref.label === undefined || record(ref.label))
 			&& (!ref.pointer || ref.pointer.startsWith("/") && !/~(?![01])/.test(ref.pointer))
 			&& (ref.masked === undefined || typeof ref.masked === "boolean")
@@ -258,6 +258,28 @@ function validateAction(plugin: IPluginV2, action: IAction) {
 	if (command !== undefined) {
 		check(record(command) && typeof command.raw === "string" && strings(command.cwd, command.shell)
 			&& (command.argv === undefined || Array.isArray(command.argv) && command.argv.every(arg => typeof arg === "string")), "invalidCommand");
+		const parsed = command.analysis;
+		if (parsed !== undefined) {
+			check(record(parsed) && ["complete", "partial", "opaque"].includes(parsed.coverage)
+				&& Array.isArray(parsed.steps) && parsed.steps.length > 0, "invalidCommand");
+			let previous = 0;
+			for (const [index, step] of parsed.steps.entries()) {
+				check(record(step) && (index ? [";", "&&", "||", "|"].includes(step.operator) : step.operator === "")
+					&& position(step.start, previous) && position(step.end, step.start) && step.end <= command.raw.length
+					&& strings(step.operation, step.pattern, step.glob)
+					&& (step.limit === undefined || position(step.limit))
+					&& (step.rawText === undefined || typeof step.rawText === "boolean")
+					&& (step.recursive === undefined || typeof step.recursive === "boolean")
+					&& (step.unresolved === undefined || ["unsupported", "dynamicValue", "syntax", "size"].includes(step.unresolved))
+					&& (step.kind !== undefined || step.unresolved !== undefined)
+					&& Array.isArray(step.targets) && step.targets.every(target => record(target) && target.basis === "static"
+						&& target.artifact === undefined), "invalidCommand");
+				validateAction(plugin, { kind: step.kind ?? "command.run", targets: step.targets });
+				previous = step.end;
+			}
+			const coverage = parsed.steps.every(step => !step.unresolved) ? "complete" : parsed.steps.some(step => step.kind) ? "partial" : "opaque";
+			check(parsed.coverage === coverage, "invalidCommand");
+		}
 	}
 	if (script !== undefined) check(record(script) && typeof script.raw === "string" && strings(script.language), "invalidScript");
 	if (targets !== undefined) {
@@ -383,6 +405,8 @@ function validateEntity(plugin: IPluginV2, row: IEntityV2, verify?: TVerifyEvide
 	check((row.clock === undefined || identifier(row.clock)) && [row.start, row.end, row.duration].every(n => n === undefined || Number.isFinite(n))
 		&& (row.duration === undefined || row.duration >= 0), "invalidTime");
 	if (row.label !== undefined) display(plugin, row.label);
+	if (row.annotations !== undefined) validateResult(plugin, { outcome: "unknown", summaries: row.annotations });
+	check(row.status === undefined || ["success", "failed", "cancelled", "denied", "pending", "unknown"].includes(row.status), "invalidEntity");
 	if (message !== undefined) {
 		check(record(message) && ["user", "assistant", "system", "other"].includes(message.speaker)
 			&& ["input", "followUp", "delegatedInput", "progress", "turnEnd", "final", "unknown"].includes(message.stage), "invalidMessage");

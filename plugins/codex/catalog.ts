@@ -194,8 +194,8 @@ interface IHistoryPart {
 	/** 已完成物理身份核验的片段 */
 	file: ISegment;
 
-	/** 首行序号，旧版日志可缺省 */
-	first?: number;
+	/** 物理段首行及其原始身份，旧版日志可缺省序号 */
+	header: Awaited<ReturnType<typeof metadata>>;
 
 	/** 下一段引用的排他序号，当前段读取至文件末尾 */
 	until?: number;
@@ -225,14 +225,20 @@ async function metadata(ctx: IPluginContext, file: ISegment) {
 	throw new HistoryError("日志为空");
 }
 
+/** 已核对物理片段身份和逻辑序号的一条日志 */
+export interface IHistoryLine extends ISourceLine {
+	/** 记录所在的原始物理段，不随打开的派生分支变化 */
+	segment: ISegment;
+}
+
 /**
  * 按历史顺序流式核验序号与解压后的字节偏移，旧分支仅需核验继承的前缀
  * @param ctx 插件资源服务
  * @param parts 从最早的历史前缀到所选物理日志的读取计划
  */
-async function* records(ctx: IPluginContext, parts: IHistoryPart[]): AsyncGenerator<ISourceLine> {
-	for (const { file, first, until, offset } of parts) {
-		let ordinal = first;
+async function* records(ctx: IPluginContext, parts: IHistoryPart[]): AsyncGenerator<IHistoryLine> {
+	for (const { file, header, until, offset } of parts) {
+		let ordinal = header.ordinal;
 		let end: number | undefined;
 		for await (const line of ctx.jsonl(file.key)) {
 			ctx.signal.throwIfAborted();
@@ -240,12 +246,41 @@ async function* records(ctx: IPluginContext, parts: IHistoryPart[]): AsyncGenera
 			if (end === undefined && (value?.type !== "session_meta" || value.payload?.id !== file.thread)) throw new HistoryError("日志首行与线程身份不符");
 			if (value?.ordinal !== ordinal || (ordinal !== undefined && (!Number.isSafeInteger(ordinal) || ordinal < 0))) throw new HistoryError("日志序号不连续");
 			end = line.endOffset;
-			yield line;
+			yield { ...line, segment: file };
 			if (ordinal !== undefined) ordinal++;
 			if (until !== undefined && ordinal === until) break;
 		}
 		if (end === undefined) throw new HistoryError("日志为空");
 		if (until !== undefined && (ordinal !== until || end !== offset)) throw new HistoryError("历史前缀的序号或字节边界不匹配");
+	}
+}
+
+/**
+ * 重新核验旧段的边界后只交付被替换的尾部，不复制有效前缀
+ * @param ctx 读取当前入口的只读服务与取消信号
+ * @param part 已核实与所选分支同线程的祖段
+ */
+async function* replaced(ctx: IPluginContext, part: IHistoryPart) {
+	const { file, header, until, offset } = part;
+	let crossed = false;
+	try {
+		for await (const row of records(ctx, [{ file, header }])) {
+			if (!crossed) {
+				if (row.value.ordinal + 1 !== until) continue;
+				if (row.endOffset !== offset) throw new HistoryError("历史前缀的序号或字节边界不匹配");
+				crossed = true;
+				continue;
+			}
+
+			// 子代理从父线程复制的记录没有在本线程执行，不应计为本线程的回退
+			if (row.value.ordinal >= (header.payload.subagent_history_start_ordinal ?? 0)) yield row;
+		}
+		if (!crossed) throw new HistoryError("历史前缀的序号或字节边界不匹配");
+	} catch (error) {
+		// 旧尾的内容损坏不影响已核实的有效前缀，取消、读取与暂存错误仍由宿主处理
+		ctx.signal.throwIfAborted();
+		if (error && typeof error === "object" && "code" in error && error.code === "source.format") throw new HistoryError("历史边界无效");
+		throw error;
 	}
 }
 
@@ -267,12 +302,19 @@ export async function history(ctx: IPluginContext, files: ICatalog["files"], seg
 		visited.add(current.physical);
 		const first = await metadata(ctx, current);
 		header ??= first;
-		parts.push({ file: current, first: first.ordinal, until, offset });
+		parts.push({ file: current, header: first, until, offset });
 		const base = first.payload.history_base;
 		if (base == null) {
 			if ((first.ordinal ?? 0) !== 0) throw new HistoryError("日志起始序号缺少对应前缀");
+			// 只收集当前逻辑线程连续的物理祖段，首次跨线程后不再访问任何其他旧尾
+			const tails = [];
+			for (const part of parts.slice(1)) {
+				if (part.file.thread !== segment.thread) break;
+				if (!part.file.name.endsWith(".zst") && part.offset === part.file.size) continue;
+				tails.push({ file: part.file, header: part.header, rows: () => replaced(ctx, part) });
+			}
 			parts.reverse();
-			return { header, rows: () => records(ctx, parts) };
+			return { header, rows: () => records(ctx, parts), tails };
 		}
 
 		// history_base.thread_id 指向物理 ID，可跨文件、日期和归档目录

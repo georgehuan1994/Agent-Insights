@@ -1,3 +1,6 @@
+export { defineProduct } from "./product.js";
+export { analyzeCommand, type ICommandAnalysis, type IStaticStep } from "./commands.js";
+
 /** 插件声明的展示文案，未声明的旧插件仍沿用原有字符串 */
 export interface ILocalizedMessage extends IMessageRef {
 	/** 所有语言均缺译时使用的模板，如 `Read {count} files`，省略时沿用原文 */
@@ -186,6 +189,9 @@ export interface IEvidenceRef {
 
 	/** 记录内的定位表达式，如 JSON Pointer `/message/content/1` */
 	pointer?: string;
+
+	/** 重放后文档或查询行内的逻辑位置，不用于定位物理文件 */
+	logicalPointer?: string;
 
 	/** 证据名称，如 `工具返回` */
 	label?: string;
@@ -840,6 +846,9 @@ export interface IAction {
 
 	/** 明确取得的命令参数 */
 	command?: {
+		/** 原始命令的静态解释，范围以 raw 的 UTF-16 下标表示 */
+		analysis?: import("./commands.js").ICommandAnalysis;
+
 		/** 命令原文 */
 		raw: string;
 
@@ -1033,6 +1042,12 @@ export type TFactOf<Role extends TFact["role"]> = Extract<TFact, Record<"role", 
 
 /** API 2 实体保留原始载体与作用域，将结果放在对应事实中 */
 export interface IEntityV2 extends Omit<IEntity, "title" | "titleMessage" | "previewMessages" | "outcome" | "evidence"> {
+	/** 无操作结果的记录附注，如进度或归档摘要 */
+	annotations?: IResult["summaries"];
+
+	/** 记录自身的状态，不能替代操作事实的结论 */
+	status?: IEntity["outcome"];
+
 	/** 活动的历史归属 */
 	scope: IScope;
 
@@ -1157,6 +1172,12 @@ export interface ITraceBatchV2 extends Pick<ITraceBatch, "actors" | "artifacts">
 /** 独立分析器允许追加的输出 */
 export interface IAnalysisBatch extends Pick<ITraceBatchV2, "diagnostics" | "measurements"> {}
 
+/** 产品在同一批原始记录上补全标准事实、作用域与显式关系的映射函数 */
+export type TSemanticMapper = (source: Required<ITraceBatch>, batch: Required<ITraceBatchV2>) => void;
+
+/** 插件内部使用的记录解码器，由产品语义映射生成正式的 V3 数据源 */
+export interface ISourceDecoder extends Omit<IPlugin, "source" | "apiVersion" | "analyze" | "translations">, Required<Pick<IPlugin, "source" | "translations">> {}
+
 /** API 2 目录入口，资源路径相对于指定根 */
 export interface IEntryPointV2 extends Omit<IEntryPoint, "title" | "titleMessage"> {
 	/** 原生名称或生成的入口名称 */
@@ -1252,6 +1273,9 @@ export interface IPluginRoot extends Pick<IPluginContext, "sqlite" | "json"> {
 
 /** API 2 来源任务共享默认根和可选的其他授权根 */
 export interface IPluginContextV2 extends IPluginRoot {
+	/** 请求宿主提前暂存解码中的长字段，正式提交仍须通过完整校验 */
+	stage?: IPluginContext["stage"];
+
 	/** 宿主本次任务的取消信号 */
 	signal: AbortSignal;
 

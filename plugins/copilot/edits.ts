@@ -244,7 +244,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	const artifacts = new Map<string, string>();
 
 	/**
-	 * 获取同一资源的稳定标识，改名时沿用原文件身份
+	 * 按地址获取资源标识，改名后保留两端的独立身份
 	 * @param uri 规范化的资源地址，如 `file:///d:/books/a.ts`
 	 */
 	function artifact(uri: string): string {
@@ -356,15 +356,18 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		const version = versions.get(uri);
 		const file = version?.artifact ?? artifact(uri);
 		if (baseline) {
-			add(pointer, localized("title", "requestFileBaseline"), { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
+			const entity = add(pointer, localized("title", "requestFileBaseline"), { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
 				...localized("explanation", "stateBeforeEditsInThisRequest") }, "copilot.fileBaseline");
-			versions.set(uri, { text: typeof data.content === "string" ? data.content : undefined, artifact: file, ref: { path, pointer } });
+			const text = typeof data.content === "string" ? data.content : undefined;
+			versions.set(uri, { text, artifact: file, ref: { path, pointer } });
+			trace.revisions.push({ id: entity.id, entity: entity.id, artifact: file, after: text, epoch, evidence: entity.evidence });
 			continue;
 		}
 
 		const { requestId, type } = data;
 		const active = cursor === undefined ? undefined : epoch < cursor;
 		const next = type === "rename" ? resource(data.newUri) : uri;
+		const target = next && type === "rename" ? artifact(next) : file;
 		const entity = add(pointer, String(type) + " · " + uri, { type, path: uri, requestId, epoch, active, currentEpoch: cursor,
 			sourceType: type, ...(operationNames.has(type) ? localized("displayName", operationNames.get(type)!) : {}), preview: next && type === "rename" ? uri + " → " + next : uri,
 			...localized("explanation", "onlyEditsBeforeTheCurrentCursor"),
@@ -382,15 +385,15 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 			after = applyText(before, data.edits);
 		} else if (type === "rename" && next) {
 			after = before;
-			artifacts.set(next, file);
+			entity.attributes!.previousArtifact = file;
 		}
 		if (type !== "delete" && after === undefined) {
 			trace.diagnostics.push({ entity: entity.id, ...localized("message", type === "notebookEdit" ? "notebookEditsRetainedAsStructuredOperations" : "missingBaselineOrInvalidEditRange") });
 		}
 
-		// 改名沿用原文件标识，删除后清空该地址的可用版本
+		// 改名沿用原文件正文并切换到新地址，删除后清空该地址的可用版本
 		versions.delete(uri);
-		if (next && type !== "delete") versions.set(next, { text: after, artifact: file, ref: entity.evidence[0]! });
+		if (next && type !== "delete") versions.set(next, { text: after, artifact: target, ref: entity.evidence[0]! });
 		if (version && type !== "create") entity.evidence.push(version.ref);
 
 		// 由响应组核对撤销点，编辑数组没有原生关联标识，关系保留为推断
@@ -413,7 +416,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 			trace.relations.push({ from: entity.id, to: following.id, kind: "precedes", confidence: "confirmed" });
 		}
 		const checkpoint = groups?.groupedRequests.has(requestId) ? boundary : following;
-		trace.revisions.push({ id: entity.id, entity: entity.id, artifact: file, before, after, epoch, active,
+		trace.revisions.push({ id: entity.id, entity: entity.id, artifact: target, before, after, epoch, active,
 			checkpoint: checkpoint?.attributes?.checkpointId as string | undefined, evidence: entity.evidence });
 	}
 

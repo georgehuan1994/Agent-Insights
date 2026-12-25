@@ -49,7 +49,7 @@ function localizedTools(trace, lang) {
 	const previous = getLocale();
 	try {
 		setLocale(lang);
-		selectPlugin(trace.source.id, trace.source.translations);
+		selectPlugin(trace.source.id, trace.source.translations, trace.source.messages);
 		return trace.tools.map(tool => {
 			// 英文首页翻译合成的子代理说明，工作台保留原文
 			if (tool.title === "Agent" && lang === "en") return {

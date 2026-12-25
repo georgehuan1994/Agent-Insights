@@ -116,10 +116,8 @@ export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessi
 			const title = indexedTitle ?? caption(visible(state?.customTitle)) ?? caption(visible(first?.text ?? first)) ?? session;
 			const updatedAt = count(row?.lastMessageDate) ?? count(row?.timing?.lastRequestStarted)
 				?? (complete ? count(requests.at(-1)?.timestamp) : undefined) ?? file.mtime;
-			const index = row && { sessionId: session, title: indexedTitle, timing: row.timing,
-				lastMessageDate: row.lastMessageDate, hasPendingEdits: row.hasPendingEdits, lastResponseState: row.lastResponseState };
 			yield { id, title, workspace, client: "VS Code", updatedAt, ...notice,
-				entries: notice ? [] : [{ id, resource: file.key, data: { session, index, database, edit: space.edits.get(session) } }] };
+				entries: notice ? [] : [{ id, resource: file.key, data: { session, database: row ? database : undefined, edit: space.edits.get(session) } }] };
 		}
 	}
 }
@@ -131,7 +129,7 @@ export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessi
  */
 export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
 	const path = await ctx.files.resolve(entry);
-	const { session, index, database, edit } = record(entry.data);
+	const { session, database, edit } = record(entry.data);
 	const log = new Replay(path, await ctx.files.text(path));
 	const trace: TTrace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	if (log.issue) trace.diagnostics.push(log.issue);
@@ -146,8 +144,12 @@ export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): Async
 		return;
 	}
 
-	// 保留用于发现该会话的索引投影，响应、工具与用量均以重放后的请求为准
-	if (index) {
+	// 打开时重新只读核验索引，避免把目录发现时的旧读数签入本次快照
+	const rows = database ? await readIndex(ctx, database) : {};
+	const row = Object.hasOwn(rows, session) ? record(rows[session]) : undefined;
+	if (row && !row.isExternal && (!row.sessionId || row.sessionId === session)) {
+		const index = { sessionId: session, title: caption(visible(row.title)), timing: row.timing,
+			lastMessageDate: row.lastMessageDate, hasPendingEdits: row.hasPendingEdits, lastResponseState: row.lastResponseState };
 		const status = responseStatus(index.lastResponseState);
 		const preview = [status && "索引记录的响应状态为" + translations[status].zh,
 			index.hasPendingEdits === true ? "有待处理编辑" : index.hasPendingEdits === false ? "无待处理编辑" : undefined];
@@ -155,7 +157,7 @@ export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): Async
 			preview: preview.filter(Boolean).join(" · ") || index.title,
 			...localized("explanation", "vsCodeUsesThisIndexSnapshot") };
 		const entity = { id: "index", type: "observation" as const, kind: "copilot.index", ...localized("title", "workbenchIndex"), attributes, sequence: 0,
-			evidence: [{ path: database, pointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] };
+			evidence: [{ path: database, logicalPointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] };
 		localizePreview(entity, undefined, status ? phrase("indexResponse", { status: { key: status } }) : undefined,
 			typeof index.hasPendingEdits === "boolean" ? phrase(index.hasPendingEdits ? "pendingEdits" : "noPendingEdits2") : undefined);
 		trace.entities.push(entity);

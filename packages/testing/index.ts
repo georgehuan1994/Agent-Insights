@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-	ContractError, type IAnalysisBatch, type IEvidenceRefV2, type IPlugin, type IPluginV2, type IReadonlySnapshot,
+	ContractError, type IAnalysisBatch, type IEvidenceRefV2, type ISourceDecoder, type IPlugin, type IPluginV2, type IReadonlySnapshot,
 	type ISessionDescriptor, type ISessionDescriptorV2, type ITraceBatchV2, type IOperation, type IIdentityIssue, type IKeyReference,
 } from "@agent-insights/sdk";
 import { context } from "../engine/resources.js";
@@ -96,8 +96,8 @@ export function readAnalysisV2(plugin: IPluginV2, view: IReadonlySnapshot, signa
  * @param root 合成测试材料的目录
  * @param entryId 指定入口键，省略时取第一个可用入口
  */
-export async function readPlugin(plugin: IPlugin, root: string, entryId?: string) {
-	validatePlugin(plugin);
+export async function readPlugin(plugin: IPlugin | ISourceDecoder, root: string, entryId?: string) {
+	validatePlugin("apiVersion" in plugin ? plugin : { ...plugin, apiVersion: 1 });
 	const sessions: ISessionDescriptor[] = [];
 	const trace = emptyTrace();
 	if (plugin.source) {
@@ -107,7 +107,7 @@ export async function readPlugin(plugin: IPlugin, root: string, entryId?: string
 		if (!entry && entryId) throw new Error("未找到入口");
 		if (entry) for await (const batch of plugin.source.open(context(root), entry)) merge(trace, batch);
 	}
-	if (plugin.analyze) merge(trace, await plugin.analyze(trace));
+	if ("analyze" in plugin && plugin.analyze) merge(trace, await plugin.analyze(trace));
 	validateTrace(trace);
 	return { sessions, trace };
 }
@@ -118,7 +118,7 @@ export async function readPlugin(plugin: IPlugin, root: string, entryId?: string
  * @param files 以正斜线相对路径为键的 UTF-8 文本，如 `sessions/demo.jsonl`
  * @param entryId 合成材料中要打开的入口，省略时取首个可用入口
  */
-export async function readPluginFiles(plugin: IPlugin, files: Readonly<Record<string, string>>, entryId?: string) {
+export async function readPluginFiles(plugin: IPlugin | ISourceDecoder, files: Readonly<Record<string, string>>, entryId?: string) {
 	const root = mkdtempSync(join(tmpdir(), "ainsights-fixture-"));
 	try {
 		// 只接受根内的普通相对路径，禁止绝对路径、父目录、驱动器和同名文件覆盖

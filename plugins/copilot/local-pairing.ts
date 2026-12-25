@@ -1,6 +1,6 @@
 import type { IEntity } from "@agent-insights/sdk";
 import type { TTrace } from "./conversation.js";
-import { describeTool, mismatch, parameterFields, protectedReason, toolName } from "./local-tools.js";
+import { mismatch, protectedReason, toolName } from "./local-tools.js";
 import { list, type Replay } from "./replay.js";
 import { visible } from "./sdk-display.js";
 import { extendExplanation, indexed, localized, phrase } from "./translations.js";
@@ -89,43 +89,18 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 		for (const proposal of proposals) {
 			const name = toolName(proposal.attributes?.toolId);
 			const matched = candidates.filter(item => name && toolName(item.attributes?.toolId) === name);
-			const unique = proposals.length === 1 && matched.length === 1 ? matched[0] : undefined;
+
+			// 短标识与别名只支持推断关联，禁止跨端点复制输入、输出和计时
+			const unique = usable(key) && proposals.length === 1 && matched.length === 1 ? matched[0] : undefined;
 			const target = cross && unique?.attributes?.subAgentInvocationId ? undefined : unique;
 			const proposed = proposal.attributes!;
 			const problem = target && mismatch(target.attributes!, proposed);
 			if (target && !problem) {
 				trace.relations.push({ from: target.id, to: proposal.id, kind: "observes", confidence: "inferred" });
 				const attrs = target.attributes!;
-				const nativeParameters = attrs.parameterSourceKey === "workbenchCard";
 				if (cross) {
 					extendExplanation(attrs, "proposalInPreviousRequest");
 					extendExplanation(proposed, "cardInNextRequest");
-				}
-
-				// 卡片专用字段和完整输入可能来自不同记录，混合来源不能统一归到模型提议
-				for (const field of ["input", "output", ...parameterFields]) {
-					if (attrs[field] != null || proposed[field] == null) continue;
-					attrs[field] = proposed[field];
-					if (field === "output") Object.assign(attrs, localized("outputSource", "modelToolResult"));
-					else if (field === "input") Object.assign(attrs, localized("inputSource", "modelToolProposal"));
-					else Object.assign(attrs, localized("parameterSource", nativeParameters ? "workbenchCardAndModelProposal" : "modelToolProposal"));
-				}
-				target.previewMessages = describeTool(attrs, false, target.title);
-
-				// 提议没有独立计时，标明复用的卡片，供时间轴和统计识别同一次工具执行
-				if (target.start !== undefined || target.end !== undefined) {
-					proposal.start = target.start;
-					proposal.end = target.end;
-					proposal.attributes!.timingSource = "toolInvocationSerialized";
-					proposal.attributes!.timingEntity = target.id;
-
-					// 开始与完成可能分两次写入，分别定位最终字段，避免复制整张卡片的输出
-					const path = ["requests", cross ? row + 1 : row, "response", target.attributes!.responseIndex as number];
-					for (const [field, time] of [["startedAt", target.start], ["completedAt", target.end]] as const) {
-						if (time === undefined) continue;
-						proposal.evidence.push({ ...log.evidence([...path, field], time)[0]!,
-							label: indexed("cardTimer", { field }), labelMessage: phrase("cardTimer", { field }) });
-					}
 				}
 			} else {
 				// 空卡片可说明未能核对的原因，拒绝配对时不复制提议的参数、结果和计时

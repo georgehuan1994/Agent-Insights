@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
 import { readPlugin } from "@agent-insights/testing";
-import plugin from "./index.js";
+import { decoder as plugin } from "./index.js";
 
 const thread = "019b6000-1111-7000-8000-000000000001";
 const branch = "019b6000-1111-7000-8000-000000000002";
@@ -55,7 +55,7 @@ function event(type: string, data = {}) {
 
 const header = { type: "session_meta", payload: { id: thread, cwd: "D:\\库存", originator: "Codex Desktop", base_instructions: "隐藏指令" } };
 
-test("历史分支用解压字节和排他序号同时截断，507 + 169 行只还原 669 条", async t => {
+test("历史分支用解压字节和排他序号同时截断，507 + 169 行还原 669 条有效记录和 7 条独立旧尾", async t => {
 	const { write, root } = fixture(t);
 	const rows = Array.from({ length: 506 }, (_, i) => event("sample_" + (i + 1)));
 	const { lines } = write(thread, [header, ...rows], 0, true);
@@ -74,8 +74,9 @@ test("历史分支用解压字节和排他序号同时截断，507 + 169 行只�
 	assert.equal(sessions[0]?.preferred, branch);
 	assert.equal(sessions[0]?.client, "Codex Desktop");
 	assert.equal(trace.entities[0]?.attributes?.records, 669);
-	assert.equal(trace.entities.length, 669);
-	assert.ok(!trace.entities.some(e => e.title === "sample_500"));
+	assert.equal(trace.entities.length, 676);
+	assert.ok(!trace.entities.slice(0, 669).some(e => e.title === "sample_500"));
+	assert.deepEqual(trace.entities.slice(669).map(e => e.title), Array.from({ length: 7 }, (_, i) => "sample_" + (i + 500)));
 	assert.ok(!JSON.stringify(trace).includes("隐藏指令"));
 
 	// 相同的序号无法掩盖一个字节的偏差
@@ -121,9 +122,13 @@ test("区分继承片段、同一响应的重复明细、压缩读数和独立�
 	assert.equal(trace.actors.length, 2);
 	assert.deepEqual(trace.entities.find(e => e.attributes?.activity === "started")?.titleMessage,
 		{ key: "subagentActivity", args: { kind: "started" } });
-	assert.equal(trace.entities.filter(e => e.kind === "model").length, 1);
+	// 同一主段的重复读数仍只产生一个实体，子代理的复制段另列并保留父线程身份和去重键
+	const models = trace.entities.filter(e => e.kind === "model");
+	assert.deepEqual(models.map(e => [e.actor, e.evidence.length]), [[thread, 2], [thread, 1]]);
 	assert.equal(trace.entities.filter(e => e.kind === "turn").length, 2);
-	assert.equal(trace.measurements.filter(m => m.mode === "delta").reduce((s, m) => s + m.value, 0), 10);
+	const readings = trace.measurements.filter(m => m.mode === "delta");
+	assert.equal(readings.filter(m => m.subject === models[0]!.id).reduce((s, m) => s + m.value, 0), 10);
+	assert.equal(new Map(readings.map(m => [m.deduplicationKey, m.value])).size, 2);
 	assert.equal(trace.measurements.find(m => m.mode === "gauge")?.value, 21);
 	const change = trace.entities.find(e => e.kind === "file")!;
 	assert.equal(change.title, "文件变更");
@@ -149,13 +154,13 @@ test("逐块识别项目说明、环境和真实提问，保留原消息及上�
 	// 混合消息的两条上下文使用块位置，原有用户消息的行号标识不变
 	const { trace } = await readPlugin(plugin, root);
 	const rows = trace.entities.filter(row => row.kind === "context" || row.kind === "message.user");
-	assert.deepEqual(rows.map(row => row.title), ["AGENTS.md 项目指令", "环境说明", "用户"]);
-	assert.deepEqual(rows.map(row => row.id), [thread + "/2/context/0", thread + "/2/context/1", thread + "/2"]);
+	assert.deepEqual(rows.map(row => row.title), ["AGENTS.md 项目指令", "环境说明", "用户", "用户"]);
+	assert.deepEqual(rows.map(row => row.id), [thread + "/2/context/0", thread + "/2/context/1", thread + "/2", thread + "/3"]);
 	assert.equal(new Set(trace.entities.map(row => row.id)).size, trace.entities.length);
 	assert.equal(new Set(trace.entities.map(row => row.sequence)).size, trace.entities.length);
 	assert.deepEqual(rows.slice(0, 2).map(row => row.evidence[0]?.pointer), ["/payload/content/0", "/payload/content/1"]);
-	assert.deepEqual(rows[2]?.evidence.map(ref => ref.line), [3, 4]);
-	assert.equal(rows[2]?.text, request);
+	// 只有一端提供消息标识，相邻且正文相同也保留两条独立来源
+	assert.deepEqual(rows.slice(2).map(row => [row.text, row.evidence.map(ref => ref.line)]), [[request, [3]], [request, [4]]]);
 	assert.equal(rows[2]?.attributes?.human, true);
 
 	// 仅使用日志中的原始约定，保留超过列表预览长度的安全尾段和环境字段

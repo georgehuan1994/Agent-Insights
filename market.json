@@ -49,8 +49,8 @@
     "name": "日本語",
     "locale": "ja",
     "description": "日本語 · Preview",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "url": "market/ja.json",
-    "sha256": "12a0a1d6d2cb4f396e11d3a69a7743709f41fb3aa27e8eb245652a12bbbfeeef"
+    "sha256": "4cf563e7901402e08372e9eff62b693601136eb29c95948c1451c88582096989"
   }
 ]

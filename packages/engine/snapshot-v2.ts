@@ -124,22 +124,43 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 	// 在生成展示文本和遮盖原文前完成关联，存入同一事务的两种投影共享同一个版本
 	const { graph, owners, operations, requests, entities: carriers } = projection;
 	const trace = emptyTrace();
+	const stagedById = new Map(staged.entities.map(row => [row.id, row]));
+	const proposals = new Map<string, string[]>();
+	for (const link of graph.relations) {
+		if (link.kind !== "observes" || link.confidence !== "inferred" || graph.facts.get(link.to.id)?.[0]?.role !== "proposal") continue;
+		const candidates = proposals.get(link.from.id) ?? [];
+		candidates.push(link.to.id);
+		proposals.set(link.from.id, candidates);
+	}
 	trace.actors = staged.actors;
 	trace.artifacts = staged.artifacts;
 	trace.entities = staged.entities.map(entity => {
 		const { label, facts, id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliary, attributes, keys } = entity;
 		const invoked = facts?.filter(f => f.role === "invocation") ?? [];
 		const response = invoked.length === 1 ? requests.get(graph.canonical.get(invoked[0]!.id)!) : undefined;
-		const outcome = response?.outcome;
+		const results = facts?.flatMap(fact => "result" in fact && fact.result ? [fact.result] : []) ?? [];
+		const outcome = response?.outcome ?? (results.length === 1 ? results[0]!.outcome : entity.status);
+
+		// 仅将同一时钟上已确认的请求跨度提供给时间轴，原始载体和执行事实仍保留各自时间
+		const interval = start !== undefined && invoked[0]?.at?.ms === start && invoked[0]?.at?.clock === (clock ?? "unix")
+			&& response?.durationMs !== undefined && response.durationMs > 0 && !response.conflict
+			? { type: "span" as const, end: start + response.durationMs } : undefined;
 
 		// 同一载体可同时上报多个独立结果，各自的主结果不能被误读为整个载体的唯一主结果
-		const summaries = facts?.flatMap(fact => "result" in fact ? fact.result?.summaries ?? [] : []);
+		const summaries = entity.annotations ?? results.flatMap(result => result.summaries ?? []);
 		const unique = summaries?.filter(item => item.primary).length === 1;
 		const previewMessages = summaries?.length ? summaries.map(({ message, primary }) =>
 			({ ...message, ...(primary && unique && { primary: true }) })) : undefined;
 
+		// 观察与提议按各自的规范身份计数，历史副本仅用于回查
+		const units = scope.history === "current" ? facts?.flatMap(fact => {
+			if (fact.role === "receipt" || fact.role === "effect") return [];
+			const id = graph.canonical.get(fact.id)!;
+			return [{ role: fact.role, id, candidates: proposals.get(id) }];
+		}) ?? [] : [];
+
 		// 保持来源的暂存引用，发布当前行时才取出正文和证据，不把全量原文重新装回堆中
-		return { id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliary, attributes, keys,
+		return { id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliaryKind: auxiliary, attributes, keys, units, ...interval,
 			title: label ? display(plugin, label) : kind, titleMessage: label && "message" in label ? label.message : undefined, previewMessages,
 
 			/** 仅在写入当前活动时读取暂存正文 */
@@ -147,7 +168,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 
 			/** 仅在写入当前活动时生成展示证据 */
 			get evidence() { return evidence(plugin, entity.evidence); },
-			...(response && { duration: response.durationMs, outcome: outcome === "conflict" ? "unknown" as const : outcome }) };
+			...(response?.durationMs !== undefined && { duration: response.durationMs }), outcome: outcome === "conflict" ? "unknown" as const : outcome };
 	});
 	const current = new Set(staged.entities.filter(row => row.scope.history === "current").map(row => row.id));
 	trace.revisions = staged.revisions.filter(row => current.has(row.entity)).map(({ evidence: refs, ...row }) => ({
@@ -170,7 +191,11 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 	// 旧关系端点只能表示活动和文件，禁止把事实或参与者 ID 强制转换成活动
 	for (const edge of graph.relations) {
 		if (edge.from.type === "entity" && ["entity", "artifact"].includes(edge.to.type)) {
-			trace.relations.push({ kind: edge.kind, from: edge.from.id, to: edge.to.id, confidence: edge.confidence });
+			const prefix = "plugin." + plugin.id + ".record.";
+			const kind = edge.kind.startsWith(prefix) ? edge.kind.slice(prefix.length) : edge.kind;
+			if (kind === "respondsTo") continue;
+			trace.relations.push({ kind, from: edge.from.id, to: edge.to.id, confidence: edge.confidence,
+				evidence: edge.evidence && evidence(plugin, edge.evidence) });
 		}
 	}
 
@@ -243,7 +268,22 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 			add.run("operations", n, JSON.stringify({ ...operation, related }));
 		}
 		db.exec("CREATE INDEX by_entity ON endpoints_v2(entity,op); CREATE INDEX by_op ON endpoints_v2(op)");
-	}, sample);
+	}, sample, id => {
+		const facts = stagedById.get(id)?.facts ?? [];
+		const active = facts.filter(f => f.role !== "receipt" && f.role !== "effect" && f.action);
+		if (active.length !== 1) return;
+		const fact = active[0]!;
+		const action = fact.action!;
+
+		// 仅为命令原文一致的观察并列显示唯一提议的用途，禁止回填事实、参数或检索字段
+		const ids = fact.role === "observation" && current.has(id) ? proposals.get(graph.canonical.get(fact.id)!) : undefined;
+		const proposal = ids?.length === 1 ? graph.facts.get(ids[0]!) : undefined;
+		const candidate = proposal?.length === 1 ? proposal[0] : undefined;
+		if (!action.command || candidate?.role !== "proposal" || candidate.action?.command?.raw !== action.command.raw ||
+			carriers.get(candidate.id)?.scope.history !== "current") return { action };
+		const purpose = candidate.action.purposes?.find(item => item.source === "agent" && (item.role === "goal" || item.role === "description"));
+		return { action, inferredPurpose: purpose?.text };
+	});
 }
 
 /**

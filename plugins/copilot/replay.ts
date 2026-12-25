@@ -1,4 +1,4 @@
-import { localized } from "./translations.js";
+import { indexed, localized, phrase } from "./translations.js";
 import type { IDiagnostic, IEvidenceRef } from "@agent-insights/sdk";
 
 /** 工作台存储的无固定模式对象，仅在逐项校验后解释字段 */
@@ -145,7 +145,8 @@ export class Replay {
 					this.base = ref;
 				} else this.apply(op, ref);
 			} catch {
-				this.issue = { message: "第 " + line + " 行操作无效，仅还原此前的有效前缀", evidence: [{ path, line, offset: ref.offset }] };
+				this.issue = { message: indexed("invalidOperationOnThisLineOnly", { line }),
+					messageRef: phrase("invalidOperationOnThisLineOnly", { line }), evidence: [{ path, line, offset: ref.offset }] };
 				break;
 			}
 		}
@@ -345,6 +346,11 @@ export class Replay {
 		let node: any = this.state;
 		let ref = this.base;
 		for (const key of keys) {
+			// 消息等可选字段可能未写入，物理证据只能停留在已存在的父对象
+			if (node == null || !Object.hasOwn(node, key)) {
+				const logicalPointer = keys.reduce<IEvidenceRef>(child, { path: ref.path }).pointer;
+				return [{ ...ref, logicalPointer, projected: true, raw: JSON.stringify(projection) }];
+			}
 			ref = this.locations.get(node)?.get(key) ?? child(ref, key);
 			node = node?.[key];
 		}

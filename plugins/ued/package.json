@@ -14,7 +14,7 @@
   "publishConfig": { "access": "public" },
   "agentInsights": {
     "id": "ued",
-    "apiVersion": 1,
+    "apiVersion": 2,
     "entry": "dist/index.js"
   },
   "dependencies": {

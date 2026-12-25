@@ -6,7 +6,7 @@ import { launchBrowser } from "./browser.js";
 import { managedServer } from "./managed-server.js";
 import { claudeReadFiles, claudeTimingFiles } from "./fixtures/m0/claude.js";
 import { codexRead } from "./fixtures/m0/codex.js";
-import { copilotV5 } from "./fixtures/m0/copilot.js";
+import { copilotTerminal, copilotV5 } from "./fixtures/m0/copilot.js";
 
 /**
  * 在隔离的正式工作台中只放入一个原生入口，复用数据层测试的同一份合成材料
@@ -39,33 +39,42 @@ async function openSample(t: TestContext, source: "claude" | "codex" | "vscode",
 	return { page, count: page.locator(".match-count"), events: page.locator("#events .event") };
 }
 
-test("M0 A3 G13 · 同一 Bash 显示 16.2 秒却未命中大于 13 秒", { timeout: 35_000 }, async t => {
+test("M5 A3 G13 · 同一 Bash 显示 16.2 秒且命中大于 13 秒，独立上报不足 13 秒", { timeout: 35_000 }, async t => {
 	const { page, count, events } = await openSample(t, "claude", claudeTimingFiles());
 	const command = events.filter({ hasText: "pnpm test demo-build" });
 	await command.locator('[data-column="duration"]').filter({ hasText: /16\.2/ }).waitFor();
 	const id = await command.getAttribute("data-entity");
 	assert.ok(id);
 
-	// M0 锁定上报值与跨度混用的反例，V3 默认筛选应命中同一请求
-	await page.locator("#query").fill("duration:>13s");
+	await page.locator("#query").fill("reportedDuration:>13s");
 	await count.filter({ hasText: /^0$/ }).waitFor();
-	await page.locator("#query").fill("duration:>11s");
+	await page.locator("#query").fill("duration:>13s");
 	await count.filter({ hasText: /^1$/ }).waitFor();
 
 	// 耗时是结构筛选，筛掉的行会移除，只有正文搜索才附加命中高亮
 	assert.equal(await events.getAttribute("data-entity"), id);
 });
 
-test("M0 V5 G08 · 提议和卡片在工作台被合计为 36 次操作", { timeout: 35_000 }, async t => {
+test("M5 V5 G08 · 提议和卡片分别计数，逐条时序保留原始记录", { timeout: 35_000 }, async t => {
 	const { page, count } = await openSample(t, "vscode", copilotV5());
 
-	// 当前清单按种类相加，切到逐条时序验证原始记录数，V3 应分列 19 条提议与 17 张卡片
-	await count.filter({ hasText: /^36 次操作$/ }).waitFor();
+	await count.filter({ hasText: /^19 条提议 · 17 条观察 · 17 对推断关联$/ }).waitFor();
 	await page.getByRole("button", { name: "逐条时序", exact: true }).click();
 	await count.filter({ hasText: /^39$/ }).waitFor();
 });
 
-test("M0 X1 G15 · 原始命令同文时逐一核对命中端点", { timeout: 35_000 }, async t => {
+test("M5 Copilot V3 · 同文终端卡片仅在有唯一推断关系时并列提议用途", { timeout: 35_000 }, async t => {
+	const { page, events } = await openSample(t, "vscode", copilotTerminal());
+	const hint = events.filter({ hasText: "提议用途（推断关联）检查示例" });
+	await hint.first().waitFor();
+	assert.equal(await hint.count(), 1);
+
+	// 仅有提议端包含用途，观察的原始输入与事实索引不能从提示借值
+	await page.locator("#query").fill("role:observation input:检查示例");
+	await page.locator(".match-count").filter({ hasText: /^0$/ }).waitFor();
+});
+
+test("M5 X1 G15 · 读取意图与同文执行分别命中，静态目标不产生文件效果", { timeout: 35_000 }, async t => {
 	const { page, count, events } = await openSample(t, "codex", codexRead);
 	const query = page.locator("#query");
 	const hits = events.and(page.locator('[data-search="hit"]'));
@@ -74,10 +83,12 @@ test("M0 X1 G15 · 原始命令同文时逐一核对命中端点", { timeout: 35
 	const request = await hits.getAttribute("data-entity");
 	assert.ok(request);
 
-	// 在两个同数量的查询之间插入文件检索，避免把前一个异步结果误认为下一个结果
+	// 请求与单独报告的执行都有目标，但原始记录未证明发生文件读取
 	await query.fill("file:demo.ts");
+	await count.filter({ hasText: /^2$/ }).waitFor();
+	await query.fill("effect:read");
 	await count.filter({ hasText: /^0$/ }).waitFor();
-	await query.fill("command:demo.ts");
+	await query.fill("command:demo.ts role:execution");
 	await count.filter({ hasText: /^1$/ }).waitFor();
 	const execution = await hits.getAttribute("data-entity");
 	assert.ok(execution);

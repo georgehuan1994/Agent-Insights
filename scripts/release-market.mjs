@@ -65,7 +65,7 @@ async function verify({ name, version, sha256 }) {
 	const pkg = JSON.parse(metadata.toString("utf8"));
 	const url = registry + name + "/-/" + name.split("/")[1] + "-" + version + ".tgz";
 	if (pkg?.name !== name || pkg.version !== version || pkg.agentInsights?.id !== official.get(name) ||
-		pkg.agentInsights.apiVersion !== 1 || pkg.agentInsights.entry !== "dist/index.js" || pkg.dist?.tarball !== url) {
+		pkg.agentInsights.apiVersion !== 2 || pkg.agentInsights.entry !== "dist/index.js" || pkg.dist?.tarball !== url) {
 		throw new Error("npm 插件身份、版本、入口或下载地址不匹配 " + name);
 	}
 
@@ -96,7 +96,7 @@ function select(items, receipts) {
 
 		const matches = items.filter(item => item.id === id || item.package === receipt.name);
 		const item = matches[0];
-		if (matches.length !== 1 || item.kind !== "official" || item.id !== id || item.package !== receipt.name || item.apiVersion !== 1) {
+		if (matches.length !== 1 || item.kind !== "official" || item.id !== id || item.package !== receipt.name || ![1, 2].includes(item.apiVersion)) {
 			throw new Error("市场中的官方插件标识、包名或协议不匹配 " + id);
 		}
 		const current = stable(item.version);
@@ -121,7 +121,7 @@ export async function releaseMarket(receiptsPath, marketPath = "market.json") {
 	if (!changes.length) return 0;
 	for (const { item, receipt } of changes) {
 		const url = await verify(receipt);
-		Object.assign(item, { version: receipt.version, url, sha256: receipt.sha256 });
+		Object.assign(item, { apiVersion: 2, version: receipt.version, url, sha256: receipt.sha256 });
 	}
 
 	// 等待下载期间如有其他流程修改清单，保留对方结果并要求从新版重试

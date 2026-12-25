@@ -162,7 +162,8 @@ export function diff(a: string, b: string) {
  */
 function address(ref: IEvidenceRef) {
 	return ref.path + (ref.line === undefined ? "" : ":" + ref.line) + (ref.block === undefined ? "" : "[" + ref.block + "]") +
-		(ref.offset === undefined ? "" : " @" + ref.offset) + (ref.pointer ? " " + ref.pointer : "");
+		(ref.offset === undefined ? "" : " @" + ref.offset) + (ref.pointer ? " " + ref.pointer : "") +
+		(ref.logicalPointer ? " → " + ref.logicalPointer : "");
 }
 
 /**

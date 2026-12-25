@@ -11,6 +11,7 @@ const templates = {
 	build: ["构建项目", "Build the project"],
 	gitStatus: ["查看工作区和暂存区状态", "Check working tree and staging area status"],
 	gitLog: ["查看提交历史", "View commit history"],
+	gitLimit: ["最多查看 {count} 条提交记录", "View up to {count} commits"],
 	gitShow: ["查看 Git 对象", "Show Git object"],
 	gitDiff: ["查看{scope}", "View {scope}"],
 	gitDiffCheck: ["检查{scope}中的空白错误", "Check {scope} for whitespace errors"],
@@ -28,6 +29,7 @@ const templates = {
 	search: ["在{scope}中搜索 {pattern}", "Search {scope} for {pattern}"],
 	lineNumbers: ["{action}，显示行号", "{action}, showing line numbers"],
 	read: ["读取文件 {file}", "Read {file}"],
+	write: ["写入文件 {file}", "Write to {file}"],
 	readRange: ["读取 {file} 第 {start}–{end} 行", "Read lines {start}–{end} of {file}"],
 	readFrom: ["从 {file} 第 {start} 行起读取", "Read {file} from line {start}"],
 	readLimit: ["从 {file} 第 {start} 行起，最多读取 {count} 行", "Read {file} from line {start}, up to {count} lines"],
@@ -38,6 +40,7 @@ const templates = {
 	first: ["最多保留 {count} 条", "Keep up to {count} entries"],
 	select: ["跳过 {skip} 条，最多保留 {count} 条", "Skip {skip} entries, keep up to {count} entries"],
 	list: ["列出{scope}下的文件", "List files in {scope}"],
+	recursive: ["递归列出{scope}下的文件", "List files recursively in {scope}"],
 	hidden: ["{action}（含隐藏项）", "{action}, including hidden entries"],
 	details: ["{action}，显示详细信息", "{action}, with details"],
 	cd: ["切换到 {target}", "Change directory to {target}"],
@@ -88,7 +91,7 @@ function withTarget(action: string, target?: string) {
 function actionText(step: ICommandStep["action"]): string {
 	switch (step.kind) {
 		case "gitStatus": case "gitLog": case "gitShow":
-			return withTarget(phrase(step.kind), step.target);
+			return withTarget(step.limit !== undefined ? phrase("gitLimit", { count: step.limit }) : phrase(step.kind), step.target);
 		case "gitDiff": case "gitDiffCheck": case "gitDiffStat": case "gitDiffNames":
 			return withTarget(phrase(step.kind, { scope: phrase(step.scope) }), step.target);
 		case "script":
@@ -103,7 +106,7 @@ function actionText(step: ICommandStep["action"]): string {
 			return step.lines ? phrase("lineNumbers", { action }) : action;
 		}
 		case "list": {
-			let action = phrase("list", { scope: location(step.path) });
+			let action = withTarget(phrase(step.recursive ? "recursive" : "list", { scope: location(step.path) }), step.glob);
 			if (step.hidden) action = phrase("hidden", { action });
 			return step.detail ? phrase("details", { action }) : action;
 		}

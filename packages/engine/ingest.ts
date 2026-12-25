@@ -7,6 +7,9 @@ import { TraceStage, validateAnalysis, validateEntryV2, validateSessionsV2 } fro
 
 /** 宿主绑定的本次只读资源与任务生命周期 */
 export interface IIngestOptions {
+	/** 产品解码期间可用的可选长字段暂存服务 */
+	stage?: import("@agent-insights/sdk").IPluginContextV2["stage"];
+
 	/** 将校验后的私有批次交给宿主暂存 */
 	retain?: (batch: ITraceBatchV2) => void;
 
@@ -18,6 +21,9 @@ export interface IIngestOptions {
 
 	/** 用户另行授权的逻辑根 */
 	roots?: Record<string, string>;
+
+	/** 默认根缺失时仍可独立读取的已授权命名根 */
+	fallbackRoot?: string;
 
 	/** 父任务取消信号 */
 	signal: AbortSignal;
@@ -46,7 +52,7 @@ export async function discoverV2(plugin: IPluginV2, options: IIngestOptions) {
 	options.signal.throwIfAborted();
 	const sessions: ISessionDescriptorV2[] = [];
 	if (!plugin.source) return { sessions, missing: [] };
-	const context = createContextV2(plugin, options.root, options.roots ?? {}, options.signal, options.stamps);
+	const context = createContextV2(plugin, options.root, options.roots ?? {}, options.signal, options.stamps, options.fallbackRoot);
 	try {
 		for await (const row of stream(plugin.source.discover(context.ctx), "discover")) {
 			options.signal.throwIfAborted();
@@ -78,9 +84,10 @@ export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options:
 		await options.checkpoint?.("read");
 		signal.throwIfAborted();
 		stamps?.clear();
-		const context = createContextV2(plugin, root, roots ?? {}, signal, stamps);
+		const context = createContextV2(plugin, root, roots ?? {}, signal, stamps, options.fallbackRoot);
 		const stage = new TraceStage(plugin, signal, context.validateEvidence);
 		try {
+			if (options.stage) context.ctx.stage = options.stage;
 			if (entry.root && !context.ctx.root(entry.root)) throw new ContractError("root.unavailable", { root: entry.root });
 			for await (const batch of stream(plugin.source.open(context.ctx, structuredClone(entry)), "open")) {
 				signal.throwIfAborted();
@@ -109,8 +116,8 @@ export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options:
  * @param ref 已脱敏的实体证据或分析器交回的证据
  */
 function evidenceKey(ref: IEvidenceRefV2) {
-	const { root, path, resourceVersion, line, offset, block, pointer, raw, masked, projected, label } = ref;
-	return createHash("sha256").update(JSON.stringify([root, path, resourceVersion, line, offset, block, pointer, raw, masked, projected, label])).digest("hex");
+	const { root, path, resourceVersion, line, offset, block, pointer, logicalPointer, raw, masked, projected, label } = ref;
+	return createHash("sha256").update(JSON.stringify([root, path, resourceVersion, line, offset, block, pointer, logicalPointer, raw, masked, projected, label])).digest("hex");
 }
 
 /**

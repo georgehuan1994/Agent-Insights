@@ -167,7 +167,7 @@ function verifyCli(read, manifest, stage) {
 async function verifyPlugin(name, manifest, read, cli) {
 	const id = plugins.get(name);
 	assert.equal(manifest.main, "dist/index.js");
-	assert.deepEqual(manifest.agentInsights, { id, apiVersion: 1, entry: manifest.main });
+	assert.deepEqual(manifest.agentInsights, { id, apiVersion: 2, entry: manifest.main });
 	const entry = join(root, "plugins", name, manifest.main);
 	const code = read(manifest.main);
 	assert.ok(code.equals(cli("dist/plugins/" + name + ".mjs")), name + " 独立插件与预装代码不同");

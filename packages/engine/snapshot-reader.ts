@@ -266,7 +266,7 @@ export class SnapshotReader {
 
 		// 类型化条件从事实命中反查实体，禁止回退到旧版单一配对或用实体跨度替代响应时间
 		const fields = ["input", "output", "duration", "executionduration", "reportedduration", "command", "script", "role",
-			"file", "intent", "effect", "action", "status", "requeststatus", "executionstatus", "tool"];
+			"file", "intent", "effect", "action", "status", "requeststatus", "executionstatus", "tool", "exitcode", "step", "pattern"];
 		const terms = searchTerms(q);
 		this.indexed ??= !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints_v2'").get();
 		if (this.indexed && terms.some(term => term.field && fields.includes(term.field))) {
@@ -282,7 +282,8 @@ export class SnapshotReader {
 				const row: IRow = JSON.parse(String(lookup.get(n)!.brief));
 				row.hits = hits.get(n)!;
 				const first = row.hits[0]?.matches[0];
-				if (first) row.match = { field: first.field, text: String(first.value) };
+				if (first) row.match = { field: first.field, text: String(first.value),
+					terms: terms.filter(term => !term.field || term.field === first.field).map(term => term.value) };
 				return row;
 			});
 			if (!window || !options) return { total: rows.length, items };

@@ -274,7 +274,7 @@ function indexKeys(groups: Map<string, IMember[]>, canonical: Map<string, string
  */
 function evidenceKey(ref: IEvidenceRefV2) {
 	return JSON.stringify([ref.root, ref.path, ref.resourceVersion, ref.line, ref.offset, ref.block,
-		ref.pointer, ref.masked, ref.projected, ref.raw, ref.label]);
+		ref.pointer, ref.logicalPointer, ref.masked, ref.projected, ref.raw, ref.label]);
 }
 
 /**

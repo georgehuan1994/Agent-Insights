@@ -19,12 +19,12 @@ export function demoSources(base) {
 	const sources = [
 		["codex", "codex", writeCodex],
 		["claude", "claude-code", writeClaude],
-		["copilot", "copilot", root => writeCopilot(root, vscode), [vscode]],
+		["copilot", "copilot", root => writeCopilot(root, vscode), { vscode }],
 		["ued", "ued", writeUed],
 	];
-	return sources.map(([id, name, write, additionalRoots]) => {
+	return sources.map(([id, name, write, roots]) => {
 		const root = join(folder, id);
 		write(root);
-		return { id, root, additionalRoots, module: join(base, "plugins", name + ".mjs") };
+		return { id, root, roots, module: join(base, "plugins", name + ".mjs") };
 	});
 }

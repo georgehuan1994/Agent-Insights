@@ -4,7 +4,7 @@ import { emptyTrace, merge, readPluginFiles } from "@agent-insights/testing";
 import { operationOutline } from "../apps/workbench/event-search.js";
 import { axisFor } from "../apps/workbench/timeline-data.js";
 import { identity } from "../packages/engine/index-store.js";
-import codex from "../plugins/codex/index.js";
+import { decoder as codex } from "../plugins/codex/index.js";
 import { codexRead } from "./fixtures/m0/codex.js";
 import { historyTrace, link, receiptTrace, sampleTrace, scriptTrace } from "./fixtures/m0/trace.js";
 import { publishFixture } from "./m0-replay.js";

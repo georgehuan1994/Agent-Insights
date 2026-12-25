@@ -5,7 +5,7 @@ import { compactLines } from "../apps/workbench/chat-lines.ts";
 import { conversation } from "../apps/workbench/conversation.ts";
 import { elapsed } from "../apps/workbench/display.tsx";
 import { axisFor, tracks } from "../apps/workbench/timeline-data.ts";
-import claude from "../plugins/claude-code/index.ts";
+import { decoder as claude } from "../plugins/claude-code/index.ts";
 import { claudeDelegationFiles, claudeReadFiles, claudeTimingFiles } from "./fixtures/m0/claude.ts";
 import { publishFixture, replayFixture } from "./m0-replay.ts";
 
@@ -57,12 +57,13 @@ test("M0 Claude A2 G01/G15 并行读取逆序返回，拒绝不产生读取，�
 	assert.deepEqual((await replayed.page(query)).items, joined);
 });
 
-test("M0 Claude A2 模型有结束原因但助手发言未分出轮次结束，辅助组可按命中揭示", async t => {
-	const { rows } = await replayFixture(t, claude, claudeReadFiles());
+test("M0 Claude A2 解码器保留进度与轮次结束，辅助组可按命中揭示", async t => {
+	const { rows, trace } = await replayFixture(t, claude, claudeReadFiles());
 
-	// V3 应将第二条发言标为 turnEnd，不能从 end_turn 推定显式 final
+	// V3 阶段由协议停因提供，旧列表仍可读取 commentary，不能从 end_turn 推定显式 final
 	assert.deepEqual(rows.filter(row => row.kind === "model").map(row => row.attributes?.stopReason), ["tool_use", "end_turn"]);
 	assert.deepEqual(rows.filter(row => row.kind === "message.assistant").map(row => row.attributes?.phase), ["commentary", undefined]);
+	assert.deepEqual(trace.entities.filter(row => row.kind === "message.assistant").map(row => row.message?.stage), ["progress", "turnEnd"]);
 
 	// 基线仅在已知 Claude 辅助类型下归组，保留折叠前的独立端点
 	const { items, results } = compactLines(rows, new Set(), new Set());

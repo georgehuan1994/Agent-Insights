@@ -131,7 +131,7 @@ export function bundled(id: string): IRecordEntry {
 	if (!item) throw new Error(tr("cli.plugin.official", "该插件不是预装插件", "Not a preinstalled plugin."));
 	const name = id === "claude" ? "claude-code" : id;
 	return {
-		id, source: "official", name: item.package!, version: item.version,
+		id, source: "official", name: item.package!, version: item.version, apiVersion: 2,
 		module: fileURLToPath(new URL("./plugins/" + name + ".mjs", import.meta.url)),
 		digest: "", enabled: true, bundled: true
 	};
@@ -296,10 +296,16 @@ export function installation(home: string, item: IBuild, root?: string): IInstal
 		["copilot", env.COPILOT_HOME || join(homedir(), ".copilot")],
 		["ued", env.UED_HOME || join(settings, "Universe Editor")]
 	]);
+	const primary = resolve(root ?? roots.get(item.id) ?? join(home, "data", item.id));
+	const vscode = resolve(env.VSCODE_USER_HOME || join(settings, "Code", "User"));
+	const bundledCopilot = item.id === "copilot" && item.bundled && item.apiVersion === 2;
+
+	// 仅预装版本可使用内置路径绑定，主目录的可用性由每次刷新目录时重新确认
 	return {
 		id: item.id, module: item.module, apiVersion: item.apiVersion ?? 1, packageVersion: item.version,
-		root: resolve(root ?? roots.get(item.id) ?? join(home, "data", item.id)),
-		additionalRoots: item.id === "copilot" && item.apiVersion !== 2 ? [resolve(env.VSCODE_USER_HOME || join(settings, "Code", "User"))] : undefined
+		root: primary, fallbackRoot: bundledCopilot && !root ? "vscode" : undefined,
+		roots: bundledCopilot && primary !== vscode ? { vscode } : undefined,
+		additionalRoots: item.id === "copilot" && item.apiVersion !== 2 ? [vscode] : undefined
 	};
 }
 
@@ -309,7 +315,7 @@ export function installation(home: string, item: IBuild, root?: string): IInstal
  */
 export function installed(home: string): IInstallation[] {
 	return records(home).filter(item => item.enabled && verified(home, item)).map(item => ({
-		...installation(home, item, item.root), roots: item.roots
+		...installation(home, item, item.root), ...(item.roots && { roots: item.roots })
 	}));
 }
 

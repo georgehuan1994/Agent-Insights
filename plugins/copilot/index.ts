@@ -1,6 +1,7 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, translations } from "./translations.js";
-import { definePlugin, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
+import { semantics } from "./semantics.js";
+import { defineProduct, type ISourceDecoder, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { open as openSdk, string } from "./events.js";
 import { discoverLocal, openLocal } from "./local.js";
@@ -71,8 +72,9 @@ function open(ctx: IPluginContext, entry: IEntryPoint) {
 	return entry.resource?.startsWith("session-state/") ? openSdk(ctx, entry) : openLocal(ctx, entry);
 }
 
-export default definePlugin({
-	id: "copilot", name: "GitHub Copilot", apiVersion: 1, version: pluginPackage.version, source: { discover, open },
+export const decoder = {
+	provides: ["copilot.vscode.call", "copilot.vscode.card", "copilot.sdk.call", "copilot.sdk.event"],
+	id: "copilot", name: "GitHub Copilot", version: pluginPackage.version, source: { discover, open },
 	translations,
 	contributes: {
 		fields: Object.entries({
@@ -93,8 +95,19 @@ export default definePlugin({
 			{ id: "tokens.cached", ...localized("title", "cacheRead"), unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "copilot.contextOutput", ...localized("title", "contextOutput"), unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "copilot.lastOutput", ...localized("title", "finalOutput"), unit: "token", mode: "gauge", aggregation: "last" },
+			{ id: "copilot.turn.input", ...localized("title", "input"), unit: "token", mode: "cumulative", aggregation: "last" },
+			{ id: "copilot.turn.output", ...localized("title", "output"), unit: "token", mode: "cumulative", aggregation: "last" },
+			{ id: "copilot.turn.cached", ...localized("title", "cacheRead"), unit: "token", mode: "cumulative", aggregation: "last" },
+			{ id: "copilot.last.input", ...localized("title", "input"), unit: "token", mode: "gauge", aggregation: "last" },
+			{ id: "copilot.last.cached", ...localized("title", "cacheRead"), unit: "token", mode: "gauge", aggregation: "last" },
 		],
 		tracks: [{ id: "output", ...localized("title", "outputTokens"), type: "counter", metric: "tokens.output" },
 			{ id: "context", ...localized("title", "contextOutput"), type: "counter", metric: "copilot.contextOutput" }],
 	},
-});
+} satisfies ISourceDecoder;
+
+export default defineProduct(decoder, semantics, {
+	statusChange: ["before", "after"], relatedQuestion: ["summary"], relatedEdit: ["summary"],
+	proposalInPreviousRequest: ["summary"], cardInNextRequest: ["summary"], requiresExecutionEvidence: ["summary"],
+	missingStart: ["summary"], indexResponse: ["status"],
+}, [{ id: "vscode", required: false, purpose: { key: "vsCodeWorkbench" } }]);

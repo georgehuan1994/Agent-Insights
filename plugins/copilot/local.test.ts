@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { context, readPlugin } from "@agent-insights/testing";
-import plugin from "./index.js";
+import { decoder as plugin } from "./index.js";
 import { applyText } from "./edits.js";
 import { Replay } from "./replay.js";
 
@@ -114,7 +114,7 @@ test("模型工具别名与工作台卡片按名称和调用标识匹配，内�
 	assert.deepEqual(trace.diagnostics, []);
 });
 
-test("模型轮次只定位记录时点，读取提议沿用唯一卡片的计时及分次写入证据", async t => {
+test("模型轮次只定位记录时点，读取提议与唯一卡片分别保留回执和计时证据", async t => {
 	const { root, chat } = workspace(t);
 
 	// 整轮请求的起止和耗时都与工具不同，响应卡片的完成时间由后续操作单独写入
@@ -135,19 +135,19 @@ test("模型轮次只定位记录时点，读取提议沿用唯一卡片的计�
 		[11000, 11000, undefined, undefined], [17000, 17000, undefined, undefined],
 	]);
 
-	// 复用的区间只记录两个端点，提议原有输入和返回证据仍排在卡片计时前面
+	// 模型输入和返回不能附加卡片的计时证据，卡片则保留分次写入的物理位置
 	const tool = trace.entities.find(item => item.kind === "tool")!;
 	const proposal = trace.entities.find(item => item.kind === "copilot.toolCall")!;
 	assert.deepEqual([tool.start, tool.end, tool.duration], [12000, 12345, undefined]);
-	assert.deepEqual([proposal.start, proposal.end, proposal.duration], [tool.start, tool.end, undefined]);
-	assert.equal(proposal.attributes?.timingSource, "toolInvocationSerialized");
-	assert.equal(proposal.attributes?.timingEntity, tool.id);
+	assert.deepEqual([proposal.start, proposal.end, proposal.duration], [undefined, undefined, undefined]);
+	assert.equal(proposal.attributes?.timingSource, undefined);
+	assert.equal(proposal.attributes?.timingEntity, undefined);
 	assert.equal(proposal.attributes?.output, "return price;");
 	assert.deepEqual(proposal.evidence.map(ref => [ref.line, ref.pointer]), [
 		[2, "/v/0/result/metadata/toolCallRounds/0/toolCalls/0"],
 		[2, "/v/0/result/metadata/toolCallResults/read__vscode-7"],
-		[2, "/v/0/response/0/startedAt"], [3, "/v"],
 	]);
+	assert.deepEqual(tool.evidence.map(ref => [ref.line, ref.pointer]), [[2, "/v/0/response/0"], [3, "/v"]]);
 	assert.deepEqual(trace.measurements, []);
 	assert.deepEqual(trace.diagnostics, []);
 });
@@ -166,9 +166,9 @@ test("卡片缺失或时间无效时不借用请求时长，开始和完成同�
 	const { trace } = await readPlugin(plugin, root, entry);
 	const expected = [[undefined, undefined], [15, undefined], [undefined, 25], [40, undefined],
 		[undefined, undefined], [undefined, undefined], [60, 60]];
-	for (const kind of ["tool", "copilot.toolCall"]) {
-		assert.deepEqual(trace.entities.filter(item => item.kind === kind).map(item => [item.start, item.end]), expected);
-	}
+	assert.deepEqual(trace.entities.filter(item => item.kind === "tool").map(item => [item.start, item.end]), expected);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "copilot.toolCall").map(item => [item.start, item.end]),
+		expected.map(() => [undefined, undefined]));
 	assert.ok(trace.entities.filter(item => item.kind === "model").every(item => item.start === undefined && item.attributes?.roundTimestamp === undefined));
 	assert.ok(trace.entities.filter(item => item.kind === "copilot.toolCall" && item.start === undefined && item.end === undefined)
 		.every(item => !item.attributes?.timingSource && !item.attributes?.timingEntity && item.evidence.length === 1));
@@ -222,9 +222,10 @@ test("同号委派任务不一致或搜索参数已遮盖时，卡片不能借�
 	const { trace } = await readPlugin(plugin, root, entry);
 	const actual = trace.entities.filter(item => item.kind === "agent" || item.kind === "tool");
 	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
-	assert.deepEqual(actual.map(item => item.attributes?.output), [undefined, "结果 same", undefined, undefined]);
-	assert.deepEqual(proposals.map(item => item.attributes?.timingEntity), [undefined, actual[1]!.id, undefined, undefined]);
-	assert.deepEqual(proposals.map(item => item.start), [undefined, 100, undefined, undefined]);
+	assert.ok(actual.every(item => item.attributes?.output === undefined));
+	assert.equal(proposals[1]!.attributes?.output, "结果 same");
+	assert.ok(proposals.every(item => item.start === undefined && item.attributes?.timingEntity === undefined));
+	assert.equal(trace.relations.find(item => item.kind === "observes")?.from, actual[1]!.id);
 	assert.equal(trace.relations.filter(item => item.kind === "observes").length, 1);
 	assert.equal(trace.diagnostics.length, 3);
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
@@ -253,13 +254,16 @@ test("操作重放按最终数组计数，910 个响应片段、463 张卡片和
 	assert.equal(trace.entities.filter(item => item.kind === "copilot.toolCall").length, 169);
 	assert.equal(trace.relations.filter(item => item.kind === "observes").length, 169);
 
-	// 同一张卡片保留新旧两行证据，参数与结果来自唯一匹配的模型调用
+	// 同一张卡片保留新旧两行证据，参数与结果仅存在于唯一匹配的模型调用
 	const first = trace.entities.find(item => item.kind === "tool")!;
 	assert.equal(first.type, "observation");
 	assert.equal(first.attributes?.toolName, "copilot_readFile");
 	assert.deepEqual(first.evidence.map(item => item.line), [4, 3]);
-	assert.equal(first.attributes?.output, "first result");
-	assert.equal(first.attributes?.path, "file-0");
+	assert.equal(first.attributes?.output, undefined);
+	assert.equal(first.attributes?.path, undefined);
+	const proposal = trace.entities.find(item => item.kind === "copilot.toolCall")!;
+	assert.equal(proposal.attributes?.output, "first result");
+	assert.equal(proposal.attributes?.path, "file-0");
 });
 
 test("同一命令两次运行，按重写后卡片保留先失败后成功及交错的子代理归属", async t => {
@@ -324,7 +328,8 @@ test("请求基线、两次游标边界及撤销停止点，内容按原始字�
 		assert.equal(trace.artifacts.length, 1);
 		assert.equal(trace.entities.find(item => item.kind === "copilot.fileBaseline")?.attributes?.epoch, 2);
 		assert.equal(trace.entities.find(item => item.attributes?.sourceType === "recentSnapshot")?.attributes?.reviewStatus, "已修改，待审阅");
-		assert.equal(trace.revisions.length, 3);
+		assert.equal(trace.revisions.length, 4);
+		assert.equal(trace.revisions.find(item => item.epoch === 2)?.after, before);
 		const change = trace.revisions.find(item => item.epoch === 3)!;
 		assert.deepEqual([change.before, change.after, change.active, change.checkpoint], [before, after, cursor === 5, "cp-2"]);
 		assert.equal(trace.revisions.at(-1)?.after, after);
@@ -600,7 +605,7 @@ test("受保护的 Markdown 外层或内层均不能借行内引用进入主线�
 	assert.equal(trace.entities.filter(e => e.evidence[0]?.masked).length, 4);
 });
 
-test("模型提议只为一致的卡片补参数，保留确认、命令展示和输出来源", async t => {
+test("模型提议仅关联一致的卡片，分别保留参数、确认、命令展示和输出来源", async t => {
 	const { root, chat } = workspace(t);
 	const read = { kind: "toolInvocationSerialized", toolId: "copilot_readFile", toolCallId: "read", isComplete: true };
 	const file = { filePath: "src/price.ts", startLine: 1, endLine: 40 };
@@ -619,9 +624,12 @@ test("模型提议只为一致的卡片补参数，保留确认、命令展示�
 	const { trace } = await readPlugin(plugin, root, entry);
 	const [matched, conflict, hint] = trace.entities.filter(item => item.kind === "tool");
 	assert.equal(matched!.attributes?.displayName, "读取文件");
-	assert.equal(matched!.attributes?.preview, "src/price.ts");
-	assert.deepEqual(matched!.previewMessages?.[0]?.args, { start: 1, end: 40 });
-	assert.equal(matched!.attributes?.inputSource, "模型工具提议");
+	const proposal = trace.entities.find(item => item.kind === "copilot.toolCall")!;
+	assert.equal(matched!.attributes?.preview, undefined);
+	assert.equal(matched!.attributes?.inputSource, undefined);
+	assert.equal(proposal.attributes?.preview, "src/price.ts");
+	assert.deepEqual(proposal.previewMessages?.[0]?.args, { start: 1, end: 40 });
+	assert.equal(proposal.attributes?.inputSource, "模型工具提议");
 	assert.equal(matched!.outcome, "unknown");
 	assert.equal(conflict!.attributes?.preview, "src/price.ts");
 	assert.deepEqual(conflict!.previewMessages?.[0]?.args, { start: 1, end: 30 });
@@ -667,7 +675,8 @@ test("超长凭据和受保护的工具字段不会出现在本地活动及证�
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
 	const { trace } = await readPlugin(plugin, root, entry);
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
-	const tool = trace.entities.find(item => item.kind === "tool")!;
+	const tool = trace.entities.find(item => item.kind === "copilot.toolCall")!;
+	assert.equal(trace.entities.find(item => item.kind === "tool")?.attributes?.output, undefined);
 	assert.equal(tool.attributes!.preview, "shippingFee · src/**/*.ts");
 	assert.equal(tool.attributes!.isRegexp, false);
 	assert.equal(tool.attributes!.output, "src/price.ts");

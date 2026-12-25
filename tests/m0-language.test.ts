@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { activeLanguages, languageProjection, languages, manageLanguage } from "../apps/cli/settings.ts";
 import { pluginText, selectPlugin, w } from "../apps/workbench/messages.ts";
 import { getLocale, setLanguagePacks, setLocale } from "../packages/i18n/index.ts";
-import claude from "../plugins/claude-code/index.ts";
+import { decoder as claude } from "../plugins/claude-code/index.ts";
 
 test("M4 G19 同地区离线补译保留原包，错误占位符逐键回退且不能改写原文件确认", async t => {
 	const root = mkdtempSync(join(tmpdir(), "ainsights-m0-lang-"));

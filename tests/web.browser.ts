@@ -99,15 +99,17 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	await chat.locator('.process-activity[data-child="false"]').filter({ hasText: "captures/Dock/1842.json" }).click();
 	await detail.locator('.inspector-code[data-kind="json"]').filter({ hasText: "prevViewSize" }).waitFor();
 
-	// 文档中的跨字段查询在事件页显示请求和回执，回车只跳到这一对的结果
+	// 跨字段查询分别命中请求和回执，合并行仍能定位到两个不同端点
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
 	const query = page.locator("#query");
 	const count = page.locator(".match-count");
 	await query.fill("command:python3 output:-320");
-	await count.filter({ hasText: /^1$/ }).waitFor();
+	await count.filter({ hasText: /^2$/ }).waitFor();
 	const hits = page.locator(".event[data-search=hit]");
 	await hits.last().filter({ hasText: "-320" }).waitFor();
 	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["python3", "-320"]);
+	await query.press("Enter");
+	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
 	await query.press("Enter");
 	await hits.last().and(page.locator("[aria-selected=true]")).waitFor();
 	await detail.locator(".block[open]").filter({ hasText: /\[\s*-320,\s*-180\s*\]/ }).first().waitFor();
@@ -132,6 +134,8 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 		await row.click();
 		await row.and(page.locator('[aria-current="true"]')).waitFor();
 		await selected.waitFor();
+		// Codex 的输出只存在于独立回执中，必须能从请求导航到原始返回端
+		if (title === "回滚后角色位置跳变") await detail.locator('[data-endpoint="receipt"]').click();
 		await detail.locator(".inspector-code").filter({ hasText: evidence }).first().waitFor();
 	}
 
@@ -139,7 +143,18 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	await page.getByRole("tab", { name: "证据", exact: true }).click();
 	await detail.locator(".proof-address").filter({ hasText: "chatSessions/" }).waitFor();
 	await page.getByRole("tab", { name: "文件", exact: true }).click();
-	await page.locator("#events").getByText(/Usage::Roughness/).first().waitFor();
+
+	// v1 是请求开始前的源码，v2 才是生效的修改。基线可独立查看，不能把改动写回基线
+	const versions = page.locator("#events .file-content");
+	await versions.getByText("v1", { exact: true }).click();
+	await versions.getByRole("radio", { name: "修改后", exact: true }).click();
+	await versions.getByText(/Usage::Normal \? RGBA8_UNorm/).first().waitFor();
+	assert.doesNotMatch(await versions.innerText(), /Usage::Roughness/);
+	await versions.getByText("v2", { exact: true }).click();
+	await versions.getByText(/Usage::Roughness/).first().waitFor();
+	await versions.getByRole("radio", { name: "差异", exact: true }).click();
+	await versions.getByText(/Usage::Normal \? RGBA8_UNorm/).first().waitFor();
+	await versions.getByText(/Usage::Roughness/).first().waitFor();
 
 	// 旧链接仍要回到原来选中的活动
 	await page.goto("about:blank");
@@ -155,6 +170,7 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	assert.equal(await page.getByRole("button", { name: "管理语言包" }).count(), 0);
 	await sessions.filter({ hasText: "回滚后角色位置跳变" }).click();
 	await page.getByRole("tab", { name: "会话分析", selected: true }).waitFor();
+	await detail.locator('[data-endpoint="receipt"]').click();
 	await detail.locator(".inspector-code").filter({ hasText: "correction=+100 mm" }).first().waitFor();
 	assert.deepEqual(errors, []);
 });
@@ -1904,7 +1920,7 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 		db.close();
 	}
 
-	// 同一等待状态写入两次，随后恢复。工具范围来自唯一匹配的提议，命令和代理没有独立计时
+	// 同一等待状态写入两次，随后恢复。工具范围仅出现在模型提议，命令和代理没有独立计时
 	const request = { requestId: "r1", timestamp: start, modelState: { value: 0 }, message: { text: "核对价格" }, response: [], promptTokens: 120,
 		variableData: { variables: [{ kind: "image", isPasted: true, name: "private-image", value: "private-content" }] } };
 	const uri = "file:///d:/src/price.ts";
@@ -1988,9 +2004,15 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	await page.getByRole("tab", { name: "详情", exact: true }).click();
 	await page.getByRole("treeitem").filter({ hasText: "mcpServersStarting" }).click();
 	await detail.locator("h2").filter({ hasText: "正在启动 MCP 服务器" }).waitFor();
+
+	// 卡片带有 63 毫秒的计时，提议带有行号范围。推断关系不能复制任一侧的属性
 	await page.getByRole("treeitem").filter({ hasText: "copilot_readFile" }).click();
+	await detail.getByText("63 ms", { exact: true }).first().waitFor();
+	assert.doesNotMatch(await detail.innerText(), /第 1–40 行|模型工具提议/);
+	await page.getByRole("treeitem").filter({ hasText: "read_file" }).click();
 	await detail.locator(".context-preview").filter({ hasText: "src/price.ts · 第 1–40 行" }).waitFor();
 	assert.match(await detail.innerText(), /模型工具提议/);
+	assert.doesNotMatch(await detail.innerText(), /63 ms/);
 	assert.doesNotMatch(await page.locator("#events").innerText(), /未发送的草稿|private-image|private-content|private-answer/);
 
 	// 队列变化只保留数量与投递方式，重写后的提问仍能反查首次出现位置
@@ -2025,13 +2047,15 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	const tracks = page.frameLocator('iframe[title="执行轨道"]').locator("aside");
 	for (const label of ["观察", "工具", "命令", "代理", "事件"]) await tracks.getByText(label, { exact: true }).waitFor();
 
-	// 文件证据仍能打开，切换版本后不能将遮盖占位符当作正文或生成补丁
+	// V3 将请求基线单独保留为 v1。v2、v3 是两次修改，不得把遮盖占位符当作正文或生成补丁
 	await page.getByRole("tab", { name: "文件", exact: true }).click();
 	const files = page.locator(".file-content");
+	await files.getByText("v1", { exact: true }).waitFor();
+	await files.getByText("v2", { exact: true }).click();
 	await files.getByText(/文件内容已遮盖，无法比较差异/).waitFor();
 	await page.getByRole("radio", { name: "修改前", exact: true }).click();
 	await files.getByText("原价", { exact: true }).waitFor();
-	await files.getByText("v2", { exact: true }).click();
+	await files.getByText("v3", { exact: true }).click();
 	await files.getByText("此版本的文件内容已遮盖。", { exact: true }).waitFor();
 	await page.getByRole("radio", { name: "差异", exact: true }).click();
 	await files.getByText(/文件内容已遮盖，无法比较差异/).waitFor();
@@ -2075,13 +2099,15 @@ test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型�
 	const mark = frame.locator("#overlays .mark");
 	const zoom = page.getByRole("button", { name: "放大", exact: true });
 
-	// 模型没有独立耗时，工具提议有可追溯的卡片计时
+	// 唯一有计时的对象是宿主工具卡片，模型轮次和提议均无独立耗时
 	await model.click();
 	await page.locator("#detail").getByText("记录时间", { exact: true }).waitFor();
 	assert.equal(await model.locator('[data-column="duration"]').innerText(), "—");
-	assert.equal(await proposal.locator('[data-column="duration"]').innerText(), "63 ms");
-	assert.equal(await proposal.locator('[data-column="start"]').innerText(),
-		await page.getByRole("treeitem").filter({ hasText: "读取配置" }).locator('[data-column="start"]').innerText());
+	const observed = page.getByRole("treeitem").filter({ hasText: "读取配置" });
+	assert.equal(await proposal.locator('[data-column="duration"]').innerText(), "—");
+	assert.equal(await proposal.locator('[data-column="start"]').innerText(), "—");
+	assert.equal(await observed.locator('[data-column="duration"]').innerText(), "63 ms");
+	assert.match(await observed.locator('[data-column="start"]').innerText(), /:12\.000$/);
 
 	// 只采样 60% 附近的密集轮次，避开相邻轨道 70% 处的工具柱，以行间空隙扣除竖直网格线
 	const track = await frame.locator("aside").getByText("模型", { exact: true }).boundingBox();
@@ -2105,8 +2131,8 @@ test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型�
 	// 标记与定位线相距一秒，比较平移前后这一秒在可见窗口中的占比
 	const before = await mark.evaluate(el => parseFloat((el as HTMLElement).style.left));
 	assert.ok(before > 80 && before < 90);
-	await proposal.click();
-	await page.locator("#detail").getByText("关联的 VS Code 工具调用").waitFor();
+	await observed.click();
+	await page.locator("#detail").getByText("63 ms", { exact: true }).first().waitFor();
 	const position = await current.evaluate(el => parseFloat((el as HTMLElement).style.left));
 	const after = await mark.evaluate(el => parseFloat((el as HTMLElement).style.left));
 	assert.ok(position > 47 && position < 50);
@@ -2117,7 +2143,7 @@ test("从 Copilot 事件定位时间轴时保留缩放，工具卡片和模型�
 	for(let i = 0; i < 3; i++) await zoom.click();
 	await current.waitFor({ state: "detached" });
 	await page.getByRole("button", { name: "收起时间轴" }).click();
-	await proposal.click();
+	await observed.click();
 	await page.getByRole("button", { name: "收起时间轴" }).waitFor();
 	assert.equal(await current.evaluate(el => parseFloat((el as HTMLElement).style.left)), position);
 

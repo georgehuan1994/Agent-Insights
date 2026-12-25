@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import plugin from "../plugins/codex/index.ts";
+import { decoder as plugin } from "../plugins/codex/index.ts";
 import { codexBranch, codexBranchId, codexMessages, codexPatch, codexPolling, codexRead, codexScript, codexShell } from "./fixtures/m0/codex.ts";
 import { replayFixture } from "./m0-replay.ts";
 
@@ -23,10 +23,10 @@ test("M0 Codex X1 / G15 · 读取请求与独立执行的同文命令落在不�
 	assert.deepEqual([request.peerId, result.peerId, execution.peerId], [result.id, request.id, undefined]);
 	assert.equal(trace.relations.some(r => r.kind === "reads"), false);
 
-	// 基线只生成通用动作，V3 应让三个查询都能找到原请求，不能因此新增已确认读取
+	// 共用静态语法识别读取意图，原始解码器查询仍沿用各自字段，正式 V3 的联合查询另测
 	assert.equal(request.activity?.command?.preview, cmd);
 	assert.equal(request.activity?.command?.agent, undefined);
-	assert.deepEqual(request.activity?.command?.steps.map(step => step.action.kind), ["run"]);
+	assert.deepEqual(request.activity?.command?.steps.map(step => step.action.kind), ["read"]);
 	assert.deepEqual((await page("input:demo.ts")).items.map(row => row.id), [request.id]);
 	assert.deepEqual((await page("command:demo.ts")).items.map(row => row.id), [execution.id]);
 	assert.equal((await page("file:demo.ts")).total, 0);
@@ -74,7 +74,7 @@ test("M0 Codex X2 / G05 · exec 脚本缺少摘要，两个无直接键的命令
 	}
 });
 
-test("M0 Codex X3 / G11 · 同一段历史中的无归属请求进入当前线程，显式执行与文件被过滤", async t => {
+test("M0 Codex X3 / G11 · 同一段历史中的请求、执行与修改均保留原始线程和物理证据", async t => {
 	const { trace, sessions, page } = await replayFixture(t, plugin, codexBranch, codexBranchId);
 	const original = sessions.find(s => s.id !== codexBranchId)!;
 	const base = original.entries[0]!.resource!;
@@ -88,12 +88,13 @@ test("M0 Codex X3 / G11 · 同一段历史中的无归属请求进入当前线�
 	// V3 默认仅计 current，before 及相同物理段的命令和修订应作为继承历史统一查看
 	const requests = trace.entities.filter(e => e.kind === "tool");
 	assert.deepEqual(requests.map(e => [e.attributes?.callId, e.actor, e.evidence[0]?.path]), [
-		["before", codexBranchId, base], ["current", codexBranchId, current]
+		["before", original.id, base], ["current", codexBranchId, current]
 	]);
 	assert.deepEqual((await page("type:tool")).items.map(r => r.id), requests.map(e => e.id));
-	assert.deepEqual(trace.diagnostics.flatMap(d => d.evidence?.filter(ref => ref.path === base).map(ref => ref.line) ?? []), [4, 5]);
-	assert.deepEqual(trace.entities.filter(e => e.kind === "command").map(e => e.attributes?.itemId), ["current-command"]);
-	assert.equal(trace.revisions.length, 0);
+	assert.deepEqual(trace.diagnostics.flatMap(d => d.evidence?.filter(ref => ref.path === base).map(ref => ref.line) ?? []), []);
+	assert.deepEqual(trace.entities.filter(e => e.kind === "command").map(e => [e.attributes?.itemId, e.actor]),
+		[["base-command", original.id], ["current-command", codexBranchId]]);
+	assert.deepEqual(trace.revisions.map(v => [v.artifact, v.evidence?.[0]?.line]), [["base.ts", 5]]);
 });
 
 test("M0 Codex X4 / G12 · 已确认的双写合并两份证据，单侧缺 ID 与真实重复提交分别保留", async t => {

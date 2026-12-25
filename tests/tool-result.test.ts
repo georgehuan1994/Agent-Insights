@@ -11,7 +11,7 @@ import { IndexStore, publish } from "../packages/engine/index-store.ts";
 import type { IRow } from "../packages/engine/protocol.ts";
 import { Workspace } from "../packages/engine/workspace.ts";
 import { getLocale, setLocale } from "../packages/i18n/index.ts";
-import claude from "../plugins/claude-code/index.ts";
+import { decoder as claude } from "../plugins/claude-code/index.ts";
 import { localized } from "../plugins/claude-code/translations.ts";
 
 test("单列和分栏标题各显示一次工具名，翻译操作用途时保留专属回执标题", t => {

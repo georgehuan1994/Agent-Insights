@@ -45,7 +45,10 @@ function contentVersion(trace: TTrace | TStagedTrace, plugin: IPlugin | IPluginV
 		hash.update(key).update("\n");
 		for (const [n, row] of rows.entries()) {
 			if (n % 256 === 0) budget.sample();
-			hash.update(JSON.stringify(row)).update("\n");
+			// 证据版本仅用于读边界核验，重写相同内容或追加无关记录不改变所选会话
+			hash.update(JSON.stringify(row, function (key, value) {
+				return key === "resourceVersion" && this.path && this.root ? undefined : value;
+			})).update("\n");
 		}
 	}
 	return hash.digest("hex");
@@ -59,9 +62,11 @@ function contentVersion(trace: TTrace | TStagedTrace, plugin: IPlugin | IPluginV
  * @param budget 当前任务的资源预算和暂存文件
  */
 async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budget: BuildBudget): Promise<IReport> {
+	// 命名根可被宿主单独授权，默认根缺失时仍需交给上下文核验
+	const fallback = job.fallbackRoot && job.roots?.[job.fallbackRoot];
 	const report: IReport = {
 		meta: manifestV2(plugin), sessions: [], stamps: new Map(), count: 0,
-		missing: !!plugin.source && !job.input && !existsSync(job.root),
+		missing: !!plugin.source && !job.input && !existsSync(job.root) && !(fallback && existsSync(fallback)),
 	};
 	if (job.metadataOnly || report.missing) return report;
 	if (job.input) {
@@ -76,8 +81,9 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 	}
 
 	let checkpoint = 0;
-	const options = { root: job.root, roots: job.roots, signal, stamps: report.stamps,
+	const options = { root: job.root, roots: job.roots, fallbackRoot: job.fallbackRoot, signal, stamps: report.stamps,
 		retain: budget.append.bind(budget),
+		stage: budget.stageEntity.bind(budget),
 		/**
 		 * 在小批次间合并让出事件循环的请求，避免每条记录触发一次 IPC
 		 * @param stage 当前读取阶段

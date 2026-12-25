@@ -158,6 +158,9 @@ function match(row: IEndpoint, fact: TFact, entity: IEntityV2, term: ISearchTerm
 	const action = fact.action;
 	const result = "result" in fact ? fact.result : undefined;
 	const paths = (action?.targets ?? []).flatMap(item => [item.value, item.artifact && files.get(item.artifact)]);
+	const steps = action?.command?.analysis?.steps ?? [];
+	const intents = steps.flatMap(step => [step.kind, step.operation]);
+	const patterns = [action?.pattern, action?.glob, ...steps.flatMap(step => [step.pattern, step.glob])];
 	if (fact.role === "effect") {
 		paths.push(files.get(fact.artifact) ?? fact.artifact);
 		if (fact.previousArtifact) paths.push(files.get(fact.previousArtifact) ?? fact.previousArtifact);
@@ -185,13 +188,16 @@ function match(row: IEndpoint, fact: TFact, entity: IEntityV2, term: ISearchTerm
 		case "agent": candidates = [entity.actor]; break;
 		case "type": return exact(entity.kind) ?? exact(entity.type);
 		case "file": candidates = paths; break;
-		case "intent": candidates = fact.role === "invocation" || fact.role === "proposal" ? [action?.kind, ...paths] : []; break;
+		case "intent": candidates = fact.role === "invocation" || fact.role === "proposal" ? [action?.kind, ...intents, ...paths] : []; break;
+		case "step": candidates = intents; break;
+		case "pattern": candidates = patterns; break;
+		case "exitcode": return result?.exitCode === undefined ? undefined : exact(String(result.exitCode));
 		case "input": candidates = [action?.input]; break;
 		case "command": candidates = [action?.command?.raw]; break;
 		case "script": candidates = [action?.script?.raw]; break;
 		case "output": candidates = [result?.output]; break;
 		case "tool": candidates = [action?.nativeName]; break;
-		case undefined: candidates = [action?.nativeName, action?.input, action?.command?.raw, action?.script?.raw, result?.output, ...paths]; break;
+		case undefined: candidates = [action?.nativeName, action?.input, action?.command?.raw, action?.script?.raw, result?.output, ...paths, ...patterns, ...intents]; break;
 		default: return;
 	}
 	for (const text of candidates) {

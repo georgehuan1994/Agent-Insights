@@ -2,7 +2,7 @@
 
 [设计与验收](design-v3.md#plan) · [M0 样本](m0-baseline.md) · [M1 暂存协议](m1-contract.md) · [SDK](../../packages/sdk/index.ts)
 
-M2 打通一条 API 2 链路。用 [Claude 来源](../../plugins/claude-code/source-v2.ts) 读取 M0 的合成会话，再用一个未登记的插件 ID 重放相同输入。两者应得到相同的操作、关系、状态和查询命中。另有不依赖 Claude 解析器的内联与分离交付测试。当前发行插件仍用 API 1。
+M2 打通一条 API 2 链路。用 [Claude 来源](../../plugins/claude-code/index.ts) 读取 M0 的合成会话，再用一个未登记的插件 ID 重放相同输入。两者应得到相同的操作、关系、状态和查询命中。另有不依赖 Claude 解析器的内联与分离交付测试。M2 阶段的验证入口已在 [M5](m5-plugins.md) 并入正式来源。
 
 ## 1. 从证据到操作
 

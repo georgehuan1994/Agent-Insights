@@ -21,6 +21,9 @@ export interface IInstallation {
 	/** 用户逐项授权的附加根，键为声明中的逻辑名称 */
 	roots?: Record<string, string>;
 
+	/** 主目录缺失时可作为独立来源打开的已授权命名根 */
+	fallbackRoot?: string;
+
 	/** 安装清单声明的协议，未安装的内置或测试模块可直接核验运行时声明 */
 	apiVersion?: 1 | 2;
 

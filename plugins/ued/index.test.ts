@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { readPlugin } from "@agent-insights/testing";
 import { sampleHost } from "./fixture.js";
-import plugin from "./index.js";
+import { decoder as plugin } from "./index.js";
 
 /**
  * 创建本次测试专用的宿主数据目录

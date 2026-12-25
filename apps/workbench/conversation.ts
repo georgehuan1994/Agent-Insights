@@ -217,7 +217,9 @@ export function activityHeading(row: IRow): string | undefined {
 		const action = commandText(command);
 		const source = command.agent ? tr("web.agentDescription", "Agent 说明", "Agent description") : undefined;
 		const proposal = row.kind === "copilot.toolCall" ? tr("web.commandProposal", "提议", "Proposed") : undefined;
-		return [proposal, source, action].filter(Boolean).join(" · ");
+		const note = command.inferredPurpose && tr("web.inferredProposalPurpose", "提议用途（推断关联）{purpose}",
+			"Proposed purpose (inferred link) {purpose}", { purpose: command.inferredPurpose });
+		return [proposal, source, action, note].filter(Boolean).join(" · ");
 	}
 	if (!path && !pattern && !glob) return;
 

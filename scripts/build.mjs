@@ -62,7 +62,7 @@ const program = ts.createProgram(["packages/sdk/index.ts", "packages/testing/ind
 });
 const result = program.emit();
 if (result.emitSkipped || result.diagnostics.length) throw new Error("公开接口的类型声明生成失败");
-cpSync("packages/testing/dist/sdk/index.d.ts", "packages/sdk/dist/index.d.ts");
+cpSync("packages/testing/dist/sdk", "packages/sdk/dist", { recursive: true });
 writeFileSync("packages/testing/dist/index.d.ts", 'export * from "./testing/index.js";\n');
 
 await buildWorkbench(resolve("dist/web"));

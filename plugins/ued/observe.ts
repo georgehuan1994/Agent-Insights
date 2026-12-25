@@ -78,6 +78,17 @@ function updateTool(entity: IEntity, update: TFields): void {
 	attrs.input = update.rawInput ?? attrs.input;
 	attrs.output = update.rawOutput ?? meta.toolResponse ?? text(update.content) ?? attrs.output;
 	attrs.toolName = meta.toolName ?? update.name ?? attrs.toolName;
+	attrs.toolKind = update.kind ?? attrs.toolKind;
+	attrs.toolTitle = update.title ?? attrs.toolTitle;
+	if (Array.isArray(update.locations)) attrs.locations = update.locations.map(location => {
+		const { path, line } = fields(location);
+		return { path, line };
+	});
+
+	// 子工具借助父派发标识区分执行流，先后声明冲突时不能按最后一条覆盖
+	const parent = identifier(meta.parentToolUseId);
+	if (parent && attrs.parentToolUseId && attrs.parentToolUseId !== parent) attrs.parentConflict = true;
+	if (parent) attrs.parentToolUseId = parent;
 	attrs.command = fields(update.rawInput).command ?? attrs.command;
 	attrs.path = fields(meta.toolResponse).filePath ?? fields(update.rawInput).file_path ?? attrs.path;
 }
@@ -184,6 +195,7 @@ export function observe(trace: Required<ITraceBatch>, path: string, raw: string,
 			duration: reply && reply.type !== "Gap" ? reply.duration : frame.duration, outcome: outcome(update.status, reply),
 			text: event === "session/prompt" ? text(frame.data.prompt) : chunk,
 			attributes: { method: frame.method, session: frame.session, inner: frame.inner, toolCallId: frame.tool, messageId,
+				phaseStart: frame.phaseStart, innerLine: frame.innerLine,
 				channel: frame.channel, direction: frame.direction, input: permission ? frame.data.toolCall : undefined,
 				output: reply?.data, options: frame.data.options, used: update.used, size: update.size, candidate: frame.phaseCandidate },
 			evidence: reply ? [ref, evidence(path, reply)] : [ref],
@@ -193,10 +205,12 @@ export function observe(trace: Required<ITraceBatch>, path: string, raw: string,
 			trace.measurements.push({ metric: "context.tokens", mode: "gauge", value: update.used, unit: "token",
 				scope: actor + "/" + scope, subject: id, evidence: [ref] });
 		}
-		if (call || event === "tool_call_update") report(trace, entity, update, ref);
-		if (call) {
+		// 缺少唯一声明的更新仍是一次可追溯的宿主观察，不能反向登记为后续更新的声明
+		const card = call || event === "tool_call_update";
+		if (card) {
+			report(trace, entity, update, ref);
 			updateTool(entity, update);
-			if (frame.tool) {
+			if (call && frame.tool) {
 				declarations.push(entity);
 				tools.set(key, declarations);
 			}
@@ -204,7 +218,7 @@ export function observe(trace: Required<ITraceBatch>, path: string, raw: string,
 		if (merge) messages.set(messageKey, entity);
 
 		// 一条 Codex 通知可以引用执行项或函数调用，不能把没有标识的更新猜配给原生执行
-		if (scope && frame.tool && (call || permission)) {
+		if (scope && frame.tool && (card || permission)) {
 			const names = frame.backend === "codex" ? ["codex.item", "codex.tool"] : ["claude.tool"];
 			entity.keys = names.map(namespace => ({ namespace, scope, value: frame.tool! }));
 		} else if (scope && messageId && (assistant || user)) {

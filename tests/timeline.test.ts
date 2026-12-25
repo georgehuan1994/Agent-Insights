@@ -10,7 +10,7 @@ import { summarize } from "../apps/workbench/measurements.ts";
 import { axisFor, tracks } from "../apps/workbench/timeline-data.ts";
 import { IndexStore, publish } from "../packages/engine/index-store.ts";
 import type { IOverview, IRow } from "../packages/engine/protocol.ts";
-import claude from "../plugins/claude-code/index.ts";
+import { decoder as claude } from "../plugins/claude-code/index.ts";
 
 /**
  * 用合成记录构造与工作台相同的摘要索引

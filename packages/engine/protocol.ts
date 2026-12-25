@@ -131,6 +131,24 @@ export interface IActivitySummary {
 
 /** 摘要视图，text 截断，attributes 仅含短标量 */
 export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
+	/** 插件标记的辅助性质，区别于展示组本身的成员集合 */
+	auxiliaryKind?: import("@agent-insights/sdk").IEntityV2["auxiliary"];
+
+	/** 原始记录的会话、轮次和历史边界 */
+	scope?: import("@agent-insights/sdk").IScope;
+
+	/** 本行属于当前历史的计数单位，同一角色按规范身份去重 */
+	units?: {
+		/** 独立的事实口径 */
+		role: "proposal" | "invocation" | "execution" | "observation";
+
+		/** 快照内的规范事实标识 */
+		id: string;
+
+		/** 仅观察端可提供候选提议，推断不能代替已确认的调用和执行 */
+		candidates?: string[];
+	}[];
+
 	/** 结构查询在此实体中实际命中的原始端点 */
 	hits?: IEndpoint[];
 

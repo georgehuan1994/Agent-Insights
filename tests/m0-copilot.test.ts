@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { operationOutline } from "../apps/workbench/event-search.ts";
 import { axisFor } from "../apps/workbench/timeline-data.ts";
-import copilot from "../plugins/copilot/index.ts";
+import { decoder as copilot } from "../plugins/copilot/index.ts";
 import { copilotFiles, copilotG08, copilotSdk, copilotTerminal, copilotV5 } from "./fixtures/m0/copilot.ts";
 import { replayFixture } from "./m0-replay.ts";
 
@@ -39,7 +39,7 @@ test("M0 Copilot V5 · 19 条提议和 17 张卡片在现有清单中分别占�
 	assert.equal(trace.revisions.length, 0);
 });
 
-test("M0 Copilot G08 · 完成卡片的输出来自推断关联，模型结果仍只有一份", async t => {
+test("M0 Copilot G08 · 完成卡片不借用模型结果，查询只命中一份真实来源", async t => {
 	const files = copilotG08();
 	const request = originalRequest(files, "g08");
 	const { trace, page } = await replayFixture(t, copilot, files);
@@ -59,14 +59,14 @@ test("M0 Copilot G08 · 完成卡片的输出来自推断关联，模型结果�
 		{ from: card.id, to: proposal.id, kind: "observes", confidence: "inferred" },
 	]);
 
-	// 基线把提议的参数和结果补入卡片，两条记录均能命中
-	// V3 只应索引真实持有结果的模型通道，P=1、模型 R=1、O=1，无法推算执行量
-	assert.equal(card.attributes?.output, "example_output_0");
-	assert.deepEqual((await page("input:demo.ts output:example_output_0")).items.map(row => row.id), [card.id, proposal.id]);
+	// V3 只索引真实持有结果的模型通道，推断关联不改变卡片的输入或输出
+	assert.equal(card.attributes?.output, undefined);
+	assert.equal(card.attributes?.input, undefined);
+	assert.deepEqual((await page("input:demo.ts output:example_output_0")).items.map(row => row.id), [proposal.id]);
 	assert.equal((await page("status:success")).total, 0);
 });
 
-test("M0 Copilot V3 · G07/G13 同文终端命令保留两次退出结果，独立计时未提取", async t => {
+test("M0 Copilot V3 · G07/G13 同文终端命令保留两次退出结果及独立计时", async t => {
 	const files = copilotTerminal();
 	const request = originalRequest(files, "v3");
 	const { trace, rows, page } = await replayFixture(t, copilot, files);
@@ -81,7 +81,7 @@ test("M0 Copilot V3 · G07/G13 同文终端命令保留两次退出结果，独�
 		assert.deepEqual(part.toolSpecificData.terminalCommandState, { exitCode: 1 - i, timestamp: 1700000000000 + i * 500, duration: 300 + i });
 		assert.equal(card.evidence[0]?.pointer, "/v/0/response/" + i);
 		assert.deepEqual([card.start, card.end, card.duration], [undefined, undefined, undefined]);
-		assert.equal(card.attributes?.terminalCommandState, undefined);
+		assert.deepEqual([card.attributes?.terminalTimestamp, card.attributes?.terminalDuration], [1700000000000 + i * 500, 300 + i]);
 	}
 	assert.equal(axisFor({ rows, byId: new Map(rows.map(row => [row.id, row])) }).name, "sequence");
 

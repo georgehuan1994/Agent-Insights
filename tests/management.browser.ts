@@ -101,7 +101,7 @@ test("管理中心在真实浏览器中上传、授权、卸载、恢复、切�
 	await button("Marketplace").click();
 	await panel.getByRole("searchbox").fill("日本語");
 	await panel.locator("article").filter({ hasText: "日本語" }).getByText("Install", { exact: true }).click();
-	await panel.getByText(/Installed · 0\.2\.0/).waitFor();
+	await panel.getByText(/Installed · 0\.2\.1/).waitFor();
 	await button("Languages").click();
 	assert.equal(await panel.getByRole("combobox").count(), 0);
 

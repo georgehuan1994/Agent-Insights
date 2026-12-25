@@ -69,6 +69,11 @@ export const tokenCount = { format: number };
 export const quantities = {
 	activities: ["项活动", "activity", "activities"],
 	operations: ["次操作", "operation", "operations"],
+	proposal: ["条提议", "proposal", "proposals"],
+	invocation: ["次调用", "invocation", "invocations"],
+	execution: ["次执行", "execution", "executions"],
+	observation: ["条观察", "observation", "observations"],
+	inferredPairs: ["对推断关联", "inferred pair", "inferred pairs"],
 	actors: ["位执行者", "actor", "actors"],
 	issues: ["项异常", "issue", "issues"],
 	issuesGrouped: ["次异常", "issue", "issues"],

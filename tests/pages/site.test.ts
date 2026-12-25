@@ -381,6 +381,8 @@ test("静态工作台按需打开 12 段会话，支持关联往返、刷新、�
 		await detail.locator(".inspector-code").first().waitFor();
 		const text = cases.get(title);
 		if (text) {
+			// Codex 的命令返回由独立回执承载，离线快照也必须能从请求定位到它
+			if (title === "回滚后角色位置跳变") await detail.locator('[data-endpoint="receipt"]').click();
 			await detail.locator(".inspector-code").filter({ hasText: text }).first().waitFor();
 			cases.delete(title);
 		}
@@ -393,7 +395,11 @@ test("静态工作台按需打开 12 段会话，支持关联往返、刷新、�
 	await sessions.filter({ hasText: "粗糙度贴图导入后偏暗" }).click();
 	await detail.locator(".inspector-code").filter({ hasText: "0.21586" }).first().waitFor();
 	await page.getByRole("tab", { name: "文件", exact: true }).click();
-	await page.locator("#events").getByText(/Usage::Roughness/).first().waitFor();
+	// 明确选择写入后的版本，区分 V3 首个基线与后续实际修改
+	const versions = page.locator("#events .file-content");
+	await versions.getByText("v1", { exact: true }).waitFor();
+	await versions.getByText("v2", { exact: true }).click();
+	await versions.getByText(/Usage::Roughness/).first().waitFor();
 	assert.equal(page.workers().length, 1);
 });
 
@@ -411,9 +417,14 @@ test("两个原生组件独立搜索、展开、跳转和还原，手机上也�
 	const history = await page.evaluate(() => window.history.length);
 	const preferences = await page.evaluate(() => Object.entries(localStorage));
 	assert.equal(await query.inputValue(), "command:python3 output:-320");
-	assert.equal(await count.innerText(), "1");
+
+	// 教学链接默认选中第二个命中端点，逐次切换应能单独查看请求与回执
+	assert.equal(await count.innerText(), "2 / 2");
 	assert.deepEqual(await hits.locator(".match-excerpt mark").allTextContents(), ["python3", "-320"]);
 	await query.press("Enter");
+	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
+	await query.press("Enter");
+	await count.filter({ hasText: /^2 \/ 2$/ }).waitFor();
 	await hits.last().and(search.locator("[aria-selected=true]")).waitFor();
 	await inspect.click();
 	const dialog = search.getByRole("dialog");

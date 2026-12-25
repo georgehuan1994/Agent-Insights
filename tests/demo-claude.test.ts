@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { readPlugin } from "@agent-insights/testing";
-import claude from "../plugins/claude-code/index.ts";
-import ued from "../plugins/ued/index.ts";
+import { decoder as claude } from "../plugins/claude-code/index.ts";
+import { decoder as ued } from "../plugins/ued/index.ts";
 
 const { writeClaude, writeUed } = await import(new URL("../examples/demo/claude.mjs", import.meta.url).href);
 

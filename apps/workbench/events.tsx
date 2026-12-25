@@ -969,14 +969,28 @@ export function Browser(props: Omit<IView, "rows"> & {
 	const issueCount = data.page?.issues ?? bad.length;
 	const issueLabel = data.page ? quantity("issues", issueCount) : failures.label;
 	const hits = useMemo(() => new Set(rows.map(row => row.id)), [rows]);
-	// 日常浏览只统计发起的工具、命令和文件操作，查询时沿用原始命中数及导航位置
+	// 每个口径在当前可见范围独立去重，不能累加提议、调用和卡片推算操作总数
 	const countOperations = !data.page && at.view === "events" && at.eventMode === "operations" && !at.query.trim();
 	const operations = useMemo(() => {
-		if (!countOperations) return 0;
+		if (!countOperations) return;
+		if (rows.some(row => row.units)) {
+			const ids = { proposal: new Set<string>(), invocation: new Set<string>(), execution: new Set<string>(), observation: new Set<string>(),
+				inferredPairs: new Set<string>() };
+			for (const row of rows) for (const unit of row.units ?? []) ids[unit.role].add(unit.id);
+
+			// 两端都在当前范围时才展示候选对数，过滤与折叠不能把候选转为执行
+			for (const row of rows) for (const unit of row.units ?? []) for (const id of unit.candidates ?? []) {
+				if (ids.proposal.has(id)) ids.inferredPairs.add(JSON.stringify([unit.id, id]));
+			}
+			return ids;
+		}
 		let count = 0;
-		for (const row of rows) if (row.kind === "tool" || row.kind === "command" || row.kind === "file" || row.kind === "copilot.toolCall") count++;
+		for (const row of rows) if (row.kind === "tool" || row.kind === "command" || row.kind === "file") count++;
 		return count;
 	}, [countOperations, rows]);
+	const units = typeof operations === "object" ? (["proposal", "invocation", "execution", "observation", "inferredPairs"] as const)
+		.flatMap(key => operations[key].size ? [quantity(key, operations[key].size)] : []).join(" · ")
+		: operations ? quantity("operations", operations) : "";
 	const search = useMemo<ISearchContext | undefined>(() => {
 		if (!at.search || !matches) return;
 		const visible = rows.length === matches.size ? matches : new Map(rows.map(row => [row.id, matches.get(row.id)!]));
@@ -1092,7 +1106,7 @@ export function Browser(props: Omit<IView, "rows"> & {
 				</div>
 				<datalist id="syntax">{targets.map(v => <option key={v} value={v}/>)}</datalist>
 				<small className="mono match-count" title={operations ? quantity("records", rows.length) : w("matchesInScope")} role="status">
-					{searching ? "…" : operations ? quantity("operations", operations) : <>
+					{searching ? "…" : units || <>
 					{search && navigation.length > 1 && currentMatch >= 0 && ((data.page?.offset ?? 0) + currentMatch + 1).toLocaleString(getLocale()) + " / "}
 					{(data.page?.total ?? navigation.length).toLocaleString(getLocale())}
 					</>}

@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { DemoReader } from "../../apps/workbench/static/reader.js";
 import type { IDemoManifest } from "../../apps/workbench/static/protocol.js";
-import { withDemo } from "../../scripts/export-demo.js";
+import { publicDatabase, withDemo } from "../../scripts/export-demo.js";
 
 const directory = "apps/site/dist/demo/data";
 
@@ -60,7 +60,11 @@ test("公开数据仅包含合成会话，换目录后仍可复用教学链接",
 			const db = new DatabaseSync(path, { readOnly: true });
 			try {
 				const names = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row => row.name);
-				assert.deepEqual(names, ["activity", "file_state", "overview", "related", "revision", "usage"]);
+				assert.deepEqual(names, ["activity", "endpoints_v2", "file_state", "overview", "records_v2", "related", "revision", "search_v2", "usage"]);
+				assert.equal(db.prepare("SELECT count(*) AS n FROM records_v2 WHERE collection!='artifacts'").get()!.n, 0);
+				const privateKeys = db.prepare(`SELECT count(*) AS n FROM search_v2, json_each(search_v2.body, '$.rows') AS item
+					WHERE json_type(item.value, '$.fact.identity') IS NOT NULL OR json_type(item.value, '$.entity.scope') IS NOT NULL`);
+				assert.equal(privateKeys.get()!.n, 0);
 				for (const scene of Object.values(first.scenes).filter(s => s.entry === snapshot.entry)) {
 					assert.ok(db.prepare("SELECT 1 FROM activity WHERE id=?").get(scene.entity));
 				}
@@ -74,15 +78,17 @@ test("公开数据仅包含合成会话，换目录后仍可复用教学链接",
 test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件、前后状态及关联一致", async () => {
 	const published = manifest(directory);
 	await withDemo(async (workspace, sources) => {
-		const byEntry = new Map(sources.map(s => [s.cached.snap.entry, s.snapshot.entry]));
-		for (const { cached, snapshot } of sources) {
+		const byEntry = new Map(sources.map(s => [s.cached.snap.entry, s]));
+		for (const source of sources) {
+			const { cached, snapshot } = source;
 			const snap = published.snapshots.find(row => row.entry === snapshot.entry);
 			assert.ok(snap);
-			const bytes = readFileSync(join(directory, snap.digest + ".sqlite"));
-			const reader = await DemoReader.open(new Uint8Array(bytes));
+
+			// 每次生成的文件身份不同，签名证据与锚点必须在同一次实际发布内逐字段比较
+			const reader = await DemoReader.open(new Uint8Array(publicDatabase(workspace, source, byEntry)));
 
 			try {
-				// 逐条核对 12 段会话及宿主记录，第二次解析的私有快照键按公开入口重新匹配
+				// 逐条核对 12 段会话及宿主记录，同时确认部署库与重新生成的事件顺序一致
 				const summary = workspace.summary(cached);
 				assert.equal(summary.pending, false);
 				assert.deepEqual(reader.summary(), summary);
@@ -90,18 +96,24 @@ test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件�
 				const rows = await cached.store.page("", 0, snap.count);
 				assert.deepEqual(await reader.page("", 0, snap.count), rows);
 				assert.equal(rows.total, snap.count);
+				const deployed = new DatabaseSync(join(directory, snap.digest + ".sqlite"), { readOnly: true });
+				try {
+					assert.deepEqual(deployed.prepare("SELECT id FROM activity ORDER BY n").all().map(row => row.id), rows.items.map(row => row.id));
+				} finally {
+					deployed.close();
+				}
 				for (const row of rows.items) {
 					const local = workspace.inspect(cached, row.id, false)!;
 					assert.equal(local.pending, false);
 					local.related = local.related.map(peer => {
-						const target = published.snapshots.find(item => item.entry === byEntry.get(peer.entry))!;
+						const target = byEntry.get(peer.entry)!.snapshot;
 						return { ...peer, entry: target.entry, snapshot: target.id };
 					});
 					assert.deepEqual(reader.inspect(row.id, false), local, row.id);
 					assert.deepEqual(reader.state(local.entity, true), cached.store.state(local.entity, true), row.id);
 				}
 
-				// 组合查询跨页时双方指向回执，其他调用的输入不能与该回执拼成一次命中
+				// 组合查询跨页时两端仍属同一操作，其他调用的输入不能与该回执拼成一次命中
 				if (snap.entry !== published.scenes["taa-read"]!.entry) continue;
 				const pair = "command:python3 output:-320";
 				for (const q of ["command:python3", "output:-320", pair, "command:ctest output:-320", "status:failed", 'output:"Errors while running CTest"',
@@ -112,7 +124,11 @@ test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件�
 				}
 				const found = await reader.page(pair, 0, 2);
 				assert.equal(found.total, 2);
-				assert.ok(found.items.every(r => r.match?.target === published.scenes["taa-search"]!.entity));
+				const [request, response] = found.items;
+				assert.equal(response?.id, published.scenes["taa-search"]!.entity);
+				assert.equal(request?.hits?.[0]?.role, "invocation");
+				assert.equal(response?.hits?.[0]?.role, "receipt");
+				assert.equal(request?.hits?.[0]?.operation, response?.hits?.[0]?.operation);
 				assert.equal((await reader.page("command:ctest output:-320", 0, 10)).total, 0);
 				const tail = await reader.page('output:"Errors while running CTest"', 0, 1);
 				assert.match(tail.items[0]!.match!.text!, /Errors while running CTest/);

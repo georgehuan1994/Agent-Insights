@@ -110,8 +110,9 @@ async function scenes(sources: ISource[]) {
 	const entry = taa.snapshot.entry;
 	const result = await store.page("command:python3 output:-320", 0, 3);
 	assert.equal(result.total, 2, "taa-search 应命中同一次调用的请求与结果");
-	const hit = unique("taa-search", result.items.filter(r => r.kind === "tool.result" && r.match?.target === r.id));
-	assert.ok(result.items.every(r => r.match?.target === hit.id), "taa-search 请求与回执不匹配");
+	const hit = unique("taa-search", result.items.filter(r => r.kind === "tool.result" && r.hits?.some(h => h.role === "receipt")));
+	const operation = hit.hits!.find(h => h.role === "receipt")!.operation;
+	assert.ok(result.items.every(r => r.hits?.some(h => h.operation === operation)), "taa-search 请求与回执不匹配");
 
 	// 校验完整请求，避免把抓帧读取、搜索结果正文或子代理的其他读取当作教学目标
 	const tools = store.trace().entities.filter(r => r.kind === "tool");
@@ -140,7 +141,7 @@ async function scenes(sources: ISource[]) {
  * @param source 要写入的单个入口
  * @param byEntry 从本机运行时入口到本次公开版本的映射
  */
-function database(workspace: Workspace, source: ISource, byEntry: Map<string, ISource>) {
+export function publicDatabase(workspace: Workspace, source: ISource, byEntry: Map<string, ISource>) {
 	const { cached } = source;
 	const path = cached.file + ".public";
 	const db = new DatabaseSync(path);
@@ -159,6 +160,24 @@ function database(workspace: Workspace, source: ISource, byEntry: Map<string, IS
 			CREATE INDEX usage_by_event ON usage(n);
 			CREATE TABLE overview(body TEXT);
 			CREATE TABLE related(id TEXT PRIMARY KEY,body TEXT);`);
+
+		// 离线检索与端点导航使用发布时已核验的命中范围，协议集合只开放文件标识与路径
+		db.exec(`CREATE TABLE endpoints_v2 AS SELECT n,entity,op,body FROM source.endpoints_v2 ORDER BY n;
+			CREATE INDEX by_entity ON endpoints_v2(entity,op);
+			CREATE INDEX by_op ON endpoints_v2(op);
+			CREATE TABLE records_v2 AS SELECT collection,body FROM source.records_v2 WHERE collection='artifacts' ORDER BY n;
+			CREATE TABLE search_v2(n INTEGER PRIMARY KEY,body TEXT);`);
+		const addDocument = db.prepare("INSERT INTO search_v2 VALUES(?,?)");
+		for (const row of db.prepare("SELECT n,body FROM source.search_v2 ORDER BY n").iterate()) {
+			// 搜索只依赖操作分组、事实内容和行块坐标，不公开原生身份或历史关联键
+			const document = JSON.parse(String(row.body));
+			for (const item of document.rows) {
+				delete item.fact.identity;
+				delete item.entity.scope;
+			}
+			addDocument.run(Number(row.n), JSON.stringify(document));
+		}
+
 		db.prepare("INSERT INTO overview VALUES(?)").run(JSON.stringify(workspace.summary(cached)));
 
 		// 预先核实双向跳转，目标正文随当前入口加载，只有实际跳转时才下载另一份库
@@ -197,7 +216,7 @@ export async function exportDemo(directory: string) {
 		const byEntry = new Map(sources.map(s => [s.cached.snap.entry, s]));
 		mkdirSync(directory, { recursive: true });
 		for (const source of sources) {
-			const bytes = database(workspace, source, byEntry);
+			const bytes = publicDatabase(workspace, source, byEntry);
 			checkPaths(bytes);
 
 			// 最终字节决定缓存地址，双向关联使用预先分配的快照标识，避免双方摘要互相依赖

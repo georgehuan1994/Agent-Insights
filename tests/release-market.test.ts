@@ -24,7 +24,7 @@ function plugin(slug: string, version = "10.0.0") {
 	const url = "https://registry.npmjs.org/@agent-insights%2fplugin-" + slug + "/" + version;
 	const tarball = "https://registry.npmjs.org/" + name + "/-/plugin-" + slug + "-" + version + ".tgz";
 	const metadata = {
-		name, version, agentInsights: { id, apiVersion: 1, entry: "dist/index.js" },
+		name, version, agentInsights: { id, apiVersion: 2, entry: "dist/index.js" },
 		dist: { tarball, integrity: "sha512-" + createHash("sha512").update(archive).digest("base64") },
 	};
 	const item = {
@@ -75,12 +75,12 @@ function fixture(t: TestContext) {
 	return { root, market, receipts, releases, original, extras, calls, routes, run };
 }
 
-test("发布四个官方插件后只替换版本和下载信息，重跑不写文件或重新下载", async t => {
+test("发布四个官方插件后同步协议版本和下载信息，重跑不写文件或重新下载", async t => {
 	const { releases, extras, run, calls, market } = fixture(t);
 	const receipts = releases.map(release => release.receipt);
 	assert.equal(await run(receipts), 4);
 	const expected = releases.map(({ item, receipt, tarball }) => ({
-		...item, version: receipt.version, sha256: receipt.sha256, url: tarball,
+		...item, apiVersion: 2, version: receipt.version, sha256: receipt.sha256, url: tarball,
 	}));
 	assert.deepEqual(JSON.parse(readFileSync(market, "utf8")), [...expected, ...extras]);
 	assert.deepEqual(calls, releases.flatMap(release => [release.url, release.tarball]));
@@ -124,7 +124,7 @@ test("拒绝 npm 身份、地址和摘要不匹配的制品，后一项失败不
 		{ ...metadata, name: first.receipt.name },
 		{ ...metadata, version: "9.0.0" },
 		{ ...metadata, agentInsights: { ...metadata.agentInsights, id: "other" } },
-		{ ...metadata, agentInsights: { ...metadata.agentInsights, apiVersion: 2 } },
+		{ ...metadata, agentInsights: { ...metadata.agentInsights, apiVersion: 1 } },
 		{ ...metadata, dist: { ...metadata.dist, tarball: "https://example.org/plugin.tgz" } },
 	]) {
 		routes.set(url, () => Response.json(forged));

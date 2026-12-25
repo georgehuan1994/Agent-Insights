@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { context, readPlugin } from "@agent-insights/testing";
-import plugin from "./index.js";
+import { decoder as plugin } from "./index.js";
 
 /** 合成日志的单条 SDK 事件，第三项为可选的子代理实例标识 */
 type TSample = [type: string, data: Record<string, unknown>, agentId?: string];
