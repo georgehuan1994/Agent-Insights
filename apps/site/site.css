@@ -93,6 +93,7 @@ footer a { color:inherit }
 .files>div,.commands>div,.agents>div { border-top:1px solid #ffffff0d }
 .call { position:absolute; display:flex; gap:6px; align-items:center; left:var(--at); top:50%; transform:translateY(-50%); width:max(5px,var(--span)); height:36px; padding:0; border:0; background:transparent; font:13px var(--mono); color:var(--tone); white-space:nowrap }
 .call i { display:block; position:absolute; width:100%; height:20px; background:currentColor; border-radius:2px }
+.call .has-result::after { content:""; position:absolute; top:50%; right:0; transform:translate(50%,-50%); width:5px; height:5px; border:2px solid var(--surface); border-radius:50%; background:currentColor }
 .call span { margin-left:calc(100% + 8px); background:var(--surface); line-height:20px }
 .call.failed { color:#ff8179 }
 .call:hover,.call:focus-visible { color:white }
@@ -121,7 +122,8 @@ footer a { color:inherit }
 .stepper button:hover { color:white; background:#ffffff14 }
 #trace-detail { display:grid; flex:1; min-width:0; gap:24px; align-items:center; grid-template-columns:minmax(200px, .9fr) minmax(370px,1.6fr) auto }
 .activity { min-width:0 }
-.activity div { display:flex; align-items:baseline; gap:12px; font:12px var(--mono); color:var(--sub) }
+.activity div { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; font:12px var(--mono); color:var(--sub) }
+.activity .result { color:#d3d7d6; white-space:nowrap }
 .activity b { font-size:15px; color:var(--active) }
 .activity samp { display:block; font:13px/1.45 var(--mono); margin-top:7px; overflow-wrap:anywhere }
 .excerpt { font-size:13px; line-height:1.8; border-left:1px solid #414446; padding-left:24px; min-width:0; color:#d3d7d6 }
@@ -259,7 +261,7 @@ article iframe { border:0; display:block; width:100%; height:480px; background:#
 	.chart { min-width:820px }
 	.lane>span { padding-left:17px }
 	.call { font-size:12px }
-	.call span { margin-left:calc(100% + 5px) }
+	.call span { margin-left:calc(100% + 7px) }
 	.dispatch span { margin-left:0 }
 	.files .call:first-child span { margin-left:-32px }
 	.reading { width:16px }
@@ -277,7 +279,6 @@ article iframe { border:0; display:block; width:100%; height:480px; background:#
 }
 @media(max-width:940px) {
 	.trace { --legend:80px; --pad:32px; margin-inline:-3vw }
-	.files .call:nth-child(2) span { margin-left:calc(100% + 3px) }
 	.intro p { max-width:33em }
 	.inspector { position:relative; display:block; padding:18px 22px }
 	.stepper { position:absolute; top:14px; right:20px }

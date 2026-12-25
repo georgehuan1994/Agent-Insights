@@ -37,17 +37,25 @@ To compare this with a VS Code Chat session, open “Roughness maps look too dar
 
 Press `Ctrl+P` to search by project or session title. Press `Enter` to open the first matching session. Click a product name below the search box to limit results to that source. Click it again to remove that restriction while keeping your other filters.
 
+Each project starts with its five most recently updated sessions. Click “Show more” to see five more in that project. Search includes sessions you haven’t expanded yet.
+
+Hover over a session to see its full title, update time, project, and client. Click the pin that replaces the date to move the session to **Pinned** at the top of the list. This group shows all pinned sessions that match your filters. Click “Unpin” to return a session to its project. Your browser remembers your pins.
+
 Personal sessions open in “Conversation” at the first message of the main thread. Demo sessions open with an activity group expanded and a specific action selected. If the main thread has no messages, the workbench opens “Events” directly.
 
 - Search previews of questions and replies in the **Message list**. Select “Include progress” to include the assistant’s progress messages from the conversation. The timeline marks user messages with ◆ and assistant messages with ●. Click overlapping markers to choose a message.
-- Expand an **activity group** between two messages to see commands, tool calls, and subagent records. When you collapse the group, the inspector keeps showing the selected activity.
-- Switch to **Events** to review actions and their targets one by one. When the Name column is wide enough, it also shows the tool name or original protocol name. As you scroll, the current question and the latest assistant message stay below the column headers. Click a message to return to it, or click the arrow beside the activity count to collapse that section.
+- As you scroll through **Conversation**, the current question and latest assistant message stay at the top once their headings scroll out of view. Click either preview to jump back to the message.
+- Expand an **activity group** between messages to see commands, tool calls, and subagent records. A tool request and its uniquely matched result appear together. Click the title to inspect the request or “Result” below it to inspect the response. Collapsing the group keeps the selected activity in the inspector.
+- **Events** opens in **Operations**, ordered by start time. Each request shares a row with its uniquely matched response. The result column shows one detail, such as the lines read, match count, or current task status. A check mark indicates success when there’s no summary. Errors appear directly in the row. Click a result or check mark to inspect the response, or expand the row to compare timestamps, record numbers, and summaries.
+- Switch to **Sequence** to check which concurrent call finished first. Each request ↗ and its response ↙ appear on separate rows with the same request number. Switching views keeps your selection. Use the tree view button to inspect parent and child events or collapse the activities following a message.
+
+In “Conversation” and “Operations”, consecutive auxiliary records such as token balance reminders stay collapsed until you expand them or a search matches them. Full paths wrap below the action. Common commands and simple combinations show a summary and a one-line preview. For example, `git diff --stat` appears as “View file statistics for unstaged changes”. “Agent description” identifies a summary supplied by the assistant. Click “Expand” beside a long command to check the recorded command in place.
 
 When you switch between “Conversation” and “Events”, the workbench follows the selected item if it’s visible. If you’ve scrolled past it, the workbench keeps your reading position and the inspector contents. For a section you collapsed manually, it takes you to the group header.
 
 ### Trace a tool result back to its call
 
-In Claude Code sessions, a result that maps to a unique request shows the tool name, such as `Bash` or `Read`. Select the result to compare the call parameters and output in “Details”. Click “Related call” to jump to the request. In the result’s “Evidence” tab, check the original type, `tool_result`. If the workbench can’t identify the request, it keeps the `tool_result` label. It never guesses the tool name from nearby records.
+In Claude Code sessions, select a result to compare the call parameters and output in “Details”. When the workbench can identify a unique request, the heading shows the tool name, such as `Bash` or `Read`. Click “Related call” to jump to the request. In the result’s “Evidence” tab, check the original type, `tool_result`. If the workbench can’t identify the request, it keeps the `tool_result` label. It never guesses the tool name from nearby records.
 
 In “TAA ghosting when the render resolution changes”, press `Ctrl+F` and try these three queries.
 
@@ -61,11 +69,11 @@ Press `Enter` to jump to the result, then click “View details” to check the 
 
 [Try activity search](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search)
 
-A keyword found only in the input matches the request. A keyword found only in the output matches the result. If each record matches on its own, as when you search for `Bash` and both records show that name, each counts separately. The workbench counts a pair as one match only when the request and result of the same call must be combined to match all keywords. Both records must also pass the type, status, selected range, and “Issues only” filters.
+A keyword found only in the input matches the request. A keyword found only in the output matches the result. If each record matches on its own, as when you search for the tool name `Bash`, each counts separately. The workbench counts a pair as one match only when the request and result of the same call must be combined to match all keywords. Both records must also pass the type, status, selected range, and “Issues only” filters.
 
 ### Read matches in context
 
-When you search for a keyword in “Conversation” or “Events”, the first line of each matching activity keeps its original summary. The second line shows the matching field and a highlighted excerpt. If you use only filters such as `status:failed`, the list keeps its usual summaries and filtering behavior.
+When you search for a keyword in “Conversation” or “Events”, each matching activity keeps its summary. Look below it for the matching field and a highlighted excerpt. Matches in file paths appear directly in the path. If you use only filters such as `status:failed`, the list keeps its usual summaries and filtering behavior.
 
 Within the filtered range, the workbench shows two activities before and after each match. Overlapping sections appear once. Click “Expand … in context” to show omitted activities in place, then click again to collapse them. Activities shown for context don’t count as matches.
 
@@ -124,9 +132,15 @@ In local mode, you can open a text source file in VS Code if it hasn’t changed
 
 [Open the full demo](https://georgehuan1994.github.io/Agent-Insights/demo/) and find the purple `Explore` bar in the TAA session. Click one of the short bars inside it to inspect a call made by the subagent. Check the file and command tracks to see when the main assistant runs `CaptureProbe` and reads the frame capture.
 
+When a uniquely matched response arrives at the recorded end of a tool call, a dot marks the end of its bar. Click the bar to inspect the request and the dot to inspect the response. If they’re too close together, choose from the list. A response confirming the start of a background task appears separately. The sequence axis keeps requests and responses at their original positions.
+
 The compact timeline groups overlapping subagents. Choose “Enlarge timeline panel” to give each one a separate row. “Restore timeline panel” returns to the previous height. Both actions keep your selection, bookmarks and visible time range.
 
-The numbers above the columns show output tokens. When you zoom out, each stacked column totals the recorded increments over one interval. Green shows the main assistant’s contribution and purple shows the subagents’ share. Click a stack to inspect individual responses.
+The token track defaults to **Input tokens**. Click the track name to switch to **Output tokens**. Each metric has its own scale. Hover over a column for exact counts, including any recorded cache reads and writes for a single input sample. Switching metrics keeps your zoom, selected range, bookmarks, and current selection.
+
+If the session only has output counts, the track starts on output. Zero is a valid input count. Zooming into a range with no input samples keeps the selected metric. The track appears only when the session has individual usage increments. The workbench lists cumulative counts, snapshots, and estimates separately.
+
+When you zoom out, each stacked column totals the recorded increments over one interval. Green shows the main assistant’s contribution and purple shows the subagents’ share. Click a stack to inspect individual contributions and their sources.
 
 Hold `Shift` and drag on the timeline to select a range. Switch to “Statistics” to see the activity breakdown and usage. “Combined intervals” counts overlapping time only once. “Total duration” includes nested and parallel intervals, so it can exceed elapsed time. If timestamps are missing, switch to “Sequence” to locate events by number. This view makes no assumptions about duration.
 

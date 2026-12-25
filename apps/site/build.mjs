@@ -208,9 +208,10 @@ function home(trace, lang, t) {
 	const labels = {
 		lang, timeline: renderTrace(trace, lang, t),
 		heading: t("Coding agent timelines", "编程助手的执行时间线"),
-		description: t("Trace tool calls and code changes in local Codex, Claude Code, and GitHub Copilot sessions.", "在本机复盘 Codex、Claude Code 和 GitHub Copilot 的会话，追踪每次工具调用与代码变更。"),
+		description: t("Follow local Codex, Claude Code, and GitHub Copilot conversations. See which files the agent read, what it ran, and what changed.", "在本机复盘 Codex、Claude Code 和 GitHub Copilot 的对话，查看助手读了哪些文件、运行了哪些命令、改了哪些代码。"),
 		demo: t("Open demo", "打开在线演示"), examples: t("12 sample sessions, no install", "12 段示例会话，无需安装"),
 		guide: t("Interactive guide", "交互指南"), search: t("Activity search", "活动搜索"),
+		operations: t("Operations", "操作清单"), compare: t("Check which request finished first", "核对并行请求的返回顺序"),
 		findCommand: t("Find the command that returned −320", "找到输出 −320 的那条命令"),
 		details: t("Tool call details", "工具详情"), readLines: t("How many lines did the tool actually read?", "请求读取 80 行，实际返回了多少？"),
 		timing: t("Timing", "耗时分析"), parallel: t("See when two agents worked in parallel", "核对主助手与子代理的并行时间"),

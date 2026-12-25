@@ -2,7 +2,7 @@
 
 ## 第一章　工作台与插件
 
-Agent Insights 从本机日志还原一次任务。用户先在会话目录中选择任务，再沿事件树检查模型、工具、文件和证据。不同 Agent 保存这些材料的方式各不相同。插件负责识别原生格式，将有依据的事实交给工作台。
+Agent Insights 从本机日志还原一次任务。用户先在会话目录中选择任务，再通过对话和事件检查模型、工具、文件和证据。不同 Agent 保存这些材料的方式各不相同。插件负责识别原生格式，将有依据的事实交给工作台。
 
 一次最小接入只需实现两个操作。`discover` 列出可供用户选择的会话。用户选择其中一个入口后，`open` 读取所需材料，依次交出解析结果。宿主负责启动插件进程、校验结果、建立查询索引和展示界面。
 
@@ -41,7 +41,7 @@ node dist/cli.mjs plugin dev ./grid-agent --port 0
 
 `--port 0` 让操作系统选择空闲端口。命令会输出本机地址并打开浏览器。附加 `--no-open` 可以保留终端地址并关闭自动打开浏览器的行为。开发工作台只载入当前调试的插件。
 
-打开“修复负坐标下的拾取偏移”，在事件树中找到两次 `vitest run grid`。这两条命令来自合成日志，阅读示例无需安装 Vitest。
+打开“修复负坐标下的拾取偏移”，切到“事件”，在默认的“操作清单”中找到两次 `vitest run grid`。分别选中两行，在检查器中核对正文与证据位置。切到“逐条时序”可对照原始顺序，点击层级视图按钮可检查活动归属。这两条命令来自合成日志，阅读示例无需安装 Vitest。
 
 | 活动标识 | 耗时 | 结果 | 证据位置 |
 | --- | --- | --- | --- |
@@ -236,6 +236,7 @@ const evidence = {
 | `id` | 入口内稳定的对象标识，重复读取相同材料时保持一致 |
 | `type` | `event` 表示离散事件，`span` 表示区间，`observation` 表示宿主对原生执行的观察 |
 | `kind`、`title` | 语义类别和可读标题。常见类别包括 `turn`、`model`、`tool`、`command`、`agent`、`file`、`permission`、`context`、`compaction` |
+| `titleMessage?`、`previewMessages?` | 标题的翻译引用与按展示顺序排列的预览短语，分别使用 `ILocalizedMessage` 和 `IPreviewMessage[]` |
 | `sequence` | 整数展示顺序，允许与时间先后不同 |
 | `actor?` | 执行者 ID |
 | `start?`、`end?`、`duration?` | 时刻或起点、终点、明确报告的耗时，单位均为毫秒 |
@@ -316,6 +317,23 @@ contributes: {
 | `tracks` | `type` 为 `event` 或 `span` 时用 `kind` 选择活动。`counter` 用 `metric` 绑定已注册指标 |
 
 插件提供声明和可序列化的数据，组件由工作台渲染。检查器没有执行插件前端脚本或修改页面 DOM 的入口。
+
+### 操作摘要与回执
+
+有完整文件路径时，将它放在活动的 `attributes.path` 中。命令活动用 `kind: "command"` 和 `attributes.command` 保留原文。若日志把命令和用途保存在同一个请求里，可一并保留 `attributes.input.command` 和 `attributes.input.description`。工作台优先解释能确认的操作，无法可靠解析时才引用同一请求的用途说明。日志明确截断命令时，应标记 `attributes.commandTruncated: true`。
+
+通过 `IPlugin.translations` 声明词典，在活动的 `previewMessages` 中引用短语。以下示例取自 Claude Code 搜索回执的两个计数。每个短语只引用一项事实，原始输出仍保留在回执中。
+
+```ts
+import type { IPreviewMessage } from "@agent-insights/sdk";
+
+const previewMessages: IPreviewMessage[] = [
+    { key: "matchedFiles", defaultMessage: "{count} 个文件", args: { count: 4 } },
+    { key: "matchedItems", defaultMessage: "匹配 {count} 项", args: { count: 12 }, primary: true }
+];
+```
+
+当宿主已核实请求和回执的唯一配对时，“操作清单”用 `primary: true` 指定的短语显示主结果“匹配 12 项”。展开后可见“4 个文件 · 匹配 12 项”。一条回执最多标记一个主结果。配对依据和执行状态仍分别由来源记录与 `outcome` 提供。给这些短语增加其他语言时，只需补充[语言包的消息键](../localization.md#翻译事件与工具回执)。
 
 ## 第六章　跨插件关联
 

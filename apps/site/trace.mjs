@@ -74,7 +74,8 @@ function excerpt(tool, workspace) {
 export function readTrace(directory) {
 	const { catalog, scenes, snapshots } = JSON.parse(readFileSync(join(directory, "manifest.json"), "utf8"));
 	const { entry } = scenes["taa-read"];
-	const { title, workspace } = catalog.sessions.find(row => row.preferred === entry);
+	const { title, workspace, plugin } = catalog.sessions.find(row => row.preferred === entry);
+	const source = catalog.plugins.find(item => item.id === plugin);
 	const { count, digest } = snapshots.find(row => row.entry === entry);
 	assert.match(digest, /^[0-9a-f]{64}$/);
 
@@ -92,6 +93,10 @@ export function readTrace(directory) {
 	const turns = [];
 	const models = [];
 	const tools = [];
+
+	// 只按插件确认的请求标识配对，交错返回的读取不能依靠工具名或相邻位置推断
+	const results = new Map(events.filter(row => row.kind === "tool.result" && row.attributes?.callEntity)
+		.map(row => [row.attributes.callEntity, row]));
 
 	// 首页按请求定位，组合搜索的教学场景单独指向回执，不能替换对应的命令入口
 	const targets = new Map();
@@ -113,12 +118,15 @@ export function readTrace(directory) {
 
 		const { id, sequence, title, outcome } = event;
 		const evidence = excerpt(event, workspace);
+		const result = results.get(id);
 		assert.ok(evidence.lines.length === 2 && evidence.lines.every(line => line?.trim()), "缺少两行工具证据 " + id);
 		tools.push({
 			start, end: event.end - origin, id, sequence, title, child, failed: outcome === "failed",
+			result: result && result.start === event.end && !result.attributes.backgroundTask ?
+				{ previewMessages: result.previewMessages } : undefined,
 			...(targets.has(id) && { scene: targets.get(id) }), ...evidence
 		});
 	}
 	assert.equal(tools.filter(tool => tool.scene).length, targets.size, "首页场景未匹配工具请求");
-	return { title, entry, count, duration: turns.at(-1).end, turns, models, tools };
+	return { title, entry, source, count, duration: turns.at(-1).end, turns, models, tools };
 }

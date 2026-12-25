@@ -75,6 +75,7 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	const initial = requests.length;
 	const idsOnTrack = new Set<string>();
 	assert.equal(await tools.count(), 13);
+	assert.equal(await tools.locator("i.has-result").count(), 13);
 	assert.equal(await page.locator(".reading").count(), 14);
 	assert.match(await page.locator(".turn").first().innerText(), /先查原因，别改代码/);
 	assert.equal(await pressed.getAttribute("data-scene"), "taa-edit");
@@ -86,6 +87,11 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 		await tool.click();
 		assert.equal(await pressed.getAttribute("data-tool"), id);
 		const scene = await tool.getAttribute("data-scene");
+		if (scene === "taa-read") {
+			// 首页与工作台都从回执提取行号，不能用请求上限 80 行替代
+			assert.equal(await detail.locator(".result").innerText(), "第 1–12 行");
+			assert.match(await tool.getAttribute("aria-label") ?? "", /返回于 6\.64 s/);
+		}
 		const href = await target.getAttribute("href");
 		if (scene) assert.equal(href, "./demo/?scene=" + scene + "&lang=zh-CN");
 		else {
@@ -172,6 +178,8 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	assert.match(await page.title(), /Coding agent timelines/);
 	assert.equal(await page.locator(".doc-link").innerText(), "User guide");
 	assert.equal(await page.locator(".terminal .tok-program").innerText(), "npm");
+	await page.locator('button[data-scene="taa-read"]').click();
+	assert.equal(await page.locator("#trace-detail .result").innerText(), "Lines 1–12");
 
 	// 用失败命令区别于默认的修改操作，切换后回执与工作台链接都应指向失败记录
 	await page.locator('button[data-scene="taa-failure"]').click();
