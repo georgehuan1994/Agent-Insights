@@ -27,7 +27,7 @@ ainsights language update ja
 ainsights language remove ja
 ```
 
-应用逐条查找译文。例如 `fr-CA` 会先查找加拿大法语，再查找法语，最后回退到英语。旧插件提供的普通字符串保留原文。应用的信任确认对话框使用内置文案。
+应用逐条查找译文。例如 `fr-CA` 会先查找加拿大法语，再查找法语，最后回退到英语。插件未声明翻译的普通字符串保留原文。应用的信任确认对话框使用内置文案。
 
 语言包保存在应用配置目录下的 `languages.json`，与可执行插件分开管理。开启 `ainsights settings languages on` 后，自动检查时可更新已安装的语言包。使用 `ainsights settings languages off` 关闭自动安装。语言包不会替用户授权第三方插件。
 
@@ -53,6 +53,64 @@ const issue: IDiagnostic = {
 ```
 
 将 `translations` 放入插件声明，将 `issue` 放入相应批次的 `diagnostics`。插件 `my-agent` 的此条市场译文使用 `plugin.my-agent.missingFile`。翻译模板只读命名参数，插入值不作为新模板执行。缺少译文时使用 `defaultMessage`，省略该字段时直接显示原有字符串。动态内容应保留模板中的参数名，避免依赖已拼接的文案。
+
+## 命令语义
+
+对话与事件使用同一套 `web.command.*` 模板。给已有命令补充译文时，只需在 JSON 语言包的 `messages` 中增加条目。工作台在切换语言时用原有步骤和参数重新生成摘要，无需修改 Engine 或重新建立索引。命令原文、路径、搜索词和 Agent 自述保留原样。
+
+例如，下面这组日语译文覆盖 `git diff --stat && pnpm test`。工作台先把 `unstaged` 的译文填入 `gitDiffStat` 的 `{scope}`，再用 `onSuccess` 连接前后两个步骤。`{task}` 的值取自命令中的 `test`。
+
+```json
+{
+  "locale": "ja",
+  "name": "日本語",
+  "messages": {
+    "web.command.unstaged": "未ステージの変更",
+    "web.command.gitDiffStat": "{scope}のファイル統計を表示",
+    "web.command.script": "スクリプト {task} を実行",
+    "web.command.onSuccess": "{before}、成功したら{after}"
+  }
+}
+```
+
+[命令模板清单](../apps/workbench/command-text.ts) 的 `templates` 列出全部短名和占位符。加上 `web.command.` 前缀即可得到完整键名。连接符 `&&`、`||`、`|`、`;` 分别使用 `onSuccess`、`onFailure`、`pipe`、`next`。译文可按目标语言调整参数位置。若缺少某个键或占位符与模板不符，只有该条回退到默认译文。
+
+命令旁的「Agent 说明」「提议」「命令不完整」分别使用 `web.agentDescription`、`web.commandProposal`、`web.commandIncomplete`。展开和收起原文的操作使用 `web.expandCommand` 和 `web.collapseCommand`。
+
+## 翻译事件与工具回执
+
+翻译者只需在语言包的 `messages` 中补充所需的键。下列片段涵盖会话置顶、项目展开、事件视图、工具名称、读取范围和匹配统计。模板中的参数名保持原样，顺序可随语言调整。
+
+```json
+{
+  "web.pinned": "ピン留め",
+  "web.pinnedSessions": "ピン留め済み",
+  "web.pinSession": "ピン留めする",
+  "web.unpinSession": "ピン留めを解除",
+  "web.showMoreSessions": "さらに表示",
+  "web.operationList": "操作一覧",
+  "web.eventSequence": "時系列",
+  "web.operationTarget": "操作と対象",
+  "web.count.operations": "{count} 件の操作",
+  "web.activityTarget": "{action}（{target}）",
+  "web.toolResultTitle": "{tool}の結果",
+  "web.auxiliaryCount": "補助記録 {count} 件",
+  "plugin.claude.readFile": "ファイルを読む",
+  "plugin.claude.readRange": "{start}～{end} 行目",
+  "plugin.claude.fileTotalLines": "全 {count} 行",
+  "plugin.claude.matchedFiles": "{count} ファイル",
+  "plugin.claude.matchedItems": "{count} 件一致",
+  "plugin.claude.returnedLineCount": "{count} 行を返却",
+  "plugin.claude.inProgress": "進行中",
+  "plugin.claude.completed": "完了"
+}
+```
+
+其他界面键可查阅[工作台词典](../apps/workbench/catalog.ts)。工具的消息键和参数以各插件的词典为准，例如 [Claude Code](../plugins/claude-code/translations.ts) 和 [Copilot](../plugins/copilot/translations.ts)。同一键用于操作清单、逐条时序、对话和详情。未翻译的键单独回退，原始输出和错误文本保留原文。
+
+插件作者可在 `IEntity.previewMessages` 中声明一组 `IPreviewMessage`，按顺序放在 `attributes.preview` 的原文之后。每条短语用 `key` 和 `args` 引用词典，必要时提供 `defaultMessage`。展示用的消息引用不参与证据定位校验。
+
+在[插件的回执声明](architecture/plugin-development.md#操作摘要与回执)中，每条回执最多可给一个短语标记 `primary: true`。例如 Claude Code 的搜索回执中有完整的匹配数和文件数时，操作清单只显示 `plugin.claude.matchedItems`。展开回执或切换到逐条时序后，还能看到 `plugin.claude.matchedFiles`。没有主结果时显示执行状态。各视图共用同一组消息键，译者无需修改插件或 Engine。
 
 ## 投稿纯翻译资源
 

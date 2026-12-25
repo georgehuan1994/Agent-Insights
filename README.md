@@ -25,7 +25,7 @@ Agent Insights turns local session logs from **Codex, Claude Code, GitHub Copilo
 只改了两行代码，Agent 为什么搜遍了整个项目？它读过任务范围外的文件吗？哪些指令或记忆可能影响了它的选择？<br>
 Why did the agent search the entire project for a two-line change? Did it read files outside the task’s scope? Which instructions or memories might have influenced its choices?
 
-![工作台左侧列出 12 段游戏开发会话，中间的时间轴展示输出 Token 数和子代理的三次调用，右侧显示选中的着色器文件读取参数和源码。The workbench lists 12 game development sessions on the left. The timeline shows output token counts and three calls by a subagent. The inspector on the right shows the selected file read and shader source code.](screenshots/screenshot-001.png)
+![置顶的 TAA 会话中，对话展开了助手的搜索和文件读取，时间轴标出工具返回时刻，右侧显示着色器源码。The pinned TAA conversation shows the assistant’s search and file read. Dots mark responses on the timeline, and the inspector shows the shader code.](screenshots/screenshot-001.png)
 
 <a name="快速开始"></a>
 
@@ -38,8 +38,8 @@ Why did the agent search the entire project for a two-line change? Did it read f
 [打开在线演示](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=zh-CN)，无需安装即可浏览 **12 段合成的游戏开发会话**。演示基于 `main` 分支，不读取你的日志。<br>
 [Open the live demo](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en) to explore **12 simulated game development sessions**. The demo previews the `main` branch, requires no installation, and never reads your logs.
 
-在默认的 TAA 拖影案例中，打开「文件」，对照时间轴确认助手是否等到用户授权后才修改着色器。<br>
-In the TAA ghosting example that opens first, go to **Files** and check the timeline. Did the assistant wait for approval before editing the shader?
+演示默认打开 TAA 拖影会话。在「对话」里，助手请求读取 `TAAHistory.hlsli` 的前 80 行，工具实际返回了 12 行。打开「文件」，对照时间轴确认助手是否等到用户授权后才修改着色器。<br>
+The demo opens the TAA ghosting session in **Conversation**. The assistant asked for the first 80 lines of `TAAHistory.hlsli` and received 12. Open **Files** and check the timeline. Did the assistant wait for approval before editing the shader?
 
 <a name="try-locally"></a>
 <a name="在本机试用-npm-正式版"></a>
@@ -88,8 +88,8 @@ pnpm install --frozen-lockfile
 | 复盘问题<br>What to check | 查看方法<br>Where to look |
 | --- | --- |
 | 执行过程与计划有何不同？<br>Did the agent follow the plan? | 在「对话」中展开活动组，沿时间轴查看主助手和子代理分别做了什么，哪些步骤并行执行。<br>Expand activity groups in **Conversation**. Use the timeline to see what each agent did and when they worked in parallel. |
-| 哪些步骤可能多余？<br>Which steps might have been unnecessary? | 在「事件」中找到重复的命令或工具调用，比较参数和结果，看重试是否带来了新信息。<br>Find repeated commands or tool calls in **Events**. Compare inputs and results to see what each retry revealed. |
-| 读取范围符合要求吗？<br>Did reads stay within scope? | 核对读取请求中的文件路径、行号和实际返回的内容，看看是否超出用户指定的范围。<br>Check the requested paths, line numbers, and returned content against the scope the user set. |
+| 哪些步骤可能多余？<br>Which steps might have been unnecessary? | 在「事件 → 操作清单」中比较重复命令的用途、原文和结果。切到「逐条时序」，用同一序号配对请求与返回，核对重试前是否已收到结果。<br>Compare repeated commands and their results in **Events → Operations**. In **Sequence**, match requests and responses by number to see whether the first result arrived before the retry. |
+| 读取范围符合要求吗？<br>Did reads stay within scope? | 对照完整路径、请求行数与实际返回范围。点击结果列或时间轴执行条末端的圆点查看回执。<br>Compare the full path and requested line count with the range returned. Click the result or the dot at the end of the timeline bar to inspect the response. |
 | Agent 为什么沿用了旧约定？<br>Why did the agent follow an old convention? | 从具体操作往前查找记忆加载记录、项目指令和会话摘要，与本轮要求对照。<br>Look back from the action and compare loaded memories, project instructions, and session summaries with the current request. |
 | 实际改动与最终回复一致吗？<br>Does the final reply match the changes? | 在「文件」中查看代码差异，再核对测试命令和输出，确认哪些改动经过了验证。<br>Review the diffs in **Files**, then check the test commands and output to see which changes the tests covered. |
 | 时间主要花在哪里？<br>What took the most time? | 按住 `Shift` 在时间轴上拖选区间，在「统计」中查看耗时、并行活动和用量。<br>Hold `Shift` and drag across the timeline to select a range. Open **Statistics** to see durations, overlapping activities, and usage. |

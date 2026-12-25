@@ -1,3 +1,7 @@
+import { getLocale, setLocale } from "../../packages/i18n/index.ts";
+import { selectPlugin } from "../workbench/messages.ts";
+import { receiptText } from "../workbench/receipt-text.ts";
+
 /**
  * 将合成日志中的文本转义后放入 HTML 正文或双引号属性
  * @param value 工具名、活动标识、命令输出或文件内容
@@ -29,11 +33,36 @@ function detail(tool, entry, lang, t) {
 		return '<code class="' + kind + '">' + escape(line) + "</code>";
 	}).join("");
 	return `<div class="activity">
-		<div><b>${escape(tool.label)}</b><span>#${tool.sequence}</span><span>${seconds(tool.end - tool.start)}</span></div>
+		<div><b>${escape(tool.label)}</b><span>#${tool.sequence}</span><span>${seconds(tool.end - tool.start)}</span>${tool.summary ? `<span class="result">${escape(tool.summary)}</span>` : ""}</div>
 		<samp>${escape(tool.subject)}</samp>
 	</div>
 	<div class="excerpt">${lines}</div>
 	<a href="${escape(href)}">${t("Open in workbench", "在工作台查看")} <span>↗</span></a>`;
+}
+
+/**
+ * 构建时复用工作台的单行结果和插件词典，主页无需在浏览器中加载快照或解析工具输出
+ * @param trace 含已配对回执和来源插件的演示时间轴
+ * @param lang 站点语言标签
+ */
+function localizedTools(trace, lang) {
+	const previous = getLocale();
+	try {
+		setLocale(lang);
+		selectPlugin(trace.source.id, trace.source.translations);
+		return trace.tools.map(tool => {
+			// 英文首页翻译合成的子代理说明，工作台保留原文
+			if (tool.title === "Agent" && lang === "en") return {
+				...tool, subject: "Check TAA bindings and the history swap",
+				lines: ["Slot b2 still holds the previous frame’s dimensions.", "The swap and size update follow DispatchResolve."]
+			};
+			const summary = !tool.failed && tool.result && receiptText(tool.result, "primary");
+			return { ...tool, summary };
+		});
+	} finally {
+		selectPlugin("");
+		setLocale(previous);
+	}
 }
 
 /**
@@ -43,11 +72,7 @@ function detail(tool, entry, lang, t) {
  * @param t 按站点语言选择标签
  */
 export function renderTrace(trace, lang, t) {
-	// 英文首页翻译中文摘要，保持工具、文件名和时间不变，完整工作台保留原始合成日志
-	const tools = trace.tools.map(tool => tool.title === "Agent" && lang === "en" ? {
-		...tool, subject: "Check TAA bindings and the history swap",
-		lines: ["Slot b2 still holds the previous frame’s dimensions.", "The swap and size update follow DispatchResolve."]
-	} : tool);
+	const tools = localizedTools(trace, lang);
 
 	// 留出末个响应的刻度空间，所有工具仍依照未取整的毫秒数定位
 	const scale = Math.ceil((trace.duration + 500) / 5000) * 5000;
@@ -84,7 +109,8 @@ export function renderTrace(trace, lang, t) {
 	 */
 	function button(tool) {
 		const duration = seconds(tool.end - tool.start);
-		const label = tool.label + " · " + tool.subject + " · " + duration;
+		const returned = tool.result && t("Response at ", "返回于 ") + seconds(tool.end);
+		const label = [tool.label, tool.subject, duration, returned, tool.summary].filter(Boolean).join(" · ");
 		const scene = tool.scene ? 'data-scene="' + tool.scene + '"' : "";
 		const status = tool.failed ? " ×" : tool.scene === "taa-success" ? " ✓" : "";
 		const cls = tool.child ? "nested" : tool === agent ? "dispatch" : tool.failed ? "failed" : "";
@@ -92,7 +118,7 @@ export function renderTrace(trace, lang, t) {
 		return `<button type="button" class="call ${cls}" data-tool="${escape(tool.id)}" data-index="${tools.indexOf(tool)}"
 			style="${range(tool)}" data-child="${tool.child}" ${scene} data-time="${seconds(tool.start)}"
 			aria-pressed="${tool === current}" aria-controls="trace-detail" aria-label="${escape(label)}" title="${escape(label)}">
-			<i></i><span>${escape(tool.label + status)}${extra}</span></button>`;
+			<i${tool.result ? ' class="has-result"' : ""}></i><span>${escape(tool.label + status)}${extra}</span></button>`;
 	}
 	const commands = tools.filter(tool => !tool.child && tool.title === "Bash").map(button).join("");
 	const files = tools.filter(tool => !tool.child && tool.title !== "Bash" && tool !== agent).map(button).join("");
