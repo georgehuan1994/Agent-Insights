@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Marked, Renderer } from "marked";
 import { highlightTokens } from "../workbench/inspector-code.tsx";
 import { buildWorkbench } from "../../scripts/workbench.mjs";
@@ -45,56 +46,63 @@ function read(path) {
 	return readFileSync(path, "utf8").replaceAll("\r\n", "\n");
 }
 
-/** 从 README 的双语快速开始生成两份单语正文，保留共用的命令和旧书签 */
-function readQuickStart() {
+/**
+ * 从指定语言的 README 提取快速开始，保留原始段落、代码块和旧书签
+ * @param path 当前语言的 README 路径
+ * @param lang 站点语言，决定双语标题中展示的部分
+ */
+function readQuickStart(path, lang) {
 	// 用固定书签划定范围，允许中英文标题分别改名
-	const quick = read("README.md").match(/^<a name="快速开始"><\/a>[\s\S]*?(?=^<a name="复盘一次任务"><\/a>)/m)?.[0];
-	if (!quick) throw new Error("README 缺少快速开始章节");
-	const zh = [];
-	const en = [];
+	const quick = read(path).match(/^<a name="快速开始"><\/a>[\s\S]*?(?=^<a name="复盘一次任务"><\/a>)/m)?.[0];
+	if (!quick) throw new Error(path + " 缺少快速开始章节");
+	const body = [];
+	const commands = [];
 	const legacy = [];
+	let aliases = [];
 	for (const token of new Marked().lexer(quick)) {
-		// 以完整代码块为单位复用命令，避免把命令中的换行当作语言分隔符
-		if (token.type === "space") continue;
-		if (token.type === "code") {
-			zh.push(token.raw);
-			en.push(token.raw);
+		// 合并同一标题前的多个旧书签，渲染时统一放在目标标题内
+		const names = token.raw.trimEnd().split("\n").map(line => line.match(/^<a name="([\p{L}\p{N}-]+)"><\/a>$/u)?.[1]);
+		if (names.every(Boolean)) {
+			aliases.push(...names);
 			continue;
 		}
 
-		// 同一段内的多行书签指向同一标题，合并小节后仍能从旧链接跳转
-		const aliases = token.raw.split("\n").map(line => line.match(/^<a name="([\p{L}\p{N}-]+)"><\/a>$/u)?.[1]);
-		if (aliases.every(Boolean)) {
+		// 仅标题保留双语约定，正文可以分别组织段落和行内换行
+		if (token.type === "heading") {
+			const pair = token.text.split(" · ");
+			if (pair.length !== 2 || pair.some(text => !text.trim())) throw new Error(path + " 缺少双语标题 " + token.text);
+			if (!aliases.length) throw new Error(path + " 缺少章节书签 " + token.text);
 			legacy.push(aliases);
+			aliases = [];
+			body.push(token.raw.replace(token.text, pair[lang === "en" ? 1 : 0]));
 			continue;
 		}
 
-		// 标题在同一行并列，正文在段内换行，缺少任一译文时中止构建
-		const heading = token.type === "heading";
-		const pair = token.text?.split(heading ? " · " : "<br>\n");
-		if (pair?.length !== 2 || pair.some(text => !text.trim())) throw new Error("请核对 README 快速开始的双语内容：" + token.raw);
-		const prefix = heading ? "#".repeat(token.depth) + " " : "";
-		zh.push(prefix + pair[0]);
-		en.push(prefix + pair[1]);
+		if (token.type === "code") commands.push([token.lang, token.text]);
+		body.push(token.raw);
 	}
 
-	// 缺少旧书签会让后续章节逐一错位
-	if (legacy.length !== anchors.indexOf("review-a-task")) throw new Error("请核对 README 快速开始的章节书签");
-	return { zh: zh.join("\n\n") + "\n\n", en: en.join("\n\n") + "\n\n", legacy };
+	if (aliases.length || legacy.length !== anchors.indexOf("review-a-task")) throw new Error(path + " 快速开始的章节书签与站点不一致");
+	return { markdown: body.join("").trim() + "\n\n", commands, legacy };
 }
 
 /** 校对两种语言的章节层次，并记录既有中文标题链接，兼容原来的外部分享地址 */
 function readGuide() {
-	const quick = readQuickStart();
-	const chinese = quick.zh + read("docs/workbench.md").replace(/^# 工作台使用指南\s+\[返回首页\]\(\.\.\/README\.md\)\s+/, "## 如何复盘一次任务\n\n");
-	const english = quick.en + read(join(source, "guide.en.md"));
+	// 两份 README 独立维护，安装步骤和已分享的链接应在切换语言后保持一致
+	const quickZh = readQuickStart("README.zh-CN.md", "zh-CN");
+	const quickEn = readQuickStart("README.md", "en");
+	if (!isDeepStrictEqual(quickZh.commands, quickEn.commands)) throw new Error("请同步更新两份 README 快速开始的命令");
+	if (!isDeepStrictEqual(quickZh.legacy, quickEn.legacy)) throw new Error("请同步更新两份 README 快速开始的书签");
+
+	const chinese = quickZh.markdown + read("docs/workbench.md").replace(/^# 工作台使用指南\s+\[返回首页\]\(\.\.\/README\.zh-CN\.md\)\s+/, "## 如何复盘一次任务\n\n");
+	const english = quickEn.markdown + read(join(source, "guide.en.md"));
 	const headings = markdown => new Marked().lexer(markdown).filter(token => token.type === "heading");
 	const zh = headings(chinese);
 	const en = headings(english);
 	if (zh.length !== anchors.length || en.length !== anchors.length || zh.some((item, i) => item.depth !== en[i].depth)) {
 		throw new Error("请同步更新中英文指南及其章节锚点");
 	}
-	const legacy = zh.map((item, i) => quick.legacy[i] ?? [item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-")]);
+	const legacy = zh.map((item, i) => quickZh.legacy[i] ?? [item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-")]);
 	const ids = anchors.concat(legacy.flat());
 	if (new Set(ids).size !== ids.length) throw new Error("章节锚点重复");
 	return { en: english, "zh-CN": chinese, legacy };
@@ -158,7 +166,8 @@ function guide(content, preview, lang, t) {
 			query.set("lang", lang);
 			href = "../demo/?" + query;
 		} else if (href.endsWith(".md") || href.includes(".md#")) {
-			href = repository + "/blob/main/docs/" + href;
+			// README 中的文档链接从仓库根目录出发，指南正文则以 docs 目录为起点
+			href = repository + "/blob/main/docs/" + href.replace(/^docs\//, "");
 		}
 		return Renderer.prototype.link.call(this, { ...token, href });
 	};
