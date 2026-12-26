@@ -42,7 +42,9 @@ test("时间轴区分累计与上下文，定位子代理压缩可分行对照�
 	const tooltip = frame.locator("#tooltip");
 	const total = frame.getByRole("button", { name: "查看累计消耗明细" });
 	const picker = frame.getByRole("combobox", { name: "切换上下文" });
-	await picker.waitFor();
+
+	// 等待父子会话都完成索引后再操作轨道，使用与演示会话相同的首屏时限
+	await picker.waitFor({ timeout: 20_000 });
 
 	/**
 	 * 按真实时点从可访问行标题投影回画布，避免写死工具栏和图表像素
