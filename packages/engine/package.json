@@ -4,6 +4,7 @@
   "type": "module",
   "private": true,
   "dependencies": {
-    "@agent-insights/sdk": "workspace:*"
+    "@agent-insights/sdk": "workspace:*",
+    "acorn": "^8.19.2"
   }
 }

@@ -134,6 +134,9 @@ importers:
       '@agent-insights/sdk':
         specifier: workspace:*
         version: link:../sdk
+      acorn:
+        specifier: ^8.19.2
+        version: 8.19.2
 
   packages/sdk: {}
 

@@ -1,6 +1,6 @@
 import { pluginField, pluginText, quantity, w } from "./messages.ts";
 import { tr } from "../../packages/i18n/index.ts";
-import { commandText } from "./command-text.ts";
+import { commandText, scriptText } from "./command-text.ts";
 import { receiptText } from "./receipt-text.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
 import { redactionMarker } from "../../packages/engine/redact.ts";
@@ -226,14 +226,18 @@ export function oneLine(text: string): string {
  * @param row 已脱敏的活动摘要，缺少结构化信息时保留原有活动标题
  */
 export function activityHeading(row: IRow): string | undefined {
-	const { path, pattern, glob, command } = row.activity ?? {};
+	const { path, pattern, glob, command, script } = row.activity ?? {};
+
+	// 只为有静态命令步骤的脚本附加用途，其余脚本保留原生工具名
+	if (script) return script.steps?.length ? scriptText(script.steps) : oneLine(activityTitle(row));
 	if (command) {
 		const action = commandText(command);
 		const source = command.agent ? tr("web.agentDescription", "Agent 说明", "Agent description") : undefined;
 		const planned = proposal(row) ? tr("web.commandProposal", "提议", "Proposed") : undefined;
 		const note = command.inferredPurpose && tr("web.inferredProposalPurpose", "提议用途（推断关联）{purpose}",
 			"Proposed purpose (inferred link) {purpose}", { purpose: command.inferredPurpose });
-		return [planned, source, action, note].filter(Boolean).join(" · ");
+		// 部分识别时把 Agent 自述和提取的动作分开标记
+		return [planned, command.steps.length ? action : undefined, source, command.description, note].filter(Boolean).join(" · ");
 	}
 	if (!path && !pattern && !glob) return;
 
@@ -296,7 +300,8 @@ export function activityParts(row: IRow, chat?: IConversation) {
 export function activityLabel(row: IRow, chat?: IConversation): string {
 	const { source, title, child, preview, protection } = activityParts(row, chat);
 	const heading = activityHeading(row);
-	return [source, child && w("subagent"), heading ?? title, heading ? row.activity?.path ?? row.activity?.command?.preview : preview, protection].filter(Boolean).join(" · ");
+	const target = row.activity?.path ?? row.activity?.command?.preview ?? (row.activity?.script && oneLine(row.activity.script.preview));
+	return [source, child && w("subagent"), heading ?? title, heading ? target : preview, protection].filter(Boolean).join(" · ");
 }
 
 /**
@@ -314,7 +319,8 @@ export function processSummary(rows: IRow[]): string {
 		const title = oneLine(activityTitle(row));
 		const a = row.attributes;
 		const heading = activityHeading(row);
-		if (heading && row.activity?.command) actions.add(heading + " · " + row.activity.command.preview);
+		const body = row.activity?.command?.body ?? row.activity?.command?.preview ?? row.activity?.script?.preview;
+		if (heading && body) actions.add(heading + " · " + oneLine(body));
 		else if (heading) actions.add(heading);
 		else if (row.kind === "command" || a?.track === "command") actions.add(oneLine(String(a?.command ?? a?.preview ?? title)));
 		else if (row.kind === "file") actions.add(a?.path ? w("file") + oneLine(String(a.path)).split(/[\\/]/).at(-1) : title);

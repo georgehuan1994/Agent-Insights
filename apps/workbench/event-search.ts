@@ -210,11 +210,11 @@ export function focusEvents(items: IOutlineItem[], hits: ReadonlySet<string>, ow
 }
 
 /**
- * 判断事件首行下方是否需要显示完整路径或命令预览
+ * 判断事件首行下方是否需要显示完整路径、命令或脚本预览
  * @param row 当前事件的脱敏摘要
  */
 export function hasEventBody(row: IRow) {
-	return !!(row.activity?.path || row.activity?.command?.preview);
+	return !!(row.activity?.path || row.activity?.command?.preview || row.activity?.script?.preview);
 }
 
 /**

@@ -5,7 +5,8 @@ import { ContractError, type IAction, type ICorrelationKey, type IEntity, type I
 import type { TTrace } from "./contract.js";
 import type { IImageLocation, TImageIndex } from "./images.js";
 import { snapshotSchema, type IActivitySummary, type IOverview, type IRow } from "./protocol.js";
-import { commandSummary } from "./command-summary.js";
+import { bodyPreview, commandSummary } from "./command-summary.js";
+import { scriptCommandSteps } from "./script-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
 import { SnapshotReader } from "./snapshot-reader.js";
 import { timeMarks } from "./timeline.js";
@@ -13,7 +14,7 @@ import { safe, safeActor, visibleRecord } from "./redact.js";
 
 export { safe } from "./redact.js";
 
-/** 发布单行列表时可见的本端语义及独立的推断说明 */
+/** 发布活动列表时可见的本端语义及独立的推断说明 */
 interface IActivityInput {
 	/** 该行唯一的本端动作 */
 	action: IAction;
@@ -41,6 +42,14 @@ function activitySummary(semantic: IActivityInput): IActivitySummary | undefined
 	const { action, inferredPurpose } = semantic;
 	const command = commandSummary(action, inferredPurpose);
 	if (command) return { command };
+
+	// 仅从插件明确提供的完整脚本提取用途，脚本仍保留自己的预览和详情
+	const script = action.script?.raw;
+	if (script?.trim()) {
+		const steps = scriptCommandSteps(action);
+		const preview = bodyPreview(script);
+		return { script: { steps, preview, expandable: preview !== script || undefined } };
+	}
 	const path = action.targets?.find(item => ["file", "directory", "other"].includes(item.kind))?.value;
 	if (path || action.pattern || action.glob) return { path, pattern: shortPreview(action.pattern), glob: shortPreview(action.glob) };
 }
@@ -144,7 +153,9 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			// 提示只进入列表摘要，避免重复存储大段正文或改变活动的定位校验值
 			if (row.kind === "context" && row.text && row.attributes) delete row.attributes.preview;
 			if (!row.previewMessages?.length && !attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = shortPreview(semantic?.action.input ?? row.attributes?.output);
-			const full = JSON.stringify({ ...row, evidence: refs, commandRaw: semantic?.action.command?.raw });
+			const detail = { ...row, evidence: refs, commandRaw: semantic?.action.command?.raw };
+			const full = JSON.stringify(detail);
+
 			// 纯展示译文不参与活动定位，插件补充翻译后旧链接仍指向同一条证据
 			const stable = row.titleMessage || row.previewMessages ?
 				JSON.stringify({ ...row, titleMessage: undefined, previewMessages: undefined, evidence: refs }) : full;
@@ -155,9 +166,11 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
 			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, activity, match: undefined };
 
-			// 先计算稳定定位值再补充图片计数，保留历史定位链接
+			// 图片计数与脱敏脚本原文在计算定位值后补入，保留已有快照的定位链接
 			const count = images?.get(row.id)?.length;
 			if (count) brief.images = count;
+			const scriptRaw = semantic?.action.script?.raw;
+			const published = count || scriptRaw !== undefined ? JSON.stringify({ ...detail, images: count || undefined, scriptRaw }) : full;
 
 			// 全局分页只读身份、范围和时点，扫描过程中无需解码展示字符串或证据
 			if (brief.endpoints) {
@@ -169,7 +182,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];
 			const search = fields.join("\n").toLowerCase();
 			const end = row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : row.start);
-			put.run(n, row.id, JSON.stringify(brief), count ? JSON.stringify({ ...row, images: count, evidence: refs, commandRaw: semantic?.action.command?.raw }) : full,
+			put.run(n, row.id, JSON.stringify(brief), published,
 				search, row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
 				row.end ?? (row.duration !== undefined ? end ?? null : null));
 			// 失败调用与回执共享跳转目标，原始两行仍可分别筛选和回查

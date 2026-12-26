@@ -65,6 +65,22 @@ test("M5 §8.2 原生 argv 不二次解释路径，仅明确的解释器脚本�
 		["Get-Content -Raw src/demo.ts", "pnpm test"]);
 });
 
+test("标题的概括不能为精确查询添加未经核实的路径或动作", () => {
+	// 标题可以说出查询用途，但不能将选项值、提交引用或多个目录拼入单个文件目标
+	for (const raw of ["git log --noSuchFlag 4 -- x", "rg foo apps packages", "rg foo -g '*.ts' -g '!dist'", "Get-Content -Unknown src/demo.ts"]) {
+		const summary = commandSummary({ kind: "command.run", command: { raw } })!;
+		assert.ok(!["partial", "run"].includes(summary.steps[0]!.action.kind));
+		const analysis = analyzeCommand(raw);
+		assert.equal(analysis.coverage, "opaque");
+		assert.deepEqual(analysis.steps.flatMap(step => step.targets), []);
+	}
+
+	// 外层引号之后还有程序时，不能将后续参数作为解释器内的文件读取
+	for (const raw of ["bash -lc 'git status' && cat src/a.ts", 'pwsh -Command "git status" ; cat x']) {
+		assert.equal(analyzeCommand(raw).coverage, "opaque");
+	}
+});
+
 test("M5 §8.2 低置信度命令采用本端用途，授权理由不冒充 Agent 说明", () => {
 	const action: IAction = { kind: "command.run", command: { raw: "custom-tool $body" },
 		purposes: [{ role: "justification", source: "agent", text: "Permission?" }] };

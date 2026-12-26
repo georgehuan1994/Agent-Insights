@@ -145,7 +145,13 @@ ainsights
 
 [命令模板清单](../apps/workbench/command-text.ts) 的 `templates` 列出全部短名和占位符。加上 `web.command.` 前缀即可得到完整键名。连接符 `&&`、`||`、`|`、`;` 分别使用 `onSuccess`、`onFailure`、`pipe`、`next`。译文可按目标语言调整参数位置。若缺少某个键或占位符与模板不符，只有该条回退到默认译文。
 
-命令旁的「Agent 说明」「提议」「命令不完整」分别使用 `web.agentDescription`、`web.commandProposal`、`web.commandIncomplete`。展开和收起原文的操作使用 `web.expandCommand` 和 `web.collapseCommand`。
+查询 Git 远程仓库地址（`git remote -v`）使用 `web.command.gitRemote`。`rg` 的多个 `-g` 参数按包含和排除条件分别使用 `web.command.includeGlobs` 与 `web.command.excludeGlobs`。路径、搜索词和通配模式保留原文。
+
+能确认单条命令的主要用途时，摘要略过无法确定的参数。组合命令中未解析的步骤数明确时，用 `web.command.unknownSteps` 标明数量。无法可靠计数时，用 `web.command.unparsed` 提示剩余内容未完整解析。
+
+当 `exec` 脚本直接调用 `tools.exec_command` 且 `cmd` 是可识别的固定命令字符串时，`web.command.scriptCall` 复用对应命令的本地化摘要。无法确定命令时保留原生工具名和脚本原文。
+
+命令旁的「Agent 说明」「提议」「命令不完整」分别使用 `web.agentDescription`、`web.commandProposal`、`web.commandIncomplete`。展开和收起命令的按钮提示和无障碍名称使用 `web.expandCommand` 和 `web.collapseCommand`，脚本使用 `web.expandScript` 和 `web.collapseScript`。
 
 ## 翻译事件与工具回执
 

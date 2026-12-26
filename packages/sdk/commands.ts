@@ -3,11 +3,23 @@ import type { IResourceTarget, TAction as TKind } from "./index.js";
 /** 引号外的连接关系，空串代表首条命令，换行归为顺序执行 */
 type TOperator = "" | ";" | "&&" | "||" | "|";
 
+/** 只用于列表标题的多路径和过滤条件摘要，不替代精确查询所用的单个目标 */
+interface ISearchScope {
+	/** 多个搜索目录或文件，按参数顺序排列，单个路径沿用 path */
+	paths?: string[];
+
+	/** 同时给出多条文件过滤规则时，要求包含的模式数 */
+	include?: number;
+
+	/** 同时给出多条文件过滤规则时，要求排除的模式数 */
+	exclude?: number;
+}
+
 /** 一条命令的可确认语义，字段只包含请求参数和枚举，不依赖显示语言 */
 type TAction = {
-	/** 无额外参数的操作，partial 表示无法完整解释脚本 */
-	kind: "run" | "partial" | "pwd" | "test" | "build";
-} | {
+	/** unknown 是边界明确的单个未知步骤，unparsed 是数量不确定的尾段，partial 表示整段无法解释 */
+	kind: "run" | "partial" | "unknown" | "unparsed" | "pwd" | "test" | "build" | "gitRemote" | "searchText" | "findFiles" | "readFiles" | "listFiles";
+} | ISearchScope & {
 	/** 按名称查找文件，contains 只用于普通的两端星号匹配 */
 	kind: "find" | "contains";
 
@@ -16,7 +28,7 @@ type TAction = {
 
 	/** 文件名模式或从两端星号中提取的字面量，如 `*.ts` 或 `Recall` */
 	pattern: string;
-} | {
+} | ISearchScope & {
 	/** 列出符合筛选条件的文件 */
 	kind: "files";
 
@@ -25,7 +37,7 @@ type TAction = {
 
 	/** 可选的文件匹配模式，如 `*.ts` */
 	pattern?: string;
-} | {
+} | ISearchScope & {
 	/** 在指定范围内搜索内容 */
 	kind: "search";
 
@@ -150,12 +162,12 @@ type TAction = {
 	target: string;
 };
 
-/** 一个解析成功的命令步骤及其前置条件 */
+/** 一个命令步骤或未解析片段及其前置条件 */
 export interface ICommandStep {
 	/** 与上一步的关系，空串代表第一步 */
 	operator: TOperator;
 
-	/** 已提取的动作及参数 */
+	/** 已提取的动作及参数，无法确认时保留占位以免拼接不相邻的步骤 */
 	action: TAction;
 }
 
@@ -252,9 +264,11 @@ export function basename(value: string) {
  * @param program 搜索工具名
  * @param args 不含程序名的参数
  * @param pipe 是否在上一步的输出里搜索
+ * @param display 是否允许标题用多个目录和过滤规则的概括，精确查询仍只使用已支持的语法
  */
-function search(program: string, args: string[], pipe: boolean): TAction | undefined {
-	let files = false, lines = false, glob = "", pattern = "", path = "", end = false;
+function search(program: string, args: string[], pipe: boolean, display = false): TAction | undefined {
+	let files = false, lines = false, pattern = "", end = false;
+	const globs: string[] = [], paths: string[] = [];
 	const powershell = program === "select-string";
 
 	// rg 的 -r 和 -E 后接替换文本和编码，不能按 grep 的递归及正则开关跳过
@@ -264,26 +278,40 @@ function search(program: string, args: string[], pipe: boolean): TAction | undef
 		if (!end && flag.startsWith("-")) {
 			if (flag === "--") end = true;
 			else if (program === "rg" && flag === "--files") files = true;
-			else if (program === "rg" && (flag === "-g" || flag === "--glob") && !glob && args[i + 1]) glob = args[++i]!;
-			else if (powershell && (flag === "-path" || flag === "-literalpath") && !path && args[i + 1]) path = args[++i]!;
+			else if (program === "rg" && (flag === "-g" || flag === "--glob") && args[i + 1]) globs.push(args[++i]!);
+			else if (program === "rg" && display && /^--glob=.+/.test(flag)) globs.push(flag.slice(7));
+			else if (powershell && (flag === "-path" || flag === "-literalpath") && !paths.length && args[i + 1]) paths.push(args[++i]!);
 			else if (flag === (powershell ? "-pattern" : "-e") && !pattern && args[i + 1]) pattern = args[++i]!;
 			else if (!powershell && flag === "--line-number") lines = true;
+			else if (display && !powershell && /^(-[ABC]|--(?:before-|after-)?context)$/.test(flag) && /^\d+$/.test(args[i + 1] ?? "")) i++;
 			else if (program === "rg" && /^-[nFiS]+$/.test(flag) || program === "grep" && /^-[nrRFiE]+$/.test(flag)) lines ||= flag.includes("n");
 			else if (powershell || !["--hidden", "--no-heading", "--fixed-strings", "--ignore-case", "--smart-case"].includes(flag)) return;
 		} else if (!files && !pattern) pattern = value;
-		else if (!path) path = value;
-		else return;
+		else paths.push(value);
+	}
+
+	// 只在摘要层合并条件，不能将多个路径或多条规则拼成一个虚构的搜索目标
+	if (pipe && (files || paths.length) || paths.length > 1 && (!display || powershell) || globs.length > 1 && !display) return;
+	const scope: ISearchScope = {};
+	const path = paths.length === 1 ? paths[0] : undefined;
+	if (paths.length > 1) {
+		scope.paths = paths.slice(0, 8).map(item => shorten(item, 56));
+		if (paths.length > scope.paths.length) scope.paths.push("…");
+	}
+	const glob = globs.length === 1 ? globs[0] : undefined;
+	if (globs.length > 1) {
+		scope.exclude = globs.filter(item => item.startsWith("!")).length;
+		scope.include = globs.length - scope.exclude;
 	}
 
 	// 文件名包含匹配仅适用于两端为星号的普通字面量，其余保留原始 glob
-	if (pipe && (files || path)) return;
 	if (files && !pattern) {
-		const contains = /^\*([^*?{}[\]\\/]+)\*$/.exec(glob)?.[1];
-		if (contains) return { kind: "contains", path: path || undefined, pattern: contains };
-		return { kind: "files", path: path || undefined, pattern: glob || undefined };
+		const contains = /^\*([^*?{}[\]\\/]+)\*$/.exec(glob ?? "")?.[1];
+		if (contains) return { kind: "contains", path, pattern: contains, ...scope };
+		return { kind: "files", path, pattern: glob, ...scope };
 	}
 	if (files || !pattern) return;
-	return { kind: "search", pattern, path: path || undefined, pipe, glob: glob || undefined, lines };
+	return { kind: "search", pattern, path, pipe, glob, lines, ...scope };
 }
 
 /**
@@ -315,6 +343,44 @@ function git(args: string[]): TAction | undefined {
 	const kind = options.includes("--check") ? "gitDiffCheck" : options.includes("--stat") ? "gitDiffStat" :
 		options.includes("--name-only") ? "gitDiffNames" : "gitDiff";
 	return { kind, scope, target };
+}
+
+/**
+ * 仅为标题补充用途确定的常见查询，未知选项后的值不能冒充路径、提交或搜索词
+ * @param program 小写程序名
+ * @param args 已分词的参数，不含程序名
+ */
+function displayAction(program: string, args: string[]): TAction | undefined {
+	// 帮助、版本及其他工作模式不能沿用默认动作
+	if (args.some(word => /^(?:--help|--version|-h|-\?)$/.test(word))) return;
+	if (program === "git") {
+		const [sub, ...flags] = args;
+		if (sub === "remote" && flags.length === 1 && (flags[0] === "-v" || flags[0] === "--verbose")) return { kind: "gitRemote" };
+
+		// 输出重定向及外部程序可能另有副作用，不将整条命令概括为单纯查询
+		if (flags.some(flag => /^(?:--output|--ext-diff|--exec)(?:=|$)/.test(flag))) return;
+		if (sub === "status") return { kind: "gitStatus", target: "" };
+		if (sub === "log") {
+			const history = logOptions(args, true);
+			return { kind: "gitLog", target: history?.paths.join(" ") ?? "",
+				...(history?.limit !== undefined && { limit: history.limit }) };
+		}
+		if (sub === "show") {
+			const split = flags.indexOf("--");
+			const simple = flags.filter((flag, i) => split >= 0 && i > split || !/^--(?:format|pretty|date)=/.test(flag));
+			return git(["show", ...simple]) ?? { kind: "gitShow", target: "" };
+		}
+		if (sub === "diff") return { kind: "gitDiff", scope: "changes", target: "" };
+	}
+
+	// 未知参数可能占用后面的值，只说出动作，不猜测目标和范围
+	if (program === "rg" || program === "grep" || program === "select-string") {
+		if (!args.length || args.some(arg => /^(?:--type-list|--generate|--pcre2-version|-r|--replace)(?:=|$)/.test(arg))) return;
+		if (program === "rg" && args[0] === "--files") return { kind: "findFiles" };
+		if (!args.includes("--files")) return { kind: "searchText" };
+	}
+	if (program === "cat" || program === "get-content") return { kind: "readFiles" };
+	if (program === "ls" || program === "get-childitem" || program === "dir") return { kind: "listFiles" };
 }
 
 /**
@@ -426,24 +492,87 @@ function action(program: string, args: string[]): TAction | undefined {
 	}
 }
 
+// 日志中的 Windows 程序路径可含未加引号的空格，按已有静态语法识别一层解释器
+const wrapper = /^(?:"[^"]*[\\/]|[a-z]:\\(?:[\w .-]+\\)+|[^\s"]*[\\/])?(?<name>pwsh|powershell|bash|sh)(?:\.exe)?"?\s+(?<options>(?:-(?:noprofile|nologo|noninteractive)\s+)*)(?<flag>-(?:command|lc|c))\s+(?<script>[\s\S]+)$/i;
+
+/**
+ * 判断解释器及其选项是否将最后一个参数作为脚本
+ * @param name 去除路径后的程序名
+ * @param options 解释器在脚本开关前收到的选项
+ * @param flag 紧邻脚本的开关
+ */
+function acceptsScript(name: string, options: string[], flag: string) {
+	return /^(?:pwsh|powershell)(?:\.exe)?$/i.test(name) && /^-(?:command|c)$/i.test(flag)
+		&& options.every(arg => /^-(noprofile|nologo|noninteractive)$/i.test(arg))
+		|| /^(?:sh|bash)(?:\.exe)?$/i.test(name) && !options.length && /^-(?:lc|c)$/.test(flag);
+}
+
+/**
+ * 为列表提取单层解释器的脚本正文，正文能否静态解析不影响预览
+ * @param raw 已脱敏的完整命令
+ * @param argv 来源记录的原生程序与参数
+ * @returns 能确认边界时返回原文中的脚本片段，否则保留整条命令
+ */
+export function commandBody(raw: string, argv?: string[]): string {
+	// 有原生参数时只信任明确的单个脚本参数，避免重新分词或从参数数组补回被遮盖的内容
+	if (argv) {
+		const script = argv.at(-1);
+		return argv.length >= 3 && script?.trim() && acceptsScript(basename(argv[0]!), argv.slice(1, -2), argv.at(-2)!)
+			&& raw.endsWith(script) ? script : raw;
+	}
+
+	// 只有文本时核对程序与开关的组合，不把脚本文件名或其他程序的同名选项当成内联脚本
+	const match = wrapper.exec(raw.trim())?.groups;
+	if (!match || !acceptsScript(match.name!, match.options!.match(/\S+/g) ?? [], match.flag!)) return raw;
+	const script = match.script!;
+	if (!/^["']/.test(script)) return script;
+
+	// 外围引号后若另有参数或连接符，无法确认单个脚本的范围
+	if (script.indexOf(script[0]!, 1) !== script.length - 1 || !script.slice(1, -1).trim()) return raw;
+	return script.slice(1, -1);
+}
+
+/**
+ * 保留完整步骤之后无法再切分的尾段，动态表达式或引号内部可能仍有连接符
+ * @param script 待切分的脚本正文
+ * @param onlyPrefix 是否只取失败前缀，避免把无法验证的解释器包装重新当作普通命令
+ */
+function stepsWithTail(script: string, onlyPrefix = false) {
+	const prefix: IStep[] = [];
+	const parsed = steps(script, prefix);
+	if (parsed) return onlyPrefix ? undefined : parsed;
+	const end = prefix.at(-1)?.end;
+	if (end === undefined) return;
+
+	// 没有实际后续内容的悬空连接符不代表新的步骤
+	const boundary = /^[ \t\r]*(\|\||&&|;|\||\n)\s*/.exec(script.slice(end));
+	if (!boundary || end + boundary[0].length === script.length) return;
+	const operator = boundary[1] === "\n" ? ";" : boundary[1] as TOperator;
+	prefix.push({ operator, words: [], start: end + boundary[0].length, end: script.length });
+	return prefix;
+}
+
 /**
  * 识别终端外壳后拆分命令，超长脚本只提供原文，避免索引时处理无界输入
  * @param command 经过遮盖的完整执行请求
+ * @param partial 是否为列表保留语法不完整的尾段
  */
-export function scriptSteps(command: string) {
+export function scriptSteps(command: string, partial = false) {
 	if (command.length > 8192) return;
 
-	// Windows 程序路径可含未加引号的空格，只解开一层脚本外壳
-	const wrapper = /^(?:"[^"]*[\\/]|[a-z]:\\(?:[\w .-]+\\)+|[^\s"]*[\\/])?(?:pwsh|powershell|bash|sh)(?:\.exe)?"?\s+(?:-(?:noprofile|nologo|noninteractive)\s+)*-(?:command|lc|c)\s+([\s\S]+)$/i.exec(command);
-	let script = wrapper?.[1] ?? command;
-	if (wrapper && /^["']/.test(script)) {
+	const match = wrapper.exec(command);
+	const groups = match?.groups;
+	if (partial && groups && !acceptsScript(groups.name!, groups.options!.match(/\S+/g) ?? [], groups.flag!)) return;
+	let script = match?.groups?.script ?? command;
+	if (match && /^["']/.test(script)) {
 		const quoted = steps(script);
 		if (quoted?.length !== 1 || quoted[0]!.words.length !== 1) return;
 		script = quoted[0]!.words[0]!;
 	}
 	const offset = command.lastIndexOf(script);
 	if (offset < 0) return;
-	return steps(script)?.map(part => ({ ...part, start: part.start + offset, end: part.end + offset }));
+	const parts = partial ? stepsWithTail(script) : steps(script);
+	return parts?.map(part => ({ ...part, start: part.start + offset, end: part.end + offset }));
 }
 
 /**
@@ -456,12 +585,20 @@ function compact(action: TAction): TAction {
 }
 
 /**
- * 按执行条件记录已识别的动作，任何必要步骤无法解释时放弃整条语义推断
+ * 为标题保留可确认的动作、连接关系和未知步骤，全部未知时交给调用方提供通用说明
  * @param commands 依次执行的命令和管道
+ * @returns 供列表渲染的步骤，部分识别时允许并列展示同次调用的 Agent 自述
  */
-export function summarize(commands: IStep[]): ICommandStep[] | undefined {
+export function summarize(commands: IStep[]) {
 	const result: ICommandStep[] = [];
+	let partial = false;
 	for (const { operator, words } of commands) {
+		// 无法可靠切分的尾段可能包含多条语句，不能当成单条未知命令
+		if (!words.length) {
+			partial = true;
+			result.push({ operator, action: { kind: "unparsed" } });
+			continue;
+		}
 		const program = basename(words[0]!).toLowerCase().replace(/\.exe$/, "");
 		const args = words.slice(1);
 		const pipe = operator === "|";
@@ -474,12 +611,16 @@ export function summarize(commands: IStep[]): ICommandStep[] | undefined {
 			previous.action = selected;
 		} else {
 			// 管道右侧只解释明确消费前一步输出的操作
-			const parsed = selected || (["rg", "grep", "select-string"].includes(program) ? search(program, args, pipe) : !pipe && action(program, args));
-			if (!parsed) return;
-			result.push({ operator, action: compact(parsed) });
+			const searching = ["rg", "grep", "select-string"].includes(program);
+			const known = selected || (searching ? search(program, args, pipe) : !pipe && action(program, args));
+
+			// 标题可以概括部分用途，原始 Agent 说明仍有助于核对没有解释的参数
+			if (!known) partial = true;
+			const parsed = known || searching && search(program, args, pipe, true) || !pipe && displayAction(program, args);
+			result.push({ operator, action: parsed ? compact(parsed) : { kind: "unknown" } });
 		}
 	}
-	return result;
+	if (result.some(step => step.action.kind !== "unknown" && step.action.kind !== "unparsed")) return { steps: result, partial };
 }
 
 
@@ -570,20 +711,26 @@ function directory(args: string[]) {
 /**
  * 只有路径分隔符后的参数可以直接视为历史查询的路径
  * @param args 含 log 子命令的 Git 参数
+ * @param display 是否允许在标题中呈现提交引用，索引仍只收录显式路径
  */
-function logOptions(args: string[]) {
+function logOptions(args: string[], display = false) {
+	const refs: string[] = [];
 	let limit: number | undefined;
 	for (let i = 1; i < args.length; i++) {
 		const flag = args[i]!;
-		if (flag === "--") return { paths: args.slice(i + 1), limit };
+		if (flag === "--") return { paths: [...refs, ...args.slice(i + 1)], limit };
 		if (["--oneline", "--stat", "--all", "--graph", "--decorate"].includes(flag)) continue;
+		if (display && !flag.startsWith("-")) {
+			refs.push(flag);
+			continue;
+		}
 		if (flag === "-n" || flag === "--max-count") {
 			if (!/^\d{1,9}$/.test(args[i + 1] ?? "")) return;
 			limit = Number(args[++i]);
 		} else if (/^(?:-n?|--max-count=)\d{1,9}$/.test(flag)) limit = Number(flag.match(/\d+$/)![0]);
 		else return;
 	}
-	return { paths: [], limit };
+	return { paths: refs, limit };
 }
 
 /**
@@ -695,39 +842,23 @@ function staticStep(part: IStep, cwd?: string): IStaticStep {
  * 区分原生参数和脚本字符串，按协议识别简单的解释器包装
  * @param raw 未截断的命令
  * @param argv 原生参数数组，只有明确调用解释器的单一脚本参数可再次分词
+ * @param display 是否为列表摘要保留解释器内未能解析的尾段
  */
-export function commandParts(raw: string, argv?: string[]): IStep[] | undefined {
+export function commandParts(raw: string, argv?: string[], display = false): IStep[] | undefined {
 	if (raw.length > 8192 || raw.includes("〔内容已遮盖〕")) return;
-	if (!argv) {
-		const parsed = scriptSteps(raw);
-		if (parsed) return parsed;
-
-		// 动态参数、重定向等之后不再尝试找下一条命令，避免把引号内的文本当后续步骤
-		const prefix: IStep[] = [];
-		steps(raw, prefix);
-		const end = prefix.at(-1)?.end;
-		if (end === undefined) return;
-		const boundary = /^[ \t\r]*(\|\||&&|;|\||\n)\s*/.exec(raw.slice(end));
-		if (!boundary || end + boundary[0].length === raw.length) return;
-		const operator = boundary[1] === "\n" ? ";" : boundary[1] as TOperator;
-		prefix.push({ operator, words: [], start: end + boundary[0].length, end: raw.length });
-		return prefix;
-	}
+	if (!argv) return display ? scriptSteps(raw, true) : scriptSteps(raw) ?? stepsWithTail(raw, true);
 	if (!argv[0] || !argv.every(word => word && !word.includes("〔内容已遮盖〕"))) return;
 
 	// 直接传给进程的每个参数都是单个字面值，即使含有空格、分号或条件连接符
-	const name = basename(argv[0]);
-	const flag = argv.at(-2)!;
-	const wrapped = argv.length >= 3 && (/^(?:pwsh|powershell)(?:\.exe)?$/i.test(name)
-		&& /^-(?:command|c)$/i.test(flag) && argv.slice(1, -2).every(arg => /^-(noprofile|nologo|noninteractive)$/i.test(arg))
-		|| /^(?:sh|bash)(?:\.exe)?$/i.test(name) && argv.length === 3 && /^-(?:lc|c)$/.test(flag));
+	const wrapped = argv.length >= 3 && acceptsScript(basename(argv[0]), argv.slice(1, -2), argv.at(-2)!);
 	if (!wrapped) return [{ words: argv, start: 0, end: raw.length, operator: "" }];
 
 	// 只有脚本参数能逐字映回原文时，才将子步骤的范围平移回原始命令
 	const script = argv.at(-1)!;
 	const offset = raw.lastIndexOf(script);
 	if (offset < 0) return;
-	return steps(script)?.map(part => ({ ...part, start: part.start + offset, end: part.end + offset }));
+	const parts = display ? stepsWithTail(script) : steps(script);
+	return parts?.map(part => ({ ...part, start: part.start + offset, end: part.end + offset }));
 }
 
 /**

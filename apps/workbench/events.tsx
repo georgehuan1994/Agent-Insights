@@ -9,7 +9,7 @@ import { Check, CaretDown, CaretLeft, CaretRight, CaretUp, Alert, Columns, FlatL
 import type { IRow } from "../../packages/engine/protocol.ts";
 import { duration, elapsed, group, IconButton, Popup, pref, ROW_HEIGHT, save, Status, Tabs, time } from "./display.tsx";
 import { ActivityCaption, Chat, MessageDirectory } from "./chat.tsx";
-import { ActivityBody, activityHeading } from "./activity-summary.tsx";
+import { ActivityBody, activityHeading, useBodyExpansion } from "./activity-summary.tsx";
 import { activityLabel, activityTitle, failureKey, messageRole, type IReadingContext } from "./conversation.ts";
 import { pageUnit, browseSearch, changePage, changeQuery, inspect, move, restored, select, switchView, toggleSearchGap,
 	useApp, useMatches, views, visibleLimit, type ILoaded } from "./model.ts";
@@ -336,7 +336,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 	const header = useRef<HTMLDivElement>(null);
 	const pointer = useRef<number | null>(null);
 	const [hovered, setHovered] = useState(-1);
-	const [commands, setCommands] = useState(() => new Set<string>());
+	const expansion = useBodyExpansion(data.byId.get(at.selected), at.fact);
 	const [expanded, setExpanded] = useState(() => new Set<string>());
 	const [auxiliary, setAuxiliary] = useState(() => new Set<string>());
 	const version = useLanguageVersion();
@@ -479,21 +479,6 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 			reserve += layout.size(i);
 		}
 		return Math.max(0, layout.top(index) - reserve);
-	}
-
-	/**
-	 * 原地展开或收起命令，吸顶行变高前先露出原位置，避免超出吸顶容量后滚出视野
-	 * @param index 当前命令活动的可见下标，从 0 开始
-	 */
-	function toggleCommand(index: number) {
-		if (sticky.includes(index)) list.scrollToOffset(branchOffset(index));
-		const key = items[index]!.row.id;
-		setCommands(previous => {
-			const next = new Set(previous);
-			if (next.has(key)) next.delete(key);
-			else next.add(key);
-			return next;
-		});
 	}
 
 	/**
@@ -805,13 +790,15 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 								selectEvent(row.id);
 							}} onDoubleClick={() => expandableOperation(item) ? toggleOperation(item) : inspect()}>
 							<EventOperation row={row} result={result} members={item.members} chat={data.chat} selected={at.selected} matches={matches}
-								open={open} expanded={commands.has(row.id)} choose={selectEvent}
-								toggle={() => toggleOperation(item)} toggleCommand={() => toggleCommand(v.index)}/>
+								open={open} choose={selectEvent} toggle={() => toggleOperation(item)} {...expansion(row)}/>
 						</div>;
 					}
 					const [title, icon] = groups[group(row)]!;
 					const attempt = at.eventMode === "execution" ? row.endpoints?.[0] : undefined;
-					const selected = row.id === at.selected && (!attempt || !at.fact || attempt.fact === at.fact);
+
+					// 同一活动可能对应多次执行，没有指定事实时跟随键盘导航的唯一当前位置
+					const selected = attempt ? v.index === current : row.id === at.selected;
+					const body = expansion(row, attempt && selected);
 					const match = matches?.get(row.id);
 					const heading = activityHeading(row);
 					const label = heading ?? activityLabel(row, data.chat);
@@ -835,6 +822,8 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 						data-revealed={!hits.has(row.id) && row.id === show || undefined}
 						data-speaker={data.chat.delegated.has(row.id) ? undefined : messageRole(row)}
 						onClick={() => {
+							// 拖选正文复制时保留原来的选中项和检查器
+							if (!window.getSelection()?.isCollapsed) return;
 							scroller.current?.focus({ preventScroll: true });
 							if (slot >= 0 && selected) list.scrollToOffset(branchOffset(v.index));
 							if (attempt) select(row.id, true, { fact: attempt.fact, record: attempt.evidence[0] ?? 0 });
@@ -858,7 +847,11 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 							{cell(row, c.id)}
 						</span>)}
 						{detailed && <div className="event-body" style={{ marginLeft, maxWidth: (list.scrollRect?.width || minWidth) - marginLeft }}>
-							<ActivityBody row={row} match={match} expanded={commands.has(row.id)} onToggle={() => toggleCommand(v.index)}/>
+							<ActivityBody row={row} match={match} expanded={body.expanded} onToggle={() => {
+								// 吸顶行变高前先露出原位置，避免超出吸顶容量后滚出视野
+								if (slot >= 0) list.scrollToOffset(branchOffset(v.index));
+								body.onToggle();
+							}}/>
 						</div>}
 						{excerpt && <div className="event-excerpt" style={{ marginLeft }}><MatchExcerpt match={excerpt}/></div>}
 					</div>;

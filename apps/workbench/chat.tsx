@@ -8,8 +8,8 @@ import { searchLines, type TChatLine } from "./search-results.ts";
 import { compactLines } from "./chat-lines.ts";
 import { operationStep, expandableOperation, primaryPoint, resultPoint, type IReadingOperation } from "./operation-members.ts";
 import { InferredNotice, ReadingPoints, WindowContext } from "./reading-points.tsx";
-import { eventExcerpt } from "./event-search.ts";
-import { ActivityBody, activityHeading } from "./activity-summary.tsx";
+import { eventExcerpt, hasEventBody } from "./event-search.ts";
+import { ActivityBody, activityHeading, useBodyExpansion } from "./activity-summary.tsx";
 import { activityLabel, activityParts, failureKey, failuresIn, messageLabel, messageRole, oneLine, pinnedMessages, processSummary, readingRows, visibleLines, type IConversation, type IProcessGroup, type IReadingContext } from "./conversation.ts";
 import { Dialog, duration, elapsed, group, Markdown, ROW_HEIGHT, Status, time } from "./display.tsx";
 import { ReadingBar } from "./reading.tsx";
@@ -203,10 +203,10 @@ function Operation({ row, result, members, chat, selected, search, stripe, outsi
 	/** 是否临时揭示了筛选外的操作 */
 	outside: boolean;
 
-	/** 是否就地展示完整命令 */
+	/** 是否就地展示完整命令或脚本 */
 	expanded: boolean;
 
-	/** 切换命令预览 */
+	/** 切换命令或脚本预览 */
 	onToggle: () => void;
 }) {
 	const fact = useApp(s => s.at.fact);
@@ -312,7 +312,7 @@ export function Chat({ data, hits, searching, search }: {
 		{ items: visibleLines(chat, at.expanded, filter, show) as TChatLine[], opened: undefined }, [search, chat, allowed, hits, at.expanded, filter, show]);
 	const selected = at.selected;
 	const [auxiliary, setAuxiliary] = useState<ReadonlySet<string>>(new Set());
-	const [commands, setCommands] = useState<ReadonlySet<string>>(new Set());
+	const expansion = useBodyExpansion(data.byId.get(selected), at.fact);
 	const [details, setDetails] = useState<ReadonlySet<string>>(new Set());
 	const warnings = useMemo(() => new Set(data.info.diagnostics.filter(d => d.entity && d.severity !== "info").map(d => d.entity!)), [data.info]);
 	const reveal = at.reveal ? selected : at.reading;
@@ -376,7 +376,7 @@ export function Chat({ data, hits, searching, search }: {
 			if ("count" in item) return 24;
 			if ("activities" in item) return 33;
 			if ("auxiliary" in item) return 26;
-			const body = item.activity?.command || item.activity?.path ? 24 : 0;
+			const body = hasEventBody(item) ? 24 : 0;
 			return (chat.owner.has(item.id) ? 28 + body + (results.has(item.id) ? 24 : 0) : 82) + (search?.matches.get(item.id)?.text ? 18 : 0);
 		},
 		getItemKey: useMemo(() => (i: number) => {
@@ -570,7 +570,7 @@ export function Chat({ data, hits, searching, search }: {
 						<Operation row={item} result={result} members={members.get(item.id)} selected={selected} chat={chat} stripe={stripe} search={search}
 							details={details.has(item.id)} onDetails={() => setDetails(toggled(details, item.id))}
 							outside={!hits.has(item.id) && (!search || !!allowed && !allowed.has(item.id))}
-							expanded={commands.has(item.id)} onToggle={() => setCommands(toggled(commands, item.id))}/>}
+							{...expansion(item)}/>}
 				</div>;
 			})}
 		</div>

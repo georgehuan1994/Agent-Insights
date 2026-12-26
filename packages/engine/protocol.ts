@@ -1,5 +1,5 @@
 import type { IActor, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IPluginV2, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
-import type { ICommandSummary } from "./command-summary.js";
+import type { ICommandStep, ICommandSummary } from "./command-summary.js";
 import type { IEndpoint } from "./operation-query.js";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
@@ -130,6 +130,18 @@ export interface IActivitySummary {
 
 	/** 命令用途、原文预览及是否需要补读详情 */
 	command?: ICommandSummary;
+
+	/** 插件明确声明的封装脚本，如 Codex 的 `exec` 输入，不代表其中的命令已执行 */
+	script?: {
+		/** 脚本中可静态确认的命令用途，仅用于展示，不代表执行记录 */
+		steps?: ICommandStep[];
+
+		/** 保留换行和缩进的脱敏脚本预览，最多 240 个 UTF-16 码元 */
+		preview: string;
+
+		/** 是否需要从详情补读预览省略的脚本原文 */
+		expandable?: boolean;
+	};
 }
 
 /** 一个原始事实在当前操作中的轻量位置，详情和长内容按需读取 */
@@ -374,6 +386,9 @@ export interface IDetail {
 
 		/** 插件明确提供的命令原文，仅在加载完整详情时返回 */
 		commandRaw?: string;
+
+		/** 插件明确提供的脱敏脚本原文，仅在加载完整详情时返回 */
+		scriptRaw?: string;
 	};
 
 	/** 本实体涉及的所有操作端点，内联记录由事实和证据下标消歧 */
