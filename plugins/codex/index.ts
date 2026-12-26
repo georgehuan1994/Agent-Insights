@@ -142,11 +142,15 @@ function pairedInput(left: any, right: any): boolean {
 		}
 		serial++;
 		const path = string(block?.path);
+
+		// Codex Desktop 既有以用户文本标记的图片标签，也有专用包装标记，同一张图的开闭标签必须同源
+		const wrapper = kinds[i];
+		if ((wrapper !== "user.text" && wrapper !== "images.wrapper") || kinds[i + 2] !== wrapper) return false;
 		if (block?.type !== "local_image" || !path || /["\r\n]/.test(path)
 			|| !visibleSource(block) || !visibleSource(model[i + 1])
-			|| kinds[i] !== "user.text" || model[i]?.type !== "input_text" || model[i].text !== '<image name=[Image #' + serial + '] path="' + path + '">'
+			|| model[i]?.type !== "input_text" || model[i].text !== '<image name=[Image #' + serial + '] path="' + path + '">'
 			|| kinds[i + 1] !== "user.image" || model[i + 1]?.type !== "input_image"
-			|| kinds[i + 2] !== "user.text" || model[i + 2]?.type !== "input_text" || model[i + 2].text !== "</image>") return false;
+			|| model[i + 2]?.type !== "input_text" || model[i + 2].text !== "</image>") return false;
 		i += 3;
 	}
 	return i === model.length;

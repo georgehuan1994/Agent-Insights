@@ -413,8 +413,9 @@ test("同 ID 的完成记录优先匹配，助手另一个 ID 的相邻回复不
  * 为同一用户提问构造模型侧三段图片包装和客户端单个本机图片条目
  * @param serial 同轮内的提交编号，从 1 开始
  * @param delay 完成条目比模型输入晚写入的毫秒数，负数表示先写完成条目
+ * @param wrapper 图片开闭标签的来源标记，旧记录使用 `user.text`，新版使用 `images.wrapper`
  */
-function imagePair(serial: number, delay = 0) {
+function imagePair(serial: number, delay = 0, wrapper = "user.text") {
 	const { response, completed, itemId } = inputPair(serial, serial * 1_000, delay);
 	const path = "D:\\demo\\hidden-attachment " + serial + ".png";
 	const payload = {
@@ -423,7 +424,7 @@ function imagePair(serial: number, delay = 0) {
 			{ type: "input_image", image_url: "data:image/png;base64,hidden-bytes" }, { type: "input_text", text: "</image>" }
 		],
 		internal_chat_message_metadata_passthrough: {
-			turn_id: "turn_1", content_item_kinds: ["user.text", "user.text", "user.image", "user.text"]
+			turn_id: "turn_1", content_item_kinds: ["user.text", wrapper, "user.image", wrapper]
 		}
 	};
 	const item = { type: "UserMessage", id: itemId, content: [{ type: "text", text: "继续" }, { type: "local_image", path }] };
@@ -458,7 +459,11 @@ test("附件不一致、标记残缺或来源不明时不按相同正文合并�
 	shared.response.payload.id = shared.completed.payload.item.id;
 	shared.completed.payload.item.content[1]!.path = "D:\\demo\\hidden-unrelated.png";
 	missing.completed.payload.item.content.pop();
-	const samples = [different, incomplete, unmarked, legacy, shared, missing];
+
+	// 未知来源以及开闭标签来源不一致时，不能只凭标签文字和附件路径配对
+	const unknown = imagePair(7, 4, "unknown"), mixed = imagePair(8, 4, "images.wrapper");
+	mixed.response.payload.internal_chat_message_metadata_passthrough.content_item_kinds[3] = "user.text";
+	const samples = [different, incomplete, unmarked, legacy, shared, missing, unknown, mixed];
 	write(thread, [header, event("task_started"), ...samples.flatMap(pair => [pair.response, pair.completed]), event("task_complete")]);
 	const { trace } = await readDecoder(plugin, root);
 	const users = trace.entities.filter(row => row.kind === "message.user");
@@ -513,6 +518,28 @@ function observed(hooks: {
 		},
 	} };
 }
+
+test("Codex Desktop 使用 images.wrapper 时，每次带图输入只显示一条消息并登记一次图片", async t => {
+	const { root, write } = fixture(t);
+
+	// 复现同轮内相差 4 毫秒的双写，第二次同文提交由客户端先写入
+	const first = imagePair(1, 4, "images.wrapper"), second = imagePair(2, -4, "images.wrapper");
+	write(thread, [header, event("task_started"), first.response, first.completed, second.completed, second.response, event("task_complete")]);
+	const seen: unknown[] = [];
+	const { trace } = await readDecoder(observed({
+		read: () => {}, batch: () => {},
+		image: (id, ref, value) => seen.push([id, ref.line, value])
+	}), root);
+
+	// 两次提交分别保留两处证据，即使客户端先写入，也优先登记模型侧的内嵌图
+	const users = trace.entities.filter(row => row.kind === "message.user");
+	assert.deepEqual(users.map(row => row.text), ["继续", "继续"]);
+	assert.deepEqual(users.map(row => row.evidence.map(ref => ref.line)), [[3, 4], [5, 6]]);
+	assert.deepEqual(seen, [
+		[users[0]!.id, 3, "data:image/png;base64,hidden-bytes"],
+		[users[1]!.id, 6, "data:image/png;base64,hidden-bytes"]
+	]);
+});
 
 test("图片登记优先使用内嵌版本，纯图、多图及客户端先写时均沿用原消息", async t => {
 	const { root, write } = fixture(t);
