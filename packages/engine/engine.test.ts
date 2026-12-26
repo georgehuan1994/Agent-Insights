@@ -130,6 +130,29 @@ test("计量按口径、作用域和去重键隔离，展示先后使用最后�
 	assert.notEqual(identity(key), identity({ ...key, version: 2 }));
 });
 
+test("消息摘要跨页继承已确认的子代理归属，推断关系不影响主线发言", async t => {
+	let db: IndexStore;
+	t.after(() => db?.close());
+	const path = join(directory(t), "trace.sqlite");
+	const trace = emptyTrace();
+
+	// 回复先于父轮次出现，查询时只取一条消息，页面中没有可供推断归属的上下文
+	trace.entities = [
+		{ ...event(0), kind: "message.assistant" }, event(1),
+		{ ...event(2), kind: "turn" }, { ...event(3), kind: "agent" },
+	];
+	trace.relations = [
+		{ from: "id2", to: "id0", kind: "contains", confidence: "confirmed" },
+		{ from: "id3", to: "id2", kind: "contains", confidence: "confirmed" },
+		{ from: "id3", to: "id1", kind: "contains", confidence: "inferred" },
+	];
+	publish(path, trace);
+	db = new IndexStore(path);
+	assert.equal((await db.page("", 0, 1)).items[0]!.delegatedMessage, true);
+	assert.equal((await db.page("", 1, 1)).items[0]!.delegatedMessage, undefined);
+	assert.ok(!("delegatedMessage" in db.entity("id0")!));
+});
+
 test("查询投影、时钟域、文件边界和敏感信息覆盖缓存与全文索引", async t => {
 	let db: IndexStore;
 	t.after(() => db?.close());
