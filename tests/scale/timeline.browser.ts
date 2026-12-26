@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Locator } from "playwright-core";
-import type { IOverview, IPage, ITimelinePage } from "../packages/engine/protocol.js";
-import { openPage } from "./browser.js";
-import { startCliServer } from "./cli-server.js";
+import type { IOverview, IPage, ITimelinePage } from "../../packages/engine/protocol.js";
+import { openPage } from "../browser.js";
+import { startCliServer } from "../cli-server.js";
 
 /**
  * 在分页和混合轨道下核对滚轮输入连续改变视窗，长时间帧率采样由独立压测负责

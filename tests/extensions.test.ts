@@ -75,7 +75,9 @@ test("外部来源可独立打开，分析器失败不阻塞其他分析或主�
  */
 function fixture(t: TestContext) {
 	const cwd = mkdtempSync(join(tmpdir(), "agent-insights-extensions-"));
-	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+	// Windows 在监听进程退出后可能短暂占用插件目录，有限重试后仍无法删除就报告失败
+	t.after(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 5 }));
 	const home = join(cwd, "config");
 	// 固定测试文案语言，防止宿主终端偏好影响中文断言
 	const options = { cwd, env: { ...process.env, LC_ALL: "zh_CN.UTF-8", AGENT_INSIGHTS_HOME: home,
