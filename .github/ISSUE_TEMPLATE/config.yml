@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Live demo / 在线演示
+    url: https://georgehuan1994.github.io/Agent-Insights/demo/
+    about: Reproduce an issue with simulated sessions. 使用模拟会话复现问题。
+  - name: User guide / 用户指南
+    url: https://georgehuan1994.github.io/Agent-Insights/docs/
+    about: Learn how to install Agent Insights and review a session. 查看安装步骤和会话复盘指南。
