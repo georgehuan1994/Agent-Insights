@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { renderChangelog } from "./changelog.mjs";
-import { metadata, releasePackages, shouldPublish, stable } from "./release.mjs";
+import { releaseNotes } from "./github-release.mjs";
+import { metadata, plan as registryPlan, releasePackages, selectPackages, shouldPublish, stable } from "./release.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }).trimEnd();
 const levels = ["major", "minor", "patch"];
+// 这两版的正式标签早于实际发布提交，仅在读取历史差异时识别对应的成功标签
+const published = new Map([["v0.2.0-retry.1", "v0.2.0"], ["v0.3.0-retry.4", "v0.3.0"]]);
 const help = "pnpm release [patch|minor|major] [--only sdk|testing|plugin-codex|plugin-claude-code|plugin-copilot|plugin-ued] [--dry-run]";
 
 /**
@@ -59,7 +62,7 @@ function history(remote) {
 	const refs = new Map();
 	for (const row of git("tag", "--merged", "HEAD", "--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)").split("\n")) {
 		const [tag, object, commit] = row.split("\t");
-		const match = /^(?:(sdk|testing|plugin-[a-z-]+)-)?v\d+\.\d+\.\d+(?:-retry\.[1-9]\d*)?$/.exec(tag);
+		const match = /^(?:(sdk|testing|plugin-[a-z-]+)-)?v\d+\.\d+\.\d+$/.exec(published.get(tag) ?? tag);
 		if (!match || (remote && remote.get("refs/tags/" + tag) !== object)) continue;
 		const sha = commit || object;
 		if (!refs.has(sha)) refs.set(sha, []);
@@ -94,9 +97,9 @@ export function prepare(level, only, remote) {
 		const base = tags.find(ref => ref.slug === pkg.slug || ref.slug === "cli")?.tag;
 		assert.ok(base, "未找到发行基线，请拉取完整历史和标签 " + pkg.name);
 		const before = JSON.parse(git("show", base + ":" + pkg.path));
-		assert.equal(pkg.version, before.version, "请交由 pnpm release 管理版本，检查手工升版或缺失标签 " + pkg.name);
+		assert.equal(pkg.version, before.version, "请先在 Actions 恢复未完成的 Release，或检查手工升版与缺失的标签 " + pkg.name);
 		const expected = base.startsWith("v") ? "v" + packages.at(-1).version : pkg.slug + "-v" + before.version;
-		assert.equal(base.replace(/-retry\.[1-9]\d*$/, ""), expected, "基线标签与版本不符 " + base);
+		assert.equal(published.get(base) ?? base, expected, "基线标签与版本不符 " + base);
 		if (!diffs.has(base)) {
 			// 不合并重命名的路径，跨包移动时原目录和目标目录都需要发版
 			const paths = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--").split("\0").filter(Boolean);
@@ -134,7 +137,7 @@ function clean() {
 }
 
 /**
- * 在隔离的工作树中生成提交，原子推送分支和标签，推送失败时不改写主工作区
+ * 在隔离工作树中生成升版提交并推送主线，正式标签由工作流验证发布结果后创建
  * @param plan 已通过预检的版本、日志和提交基线
  */
 export function pushRelease({ tag, changes, changelog, head }) {
@@ -159,13 +162,12 @@ export function pushRelease({ tag, changes, changelog, head }) {
 		clean();
 		assert.equal(git("rev-parse", "HEAD"), head);
 		assert.equal(git("branch", "--show-current"), "main");
-		git("push", "--atomic", "--no-follow-tags", "origin", commit + ":refs/heads/main", commit + ":refs/tags/" + tag);
+		assert.ok(!git("ls-remote", "--refs", "origin", "refs/tags/" + tag), "远端版本标签已存在 " + tag);
+		git("push", "--no-follow-tags", "origin", commit + ":refs/heads/main");
 		try {
-			// 不受用户 tag.gpgSign 设置影响，保持本地与推送的轻量标签完全相同
-			git("update-ref", "refs/tags/" + tag, commit, "");
 			git("merge", "--ff-only", commit);
 		} catch (error) {
-			throw new Error(tag + " 已推送，发版已触发。请同步本地主分支与标签，勿重复发版\n" + error.message);
+			throw new Error(tag + " 的升版提交已推送，请同步本地主分支，勿重复发版\n" + error.message);
 		}
 	} finally {
 		git("worktree", "remove", "--force", tree);
@@ -184,8 +186,59 @@ function synchronize() {
 	return new Map(git("ls-remote", "--refs", "--tags", "origin").split("\n").map(row => row.split("\t").reverse()));
 }
 
+/**
+ * 定位主线最近一次升版，手动恢复时允许测试修复进入同一版本
+ * @param event 触发本次检查的主线推送或手动运行事件
+ */
+export function candidate(event) {
+	const commit = git("log", "--first-parent", "-1", "--format=%H", "--grep=^chore(release): ", "HEAD");
+	assert.ok(commit, "未找到升版提交");
+	if (event === "push") assert.equal(commit, git("rev-parse", "HEAD"), "自动发布只接受升版提交");
+	else assert.equal(event, "workflow_dispatch", "不支持的发布事件");
+
+	// 标签只能来自升版提交的标题，不能由手动任务任意指定
+	const tag = /^chore\(release\): (.+)$/.exec(git("show", "-s", "--format=%s", commit))?.[1];
+	releaseNotes(tag, readFileSync("CHANGELOG.md", "utf8"));
+	assert.ok(!git("tag", "--list", tag), "正式标签已存在，请在原发布任务中重跑失败步骤 " + tag);
+	const selected = selectPackages(tag, releasePackages());
+	const paths = git("diff", "--name-only", "--no-renames", "-z", commit, "HEAD", "--").split("\0").filter(Boolean);
+	if (selected.length === 1 && selected[0].slug !== "sdk") {
+		assert.ok(!paths.some(path => affects("sdk", path)), "独立发行不能引入尚未发布的 SDK 变更");
+	}
+	const upgraded = [];
+	for (const pkg of selected) {
+		const before = JSON.parse(git("show", commit + "^:" + pkg.path));
+		const after = JSON.parse(git("show", commit + ":" + pkg.path));
+		assert.equal(before.name, pkg.name);
+		assert.equal(after.name, pkg.name);
+		assert.equal(after.version, pkg.version, "恢复发布时版本发生变化 " + pkg.name);
+
+		// 未升版的包不能借恢复任务带入新实现，否则下次发行可能漏掉这些变更
+		if (before.version === pkg.version) {
+			assert.ok(!paths.some(path => affects(pkg.slug, path)), "未升版的包有新增变更 " + pkg.name);
+			continue;
+		}
+		assert.ok(levels.some(level => bump(before.version, level) === pkg.version), "版本增量不符 " + pkg.name);
+		upgraded.push(pkg.slug);
+	}
+	assert.ok(upgraded.includes(selected.at(-1).slug), "发行目标没有升版 " + tag);
+	return { tag, upgraded };
+}
+
 /** 执行只读预览或正式发版，实际写入前确认前一版已在 npm 上线 */
 async function main() {
+	// 仅工作流的只读预检产生发布参数，恢复使用原版本，不生成新提交
+	if (process.argv.length === 3 && process.argv[2] === "--candidate") {
+		const { tag, upgraded } = candidate(process.env.GITHUB_EVENT_NAME);
+		// 新任务不得接续其他提交的部分上传，原任务重建时仍会在上传前对照归档摘要
+		const rerun = Number(process.env.GITHUB_RUN_ATTEMPT) > 1;
+		for (const job of await registryPlan(tag)) {
+			if (job.upload) assert.ok(upgraded.includes(job.slug), "不能上传未升版的包 " + job.name);
+			else assert.ok(!upgraded.includes(job.slug) || rerun, "版本已上线，请重跑原发布任务 " + job.name);
+		}
+		appendFileSync(process.env.GITHUB_OUTPUT, "tag=" + tag + "\nupgraded=" + upgraded.join(",") + "\n");
+		return;
+	}
 	const { values, positionals } = parseArgs({ allowPositionals: true, options: {
 		only: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean" },
 	} });
@@ -213,7 +266,7 @@ async function main() {
 		if (next) assert.ok(shouldPublish(next, current));
 	}));
 	pushRelease(plan);
-	console.log("已推送 " + plan.tag + "，请查看 https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml");
+	console.log("已提交 " + plan.tag + " 的发布任务，请查看 https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml");
 }
 
 if (import.meta.main) main().catch(error => {

@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@agent-insights/cli"><img alt="npm 最新版本 / Latest npm release" src="https://img.shields.io/npm/v/@agent-insights/cli/latest?label=npm&amp;logo=npm&amp;logoColor=white&amp;color=cb3837"></a>
-  <a href="https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml"><img alt="构建、测试与发布状态 / Build, test and release status" src="https://img.shields.io/github/actions/workflow/status/georgehuan1994/Agent-Insights/release.yml?event=push&amp;label=release&amp;logo=githubactions&amp;logoColor=white"></a>
+  <a href="https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml"><img alt="构建、测试与发布状态 / Build, test and release status" src="https://img.shields.io/github/actions/workflow/status/georgehuan1994/Agent-Insights/release.yml?branch=main&amp;label=release&amp;logo=githubactions&amp;logoColor=white"></a>
   <a href="https://georgehuan1994.github.io/Agent-Insights/"><img alt="GitHub Pages 部署状态 / GitHub Pages deployment status" src="https://img.shields.io/github/actions/workflow/status/georgehuan1994/Agent-Insights/pages.yml?branch=main&amp;event=push&amp;label=GitHub%20Pages&amp;logo=github&amp;logoColor=white"></a>
   <a href="https://nodejs.org/zh-cn/download"><img alt="Node.js 版本要求 / Required Node.js version" src="https://img.shields.io/node/v/@agent-insights/cli?logo=nodedotjs&amp;logoColor=white&amp;label=Node.js&amp;color=43853d"></a>
   <a href="LICENSE"><img alt="MIT 许可证 / MIT license" src="https://img.shields.io/npm/l/@agent-insights/cli?color=2563eb"></a>

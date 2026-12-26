@@ -2,17 +2,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const repository = "georgehuan1994/Agent-Insights";
-const retry = /-retry\.[1-9]\d*$/;
 const stable = /^(?:(?:sdk|testing|plugin-(?:codex|claude-code|copilot|ued))-)?v(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/;
 
 /**
- * 从唯一的带日期二级标题下提取发行说明，重试沿用原版本的正文
- * @param tag 本次推送的完整标签，如 plugin-codex-v1.0.2-retry.1
+ * 从与正式标签完全匹配的唯一日期标题下提取发行说明
+ * @param name 本次发行的稳定标签，如 `plugin-codex-v1.0.2`
  * @param changelog 当前提交的更新日志
  */
-export function releaseNotes(tag, changelog) {
-	const name = tag.replace(retry, "");
-	assert.ok(stable.test(name), "不支持的发行标签 " + tag);
+export function releaseNotes(name, changelog) {
+	assert.ok(typeof name === "string" && stable.test(name), "不支持的发行标签 " + name);
+
+	// 只按二级标题划分版本，保留正文内的分类标题
 	const text = changelog.replace(/\r\n?/g, "\n");
 	const headings = [...text.matchAll(/^##(?:[ \t].*)?$/gm)];
 	const matches = headings.filter(([line]) => line.startsWith("## " + name + " "));
@@ -27,15 +27,18 @@ export function releaseNotes(tag, changelog) {
 }
 
 /**
- * 在正式标签推送后创建 GitHub Release，任何已有同版本发布均不改写
+ * 核对主线发行提交与正式标签，保留同标签的已有发布或草稿
  * @param env GitHub Actions 当前任务提供的运行环境
- * @param changelog 标签指向的更新日志
+ * @param changelog 本次通过验证的主线提交中的更新日志
  */
 export async function githubRelease(env, changelog) {
-	const { GITHUB_REF_NAME: tag, GITHUB_SHA: sha, GH_TOKEN: token } = env;
-	assert.ok(env.GITHUB_ACTIONS === "true" && env.GITHUB_REPOSITORY === repository && env.GITHUB_EVENT_NAME === "push" &&
-		tag && env.GITHUB_REF === "refs/tags/" + tag && /^[0-9a-f]{40}$/.test(sha) && token, "仅允许正式仓库的 GitHub Actions 标签推送创建发行说明");
-	const { name, body } = releaseNotes(tag, changelog);
+	// 推送和手动运行均以主线为工作流来源，正式标签由前序任务单独提供
+	const { GITHUB_SHA: sha, GH_TOKEN: token } = env;
+	assert.ok(env.GITHUB_ACTIONS === "true" && env.GITHUB_REPOSITORY === repository &&
+		env.GITHUB_REF === "refs/heads/main" && ["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME) &&
+		typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha) && typeof token === "string" && /^\S+$/.test(token),
+		"仅允许正式仓库的主线发行工作流创建发行说明");
+	const { name, body } = releaseNotes(env.RELEASE_TAG, changelog);
 
 	/**
 	 * 只向当前仓库的 GitHub API 发送运行时令牌，不跟随重定向
@@ -55,24 +58,33 @@ export async function githubRelease(env, changelog) {
 		return response.json();
 	}
 
-	// 同一版本可能已通过另一个重试标签发布，保留手工编辑过的说明和草稿
+	// 逐页查找精确标签，草稿与已发布的版本均保留手工编辑内容
+	let existing = false;
+	let latest = name.startsWith("v");
 	for (let page = 1; ; page++) {
 		const releases = await request("/releases?per_page=100&page=" + page);
 		assert.ok(Array.isArray(releases), "无法读取 GitHub 发行列表");
-		if (releases.some(item => item.tag_name?.replace(retry, "") === name)) {
-			console.log("已有 GitHub Release，保留现有内容 " + name);
-			return;
-		}
-		if (releases.length < 100) break;
+		existing = releases.some(item => item.tag_name === name);
+
+		// 较早的任务补发说明时，保留已上线的更高版本为最新应用
+		if (latest && releases.some(item => !item.draft && !item.prerelease && stable.test(item.name) &&
+			item.name.startsWith("v") && item.name.localeCompare(name, "en", { numeric: true }) > 0)) latest = false;
+		if (existing || releases.length < 100) break;
 	}
 
-	// 已有标签会使 GitHub 忽略 target_commitish，先核对本次标签实际解析到的提交
-	const commit = await request("/commits/" + encodeURIComponent(env.GITHUB_REF));
+	// 已有标签会使 GitHub 忽略 target_commitish，重跑时即使已有发布也须核对实际提交
+	const commit = await request("/commits/" + encodeURIComponent("refs/tags/" + name));
 	assert.equal(commit.sha, sha, "Git 标签与本次发行提交不匹配");
+	if (existing) {
+		console.log("已有 GitHub Release，保留现有内容 " + name);
+		return;
+	}
+
+	// 只有整套发行更新最新应用标记
 	await request("/releases", {
-		tag_name: tag, target_commitish: sha, name, body, make_latest: name.startsWith("v") ? "true" : "false",
+		tag_name: name, target_commitish: sha, name, body, make_latest: String(latest),
 	});
-	console.log("已创建 GitHub Release " + tag);
+	console.log("已创建 GitHub Release " + name);
 }
 
 if (import.meta.main) {

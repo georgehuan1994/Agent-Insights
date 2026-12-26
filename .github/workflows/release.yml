@@ -1,7 +1,9 @@
 name: Release
 on:
   push:
-    tags: ['v[0-9]*', 'sdk-v[0-9]*', 'testing-v[0-9]*', 'plugin-*-v[0-9]*']
+    branches: [main]
+    paths: [CHANGELOG.md]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,12 +15,18 @@ concurrency:
 
 jobs:
   preflight:
-    if: github.repository == 'georgehuan1994/Agent-Insights' && github.event.created && !github.event.deleted
+    if: >-
+      github.repository == 'georgehuan1994/Agent-Insights' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'chore(release): '))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+      upgraded: ${{ steps.candidate.outputs.upgraded }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -26,19 +34,19 @@ jobs:
           node-version: '24.19.0'
           package-manager-cache: false
       - name: Check the release plan on npm
+        id: candidate
         shell: bash
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor HEAD origin/main
-          node scripts/github-release.mjs --check "$GITHUB_REF_NAME"
-          node scripts/release.mjs --check-tag "$GITHUB_REF_NAME"
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          git switch --detach "$GITHUB_SHA"
+          node scripts/prepare-release.mjs --candidate
 
   build:
     needs: preflight
     uses: ./.github/workflows/release-check.yml
 
   publish:
-    if: github.repository == 'georgehuan1994/Agent-Insights' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
     needs: [preflight, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -60,9 +68,12 @@ jobs:
           path: ${{ runner.temp }}/release
           digest-mismatch: error
       - name: Publish with npm Trusted Publishing and verify registry archives
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASE_PACKAGES: ${{ needs.preflight.outputs.upgraded }}
         run: |
           npm --version
-          node scripts/release.mjs --publish "$GITHUB_REF_NAME" "$RUNNER_TEMP/release" "$RUNNER_TEMP/receipts.json"
+          node scripts/release.mjs --publish "$RELEASE_TAG" "$RUNNER_TEMP/release" "$RUNNER_TEMP/receipts.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-plugins
@@ -72,7 +83,7 @@ jobs:
           overwrite: true
 
   market:
-    needs: publish
+    needs: [preflight, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -81,6 +92,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
@@ -90,19 +102,25 @@ jobs:
           name: verified-plugins
           path: ${{ runner.temp }}/receipts
           digest-mismatch: error
-      - name: Update only verified official plugins on main
+      - name: Tag the verified commit and sync official plugins on main
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           set -euo pipefail
-          node scripts/release-market.mjs "$RUNNER_TEMP/receipts/receipts.json"
-          if git diff --quiet -- market.json; then exit 0; fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- market.json
-          git commit -m "chore: sync official plugins for $GITHUB_REF_NAME" -- market.json
-          git push origin HEAD:refs/heads/main
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          # 保留本次验证过的脚本，只在主线最新清单上应用回执
+          git show "$GITHUB_SHA:scripts/release-market.mjs" > "$RUNNER_TEMP/release-market.mjs"
+          node "$RUNNER_TEMP/release-market.mjs" "$RUNNER_TEMP/receipts/receipts.json"
+          refs=("$GITHUB_SHA:refs/tags/$RELEASE_TAG")
+          if ! git diff --quiet -- market.json; then
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore: sync official plugins for $RELEASE_TAG" -- market.json
+            refs+=("HEAD:refs/heads/main")
+          fi
+          git push --atomic --no-follow-tags origin "${refs[@]}"
 
   github-release:
-    needs: market
+    needs: [preflight, market]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -118,4 +136,5 @@ jobs:
       - name: Publish the matching CHANGELOG section
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: node scripts/github-release.mjs

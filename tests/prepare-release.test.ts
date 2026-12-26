@@ -46,7 +46,7 @@ test("包范围遵循运行依赖、随包资源和构建来源，忽略纯测�
 	}
 });
 
-test("独立发行后只补升 CLI，远端标签冲突不污染主分支和本地标签", { timeout: 60_000 }, t => {
+test("升版只推主线，修复后恢复原版本，正式标签绑定通过验证的提交", { timeout: 60_000 }, t => {
 	const root = mkdtempSync(join(tmpdir(), "ainsights git "));
 	t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }));
 	const cwd = join(root, "work");
@@ -62,6 +62,7 @@ test("独立发行后只补升 CLI，远端标签冲突不污染主分支和本�
 		TMPDIR: root, TMP: root, TEMP: root,
 	};
 	const options = { cwd, env, encoding: "utf8", stdio: "pipe", windowsHide: true } as const;
+	const script = new URL("../scripts/prepare-release.mjs", import.meta.url);
 
 	/**
 	 * 在隔离目录里执行 Git，命令和参数不经过终端解释
@@ -74,18 +75,28 @@ test("独立发行后只补升 CLI，远端标签冲突不污染主分支和本�
 	/**
 	 * 在独立 Node 进程里运行实际的发版准备逻辑，跳过访问 npm 的命令行预检
 	 * @param only 仅发行的包，省略时自动选择
-	 * @param push 是否同时推送并核验新标签
+	 * @param push 是否推送升版提交
 	 */
 	function run(only?: string, push = false) {
 		assert.equal(git("remote", "get-url", "--push", "--all", "origin"), remote);
-		const script = new URL("../scripts/prepare-release.mjs", import.meta.url);
 		const source = `
 			import { prepare, pushRelease } from ${JSON.stringify(script.href)};
-			import { checkTag } from ${JSON.stringify(new URL("release.mjs", script).href)};
 			globalThis.fetch = () => { throw new Error("禁止网络请求"); };
 			const plan = prepare("patch", ${JSON.stringify(only)});
-			if (${push}) { pushRelease(plan); checkTag(plan.tag); }
+			if (${push}) pushRelease(plan);
 			console.log(JSON.stringify(plan ? [plan.tag, ...plan.changes.map(p => [p.slug, p.version])] : []));
+		`;
+		return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", source], options));
+	}
+
+	/**
+	 * 读取当前主线的待发版本与实际升版范围
+	 * @param event 模拟自动发布或手动恢复事件
+	 */
+	function candidate(event: string) {
+		const source = `
+			import { candidate } from ${JSON.stringify(script.href)};
+			console.log(JSON.stringify(candidate(${JSON.stringify(event)})));
 		`;
 		return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", source], options));
 	}
@@ -127,19 +138,57 @@ test("独立发行后只补升 CLI，远端标签冲突不污染主分支和本�
 	const tag = "plugin-codex-v" + codex;
 	assert.deepEqual(run(), ["v" + cli, ["plugin-codex", codex], ["cli", cli]]);
 	assert.deepEqual(run("plugin-codex", true), [tag, ["plugin-codex", codex]]);
-	const head = git("rev-parse", "HEAD");
-	assert.equal(git("-C", origin, "rev-parse", tag), head);
+	const initial = git("rev-parse", "HEAD");
+	assert.equal(git("-C", origin, "rev-parse", "main"), initial);
+	assert.equal(git("-C", origin, "tag", "--list"), "");
+	assert.equal(git("tag", "--list", tag), "");
+	assert.deepEqual(candidate("push"), { tag, upgraded: ["plugin-codex"] });
+	assert.throws(() => candidate("pull_request"), /不支持的发布事件/);
+	assert.throws(() => run(), /恢复未完成/);
 	const changelog = readFileSync(join(cwd, "CHANGELOG.md"), "utf8");
 	assert.ok(changelog.includes("## " + tag + " ("));
 	assert.ok(changelog.includes("support new events"));
+
+	// 独立插件依赖已发布的 SDK，恢复期间不得换用尚未发布的新实现
+	writeFileSync(join(cwd, "packages/sdk/index.ts"), "export const value = 1;\n");
+	git("add", "packages/sdk/index.ts");
+	git("commit", "-m", "feat(sdk): add API");
+	assert.throws(() => candidate("workflow_dispatch"), /尚未发布的 SDK/);
+	git("revert", "--no-edit", "HEAD");
+
+	// 模拟验证失败后合入修复，仅允许显式恢复，不重新升版或生成日志
+	writeFileSync(join(cwd, "plugins/codex/index.ts"), "export const value = 2;\n");
+	git("commit", "-am", "fix(codex): repair event parsing");
+	git("push", "origin", "main");
+	const head = git("rev-parse", "HEAD");
+	assert.throws(() => candidate("push"), /自动发布只接受升版提交/);
+	assert.deepEqual(candidate("workflow_dispatch"), { tag, upgraded: ["plugin-codex"] });
+	assert.equal(readFileSync(join(cwd, "CHANGELOG.md"), "utf8"), changelog);
+	assert.equal(git("-C", origin, "tag", "--list"), "");
+
+	// 模拟发布完成后重跑，允许同一提交重复推送，拒绝覆盖不同提交
+	const ref = ":refs/tags/" + tag;
+	for (let attempt = 0; attempt < 2; attempt++) git("push", "--atomic", "--no-follow-tags", "origin", head + ref);
+	assert.throws(() => git("push", "--atomic", "--no-follow-tags", "origin", initial + ref), /already exists|rejected/);
+	git("fetch", "--tags", "origin");
+	assert.equal(git("rev-parse", tag), head);
+	assert.throws(() => candidate("workflow_dispatch"), /正式标签已存在/);
 	assert.deepEqual(run("plugin-codex"), []);
 	assert.deepEqual(run(), ["v" + cli, ["cli", cli]]);
 
-	// 模拟另一位发布者先占用标签，原子推送不得只推进远端分支
+	// 模拟另一位发布者先占用下次标签，准备阶段应在推送前拒绝
 	git("-C", origin, "tag", "v" + cli, head);
-	assert.throws(() => run(undefined, true), /already exists|rejected/);
+	assert.throws(() => run(undefined, true), /远端版本标签已存在/);
 	assert.equal(git("-C", origin, "rev-parse", "main"), head);
 	assert.equal(git("rev-parse", "main"), head);
 	assert.equal(git("tag", "--list", "v" + cli), "");
 	assert.equal(git("status", "--porcelain"), "");
+
+	// 整套发行只有 CLI 升版时，不能借恢复任务把新插件代码纳入已发布基线
+	git("-C", origin, "tag", "--delete", "v" + cli);
+	assert.deepEqual(run(undefined, true), ["v" + cli, ["cli", cli]]);
+	assert.deepEqual(candidate("push"), { tag: "v" + cli, upgraded: ["cli"] });
+	writeFileSync(join(cwd, "plugins/codex/index.ts"), "export const value = 3;\n");
+	git("commit", "-am", "feat(codex): add new events");
+	assert.throws(() => candidate("workflow_dispatch"), /未升版的包有新增变更/);
 });
