@@ -54,6 +54,24 @@ In “Conversation” and “Operations”, consecutive auxiliary records such a
 
 When you switch between “Conversation” and “Events”, the workbench follows the selected item if it’s visible. If you’ve scrolled past it, the workbench keeps your reading position and the inspector contents. For a section you collapsed manually, it takes you to the group header.
 
+### View session images
+
+In **Conversation**, scroll to a message to see thumbnails of uploaded images and images the assistant generated. A collapsed activity group shows the image count. Expand it to see screenshots next to the tool results. In **Events**, select an entry to view its images in **Details**. This also works for Universe Editor windows that only have protocol records.
+
+Click a thumbnail to open the full image. The viewer fits it to the window by default. Choose **Actual size** and scroll to read small text in a screenshot. Press `Esc` or click Close to return to your reading position.
+
+| Session source | Images you can view |
+| --- | --- |
+| Codex | Input attachments, assistant replies, completed image generation calls, and images in tool and MCP results |
+| Claude Code | Images in user and assistant messages, tool results, and file read results |
+| GitHub Copilot CLI and SDK | Message attachments, separate image assets saved in the session, and tool results |
+| GitHub Copilot in VS Code | Request attachments, element screenshots, reply images, tool cards, and results sent to the model |
+| Universe Editor | Image blocks in ACP prompts, user and assistant message chunks, tool calls, and tool updates |
+
+The workbench prefers the image saved in the session. **Current file** means the image comes from the machine running Agent Insights and may have changed since the session. If you see **Image folder not authorized**, [allow the folder at startup](deployment.md#授权图片目录) with `--image-root`. When the record contains only a placeholder or length, or the temporary file is gone, the original is unavailable.
+
+The browser downloads the original when the thumbnail becomes visible and scales it for display. PNG, JPEG, GIF, and WebP images up to 24 MiB and 40 million pixels each are supported. Filenames in plain text, Markdown image links, and network URLs do not trigger a download.
+
 ### Trace a tool result back to its call
 
 In Claude Code sessions, select a result to compare the call parameters and output in “Details”. When the workbench can identify a unique request, the heading shows the tool name, such as `Bash` or `Read`. Click “Related call” to jump to the request. In the result’s “Evidence” tab, check the original type, `tool_result`. If the workbench can’t identify the request, it keeps the `tool_result` label. It never guesses the tool name from nearby records.
@@ -99,7 +117,7 @@ In “Character position jumps after rollback”, for example, search for `GameS
 Suppose the assistant says the renderer allocates history textures at the maximum size. Look back along the timeline for project conventions, earlier conversations, and records of memory loads. Then check whether later frame captures and code independently support that claim.
 
 - In Codex sessions, look in the activity group before the user’s question for project instructions from `AGENTS.md` preserved in the log. See [Check the context available to Codex](#核对-codex-的上下文).
-- Claude Code’s `nested_memory` records appear as “Directory memory”. The workbench shows when the memory loaded and omits its path and contents.
+- Claude Code’s `nested_memory` records appear as “Directory memory”. Select a load event and open “Evidence” to check the path and contents saved in the log.
 - In a local VS Code Copilot chat, look for a recorded “Manage memory” call. Check the operation and target path to distinguish “View” from “Insert”.
 
 The load time can tell you whether information was available before an action. Without the memory contents or an explicit reference, timing alone can’t establish that the memory influenced the decision.
@@ -131,7 +149,9 @@ This sample records execution times and lacks separate request and receipt times
 
 When you see “Source changed”, the page still shows the original snapshot. Click “Reload” to see the latest records.
 
-In local mode, you can open a text source file in VS Code if it hasn’t changed since the workbench read it. Personal server mode disables this option. **The original file may contain credentials or private code that the workbench has redacted.** Check its contents before copying or sharing it.
+When the workbench recognizes a password, key, authentication token or cookie, it replaces only the value with `〔内容已遮盖〕`. For example, `run --password 〔内容已遮盖〕 --port 8080` keeps the command, flags and port visible. You can still read ordinary environment variables, file paths, attachment details and logged instructions in the text or evidence. Search and copy use the redacted text.
+
+In local mode, you can open a text source file in VS Code if it hasn’t changed since the workbench read it. Personal server mode disables this option. **Original files and images remain unchanged, and displayed text may still contain unrecognized credentials or private code.** Check the contents before copying or sharing them.
 
 ## Analyze a time range
 

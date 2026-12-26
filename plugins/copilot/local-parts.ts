@@ -1,10 +1,10 @@
 import type { IEntity } from "@agent-insights/sdk";
 import { indexed, localized, localizePreview, phrase, translations } from "./translations.js";
 import { record, type TRecordData } from "./replay.js";
-import { visible } from "./sdk-display.js";
+import { argumentsOf, visible } from "./sdk-display.js";
 
 /**
- * 仅将完整匹配的工作台固定提示映射为进度键，不复制可能含工具输入或附件的正文
+ * 仅将完整匹配的工作台固定提示映射为进度键，其他提示保留原文
  * @param value 工作台进度片段的 Markdown 内容对象
  * @returns 可核实的进度提示，未知格式或非公开内容返回 undefined
  */
@@ -33,21 +33,6 @@ function hasResource(value: unknown): boolean {
 		typeof uri.scheme === "string" && !!uri.scheme && typeof uri.path === "string" && !!uri.path;
 }
 
-/**
- * 只展示自动模式记录中可与标识核对的常见模型名称，不从请求或后续轮次推测选择结果
- * @param value 自动模式响应的 resolved 对象
- * @returns 格式和标识均可核对的名称，其他情况不输出原值
- */
-function resolvedName(value: unknown): string | undefined {
-	const { id, name } = record(value);
-	if (typeof id !== "string" || typeof name !== "string" || name.length > 96 || id.length > 96
-		|| visible(name) !== name || visible(id) !== id) return;
-
-	// 仅忽略名称和标识的大小写、版本分隔符及括号差异，排除自定义标题和携带输入的字符串
-	if (!/^(?=.*\d)(?:GPT|Claude|Gemini|Grok|o[134])(?:[ .-][a-z0-9]{1,16}){0,8}(?: \([a-z0-9]{1,16}\))?$/i.test(name)
-		|| /private|secret|token|password|credential|authorization|cookie/i.test(name)) return;
-	if (name.toLowerCase().replace(/[ .()-]/g, "") === id.toLowerCase().replace(/[ .()-]/g, "")) return name;
-}
 
 /**
  * 补充工作台进度、工作区编辑和自动模式选择的用途与计数，保留原响应片段作为独立观察
@@ -64,16 +49,18 @@ export function describePart(part: TRecordData, attrs: TRecordData, entity?: IEn
 			const label = progressLabel(part.content);
 			const count = task && Array.isArray(part.progress) ? part.progress.length : undefined;
 
-			// 附加进度项可能含工具输入，仅计算数组长度，缺少数组与明确的空数组分别保留
+			// 已知提示仍可本地化，非标准进度原文与附加项均可通过活动和证据查看
+			const original = label ? undefined : visible(part.content) ?? visible(part.content?.value) ?? visible(part.content?.value?.text);
+			attrs.progress = argumentsOf(part.progress);
 			if (count !== undefined) attrs.progressCount = count;
 			const extra = count !== undefined && count > 0 ? { count } : undefined;
 			Object.assign(attrs, {
 				sourceType: part.kind, track: "event", ...localized("displayName", task ? "taskProgress" : "progressMessage"),
 				...localized("explanation", "onlyRecognizedUpdatesAndAdditionalCounts"),
-				preview: [label && translations[label].zh, extra && indexed("progressExtra", extra)].filter(Boolean).join(" · ") || translations.progressTextOmitted.zh,
+				preview: [label ? translations[label].zh : original, extra && indexed("progressExtra", extra)].filter(Boolean).join(" · ") || translations.progressTextOmitted.zh,
 			});
-			if (entity) localizePreview(entity, undefined, label ? phrase(label) : undefined, extra ? phrase("progressExtra", extra)
-				: !label ? phrase("progressTextOmitted") : undefined);
+			if (entity) localizePreview(entity, original, label ? phrase(label) : undefined, extra ? phrase("progressExtra", extra)
+				: !label && !original ? phrase("progressTextOmitted") : undefined);
 			return true;
 		}
 		case "workspaceEdit": {
@@ -105,7 +92,8 @@ export function describePart(part: TRecordData, attrs: TRecordData, entity?: IEn
 			return true;
 		}
 		case "autoModeResolution": {
-			const name = resolvedName(part.resolved);
+			// 仅说明工作台报告的选择，不拿显示名覆盖实际调用的模型
+			const name = visible(part.resolved?.name);
 			if (name) attrs.resolvedName = name;
 			Object.assign(attrs, {
 				sourceType: part.kind, track: "event", ...localized("displayName", "automaticModelSelection"),

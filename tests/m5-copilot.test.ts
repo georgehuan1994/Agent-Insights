@@ -147,7 +147,7 @@ test("M5 Copilot VS Code · 两个模型轮次复用完整标识和参数时保�
 });
 
 test("M5 Copilot VS Code · 仅折叠辅助片段，进度和思考保留原位，损坏末行提供可译诊断", async () => {
-	const response = [{ value: "开始" }, { kind: "progressMessage" }, { kind: "thinking", text: "private-hidden" },
+	const response = [{ value: "开始" }, { kind: "progressMessage" }, { kind: "thinking", text: "核对引用 password=hidden_password" },
 		{ kind: "progressTaskSerialized", progress: [] }, { value: "见" },
 		{ kind: "inlineReference", inlineReference: { name: "demo", location: { uri: "file:///d:/demo.ts" } } }, { value: "的结果" }];
 	const request = { response, modelState: { value: 1 }, message: "请检查" };
@@ -156,7 +156,8 @@ test("M5 Copilot VS Code · 仅折叠辅助片段，进度和思考保留原位�
 	assert.deepEqual(trace.entities.filter(row => row.auxiliary).map(row => row.kind), ["copilot.inlineReference", "copilot.messageFragment"]);
 	assert.deepEqual(trace.entities.flatMap(row => row.message?.stage ?? []), ["input", "progress", "turnEnd"]);
 	assert.deepEqual(trace.diagnostics.at(-1)?.message, { key: "invalidOperationOnThisLineOnly", args: { line: 2 } });
-	assert.doesNotMatch(JSON.stringify(trace), /private-hidden/);
+	assert.equal(trace.entities.find(row => row.kind === "copilot.thinking")?.text, "核对引用 password=〔内容已遮盖〕");
+	assert.doesNotMatch(JSON.stringify(trace), /hidden_password/);
 });
 
 test("M5 Copilot CLI/SDK 合成 · 提议、并行结果、实际文件变更与冷恢复按各自流隔离", async () => {

@@ -267,18 +267,23 @@ export function activityParts(row: IRow, chat?: IConversation) {
 	const protocol = row.toolName ?? a?.sourceType ?? (row.kind === "tool" ? a?.protocol : undefined);
 	const source = typeof protocol === "string" ? oneLine(protocol) : "";
 	let title = oneLine(row.toolName ? activityPurpose(row) : messageLabel(row));
-	const value = receiptText(row) ?? a?.preview ?? a?.command ?? a?.path ?? row.text ?? a?.cwd;
+
+	// 插件只给出保护提示时仍优先展示独立保存的可见正文
+	const protectedPreview = a?.previewKey === "protectedContent";
+	const value = protectedPreview ? row.text : receiptText(row) ?? a?.preview ?? a?.command ?? a?.path ?? row.text ?? a?.cwd;
 	let preview = typeof value === "string" ? oneLine(value) : "";
 
 	// 命令常同时用作标题和参数，保留更完整的那份文本，避免重复占用有限的列宽
 	if (row.kind === "command" && !a?.displayName && a?.command && title && preview.startsWith(title)) title = w("runCommand");
 	if (!role && title.includes(preview)) preview = "";
 
-	// 环境状态只在详情说明字段遮盖范围，列表为可核对的变更摘要留出空间
+	// 遮盖标记不代表整条活动不可见，完整占位符只显示一次，其他内容照常保留
 	let protection = "";
-	if (a?.masked === true && !a.stateDelta) {
-		protection = a.previewKey === "protectedContent" ? w("protectedContent") : w("redacted");
-		if (a.previewKey === "protectedContent" || preview === redactionMarker) preview = "";
+	if (preview === redactionMarker) {
+		protection = w("redacted");
+		preview = "";
+	} else if (a?.masked === true && !a.stateDelta) {
+		protection = protectedPreview && !preview ? w("protectedContent") : w("partlyRedacted");
 	}
 	return { source: source === title ? "" : source, title, role, child, preview, protection };
 }

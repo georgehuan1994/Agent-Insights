@@ -1,4 +1,5 @@
 import { evidenceAt } from "./evidence-pointer.js";
+import { locateImage, type TImageIndex } from "./images.js";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -197,6 +198,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 	const controls = new AbortController();
 	const active = AbortSignal.any([signal, controls.signal]);
 	const resources = new Map<string, IReadResource>();
+	const images: TImageIndex = new Map();
 	let store: ReturnType<typeof evidenceStore> | undefined;
 	let sequence = 0;
 
@@ -329,6 +331,28 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 
 		return {
 			evidence,
+			/**
+			 * 在已交付的物理记录内查找图片字段，不接受插件提供的额外文件或原文
+			 * @param entity 展示图片的活动标识
+			 * @param ref 此根内的原始证据
+			 * @param value 未经过展示转换的图片字段
+			 * @param source 本机附件标记，其他情况均按内嵌图片处理
+			 */
+			image(entity, ref, value, source) {
+				active.throwIfAborted();
+				const resource = resources.get(id + ":" + ref.path);
+				if (!resource?.delivered || !store) return;
+
+				// 单文件 JSON 可跨行，JSONL 和协议日志只核对指定物理行
+				const start = ref.line === undefined ? 0 : resource.lines[ref.line - 1];
+				if (start === undefined || start >= resource.delivered) return;
+				const end = ref.line === undefined ? resource.delivered
+					: Math.min(resource.delivered, resource.lines[ref.line] ?? resource.delivered);
+				const list = images.get(entity) ?? [];
+				const image = value ? locateImage(id, ref.path, start, store.read(resource, start, end), value, source) : null;
+				list.push(image);
+				images.set(entity, list);
+			},
 			files: {
 				/**
 				 * 在绑定根内枚举文件并保留目录依赖
@@ -409,7 +433,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 		},
 	};
 	return {
-		ctx, stamps, partial, missing, validateEvidence,
+		ctx, stamps, partial, missing, validateEvidence, images,
 		coherent: () => {
 			active.throwIfAborted();
 			return boundary.coherent(stamps);

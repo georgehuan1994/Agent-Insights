@@ -22,7 +22,7 @@ const { renderToStaticMarkup } = fromWorkbench("react-dom/server");
 // 两种文字共用稳定的章节标识，正文改名时已有书签仍可定位
 const anchors = [
 	"quick-start", "demo-sessions", "local-sessions", "local-development", "review-a-task",
-	"examples", "claude-code", "codex", "copilot", "find-an-action", "tool-results", "search-context",
+	"examples", "claude-code", "codex", "copilot", "find-an-action", "session-images", "tool-results", "search-context",
 	"unexpected-activity", "repeated-searches", "file-reads", "memory", "compare-runs", "timing",
 	"codex-context", "navigation", "settings"
 ];
@@ -67,14 +67,14 @@ function readQuickStart(path, lang) {
 			continue;
 		}
 
-		// 仅标题保留双语约定，正文可以分别组织段落和行内换行
+		// 单语标题直接沿用，旧版双语标题仍按当前站点语言选取
 		if (token.type === "heading") {
 			const pair = token.text.split(" · ");
-			if (pair.length !== 2 || pair.some(text => !text.trim())) throw new Error(path + " 缺少双语标题 " + token.text);
+			if (pair.length > 2 || pair.some(text => !text.trim())) throw new Error(path + " 章节标题格式无效 " + token.text);
 			if (!aliases.length) throw new Error(path + " 缺少章节书签 " + token.text);
 			legacy.push(aliases);
 			aliases = [];
-			body.push(token.raw.replace(token.text, pair[lang === "en" ? 1 : 0]));
+			body.push(pair.length === 1 ? token.raw : token.raw.replace(token.text, pair[lang === "en" ? 1 : 0]));
 			continue;
 		}
 

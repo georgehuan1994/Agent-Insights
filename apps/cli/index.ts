@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { realpathSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,9 +26,9 @@ const base = fileURLToPath(new URL(".", import.meta.url));
 /**
  * 取出指定的命令行选项，拒绝缺值以免意外放宽监听范围
  * @param key 选项名称
+ * @param index 可重复选项的当前下标，默认查找首次出现的位置
  */
-function option(key: string) {
-	const index = args.indexOf(key);
+function option(key: string, index = args.indexOf(key)) {
 	if (index < 0) return;
 	const value = args[index + 1];
 	if (!value || value.startsWith("-")) throw new Error(tr("cli.missing", "缺少参数 {key}", "Missing value for {key}", { key }));
@@ -62,9 +63,10 @@ function browse(url: string) {
 /**
  * 启动本地工作台，开发、演示模式仅加载指定插件
  * @param dev 独立调试的来源
+ * @param imageRoots 仅本次启动授权的本机图片目录
  * @returns 插件重新构建后的目录刷新函数
  */
-async function launch(dev?: IInstallation) {
+async function launch(dev?: IInstallation, imageRoots: string[] = []) {
 	const port = Number(env.AGENT_INSIGHTS_RESTART_PORT || option("--port") || "4317");
 	const host = option("--host") ?? "127.0.0.1";
 	const origin = publicOrigin(option("--public-url"));
@@ -82,7 +84,7 @@ async function launch(dev?: IInstallation) {
 		: installed(home);
 	const workspace = new Workspace(sources);
 	const service = dev || demo ? undefined : new ManagementService(home, workspace, remote);
-	const app = server(workspace, { remote, origin, service, demo });
+	const app = server(workspace, { remote, origin, service, demo, imageRoots });
 	process.once("exit", () => workspace.close());
 
 	/** 停止监听并释放工作区，启动器仅在请求升级时重启服务 */
@@ -115,8 +117,8 @@ async function main() {
 	if (args.includes("--help") || args.includes("-h")) {
 		console.log([
 			"Agent Insights · " + tr("cli.help.title", "查看本机会话或启动个人服务器", "Explore local sessions or run a personal server"),
-			"ainsights [--demo] [--no-open] [--port 4317] [--lang locale]",
-			"ainsights serve [--host 127.0.0.1] [--port 4317] [--public-url https://insights.example.org]",
+			"ainsights [--demo] [--no-open] [--port 4317] [--lang locale] [--image-root path ...]",
+			"ainsights serve [--host 127.0.0.1] [--port 4317] [--public-url https://insights.example.org] [--image-root path ...]",
 			"ainsights plugin list|search|updates|create|dev|check|enable|disable|confirm|cancel|remove|restore [id] [--trust] [--digest sha256] [--root path]",
 			"ainsights plugin check <dir> [--manifest] [--root path] [--bind id=path ...]",
 			"ainsights plugin dev <dir> [--root path] [--bind id=path ...]",
@@ -141,12 +143,22 @@ async function main() {
 	}
 	if (args[0] === "settings" || args[0] === "language") return preferenceCommand(home, args);
 	if (await applicationCommand(home, args)) return;
+	const imageRoots: string[] = [];
 	for (let index = ["serve", "start"].includes(args[0] ?? "") ? 1 : 0; index < args.length; index++) {
 		const key = args[index]!;
-		if (["--host", "--port", "--public-url"].includes(key)) index++;
+		if (key === "--image-root") {
+			// 授权只随当前启动参数生效，静态和内置演示均不接触个人目录
+			const value = option(key, index++)!;
+			if (args.includes("--demo")) continue;
+			const root = !/^[\\/]{2}/.test(value) && statSync(value, { throwIfNoEntry: false })?.isDirectory() && realpathSync(value);
+			if (!root || /^[\\/]{2}/.test(root)) {
+				throw new Error(tr("cli.imageRoot", "请为 --image-root 指定本机目录", "Specify a local directory for --image-root."));
+			}
+			imageRoots.push(root);
+		} else if (["--host", "--port", "--public-url"].includes(key)) index++;
 		else if (!["--demo", "--no-open", "--bundled"].includes(key)) throw new Error(tr("cli.unknown", "未知参数 {key}，请查看 --help", "Unknown argument {key}. See --help.", { key }));
 	}
-	await launch();
+	await launch(undefined, imageRoots);
 }
 main().catch(error => {
 	if (error instanceof ContractError && error.code === "plugin.apiVersion") console.error(apiUpgrade());

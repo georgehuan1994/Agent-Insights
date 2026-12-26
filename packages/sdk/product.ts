@@ -152,6 +152,7 @@ export function defineProduct(decoder: ISourceDecoder, semantics: (entry: IEntry
 
 				const input = reader(root, ctx.signal);
 				input.stage = ctx.stage;
+				input.image = root.image;
 				for await (const part of source.open(input, { id: entry.id, resource: entry.resource, data: entry.data })) {
 					ctx.signal.throwIfAborted();
 					const records: Required<ITraceBatch> = { actors: [], entities: [], artifacts: [], revisions: [], measurements: [],

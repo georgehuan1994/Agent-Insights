@@ -78,9 +78,9 @@ test("UED 并行请求只在对应结果详情补齐已脱敏的完整输入，�
 	const detail = workspace.inspect(cached, results[0]!.id, false)!;
 	assert.equal(activityParts(results[0]!).source, "Bash");
 	assert.equal(detail.request?.toolName, "Bash");
-	assert.deepEqual(detail.request.input, input);
+	assert.deepEqual(detail.request.input, { ...input, password: "〔内容已遮盖〕" });
 	assert.equal(detail.request.command, undefined);
-	assert.deepEqual(previewValue("input", detail.request.input), { kind: "command", value: input.command, extra: { timeout: 3500 } });
+	assert.deepEqual(previewValue("input", detail.request.input), { kind: "command", value: input.command, extra: { timeout: 3500, password: "〔内容已遮盖〕" } });
 	assert.equal(detail.entity.attributes?.sourceType, "tool_result");
 	assert.equal(detail.entity.attributes?.output, "done");
 	assert.equal(detail.entity.attributes?.input, undefined);

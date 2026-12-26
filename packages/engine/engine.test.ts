@@ -32,13 +32,25 @@ test("目录入口摘要偶然匹配凭据格式时仍按原值定位，与普�
 	// 第 357 个合成目录的 Base64URL 摘要中部恰好包含凭据前缀，旧版会将整个键替换为遮盖提示
 	const special = entryKey("claude", "/workspace/fixtures/357", "demo", "primary");
 	assert.match(special, /^[\w-]{43}$/);
-	assert.notEqual(safe(special), special);
-	const entry = { id: special };
-	const row = visibleRecord({ attributes: { entry }, entries: [entry], preferred: special });
-	assert.equal(row.entries[0]?.id, special);
-	assert.equal(row.preferred, special);
-	assert.notEqual(row.attributes.entry.id, special);
+	assert.equal(safe(special), special);
+
+	// 用独立的合成凭据模拟确实命中的标识，同一对象作为原始属性时仍须按值遮盖
+	const entry = { id: "sk-" + "a".repeat(40) };
+	const row = visibleRecord({ attributes: { entry }, entries: [entry], preferred: entry.id });
+	assert.equal(row.entries[0]?.id, entry.id);
+	assert.equal(row.preferred, entry.id);
+	assert.equal(row.attributes.entry.id, "〔内容已遮盖〕");
 	assert.match(entryKey("claude", "/workspace/fixtures/1", "demo", "primary"), /^[\w-]{43}$/);
+});
+
+test("动作目标中的查询凭据按值替换，关联键的同名字段保留原值", () => {
+	const value = "https://example.org/demo?access_token=private_key&page=1";
+	const row = visibleRecord({
+		identity: { namespace: "sample.item", scope: "request", value },
+		action: { targets: [{ kind: "uri", basis: "argument", value }] },
+	});
+	assert.equal(row.action.targets[0]?.value, value.replace("private_key", "〔内容已遮盖〕"));
+	assert.equal(row.identity.value, value);
 });
 
 test("允许跨批次前向引用，发布前拒绝重复键、断开的边以及越界证据", () => {
@@ -157,11 +169,14 @@ test("查询投影、时钟域、文件边界和敏感信息覆盖缓存与全�
 	assert.equal(db.state(db.entity("id3")!, false).latestFileVersions.length, 0);
 	assert.equal(safe({ authorization: "abc" }).authorization, "〔内容已遮盖〕");
 	const secrets = safe({
-		input: { token: "secret_input", client_secret: "secret_client", env: { PATH: "secret_env" } },
-		message: { role: "system", content: "secret_prompt" },
-		evidence: [{ raw: '{"type":"thinking","text":"secret_reasoning"}' }],
+		input: { token: "secret_input", client_secret: "secret_client", env: { PATH: "bin", API_KEY: "secret_key" } },
+		message: { role: "system", content: "环境说明" },
+		evidence: [{ raw: '{"type":"thinking","text":"记录的说明"}' }],
 	});
 	assert.doesNotMatch(JSON.stringify(secrets), /secret_/);
+	assert.deepEqual(secrets.input.env, { PATH: "bin", API_KEY: "〔内容已遮盖〕" });
+	assert.equal(secrets.message.content, "环境说明");
+	assert.equal(JSON.parse(secrets.evidence[0]!.raw).text, "记录的说明");
 });
 
 test("先遮盖完整正文再生成预览，详情与全文检索保留安全尾段", async t => {
@@ -174,10 +189,10 @@ test("先遮盖完整正文再生成预览，详情与全文检索保留安全�
 	trace.entities = [
 		{ ...event(0), kind: "context", title: "AGENTS.md 项目指令", text, attributes: { sourceType: "message", preview: "hidden_pass" },
 			evidence: [{ path: "sample.jsonl", line: 1, projected: true, raw: JSON.stringify({ text }) }] },
-		{ ...event(1), kind: "tool", title: "exec", attributes: { input: { cmd: "pnpm test", env: { NOTE: "hidden_env" } } } },
+		{ ...event(1), kind: "tool", title: "exec", attributes: { input: { cmd: "pnpm test", env: { NOTE: "shown_env" } } } },
 		{ ...event(2), kind: "tool.result", title: "工具返回", attributes: { output: "password=hidden_tool" } },
 		{ ...event(3), text: "password=\nhidden_multiline" },
-		{ ...event(4), text: "<developer_instructions>hidden_instructions</developer_instructions>" },
+		{ ...event(4), text: "<developer_instructions>shown_instructions</developer_instructions>" },
 		{ ...event(5), text: "secret: |\n  hidden_yaml" }
 	];
 	publish(path, trace, undefined, undefined, id => id === "id1" ? { action: { kind: "command.run", input: "pnpm test" } } : undefined);
@@ -189,10 +204,12 @@ test("先遮盖完整正文再生成预览，详情与全文检索保留安全�
 	assert.equal(page.items[0]?.attributes?.preview, undefined);
 	assert.doesNotMatch(page.items[0]!.text!, /检查末尾标记/);
 	assert.equal(page.items[1]?.attributes?.preview, "pnpm test");
-	assert.equal(page.items[2]?.attributes?.preview, "〔内容已遮盖〕");
+	assert.equal(page.items[2]?.attributes?.preview, "password=〔内容已遮盖〕");
+	assert.equal(page.items[4]?.text, trace.entities[4]?.text);
+	assert.equal((await db.page("shown_env", 0, 10)).items[0]?.id, "id1");
 	assert.equal((await db.page("检查末尾标记", 0, 10)).items[0]?.id, "id0");
 	const detail = db.entity("id0")!;
-	assert.equal(detail.text, text.replace("password=hidden_password", "〔内容已遮盖〕"));
+	assert.equal(detail.text, text.replace("hidden_password", "〔内容已遮盖〕"));
 	assert.equal(JSON.parse(detail.evidence[0]!.raw!).text, detail.text);
 	assert.equal(detail.evidence[0]?.masked, true);
 
@@ -210,7 +227,7 @@ test("长工具预览先遮盖再压缩，中文名称、原始类型与完整�
 
 	// 在截断边界两侧放入同一合成凭据，提前截取会把部分值误当作可见内容
 	const query = "可见内容".repeat(80) + "查找末尾";
-	const token = "x".repeat(149) + "sk-synthetic_hidden_credential" + "z".repeat(260);
+	const token = "x".repeat(148) + " sk-synthetic_hidden_credential" + "z".repeat(260);
 	trace.entities = [
 		{ ...event(0), kind: "tool", title: "Grep", attributes: {
 			displayName: "搜索内容", sourceType: "Grep", preview: query, input: { pattern: query }
@@ -218,18 +235,19 @@ test("长工具预览先遮盖再压缩，中文名称、原始类型与完整�
 		{ ...event(1), kind: "tool", title: "WebSearch", attributes: { preview: token, input: { query: token } } },
 		{ ...event(2), kind: "tool", title: "检索", attributes: {
 			preview: "file:///demo.ts?token=hidden_uri", query: "token=hidden_query",
-			input: { token: 34, draft: "hidden_draft", attachments: [{ text: "hidden_attachment" }], reasoningText: "hidden_reasoning" }
-		}, evidence: [{ path: "sample.jsonl", line: 3, raw: JSON.stringify({ input: JSON.stringify({ inputState: "hidden_state" }) }) }] },
+			input: { token: 34, draft: "draft", attachments: [{ text: "attachment" }], reasoningText: "reasoning" }
+		}, evidence: [{ path: "sample.jsonl", line: 3, raw: JSON.stringify({ input: JSON.stringify({ inputState: "state" }) }) }] },
 		{ ...event(3), text: "检查文件\ntoken=hidden_line\n保留文字" }
 	];
 	publish(path, trace);
 	db = new IndexStore(path);
 	const page = await db.page("", 0, 10);
 	assert.equal(page.items[0]!.attributes?.preview, query.slice(0, 159) + "…");
-	assert.equal(page.items[1]!.attributes?.preview, "〔内容已遮盖〕");
-	assert.equal(page.items[2]!.attributes?.preview, "〔内容已遮盖〕");
-	assert.equal((db.entity("id2")?.attributes?.input as Record<string, unknown>).token, 34);
-	assert.equal(page.items[3]!.text, "检查文件\n〔内容已遮盖〕\n保留文字");
+	assert.equal(page.items[1]!.attributes?.preview, "x".repeat(148) + " 〔内容已遮盖〕");
+	assert.equal(page.items[2]!.attributes?.preview, "file:///demo.ts?token=〔内容已遮盖〕");
+	assert.deepEqual(db.entity("id2")?.attributes?.input, trace.entities[2]?.attributes?.input);
+	assert.equal(db.entity("id2")?.evidence[0]?.raw, trace.entities[2]?.evidence[0]?.raw);
+	assert.equal(page.items[3]!.text, "检查文件\ntoken=〔内容已遮盖〕\n保留文字");
 	assert.equal((await db.page("hidden_", 0, 10)).total, 0);
 	for (const term of ["搜索内容", "Grep", "查找末尾"]) assert.equal((await db.page(term, 0, 10)).items[0]?.id, "id0");
 	assert.doesNotMatch(readFileSync(path).toString("utf8"), /sk-synthe|hidden_/);

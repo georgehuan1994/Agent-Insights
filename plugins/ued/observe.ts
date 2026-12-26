@@ -1,8 +1,8 @@
 import { localized } from "./translations.js";
-import type { IEntity, IEvidenceRef, ITraceBatch } from "@agent-insights/sdk";
+import type { IEntity, IEvidenceRef, IPluginContext, ITraceBatch } from "@agent-insights/sdk";
 import { patch } from "./changes.js";
 import { fields, identifier, type TFields } from "./payload.js";
-import { parseProtocol, type TFrame } from "./protocol.js";
+import { parseProtocol, type TFrame, type TFrameImages } from "./protocol.js";
 
 /** 包含可检查协议正文的帧 */
 type TMessage = Exclude<TFrame, {
@@ -125,9 +125,11 @@ function report(trace: Required<ITraceBatch>, entity: IEntity, update: TFields, 
  * @param path 窗口日志相对路径
  * @param raw 原始日志
  * @param session 指定宿主会话时仅保留其观察，如 `claude~demo01`
+ * @param image 本次入口的宿主图片登记服务
  */
-export function observe(trace: Required<ITraceBatch>, path: string, raw: string, session?: string): void {
-	const frames = parseProtocol(raw);
+export function observe(trace: Required<ITraceBatch>, path: string, raw: string, session?: string, image?: IPluginContext["image"]): void {
+	const images: TFrameImages | undefined = image ? new Map() : undefined;
+	const frames = parseProtocol(raw, images);
 	const tools = new Map<string, IEntity[]>();
 	const messages = new Map<string, IEntity>();
 	const actors = new Set(trace.actors.map(actor => actor.id));
@@ -158,21 +160,28 @@ export function observe(trace: Required<ITraceBatch>, path: string, raw: string,
 		const messageKey = JSON.stringify([key, event, messageId]);
 		const declarations = tools.get(key) ?? [];
 
+		// 图片归属合并后的工具或发言，仍以实际写入图片的分片作为读取凭据
+		const assistant = event === "agent_message_chunk";
+		const user = event === "user_message_chunk";
+		const merge = (assistant || user) && messageId && frame.phaseStart;
+		const current = merge && messages.get(messageKey);
+		const cardUpdate = event === "tool_call_update" && frame.tool && declarations.length === 1 ? declarations[0] : undefined;
+		const values = images?.get(frame.line);
+		if (values) {
+			for (const value of values) image?.(cardUpdate?.id ?? (current ? current.id : id), ref, value);
+			images?.delete(frame.line);
+		}
+
 		// 只补入唯一的声明，不将同一工具在不同请求或不同窗口的展示折叠在一起
-		if (event === "tool_call_update" && frame.tool && declarations.length === 1) {
-			const declaration = declarations[0]!;
-			declaration.evidence.push(ref);
-			updateTool(declaration, update);
-			report(trace, declaration, update, ref);
+		if (cardUpdate) {
+			cardUpdate.evidence.push(ref);
+			updateTool(cardUpdate, update);
+			report(trace, cardUpdate, update, ref);
 			continue;
 		}
 
 		// 仅在有界的请求区间内拼接同一条消息
-		const assistant = event === "agent_message_chunk";
-		const user = event === "user_message_chunk";
 		const chunk = text(update.content);
-		const merge = (assistant || user) && messageId && frame.phaseStart;
-		const current = merge && messages.get(messageKey);
 		if (current) {
 			current.text = (current.text ?? "") + (chunk ?? "");
 			current.evidence.push(ref);

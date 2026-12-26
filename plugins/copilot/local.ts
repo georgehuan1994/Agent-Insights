@@ -163,7 +163,7 @@ export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): Async
 		trace.entities.push(entity);
 	}
 	if (log.state?.version !== 3) trace.diagnostics.push({ ...localized("message", "unexpectedWorkbenchSnapshotVersionOnlyKnown") });
-	conversation(trace, log);
+	conversation(trace, log, ctx.image);
 
 	// 编辑状态损坏时仍保留对话和工具证据
 	if (edit) {

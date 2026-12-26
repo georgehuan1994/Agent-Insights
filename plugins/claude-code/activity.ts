@@ -1,4 +1,4 @@
-import type { IEntity, IField, IInspector } from "@agent-insights/sdk";
+import { redactSecrets, redactValues, type IEntity, type IField, type IInspector } from "@agent-insights/sdk";
 import { localized, type translations, phrase, phrases, tally } from "./translations.js";
 
 /**
@@ -33,34 +33,37 @@ export function preview(...parts: (string | undefined)[]) {
 	return parts.filter(Boolean).join(" · ") || undefined;
 }
 
-const privateInput = /^(?:attachments?|draft|inputState|transformedContent|thinking|redactedThinking|reasoning(?:Text|Content)?|rawContent|encryptedContent|signature|(?:system|developer|base)Instructions|systemPrompt|env(?:ironment)?|(?:access|refresh|session|auth|id)?token|password|x?apikey|authorization|(?:set)?cookie|(?:client)?secret|privatekey|credentials?)$/i;
-const privateBlocks = new Set(["thinking", "redacted_thinking", "reasoning", "base64", "input_image", "image", "document", "attachment", "draft"]);
 export const hidden = "〔内容已遮盖〕";
 
 /**
- * 同时保护工具参数、预览和证据，保留自定义工具可公开的参数结构
- * @param input 当前 `tool_use.input` 或嵌套参数
- * @param depth 当前嵌套深度，根参数为 0
+ * 剔除图片、文档的二进制载荷和思考签名，不影响普通文本字段与数组位置
+ * @param input 参数、上下文或证据中的原始字段
+ * @param depth 当前嵌套深度，根对象为 0
  */
-export function toolInput(input: unknown, depth = 0): unknown {
-	// 在选择命令或搜索词之前检查完整字符串，防止带有私有内容的嵌套文本进入预览
-	if (typeof input === "string") {
-		const text = input.replaceAll('\\"', '"');
-		if (/<(?:thinking|reasoning|attachment|input_image|system(?:-reminder)?|developer)\b|data:[\w.+/-]+;base64,|"(?:draft|attachments?|reasoning[_-]?(?:text|content)|thinking|inputState)"\s*:/i.test(text)
-			|| /(?:api[-_]?key|password|token|authorization|cookie|secret|private[-_]?key)["']?\s*[:=]|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}/i.test(text)) return hidden;
-		return input;
-	}
+function readable(input: unknown, depth = 0): unknown {
 	if (!input || typeof input !== "object") return input;
-
-	// 受保护块使用占位符，数组中的其他参数保留原始下标
 	if (depth >= 64) return hidden;
-	if (Array.isArray(input)) return input.map(item => toolInput(item, depth + 1));
+	if (Array.isArray(input)) return input.map(item => readable(item, depth + 1));
+
+	// 思考块只保留明文，密文块与 Base64 数据只标记类型
 	const block = input as Record<string, unknown>;
-	if (block.role === "system" || block.role === "developer" ||
-		[block.type, block.kind].some(type => typeof type === "string" && privateBlocks.has(type))) return hidden;
-	return Object.fromEntries(Object.entries(block)
-		.filter(([key]) => !privateInput.test(key.replace(/[_-]/g, "")))
-		.map(([key, value]) => [key, toolInput(value, depth + 1)]));
+	const type = block.type ?? block.kind;
+	if (type === "redacted_thinking" || type === "base64") return { type };
+	if (type === "image" || type === "input_image" || type === "output_image") return { type };
+	return Object.fromEntries(Object.entries(block).filter(([key]) =>
+		!((type === "thinking" || type === "reasoning") && key === "signature")
+		&& !(type === "document" && (key === "data" || key === "base64"))
+		&& !(block.isImage && key === "stdout")
+		&& !["encrypted_content", "encryptedContent", "base64"].includes(key)
+	).map(([key, value]) => [key, readable(value, depth + 1)]));
+}
+
+/**
+ * 用同一套值级遮盖规则处理参数、预览和证据，参数名、草稿标记与普通环境变量不丢失
+ * @param input 原始工具参数或其他可读字段
+ */
+export function toolInput(input: unknown): unknown {
+	return redactValues(readable(input));
 }
 
 const operations = new Map<string, [keyof typeof translations, keyof typeof translations]>([
@@ -101,7 +104,7 @@ export function taskKey(value: unknown) {
 }
 
 /**
- * 区分任务通知、同伴消息和协调者输入，不展示内部消息正文
+ * 区分任务通知、同伴消息和协调者输入，列表按来源生成摘要
  * @param attachment 已排除人工补充的排队附件
  */
 function queuedAttachment(attachment: any) {
@@ -462,17 +465,18 @@ export function recordActivity(row: any) {
 	const attributes = { sourceType, recordType: subtype ? type : undefined, ...identifiers };
 	if (type === "custom-title" || type === "ai-title") {
 		const custom = type === "custom-title";
-		const title = string(custom ? row.customTitle : row.aiTitle);
+		const raw = string(custom ? row.customTitle : row.aiTitle);
+		const title = raw && redactSecrets(raw);
 		return { facts: { ...facts, [custom ? "customTitle" : "aiTitle"]: title },
 			attributes: { ...attributes, ...localized("displayName", custom ? "customSessionTitle" : "generatedSessionTitle"),
 				preview: title, ...localized("explanation", "titleRecordedAtThisPointThe") } };
 	}
 	if (type === "last-prompt") {
-		// 仅保留可核对的分支末端标识，不展示最近输入的副本
+		// 分支标识可用于导航，最近输入的副本只进入本记录的证据
 		const leaf = string(row.leafUuid);
 		const leafUuid = leaf && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(leaf) ? leaf : undefined;
 		return { facts: { ...facts, leafUuid }, attributes: { ...attributes, ...localized("displayName", "latestPromptRecord"), leafUuid,
-			...localized("explanation", "theClientSavedTheLastPrompt"), masked: true } };
+			...localized("explanation", "theClientSavedTheLastPrompt") } };
 	}
 	if (type === "atis-latch") {
 		// 当前样本只有空标记，不推断内部字符串的业务含义
@@ -488,7 +492,7 @@ export function recordActivity(row: any) {
 	if (type === "system" && subtype === "informational") {
 		const level = ["info", "warning", "error"].includes(row.level) ? string(row.level) : undefined;
 		const isMeta = flag(row.isMeta);
-		return { facts: { ...facts, level, isMeta }, attributes: { ...attributes, ...localized("displayName", "systemNotice"), level, isMeta, masked: true,
+		return { facts: { ...facts, level, isMeta }, attributes: { ...attributes, ...localized("displayName", "systemNotice"), level, isMeta,
 			...(level && localized("preview", level === "warning" ? "warning" : level === "error" ? "error" : "information")),
 			...localized("explanation", "clientSeverityIsIndependentOfTool") } };
 	}

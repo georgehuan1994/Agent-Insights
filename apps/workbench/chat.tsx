@@ -15,6 +15,7 @@ import { Dialog, duration, elapsed, group, Markdown, ROW_HEIGHT, Status, time } 
 import { ReadingBar } from "./reading.tsx";
 import { Alert, CaretDown, CaretRight, FlatList, groups, Robot, Search, User } from "./icons.ts";
 import { useDetail } from "./inspector.tsx";
+import { SessionImages } from "./session-images.tsx";
 import { directoryMessages, inspect, move, restored, select, update, useApp, type ILoaded } from "./model.ts";
 import "./chat.css";
 
@@ -85,7 +86,8 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 	const body = full?.entity.text ?? row.text;
 	const user = messageRole(row) === "user";
 	const stage = row.message?.stage;
-	const { imageCount, documentCount } = row.attributes ?? {};
+	const imageCount = row.images ?? row.attributes?.imageCount;
+	const documentCount = row.attributes?.documentCount;
 	const attachments = [
 		typeof imageCount === "number" && imageCount > 0 && quantity("images", imageCount),
 		typeof documentCount === "number" && documentCount > 0 && quantity("documents", documentCount)
@@ -105,6 +107,7 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 			{row.outcome && <Status value={row.outcome}/>}<small className="mono">{time(row)}</small>
 		</div>
 		{body && <Markdown text={body}/>}
+		{!!row.images && <SessionImages entity={row.id} count={row.images}/>}
 		<MatchExcerpt match={match}/>
 		{long && !full && !reading && <button className="more-message" onClick={() => setRequested(row.id)}>{w("showFullMessage")}<CaretRight/></button>}
 		{current && error && <p className="note">{error}</p>}
@@ -139,10 +142,12 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
 }) {
 	// 筛选外的定位目标可以出现在组内，但不计入活动数和异常数
 	const language = useLanguageVersion();
-	const { count, summary, errors } = useMemo(() => {
+	const { count, images, summary, errors } = useMemo(() => {
 		const rows = block.activities.filter(row => hits.has(row.id));
+		// 直接按组内原始活动统计图片，避免操作合并后重复统计回执或遗漏搜索省略段
 		return {
 			count: rows.length,
+			images: block.activities.reduce((sum, row) => sum + (row.images ?? 0), 0),
 			summary: processSummary(matches || !rows.length ? block.activities : rows),
 			errors: failuresIn(rows)
 		};
@@ -159,7 +164,7 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
 			{open ? <CaretDown weight="fill"/> : <CaretRight weight="fill"/>}
 			<span className="truncate" title={summary}>{summary}</span>
 			<small>{matches ? tr("web.groupHits", "命中 {hits} / {total}", "{hits} hits / {total}", { hits: count, total: block.activities.length }) :
-				count ? quantity("activities", count) : w("outsideFilter")}</small>
+				count ? quantity("activities", count) : w("outsideFilter")}{images > 0 && " · " + quantity("images", images)}</small>
 		</button>
 		{next && <button className="process-error" title={activityLabel(next, chat)} onClick={() => {
 			select(next.id, true, { panel: "details" });
@@ -240,8 +245,8 @@ function Operation({ row, result, members, chat, selected, search, stripe, outsi
 		inspect();
 	}
 
-	// 普通协议行沿用紧凑的单行排版
-	if (!result && !heading && !extras) return <button className="process-activity" data-entity={row.id} aria-current={active}
+	// 普通协议行沿用紧凑的单行排版，带图活动为缩略图保留独立的按钮
+	if (!result && !heading && !extras && !row.images) return <button className="process-activity" data-entity={row.id} aria-current={active}
 		title={activityLabel(row, chat)} data-search={state} data-stripe={stripe} data-child={chat.delegated.has(row.id)}
 		onClick={() => open(row.id)}>{caption}<MatchExcerpt match={match}/></button>;
 
@@ -265,6 +270,9 @@ function Operation({ row, result, members, chat, selected, search, stripe, outsi
 			{/* 回执中再次出现同一路径时保留命中状态，原文只在调用侧高亮一次 */}
 			<MatchExcerpt match={match && response?.field === "receipt" ? eventExcerpt(row, response) : response}/>
 		</button>}
+		{/* 外置回执已包含在成员中，内联回执归主行，避免将结果图片展示两次 */}
+		{!!row.images && <SessionImages entity={row.id} count={row.images}/>}
+		{members?.map(member => member.images ? <SessionImages key={member.id} entity={member.id} count={member.images}/> : null)}
 		<InferredNotice {...operation}/>
 		{extras > 0 && <>
 			<button type="button" className="operation-more" aria-expanded={opened} aria-disabled={opened && !details || undefined}

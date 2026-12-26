@@ -1,5 +1,6 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import type { ICommandSummary } from "../../packages/engine/command-summary.ts";
+import { redactionMarker } from "../../packages/engine/redact.ts";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
 import { CaretDown, CaretRight } from "./icons.ts";
 import { tr } from "./i18n.ts";
@@ -35,7 +36,10 @@ function CommandPreview({ row, command, match, expanded, onToggle }: IBodyProps 
 	command: ICommandSummary;
 }) {
 	const snapshot = useApp(s => s.data?.snap.id ?? "");
-	const load = expanded && command.expandable;
+
+	// 占位符可能缩短原命令，展开时仍可核对可见参数间的空白和引号
+	const expandable = command.expandable || command.preview.includes(redactionMarker) && command.preview !== redactionMarker;
+	const load = expanded && expandable;
 	const [, detail, error] = useDetail(snapshot, load ? row.id : "");
 	const original = detail?.entity.commandRaw;
 	const text = original ?? command.preview;
@@ -45,13 +49,13 @@ function CommandPreview({ row, command, match, expanded, onToggle }: IBodyProps 
 	// 面板变窄时短命令也可能被截断，展开后保留收起入口
 	useLayoutEffect(() => {
 		const node = code.current;
-		if (!node || command.expandable || expanded) return;
+		if (!node || expandable || expanded) return;
 		const measure = () => setOverflow(node.scrollWidth > node.clientWidth);
 		const observer = new ResizeObserver(measure);
 		observer.observe(node);
 		measure();
 		return () => observer.disconnect();
-	}, [command, expanded]);
+	}, [command, expandable, expanded]);
 
 	const label = expanded ? tr("web.collapseCommand", "收起命令", "Collapse command") : tr("web.expandCommand", "展开命令", "Expand command");
 	return <div className="activity-body command-body" data-expanded={expanded}>
@@ -60,7 +64,7 @@ function CommandPreview({ row, command, match, expanded, onToggle }: IBodyProps 
 			{matchParts(text, match?.terms).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}
 			{load && !original && <span className="command-warning"> {error || (detail ? w("unavailable") : w("loading"))}</span>}
 		</code>
-		{(expanded || command.expandable || overflow) && <button className="expand-command" title={label} aria-label={label}
+		{(expanded || expandable || overflow) && <button className="expand-command" title={label} aria-label={label}
 			aria-expanded={expanded} onDoubleClick={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onToggle(); }}>
 			{expanded ? <CaretDown/> : <CaretRight/>}{expanded ? w("collapse2") : w("expand")}
 		</button>}

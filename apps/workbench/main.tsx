@@ -13,6 +13,7 @@ import { duration, IconButton, modifier, portal, pref, ROW_HEIGHT, save } from "
 import { Timeline, useTimelinePage, eventWindow } from "./timeline.tsx";
 import { failuresIn } from "./conversation.ts";
 import { Inspector } from "./inspector.tsx";
+import { ImageProvider } from "./session-images.tsx";
 import { Browser } from "./events.tsx";
 import { Commands, Library, Plugins, useDirectory } from "./library.tsx";
 import { ManagementDialog } from "./management.tsx";
@@ -315,7 +316,7 @@ function App() {
 	 * @param key 归一化的按键组合，如 `Ctrl+f`
 	 */
 	const shortcut = (key: string) => {
-		if(modal || management) return;
+		if(modal || management || document.querySelector(".image-viewer")) return;
 		if(key === "Escape"){
 			if(drawer) update({ drawer: undefined });
 			else if(maximized) update({ large: false });
@@ -387,7 +388,7 @@ function App() {
 	const host = document.documentElement.dataset.server === "true" ? tr("web.serverReadOnly", "服务器只读", "Server · Read-only") : w("readOnly");
 
 	// 提示仅显示图标名称，移向相邻按钮时立即释放上一项的悬停区域
-	return <Tooltip.Provider delayDuration={450} disableHoverableContent>
+	return <Tooltip.Provider delayDuration={450} disableHoverableContent><ImageProvider snapshot={data?.snap}>
 		<div className={"shell" + (layout.light ? " light" : "")} style={{ "--row-height": ROW_HEIGHT + "px", "--rail": railWidth + "px" } as CSSProperties}>
 			<header className="bar">
 				{pagesMode ? <a className="brand" href={"../" + languageQuery()} aria-label={tr("web.demo.home", "返回 Agent Insights 主页", "Agent Insights home")}>{brand}</a> :
@@ -463,7 +464,7 @@ function App() {
 			{modal === "command" && <Commands theme={theme} reset={reset} focusLibrary={focusLibrary} focusPlugins={focusPlugins} focusQuery={focusQuery}/>}
 			<ManagementDialog/>
 		</div>
-	</Tooltip.Provider>;
+	</ImageProvider></Tooltip.Provider>;
 }
 
 // 首屏使用离线内置文案，市场资源加载失败时不阻断会话浏览

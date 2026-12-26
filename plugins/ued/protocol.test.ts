@@ -194,22 +194,35 @@ function newSession(): void {
 }
 test("parseProtocol 从 session/new 反填 ID 并分辨 elicitation/create", newSession);
 
-/** 验证协议正文在保留可见文本的同时遮盖受限内容 */
+/** 在同一帧中混合敏感值和可读内容，验证独立替换和字段位置 */
 function safeData(): void {
-	// 在同一条通知中混入公开文本、附件、内部指令和嵌套凭据
-	const data = { env: { TEST: "private" }, authStatus: { account: "private" }, instructions: "private", content: [
-		{ type: "text", text: "visible" }, { type: "audio", data: "private" }, { type: "image", data: "private" },
-		{ type: "text", text: "<instructions source='test'>private" }, { nested: JSON.stringify({ password: "private" }) },
-		{ role: "developer", content: "private" }, { blob: "private" }, { authorization: "private" },
-	] };
-
-	// 另加思考块，确认只保留事件类型而不保留具体内容
+	const data = {
+		env: { TEST: "demo", API_KEY: "HIDDEN_ENV" }, headers: { Accept: "text/plain", Authorization: "Bearer HIDDEN_AUTH" },
+		authStatus: { account: "demo" }, instructions: "普通说明", nextPageToken: "page-2", signature: "signed", blob: "版本说明",
+		content: [
+			{ type: "text", text: "A".repeat(310) }, { type: "audio", data: "HIDDEN_AUDIO" }, { type: "image", data: "HIDDEN_IMAGE" },
+			{ type: "text", text: "<instructions source='test'>可读说明" }, { nested: JSON.stringify({ password: "HIDDEN_KEY", name: "保留" }) },
+			{ role: "developer", content: "开发者说明" }, { encrypted_content: "HIDDEN_PAYLOAD" },
+			{ resource: { uri: "file:///sample.png", blob: "HIDDEN_BINARY" } }, { type: "redacted_thinking", text: "HIDDEN_CIPHER" },
+		],
+	};
+	const thought = { sessionId: "outer", update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "对比两个文件" } } };
 	const rows = parseProtocol([receive + "Notification 'example' params=" + JSON.stringify(data),
-		update.replace("tool_call", "agent_thought_chunk").replace('"t"', '"private"')].join("\n"));
+		receive + "Notification 'session/update' params=" + JSON.stringify(thought)].join("\n"));
 	assert.equal(rows[0]?.masked, true);
-	assert.equal(rows[1]?.masked, true);
-	assert.deepEqual(rows[1]?.data.update, { sessionUpdate: "agent_thought_chunk" });
-	assert.match(JSON.stringify(rows), /visible/);
-	assert.doesNotMatch(JSON.stringify(rows), /private/);
+	assert.equal(rows[1]?.masked, false);
+	assert.deepEqual(rows[1]?.data.update, thought.update);
+	const result = rows[0]!.data;
+	assert.deepEqual(result.env, { TEST: "demo", API_KEY: "〔内容已遮盖〕" });
+	assert.equal((result.headers as typeof data.headers).Accept, "text/plain");
+	assert.equal(result.nextPageToken, "page-2");
+	assert.equal(result.signature, "signed");
+	assert.equal(result.blob, "版本说明");
+	assert.deepEqual(result.authStatus, data.authStatus);
+	assert.equal(result.instructions, data.instructions);
+	const content = result.content as typeof data.content;
+	for (const index of [0, 3, 5]) assert.deepEqual(content[index], data.content[index]);
+	assert.match(content[4]!.nested!, /保留/);
+	assert.doesNotMatch(JSON.stringify(rows), /HIDDEN_/);
 }
-test("parseProtocol 遮盖 ACP 思考、附件、开发者指令和凭据", safeData);
+test("ACP 按值遮盖凭据，保留环境、请求头、分页标识、长文本和带角色的正文", safeData);

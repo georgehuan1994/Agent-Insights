@@ -72,7 +72,24 @@ test("重新保存提问后按首次出现排序，原位写入完成与取消�
 	assert.deepEqual(parts[3]!.evidence.map(ref => ref.line), [5, 3]);
 	assert.equal(parts[3]!.attributes?.responseCount, 1);
 	assert.ok(trace.relations.some(r => r.from === parts[3]!.id && r.to === parts[2]!.id && r.kind === "references"));
-	assert.doesNotMatch(JSON.stringify(trace), /private-answer/);
+	assert.deepEqual(parts[3]!.attributes?.answers, { q: { freeformValue: "private-answer" } });
+	assert.match(parts[3]!.evidence[0]!.raw!, /private-answer/);
+});
+
+test("提问、确认选项和实际答复按原始字段保留，凭据只替换对应值", async () => {
+	const questions = [{ id: "q1", title: "选择模式", options: ["生成", "检查"], defaultValue: "检查" }];
+	const response = [
+		{ kind: "questionCarousel", questions, data: { q1: { freeformValue: "运行 --password HIDDEN_KEY --check" } } },
+		{ kind: "confirmation", title: "确认操作", buttons: ["执行", "取消"], data: { env: { LANG: "zh", API_KEY: "HIDDEN_ENV" } } },
+	];
+	const trace = await replay([{ kind: 0, v: { requests: [{ response }] } }]);
+	const [question, confirmation] = trace.entities.slice(2);
+	assert.deepEqual(question?.attributes?.questionDetails, questions);
+	assert.deepEqual(question?.attributes?.answers, { q1: { freeformValue: "运行 --password 〔内容已遮盖〕 --check" } });
+	assert.deepEqual(confirmation?.attributes?.buttons, ["执行", "取消"]);
+	assert.deepEqual(confirmation?.attributes?.data, { env: { LANG: "zh", API_KEY: "〔内容已遮盖〕" } });
+	assert.match(question!.evidence[0]!.raw!, /--check/);
+	assert.doesNotMatch(JSON.stringify(trace), /HIDDEN_/);
 });
 
 test("旧请求重新等待不会带走后续轮次的队列变化，保留确认卡与投递方式", async () => {
@@ -94,7 +111,9 @@ test("旧请求重新等待不会带走后续轮次的队列变化，保留确�
 	assert.equal(trace.entities[5]!.attributes?.requestId, "second");
 	assert.deepEqual(trace.entities.slice(-2).map(e => [e.attributes?.displayName, e.attributes?.delivery, e.evidence[0]?.line]),
 		[["请求入队", "steering", 3], ["待处理请求减少", "steering", 4]]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.deepEqual(trace.entities[3]!.attributes?.buttons, ["允许", "取消"]);
+	assert.match(trace.entities[3]!.evidence[0]!.raw!, /private-value/);
+	assert.doesNotMatch(JSON.stringify(trace), /private-input/);
 });
 
 test("提问工具的唯一标识可补充子代理归属，重复标识或跨代理冲突均不转交", async () => {
@@ -117,14 +136,14 @@ test("同轮摘要仅在正文、用量和耗时均相同的情况下标记疑�
 	const requests = [{ result: { metadata: { toolCallRounds: [{ id: "round" }] } } }, { result: { metadata: { summaries } } }];
 	const trace = await replay([{ kind: 0, v: { requests } }]);
 	const items = trace.entities.filter(e => e.kind === "compaction");
-	assert.deepEqual(items.map(e => e.attributes?.preview), ["后台 · 成功", "疑似重复记录", "仅记录摘要位置"]);
+	assert.deepEqual(items.map(e => e.attributes?.preview), ["后台 · 成功", "疑似重复记录", "private-new"]);
 	assert.deepEqual(items.map(e => e.previewMessages?.map(ref => ref.key)), [
-		["background", "success"], ["possibleDuplicate"], ["summaryLocationOnly"],
+		["background", "success"], ["possibleDuplicate"], undefined,
 	]);
 	assert.equal(JSON.parse(items[0]!.evidence[0]!.raw!).durationMs, 500);
 	assert.equal(trace.relations.filter(r => r.kind === "summarizes").length, 3);
 	assert.equal(trace.relations.filter(r => r.kind === "references" && r.confidence === "inferred").length, 1);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.deepEqual(items.map(item => item.text), ["private-body", "private-body", "private-new"]);
 });
 
 test("轮次上限确认后的下一请求可承接末轮卡片，计时证据跟随实际卡片", async () => {
@@ -222,6 +241,19 @@ const timeline = {
 		{ requestId, epoch: 4, undoStopId: "after", checkpointId: "cp-2" },
 	],
 };
+
+test("工作台编辑先按未替换的原始列号回放，发布前再逐版本替换敏感值", async () => {
+	// 故意让凭据长于占位符，替换时机不正确会使后面的列号越界
+	const content = "password=HIDDEN_LONG_SECRET mode=dev";
+	const range = { startLineNumber: 1, startColumn: content.indexOf("dev") + 1, endLineNumber: 1, endColumn: content.length + 1 };
+	const trace = await replay([{ kind: 0, v: { requests: [{ requestId }] } }], {
+		fileBaselines: [["base", { requestId, uri, content, epoch: 1 }]],
+		operations: [{ requestId, uri, type: "textEdit", epoch: 2, edits: [{ range, text: "prod" }] }],
+	});
+	assert.equal(trace.revisions[1]!.before, "password=〔内容已遮盖〕 mode=dev");
+	assert.equal(trace.revisions[1]!.after, "password=〔内容已遮盖〕 mode=prod");
+	assert.doesNotMatch(JSON.stringify(trace), /HIDDEN_LONG_SECRET/);
+});
 
 test("按同请求、同文件、同修改核对撤销点，后续点保留时序含义", async () => {
 	const trace = await replay([{ kind: 0, v: { requests: [{ requestId, response }] } }], timeline);

@@ -2,7 +2,7 @@ import { translations, localized } from "./translations.js";
 import type { IMessageRef } from "@agent-insights/sdk";
 import { visible, type IContext } from "./context.js";
 
-/** 状态对象，键来自日志，只有通过白名单的路径可进入投影 */
+/** 状态对象，键来自日志，只有已识别的路径可用于结构化差异比较 */
 type TState = Record<string, unknown>;
 
 /** 保留原生字段名或静态词典键的状态标签 */
@@ -205,7 +205,7 @@ function facts(state: TState, patch?: TState) {
 		put("multi_agent_usage_hint", field("multiAgentGuidance"), hint.length.toLocaleString("en-US") + " 字符", hint, { key: "characterTotal", args: { count: hint.length } });
 	}
 
-	// 项目约定只展示来源和长度，实际可见正文通过同轮消息的独立证据查看
+	// 变化摘要只列来源和长度，本次写入的项目约定正文可在对应证据中查看
 	if (object(state.agents_md)) {
 		const { text, directory } = state.agents_md;
 		if (typeof text === "string") put("agents_md.text", "AGENTS.md", text.length.toLocaleString("en-US") + " 字符", text, { key: "characterTotal", args: { count: text.length } });
@@ -405,7 +405,7 @@ export class WorldState {
 		if (full === undefined || !object(patch)) {
 			this.current = undefined;
 			return {
-				...title, masked: true, fields: { full }, ...localized("preview", "unknownStateFormat"),
+				...title, fields: { full }, ...localized("preview", "unknownStateFormat"),
 				...localized("explanation", "invalidCompletenessFlagOrStateWait")
 			};
 		}
@@ -441,9 +441,8 @@ export class WorldState {
 			...(text !== undefined && { explanation: description.explanation + "，正文为本条记录中的多代理使用提示",
 				explanationKey: "worldWithHint", explanationArgs: { summary: { key: explanation } } }),
 			...(stateDelta.length ? summary(stateDelta, full) : localized("preview", full ? "noSnapshotFieldsToShow" : "noVerifiedChangesToPublicFields")), fields: { full, state, stateDelta },
-			masked: Object.keys(patch).some(key => !Object.keys(state).some(path => path === key || path.startsWith(key + ".")))
-				|| [...direct].some(([path, fact]) => path === "multi_agent_usage_hint" ? text !== fact.original :
-					fact.original !== undefined || fact.value === "〔内容已遮盖〕")
+			masked: !!text?.includes("〔内容已遮盖〕") || [...direct.values()].some(fact =>
+				typeof fact.value === "string" && fact.value.includes("〔内容已遮盖〕"))
 		};
 	}
 }

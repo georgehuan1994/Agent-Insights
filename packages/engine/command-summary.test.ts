@@ -89,7 +89,8 @@ test("预览省略、来源截断和内容遮盖彼此独立", () => {
 
 	// 先交由真实宿主遮盖，再验证命令和用途没有通过派生说明重新出现
 	const masked = safe(bash("rg token=hidden_value src", "核对隐藏的目标"));
-	assert.equal(masked.command.raw, "〔内容已遮盖〕");
+	assert.equal(masked.command.raw, "rg token=〔内容已遮盖〕 src");
+	assert.equal(commandSummary(masked)?.preview, masked.command.raw);
 	assert.doesNotMatch(JSON.stringify(commandSummary(masked)), /hidden_value|核对隐藏/);
-	assert.equal(commandSummary(safe(bash("custom-tool", "password=hidden_value")))?.agent, undefined);
+	assert.equal(commandSummary(safe(bash("custom-tool", "password=hidden_value")))?.description, "password=〔内容已遮盖〕");
 });

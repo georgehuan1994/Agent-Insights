@@ -73,7 +73,7 @@ test("结构化返回只取可见叶子，布尔错误标记不会占用工具�
 	assert.doesNotMatch(patch.evidence[0]!.raw!, /完成修改/);
 });
 
-test("非文本载荷、隐藏分支和跨节点凭据不会进入渲染结果或证据", () => {
+test("普通文本不因构造器名或角色丢失，二进制与跨节点凭据不进入渲染结果", () => {
 	const hidden = { type: 2, text: "private-node" };
 	const node = container(
 		{ ...container(hidden), ctorName: "Thinking" }, { ...container(hidden), props: { role: "developer" } },
@@ -83,18 +83,21 @@ test("非文本载荷、隐藏分支和跨节点凭据不会进入渲染结果�
 	);
 	const result = { $mid: 20, content: [
 		{ $mid: 23, value: { node } }, { $mid: 24, data: "private-image", mimeType: "image/png" },
+		{ type: "embed", mimeType: "image/png", value: "private-image" },
 		{ kind: "thinking", value: "private-thought" }, { type: "image", text: "private-text" },
 		{ $mid: 23, value: { node: container(hidden), hidden: true } }, { $mid: 21, value: "private-text", isPrivate: true },
 	] };
-	assert.equal(toolOutput(result), "可见");
-	assert.equal(toolOutput({ ...result, isHidden: true }), undefined);
-	assert.equal(toolOutput({ content: [{ $mid: 21, value: "<environment>private-env</environment>" }] }), "〔内容已遮盖〕");
-	assert.equal(toolOutput({ content: [{ value: "pass" }, { value: "word=private-split" }] }), "〔内容已遮盖〕");
+	assert.match(toolOutput(result)!, /private-node/);
+	assert.match(toolOutput(result)!, /可见\nprivate-thought/);
+	assert.doesNotMatch(toolOutput(result)!, /private-image/);
+	assert.equal(toolOutput({ ...result, isHidden: true }), toolOutput(result));
+	assert.equal(toolOutput({ content: [{ $mid: 21, value: "<environment>private-env</environment>" }] }), "<environment>private-env</environment>");
+	assert.equal(toolOutput({ content: [{ value: "pass" }, { value: "word=private-split" }] }), "password=〔内容已遮盖〕");
 	const split = container({ type: 2, text: "pass" }, { type: 2, text: "word=private-secret" });
 	const trace = replay([card("copilot_readFile", "read")], [{ id: "read", name: "read_file" }],
 		{ read: { content: [{ $mid: 23, value: { node: split } }] } });
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
-	assert.equal(trace.entities.find(item => item.kind === "copilot.toolCall")?.attributes?.output, "〔内容已遮盖〕");
+	assert.equal(trace.entities.find(item => item.kind === "copilot.toolCall")?.attributes?.output, "password=〔内容已遮盖〕");
 	assert.equal(trace.entities.find(item => item.kind === "tool")?.attributes?.output, undefined);
 });
 
@@ -156,7 +159,7 @@ test("补丁只摘要目标文件，已遮盖的补丁不借用模型参数或�
 	assert.equal(tools[0]!.attributes!.preview, undefined);
 	assert.equal(proposals[0]!.attributes!.preview, "price.ts、test.ts");
 	assert.equal(tools[1]!.previewMessages?.[0]?.key, "redactedArgumentsPreventVerification");
-	assert.equal(proposals[1]!.previewMessages?.[0]?.key, "redactedArguments");
+	assert.equal(proposals[1]!.attributes!.preview, "price.ts、test.ts");
 	assert.equal(tools[1]!.attributes!.input, undefined);
 	assert.equal(tools[1]!.attributes!.output, undefined);
 	assert.equal(proposals[1]!.start, undefined);

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { buildSync } from "esbuild";
+import { buildFixture } from "./build-fixture.js";
 import { run, type IInstallation } from "../packages/engine/process.js";
 import { openSnapshotV2, publishV2 } from "../packages/engine/snapshot-v2.js";
 import { IndexStore } from "../packages/engine/index-store.js";
@@ -33,9 +33,8 @@ function fixture() {
 	 */
 	function plugin(id: keyof typeof import("./fixtures/m1/plugins.js")): IInstallation {
 		const module = join(dir, id + ".mjs");
-		buildSync({
-			stdin: { contents: 'export { ' + id + ' as default } from "./tests/fixtures/m1/plugins.ts"', resolveDir: process.cwd() },
-			platform: "node", bundle: true, format: "esm", outfile: module,
+		buildFixture(module, {
+			contents: 'export { ' + id + ' as default } from "./tests/fixtures/m1/plugins.ts"',
 		});
 		return { id, module, root, apiVersion: 2, packageVersion: "1.0.0" };
 	}
@@ -266,8 +265,8 @@ test("M1 结构化身份和关系原值往返，正文中相同的敏感模式�
 		assert.equal(store.entity(first)?.actor, first);
 		assert.equal(store.entity(second)?.id, second);
 		assert.equal(store.summary().actors[0]?.id, first);
-		assert.equal(store.entity(first)?.text, "〔内容已遮盖〕");
-		assert.equal(store.entity(first)?.attributes?.id, "〔内容已遮盖〕");
+		assert.equal(store.entity(first)?.text, "token=〔内容已遮盖〕");
+		assert.equal(store.entity(first)?.attributes?.id, "token=〔内容已遮盖〕");
 	} finally {
 		store.close();
 		reader.close();

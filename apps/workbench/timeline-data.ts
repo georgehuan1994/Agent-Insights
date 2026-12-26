@@ -174,9 +174,12 @@ function visualFor(row: IRow, endpoint?: IRowEndpoint) {
  */
 function shortLabel(row: IRow, visual: IFlameTrack["visual"]) {
 	const a = row.attributes;
-	if (a?.masked === true) return w("protectedContent");
 	let label: unknown;
-	if (visual === "prompt") label = activityParts(row).preview;
+	if (visual === "prompt") {
+		// 与活动列表共用已处理的正文，单个值被遮盖时仍能辨认其余提问
+		const { preview, protection } = activityParts(row);
+		label = preview || protection;
+	}
 	if (visual === "agent") label = a?.agentType ?? a?.agentName ?? pluginText(row.title, row.titleMessage);
 	if (visual === "file") label = a?.toolName ?? a?.toolId ?? pluginText(row.title, row.titleMessage);
 	if (visual === "command") {

@@ -13,7 +13,9 @@ import { activityHeading, activityTitle, oneLine } from "./conversation.ts";
 import { primaryPoint, roleLabels } from "./operation-members.ts";
 import { WindowContext } from "./reading-points.tsx";
 import { receiptText } from "./receipt-text.ts";
+import { SessionImages } from "./session-images.tsx";
 import { within } from "../../packages/engine/reading-plan.ts";
+import { redactionMarker } from "../../packages/engine/redact.ts";
 import type { IContributions, IEntity, IEvidenceRef, IInspector as Component, IMeasurement } from "@agent-insights/sdk";
 import type { IDetail, IRelated, ISnapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
@@ -151,6 +153,8 @@ export function Patch({ text }: {
  * @returns 统一补丁或内容一致提示，超出计算预算时返回 undefined
  */
 export function diff(a: string, b: string) {
+	// 两个秘密即使不同也会变成同一占位符，不把可见部分一致解释为原始文本相同
+	if (a === b && a.includes(redactionMarker)) return tr("web.sameVisibleValues", "可见部分相同，已遮盖的值无法比较", "Visible content matches. Redacted values cannot be compared.");
 	if (a === b) return w("identicalContent");
 
 	// 使用固定版本名，避免把本机路径写入生成的补丁或让路径中的换行改变补丁结构
@@ -211,7 +215,7 @@ export function Evidence({ refData, records, record = 0, openSource }: {
 		{(openSource || refData.projected || refData.masked || refData.raw !== undefined) && <div className="bar proof-tools">
 			{openSource && <button onClick={openSource} aria-label={w("openOriginalFileInVsCode")} title={w("theOriginalFileMayContainInformationRedacted")}><ExternalLink/>VS Code</button>}
 			{refData.projected && <span className="tag">{w("projection")}</span>}
-			{refData.masked && <span className="tag warn">{w("redacted")}</span>}
+			{refData.masked && <span className="tag warn">{w(refData.raw && refData.raw !== redactionMarker ? "partlyRedacted" : "redacted")}</span>}
 			<i/>{formatted && <button aria-pressed={pretty} onClick={() => setPretty(!pretty)}>{w("formatted")}</button>}
 			{refData.raw !== undefined && <CopyButton text={content} label={w("copyEvidenceText")}/>}
 		</div>}
@@ -792,6 +796,9 @@ export function Inspector({ data: loaded, extensions, large, toggle, onClose }: 
 				{!!detail.endpoints?.length && (panel === "details" || panel === "evidence") && <OperationEvidence points={detail.endpoints}/>}
 				{panel === "details" && <>
 					{pinned && <p className="note">{w("baselineSetSelectAnotherActivityToCompare")}</p>}
+					{/* 对话由消息与展开的执行段控制加载，其他视图可直接从活动详情看图 */}
+					{(at.view !== "conversation" || !data.chat.messages.length) && !!detail.entity.images &&
+						<SessionImages entity={detail.entity.id} count={detail.entity.images}/>}
 					{compact && detail.truncated && <button className="load-full" data-load-full onClick={() => setExpanded(key)}>
 						<TextOutput/>{w("loadFullDetail")}
 					</button>}

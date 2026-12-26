@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ContractError, type IEntryPoint, type ISessionDescriptor } from "@agent-insights/sdk";
 import { identity, IndexStore, readings } from "./index-store.js";
+import { ImageError, readImage } from "./images.js";
 import { jointProjection } from "./joint.js";
 import type { IProjection } from "./projection.js";
 import { visibleRecord } from "./redact.js";
@@ -385,6 +386,37 @@ export class Workspace {
 			return result;
 		}).finally(() => { cached.checking = undefined; });
 		return cached.checking;
+	}
+
+	/**
+	 * 按快照中的登记位置读取单张原图，快照回收和来源切换时停止读取
+	 * @param snapshot 已发布的会话快照标识
+	 * @param entity 图片所属的原始消息或回执
+	 * @param index 同一活动内从 0 开始的图片序号
+	 * @param roots 当前服务进程额外授权的图片目录
+	 * @param signal 请求断开时触发的取消信号
+	 */
+	async image(snapshot: string, entity: string, index: number, roots: readonly string[], signal: AbortSignal) {
+		const cached = this.get(snapshot);
+		if (!cached) throw new ImageError(410);
+		const target = this.targets.get(cached.snap.entry);
+		const field = cached.store.image(entity, index);
+		if (!target || !field) throw new ImageError(404);
+
+		// 目录刷新可能撤销命名根，回读必须同时满足当前授权和发布时的文件记录
+		const config = target.source.config;
+		const directory = field.root === "default" ? target.root
+			: config.roots && Object.hasOwn(config.roots, field.root) ? config.roots[field.root] : undefined;
+		if (!directory) throw new ImageError(403);
+		const active = AbortSignal.any([signal, this.controller.signal]);
+		cached.readers++;
+		try {
+			const result = await readImage(field, directory, cached.stamps, target.source.info.id === "codex", roots, active);
+			active.throwIfAborted();
+			return result;
+		} finally {
+			cached.readers--;
+		}
 	}
 
 	/**

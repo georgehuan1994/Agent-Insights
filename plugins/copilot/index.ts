@@ -30,15 +30,15 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 					}
 					verified = true;
 					producer = string(event.data.producer);
-					workspace = string(event.data.context?.cwd);
+					workspace = visible(event.data.context?.cwd);
 				} else if (event?.type === "session.start") break;
 
 				// 派发给子代理的输入和改名只属于子流，用户插话也不能代替主线首问
 				if (string(event?.agentId) || string(event?.data?.parentToolCallId)) continue;
 
 				// 先检查完整文本，目录截断后的片段无法判断原值是否含有受保护字段
-				if (event?.type === "session.title_changed") title = safeCaption(event.data?.title);
-				if (event?.type === "user.message" && event.data?.delivery !== "steering") prompt ??= safeCaption(event.data?.content);
+				if (event?.type === "session.title_changed") title = caption(event.data?.title);
+				if (event?.type === "user.message" && event.data?.delivery !== "steering") prompt ??= caption(event.data?.content);
 			}
 		} catch {
 			ctx.signal.throwIfAborted();
@@ -52,15 +52,6 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 
 	// 工作台本地聊天使用快照操作日志，不能按 SDK 事件解读
 	yield* discoverLocal(ctx);
-}
-
-/**
- * 仅从可公开的 SDK 标题或首条提问生成目录名称
- * @param value 未截断的改名记录或用户正文
- */
-function safeCaption(value: unknown) {
-	const text = visible(value);
-	return text === value ? caption(text) : undefined;
 }
 
 /**

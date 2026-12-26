@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { buildSync } from "esbuild";
+import { buildFixture } from "./build-fixture.js";
 import { launchBrowser } from "./browser.js";
 import { startCliServer } from "./cli-server.js";
 import { managedServer } from "./managed-server.js";
@@ -15,9 +15,8 @@ test("M6 通过键盘和点击选择分片回执、内联尝试与终回执，�
 	writeFileSync(join(root, "package.json"), JSON.stringify({
 		name: id, version: "1.0.0", agentInsights: { id, entry: "index.mjs", apiVersion: 2 },
 	}));
-	buildSync({
-		stdin: { contents: 'export { segmented as default } from "./tests/fixtures/m1/plugins.ts";', resolveDir: process.cwd() },
-		platform: "node", bundle: true, format: "esm", outfile: join(root, "index.mjs"),
+	buildFixture(join(root, "index.mjs"), {
+		contents: 'export { segmented as default } from "./tests/fixtures/m1/plugins.ts";',
 	});
 	mkdirSync(join(root, "fixtures"));
 	writeFileSync(join(root, "fixtures", "events.jsonl"), '{"text":"part-one"}\n{"text":"part-two"}\n');

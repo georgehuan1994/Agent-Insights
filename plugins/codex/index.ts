@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, translations } from "./translations.js";
-import { defineProduct, type ISourceDecoder, localizePreview, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
+import { defineProduct, type ISourceDecoder, localizePreview, redactSecrets, redactValues, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, HistoryError, string, type IHistoryLine, type ISegment } from "./catalog.js";
 import { prepare, register, semantics } from "./semantics.js";
 import { messageParts, settingsContext, toolContext, type IContext } from "./context.js";
+import { imageBlock, registerImage, registerMessageImages, toolImages, toolImageSignature, visibleSource, type TMessageImages } from "./images.js";
 import { WorldState } from "./world.js";
 
 /** 单个线程已完成本地核验、尚未交付的追踪 */
@@ -25,12 +27,42 @@ function add(index: TCandidates, key: string, entity: IEntity) {
 }
 
 /**
- * 将敏感原文替换为白名单投影，保留文件和行号
+ * 为单条活动保存相应字段与来源，保持物理文件和行号不变
  * @param ref 原始行
  * @param projection 可公开的结构字段
  */
 function project(ref: IEvidenceRef, projection: unknown): IEvidenceRef {
 	return { ...ref, raw: JSON.stringify(projection), projected: true };
+}
+
+/**
+ * 剥离与图片查看服务分开处理的二进制数据，保留指令、配置、环境和工具参数
+ * @param value 当前证据或入参中待处理的字段
+ */
+function readable(value: any): any {
+	if (!value || typeof value !== "object") return value;
+	if (Array.isArray(value)) return value.map(readable);
+	if (imageBlock(value) || value.type === "base64" || value.type === "redacted_thinking") return { type: value.type };
+
+	// 生成结果和推理签名只对声明该类型的记录省略，不能影响业务对象的 result 或 signature
+	const generated = value.type === "image_generation_call" || value.type === "ImageGeneration";
+	const reasoning = value.type === "thinking" || value.type === "reasoning";
+	return Object.fromEntries(Object.entries(value).filter(([key]) =>
+		!["encrypted_content", "image_url", "images", "local_images"].includes(key)
+		&& !(generated && (key === "result" || key === "saved_path"))
+		&& !(reasoning && key === "signature")
+	).map(([key, field]) => [key, readable(field)]));
+}
+
+/**
+ * 保留记录中未参与摘要的可读字段，避免把完整载荷再写入列表属性
+ * @param ref 记录的物理位置
+ * @param value 原始记录或对应的单个条目
+ */
+function sourceEvidence(ref: IEvidenceRef, value: unknown): IEvidenceRef {
+	const evidence = project(ref, redactValues(readable(value)));
+	if (evidence.raw?.includes("〔内容已遮盖〕")) evidence.masked = true;
+	return evidence;
 }
 
 /**
@@ -48,6 +80,9 @@ interface INearbyMessage {
 
 	/** 是否来自已完成的条目 */
 	item: boolean;
+
+	/** 仅暂留至下一行的图片块，配对时按各自的实际来源登记 */
+	images?: TMessageImages;
 }
 
 /**
@@ -74,6 +109,7 @@ function pairedInput(left: any, right: any): boolean {
 	const completed = left.type === "event_msg" ? left.payload : right.payload;
 	const meta = input.internal_chat_message_metadata_passthrough;
 	const item = completed.item;
+	if (!visibleSource(input) || !visibleSource(item)) return false;
 
 	// 仅接受已知的两种标识空间，两侧都需明确声明同一轮次
 	if (!/^msg_[\w-]+$/.test(string(input.id) ?? "") || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(string(item.id) ?? "")) return false;
@@ -91,19 +127,29 @@ function pairedInput(left: any, right: any): boolean {
 
 	/**
 	 * 逐字核对两侧同一位置的用户正文
-	 * @param i 内容块下标，从 0 开始
+	 * @param i 模型侧内容块下标，从 0 开始
+	 * @param j 客户端内容块下标，从 0 开始
 	 */
-	const sameText = (i: number) => kinds[i] === "user.text" && model[i]?.type === "input_text" && client[i]?.type === "text"
-		&& typeof model[i].text === "string" && model[i].text === client[i].text && !/^\s*<\/?image(?:\s|>|$)/i.test(model[i].text);
-	if (model.length === client.length) return model.every((_, i) => sameText(i));
+	const sameText = (i: number, j: number) => kinds[i] === "user.text" && model[i]?.type === "input_text" && client[j]?.type === "text"
+		&& typeof model[i].text === "string" && model[i].text === client[j].text && !/^\s*<\/?image(?:\s|>|$)/i.test(model[i].text);
 
-	// 单图输入在模型侧由开标签、图片、闭标签组成，路径需逐字相等，不解析路径或访问本机文件
-	if (model.length !== 4 || client.length !== 2 || !sameText(0) || client[1]?.type !== "local_image") return false;
-	const path = string(client[1].path);
-	return !!path && !/["\r\n]/.test(path)
-		&& kinds[1] === "user.text" && model[1]?.type === "input_text" && model[1].text === '<image name=[Image #1] path="' + path + '">'
-		&& kinds[2] === "user.image" && model[2]?.type === "input_image"
-		&& kinds[3] === "user.text" && model[3]?.type === "input_text" && model[3].text === "</image>";
+	// 每张本机图片对应模型侧的开标签、图片和闭标签，逐项核对顺序、编号与原始路径
+	let i = 0, serial = 0;
+	for (const [j, block] of client.entries()) {
+		if (sameText(i, j)) {
+			i++;
+			continue;
+		}
+		serial++;
+		const path = string(block?.path);
+		if (block?.type !== "local_image" || !path || /["\r\n]/.test(path)
+			|| !visibleSource(block) || !visibleSource(model[i + 1])
+			|| kinds[i] !== "user.text" || model[i]?.type !== "input_text" || model[i].text !== '<image name=[Image #' + serial + '] path="' + path + '">'
+			|| kinds[i + 1] !== "user.image" || model[i + 1]?.type !== "input_image"
+			|| kinds[i + 2] !== "user.text" || model[i + 2]?.type !== "input_text" || model[i + 2].text !== "</image>") return false;
+		i += 3;
+	}
+	return i === model.length;
 }
 
 /**
@@ -132,6 +178,10 @@ async function boundaries(rows: AsyncIterable<IHistoryLine>, thread: string, bou
 	const seen = new Set<string>();
 	const duplicates = new Set<string>();
 	const inputs = new Set<number>();
+	const generations = new Map<string, [index: number, priority: number]>();
+	const generated = new Set<number>();
+	const outputs = new Set<string>();
+	const executions = new Map<number, string>();
 	let count = 0;
 	let conflict = false;
 	let prior;
@@ -156,11 +206,38 @@ async function boundaries(rows: AsyncIterable<IHistoryLine>, thread: string, bou
 			if (table === starts) active.add(p.turn_id);
 			if (table === ends) active.delete(p.turn_id);
 		}
-		const role = messageRole(value);
-		const id = string(value.type === "event_msg" ? p.item?.id : p.id);
-		if (!role || !id) continue;
 		const turn = string(p.turn_id) ?? string(p.internal_chat_message_metadata_passthrough?.turn_id)
 			?? (active.size === 1 ? active.values().next().value : undefined);
+		const id = string(value.type === "event_msg" ? p.item?.id : p.id);
+
+		// 仅凭同轮明确调用键和整组图片一致确认 MCP 双写，不将执行项 ID 猜作调用 ID
+		const result = value.type === "response_item" && (p.type === "function_call_output" || p.type === "custom_tool_call_output");
+		const mcp = value.type === "event_msg" && p.type === "item_completed" && p.item?.type === "McpToolCall";
+		if (turn && (result || mcp) && visibleSource(p)) {
+			const call = (mcp ? string(p.item.call_id) : undefined) ?? string(p.call_id);
+			const signature = call && toolImageSignature(mcp ? p.item.aggregated_output ?? p.item.result : p.output);
+			if (signature) {
+				const key = JSON.stringify([stream, turn, call, signature]);
+				if (mcp) executions.set(i, key);
+				else outputs.add(key);
+			}
+		}
+
+		// 同一生图结果可能在两侧重复写入，只记录最完整一行的位置，不在两遍扫描之间留存图片
+		const generation = value.type === "response_item" && p.type === "image_generation_call" ? p :
+			value.type === "event_msg" && p.type === "item_completed" && p.item?.type === "ImageGeneration" ? p.item : undefined;
+		if (generation && visibleSource(generation) && (!generation.status || generation.status === "completed")) {
+			const key = JSON.stringify([stream, turn, id]);
+			const priority = string(generation.result) ? 2 : string(generation.saved_path) ? 1 : 0;
+			const existing = id && generations.get(key);
+			if (existing && existing[1] >= priority) continue;
+			if (existing) generated.delete(existing[0]);
+			if (id) generations.set(key, [i, priority]);
+			generated.add(i);
+			continue;
+		}
+		const role = messageRole(value);
+		if (!role || !id) continue;
 		const key = JSON.stringify([stream, turn, role, id]);
 		const side = value.type + key;
 		if (seen.has(side)) duplicates.add(key);
@@ -172,7 +249,9 @@ async function boundaries(rows: AsyncIterable<IHistoryLine>, thread: string, bou
 			prior = value;
 		}
 	}
-	return { starts, ends, duplicates, seen, inputs, count, conflict: conflict || boundary > count };
+	const repeated = new Set<number>();
+	for (const [index, key] of executions) if (outputs.has(key)) repeated.add(index);
+	return { starts, ends, duplicates, seen, inputs, generated, repeated, count, conflict: conflict || boundary > count };
 }
 
 /**
@@ -257,9 +336,9 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 	const declared = superseded ? 0 : number(meta.subagent_history_start_ordinal) ?? 0;
 	const scan = await boundaries(rows(), thread, declared, meta.parent_thread_id);
 	const boundary = scan.conflict ? 0 : declared;
-	const { starts, ends, duplicates, seen, inputs, count } = scan.conflict ? await boundaries(rows(), thread, 0) : scan;
+	const { starts, ends, duplicates, seen, inputs, generated, repeated, count } = scan.conflict ? await boundaries(rows(), thread, 0) : scan;
 
-	// 首条元数据含基础指令和工具声明，投影仅保留历史范围及来源
+	// 入口摘要只保留历史范围与来源，元数据正文在回放首行时写入一次证据
 	const attributes = {
 		thread, records: count, physical: segment.physical, parent: meta.parent_thread_id,
 		fork: meta.forked_from_id, history: meta.history_base, inheritedUntil: meta.subagent_history_start_ordinal,
@@ -294,6 +373,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 	const roots = new Map<IEntity, Set<string>>();
 	const models = new Map<string, IEntity>();
 	const messages = new Map<string, IEntity>();
+	const originals = new WeakMap<IEntity, string>();
+	const pictured = new WeakSet<IEntity>();
 	const owners = new Map<IEntity, IEntity>();
 	const usage = new Map<string, IEntity>();
 
@@ -305,7 +386,13 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		i++;
 		const adjacent = previous;
 		previous = undefined;
-		if (row.ref.path === header.ref.path && row.ref.line === header.ref.line) continue;
+		if (row.ref.path === header.ref.path && row.ref.line === header.ref.line) {
+			if (!superseded) {
+				root.evidence = [sourceEvidence(row.ref, row.value)];
+				ctx.stage?.(root);
+			}
+			continue;
+		}
 		const { value, ref } = row;
 		const p = value?.payload ?? {};
 		const event = value?.type === "event_msg" ? p.type : undefined;
@@ -357,24 +444,22 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		const keys = (namespace: string, value: unknown) => string(value) ? [{ namespace: "codex." + namespace, scope: stream, value: String(value) }] : [];
 
 		/**
-		 * 为上下文保留受限投影和原始位置，同一物理行内的独立上下文按块编号
+		 * 为上下文保留脱敏内容和原始位置，同一物理行内的独立上下文按块编号
 		 * @param entry 可展示内容
 		 * @param separate 是否为同一行的附属块
 		 */
 		function context(entry: IContext, separate = false) {
 			const sourceType = item?.type ?? event ?? response ?? value.type;
-			const nativeRole = messageRole(value) ?? p.role;
+			const message = messageRole(value);
+			const nativeRole = message ?? p.role;
 			const sourceRole = ["user", "assistant", "developer", "system"].includes(nativeRole) ? nativeRole : undefined;
 			const fields = { sourceType, sourceRole, ...entry.fields };
-			const attributes = { ...fields, explanation: entry.explanation, explanationKey: entry.explanationKey, explanationArgs: entry.explanationArgs,
-				preview: entry.preview, previewKey: entry.previewKey, masked: entry.masked || undefined };
 
-			// 证据只对应当前物理行，排除从前一次状态推导出的变化及工具用途说明
-			const projection: Record<string, unknown> = { ...fields, text: entry.text };
-			delete projection.stateDelta;
-			delete projection.toolGroups;
-			const evidence = project(ref, projection);
-			if (entry.masked) evidence.masked = true;
+			// 消息按块定位，独立配置、状态和工具声明则保留本行内容，避免重放前次状态
+			const evidence = message ? project(ref, { ...fields, text: entry.text }) : sourceEvidence(ref, value);
+			if (message && entry.masked) evidence.masked = true;
+			const attributes = { ...fields, explanation: entry.explanation, explanationKey: entry.explanationKey, explanationArgs: entry.explanationArgs,
+				preview: entry.preview, previewKey: entry.previewKey, masked: evidence.masked || undefined };
 			if (entry.index !== undefined) evidence.pointer = (item ? "/payload/item/content/" : "/payload/content/") + entry.index;
 			const entity = emit("context", entry.title, { id: separate ? id + "/context/" + (entry.index ?? 0) : id, titleMessage: entry.titleMessage,
 				previewMessages: typeof entry.fields?.toolCount === "number" ? [{ key: "toolCount", args: { count: entry.fields.toolCount } }] : undefined,
@@ -472,25 +557,44 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			const attributes = { window: p.window_id, previousWindow: p.previous_window_id, responseId: p.compaction_response_id,
 				replacementCount: Array.isArray(p.replacement_history) ? p.replacement_history.length : undefined };
 			const entity = emit(item ? "codex.compactionNotice" : "compaction", localized("title", item ? "compactionCompleted" : "contextCompaction"),
-				{ attributes, evidence: [project(ref, attributes)], keys: keys("item", item?.id) });
+				{ attributes, evidence: [sourceEvidence(ref, item || { ...p, replacement_history: undefined })], keys: keys("item", item?.id) });
 			const model = models.get(JSON.stringify([stream, p.compaction_response_id]));
 			if (model) trace.relations.push({ from: entity.id, to: model.id, kind: "uses", confidence: "confirmed" });
 			continue;
 		}
 
-		// 上下文与真实发言可以同处一行，保留发言的原始 ID，附属内容另有稳定的块位置
+		// 生图完成记录单独形成助手卡片，只向私有图片服务提供原始结果或本机保存位置
+		if (generated.has(i)) {
+			const source = item || p;
+			const evidence = sourceEvidence(ref, source);
+			evidence.masked = true;
+			const entity = emit("message.assistant", localized("title", "assistant"), {
+				evidence: [evidence], keys: keys("item", source.id), attributes: { sourceType: source.type, sourceRole: "assistant" }
+			});
+			registerImage(ctx, entity.id, ref, source);
+			continue;
+		}
+
+		// 上下文与真实发言可以同处一行，纯图片发言也保留原始 ID，附属内容另有稳定的块位置
 		const role = messageRole(value);
 		if (role) {
 			const source = item || p;
-			const { body, contexts, human, image } = messageParts(source, role);
-			contexts.forEach((entry, index) => context(entry, !!body || index > 0));
-			if (!body) continue;
+			const { body: original, contexts, human, images } = messageParts(source, role);
+			const body = redactSecrets(original);
+
+			// 不同凭据可能产生相同展示文本，配对仍核对原文，只为发生替换的消息暂留摘要
+			const fingerprint = original === body ? undefined : createHash("sha256").update(original).digest("hex");
+			const image = images.length > 0;
+			const current: TMessageImages | undefined = image && ctx.image ?
+				[{ path: ref.path, line: ref.line, offset: ref.offset }, images.map(index => source.content?.[index])] : undefined;
+			contexts.forEach((entry, index) => context(entry, !!body || image || index > 0));
+			if (!body && !image) continue;
 
 			// 同轮唯一的相同 ID 优先，另一侧即便稍后才出现也要保留给它
 			const messageId = string(source.id);
 			const candidate = messageId && turn ? JSON.stringify([stream, turnId, role, messageId]) : undefined;
 			const key = candidate && !duplicates.has(candidate) ? candidate : undefined;
-			const pair = key && !image ? messages.get((item ? "response/" : "item/") + key) : undefined;
+			const pair = key && (!image || role === "assistant") ? messages.get((item ? "response/" : "item/") + key) : undefined;
 
 			// 不同标识仅接受协议字段完整且唯一的相邻双写，单侧缺标识的同文保留两份证据
 			const available = !messageId || key && !seen.has((item ? "response_item" : "event_msg") + key);
@@ -503,10 +607,15 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			const phase = role === "assistant" && ["commentary", "partial_answer", "final_answer"].includes(source.phase) ? source.phase : undefined;
 			const sourceType = item ? item.type : response;
 			const evidence = project(ref, { sourceType, sourceRole: role, id: messageId, phase, text: body });
-			if (image) evidence.masked = true;
+			if (image || fingerprint) evidence.masked = true;
 
 			// 只补齐缺失的回复阶段，冲突或未经核验的阶段不能覆盖原始发言
-			if (match && match.text === body && match.evidence.length === 1 && (!phase || !match.attributes?.phase || match.attributes.phase === phase)) {
+			if (match && match.text === body && originals.get(match) === fingerprint && match.evidence.length === 1
+				&& (!phase || !match.attributes?.phase || match.attributes.phase === phase)) {
+				// 已核对双写的用户图片逐张回退，助手回复只在首条未携带图片时补齐
+				if (current && adjacent?.images) {
+					registerMessageImages(ctx, match.id, item ? adjacent.images : current, item ? current : adjacent.images);
+				} else if (current && !pictured.has(match)) registerMessageImages(ctx, match.id, current);
 				match.evidence.push(evidence);
 				const links = match.keys ??= [];
 				for (const id of ids) {
@@ -515,22 +624,42 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 				if (human) match.attributes!.human = true;
 				if (phase) match.attributes!.phase = phase;
 			} else {
+				// 下一行未满足轮次或标识约束时，上一行的附件仍归原消息
+				if (adjacent?.images) registerMessageImages(ctx, adjacent.entity.id, adjacent.images);
 				const entity = emit("message." + role, localized("title", role === "user" ? "user" : "assistant"), {
 					text: body, keys: ids, attributes: { phase, human: human || undefined, sourceType, sourceRole: role }, evidence: [evidence]
 				});
-				if (key && !image) messages.set((item ? "item/" : "response/") + key, entity);
+				if (fingerprint) originals.set(entity, fingerprint);
+				if (image) pictured.add(entity);
+				if (key && (!image || role === "assistant")) messages.set((item ? "item/" : "response/") + key, entity);
 				if (role === "user" && available) previous = { entity, item: !!item };
+
+				// 首轮已核实下一行是唯一候选，只保留相邻一行的图片块，不缓存原始日志
+				if (current && previous && inputs.has(i + 1) && !inputs.has(i) && !inputs.has(i + 2)) previous.images = current;
+				else if (current) registerMessageImages(ctx, id, current);
 			}
 			continue;
 		}
 		if (["function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"].includes(response)) {
 			const result = response.endsWith("_output");
-			const evidence = p.encrypted_content ? [project(ref, { type: response, name: p.name, call_id: p.call_id,
-				arguments: p.arguments, input: p.input, output: p.output })] : [ref];
-			const entity = result ? emit("tool.result", localized("title", "toolResult"), { attributes: { output: p.output, callId: p.call_id, protocol: response }, evidence })
+
+			// 回执图片只挂在返回活动，保留同一结果中的文字和调用标识
+			const { output: content, images, masked } = toolImages(p.output);
+			const output = redactValues(readable(content));
+			const input = result ? undefined : redactValues(readable(response === "custom_tool_call" ? p.input : args(p.arguments ?? p.input)));
+
+			// 外层 JSON 只能识别字符串字段，含二进制内容的序列化参数必须使用已经拆分的对象
+			const encoded = typeof p.arguments === "string" && input && typeof input === "object"
+				&& /image|base64|encrypted_content|signature/i.test(p.arguments);
+			const evidence = [sourceEvidence(ref, { ...value, payload: { ...p, arguments: encoded ? JSON.stringify(input) : p.arguments, output } })];
+			if (masked) evidence[0]!.masked = true;
+			const entity = result ? emit("tool.result", localized("title", "toolResult"), { attributes: { output, callId: p.call_id, protocol: response }, evidence })
 				: emit("tool", string(p.name) ?? localized("title", "toolCall"), { type: "span", outcome: "pending", keys: keys("tool", p.call_id), evidence,
-					attributes: { input: response === "custom_tool_call" ? p.input : args(p.arguments ?? p.input), callId: p.call_id, protocol: response,
+					attributes: { input, callId: p.call_id, protocol: response,
 						nativeName: string(p.name), retryOf: string(p.retry_of) } });
+			if (result && visibleSource(p) && visibleSource(p.output)) {
+				for (const block of images) registerImage(ctx, entity.id, ref, block);
+			}
 			if (string(p.call_id)) {
 				const key = JSON.stringify([stream, turnId, response.replace(/_output$/, ""), p.call_id]);
 				add(result ? results : calls, key, entity);
@@ -562,20 +691,28 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 				const file = item.type === "FileChange";
 				const command = item.type === "CommandExecution";
 				const paths = Object.keys(item.changes ?? {});
+				const { output: content, images, masked } = toolImages(item.aggregated_output ?? item.result);
+				const output = redactValues(readable(content));
+				const instruction = redactValues(item.command);
 
 				// 文件名作为原文单独展示，数量交给语言包处理，避免把整条路径拼入动作名称
-				const title = command ? (Array.isArray(item.command) ? item.command.join(" ") : string(item.command)) :
+				const title = command ? (Array.isArray(instruction) ? instruction.join(" ") : string(instruction)) :
 					file ? translations.fileChanges.zh : item.tool ?? item.type;
 				const entity = emit(file ? "file" : command ? "command" : "codex.execution", String(title || item.type).slice(0, 180), {
 					titleMessage: file && paths.length > 1 ? { key: "filesChanged", args: { count: paths.length } }
 						: file ? { key: "fileChanges" } : undefined,
-					...execution(p), keys: ids, attributes: {
-						command: command ? title : undefined, exitCode: item.exit_code, output: item.aggregated_output ?? item.result,
-						argv: command && Array.isArray(item.command) ? item.command : undefined, nativeName: item.type, lifecycle: event, status: item.status,
+					...execution(p), keys: ids,
+					evidence: masked ? [{ ...project(ref, { type: item.type, id: item.id, status: item.status, output }), masked: true }] : [sourceEvidence(ref, value)],
+					attributes: {
+						command: command ? title : undefined, exitCode: item.exit_code, output,
+						argv: command && Array.isArray(instruction) ? instruction : undefined, nativeName: item.type, lifecycle: event, status: item.status,
 						callId: string(item.call_id) ?? string(p.call_id), handle: item.process_id ?? item.session_id, durationMs: item.duration_ms, duration: item.duration,
-						cwd: item.cwd, path: paths[0], preview: file ? paths.join(", ") : undefined, changes: item.changes, input: item.arguments, itemId: item.id
+						cwd: item.cwd, path: paths[0], preview: file ? paths.join(", ") : undefined, changes: item.changes, input: redactValues(readable(item.arguments)), itemId: item.id
 					}
 				});
+				if (event === "item_completed" && !repeated.has(i) && visibleSource(p) && visibleSource(item) && visibleSource(item.result)) {
+					for (const block of images) registerImage(ctx, entity.id, ref, block);
+				}
 				if (file && event === "item_completed" && entity.outcome === "success") revisions(trace, entity, item.changes, artifacts);
 
 				// 执行项 ID 与调用 ID 是不同标识，不能按时间重叠或命令文本配对
@@ -583,14 +720,14 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 				if (candidates?.size && !entity.attributes?.callId) trace.diagnostics.push({ ...localized("message", "noDirectCallKeyConcurrentCandidates"), entity: id, candidates: [...candidates], severity: "info" });
 			} else {
 				emit(/approval|permission/i.test(item.type) ? "permission" : "codex.item", string(item.type) ?? localized("title", "executionEntry"), {
-					evidence: [project(ref, { id: item.id, type: item.type, status: item.status })], keys: ids
+					evidence: [sourceEvidence(ref, item)], keys: ids
 				});
 			}
 			continue;
 		}
 		const label = string(event) ?? string(response) ?? string(value?.type);
 		emit(label && /approval|permission/i.test(label) ? "permission" : "codex.record", label ?? localized("title", "invalidRecord"), {
-			attributes: { sourceType: label }, evidence: [project(ref, { type: value?.type, event: label, ordinal: value?.ordinal })]
+			attributes: { sourceType: label }, evidence: [sourceEvidence(ref, value)]
 		});
 	}
 

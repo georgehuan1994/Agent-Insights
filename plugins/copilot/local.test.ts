@@ -37,6 +37,76 @@ const entry = "workspaceStorage/bookshop/demo";
 const initial = { kind: 0, v: { version: 3, sessionId: "demo", requests: [] } };
 const response = ["requests", 0, "response"];
 
+test("工作台图片跟随最后一次字段写入，卡片与模型回执只去除配对副本", async t => {
+	const { root, chat } = workspace(t);
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+	const call = { id: "t__vscode-0", name: "screenshot" };
+	const result = { $mid: 20, content: [{ $mid: 24, mimeType: "image/png", data: png }] };
+	const request = {
+		message: { text: "" },
+		variableData: { variables: [
+			{ kind: "image", value: { $base64: "stale" } }, { kind: "image", uri: "file:///private.png" },
+			{ kind: "image", value: { $base64: png }, isHidden: true },
+		] },
+		response: [
+			{ kind: "toolInvocationSerialized", toolId: "screenshot", toolCallId: "t",
+				resultDetails: { output: [{ type: "embed", mimeType: "image/png", value: png }] } },
+			{ kind: "image", data: png }, { kind: "image", data: png, isAttachedToThinking: true },
+		],
+		result: { metadata: { toolCallRounds: [{ toolCalls: [call] }], toolCallResults: { [call.id]: result, orphan: result } } },
+	};
+	writeFileSync(join(chat, "demo.jsonl"), lines([
+		initial, { kind: 2, k: ["requests"], v: [request] },
+		{ kind: 1, k: ["requests", 0, "variableData", "variables", 0, "value", "$base64"], v: png },
+	]));
+
+	// 图片标记仍有入口，工作台 URI 不用于读取本地文件，孤立回执独立保留
+	const { sessions } = await readDecoder(plugin, root, entry);
+	const ctx = context(root);
+	const seen: [string, number | undefined, string | undefined][] = [];
+	ctx.image = (id, ref, value) => seen.push([id, ref.line, value]);
+	const kinds = new Map<string, string>();
+	for await (const batch of plugin.source!.open(ctx, sessions[0]!.entries[0]!)) {
+		for (const item of batch.entities ?? []) kinds.set(item.id, item.kind);
+		assert.doesNotMatch(JSON.stringify(batch), /iVBORw0K|private\.png|stale/);
+	}
+	assert.deepEqual(seen.map(([id, line, value]) => [kinds.get(id), line, value]), [
+		["message.user", 3, png], ["message.user", 2, undefined],
+		["tool", 2, png], ["message.assistant", 2, png], ["copilot.modelResult", 2, png],
+	]);
+});
+
+test("单文件工作台快照只登记本机附件的原始路径，排除远程、隐藏和普通文件", async t => {
+	const { root, chat } = workspace(t);
+	const path = "/D:/demo/first.png";
+	const uri = "file:///D:/demo/second.png";
+	const variables = [
+		{ kind: "image", value: { scheme: "file", path } }, { kind: "file", value: uri },
+		{ kind: "image", value: { scheme: "file", authority: "server", path: "/share/private.png" } },
+		{ kind: "image", value: { scheme: "vscode-remote", path: "/data/remote.png" } },
+		{ kind: "image", value: "file://server/share/remote.png" },
+		{ kind: "file", value: "file:///D:/demo/readme.txt" },
+	];
+	const output = { type: "data", mimeType: "image/png", base64Data: "iVBORw0K" };
+	const card = { kind: "toolInvocationSerialized", toolSpecificData: { kind: "generatedImage" }, resultDetails: { output } };
+	const request = { variableData: { variables }, response: [card, { ...card, presentation: "hidden" }] };
+	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }, null, 2));
+
+	// 旧格式按整个文件定位，不能把 JSON Pointer 当作物理行
+	const { sessions } = await readDecoder(plugin, root, entry);
+	const ctx = context(root);
+	const seen: unknown[] = [];
+	ctx.image = (_, ref, value, source) => seen.push([ref.line, value, source]);
+	for await (const batch of plugin.source!.open(ctx, sessions[0]!.entries[0]!)) {
+		assert.doesNotMatch(JSON.stringify(batch), /first\.png|second\.png|private\.png|remote\.png|iVBORw0K/);
+	}
+	assert.deepEqual(seen, [
+		[undefined, path, "file"], [undefined, uri, "file"],
+		[undefined, undefined, undefined], [undefined, undefined, undefined], [undefined, undefined, undefined],
+		[undefined, output.base64Data, undefined],
+	]);
+});
+
 test("工作台按窗口匹配会话索引，忽略空白聊天、外部来源和缺少正文的索引项", async t => {
 	const { root, scope, chat } = workspace(t);
 	const global = join(root, "globalStorage", "emptyWindowChatSessions");
@@ -297,7 +367,8 @@ test("同一命令两次运行，按重写后卡片保留先失败后成功及�
 	const turn = trace.entities.find(item => item.kind === "turn")!;
 	assert.deepEqual([turn.start, turn.end, turn.duration], [10000, 35000, 24980]);
 	assert.deepEqual(trace.measurements.map(item => [item.mode, item.value]), [["gauge", 10400], ["cumulative", 520], ["gauge", 160]]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.equal(trace.entities.find(item => item.kind === "copilot.thinking")?.text, "private-thinking");
+	assert.doesNotMatch(JSON.stringify(trace), /private-draft/);
 });
 
 test("请求基线、两次游标边界及撤销停止点，内容按原始字节验证七位摘要", async t => {
@@ -407,7 +478,7 @@ test("跨请求摘要定位原轮次，重复卡片保留候选，模型汇总�
 	assert.equal(trace.diagnostics[0]?.candidates?.length, 2);
 	assert.deepEqual(trace.entities.filter(item => item.kind === "tool").map(item => item.outcome), ["denied", "unknown"]);
 	assert.deepEqual(trace.measurements.map(item => item.value), [30800, 630, 6500]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-summary/);
+	assert.equal(trace.entities.find(item => item.kind === "compaction")?.text, "private-summary");
 });
 
 test("循环委派停止展开，未出现的调用不会成为默认父工具", async t => {
@@ -501,7 +572,7 @@ test("请求整体替换时核对身份，旧槽位和单份快照都不能补�
 	assert.equal(switched.transitions.get(switched.state?.requests[0]), undefined);
 });
 
-test("附件、变量引用、MCP 和未知响应只展示各自可核实的投影", async t => {
+test("附件、变量引用、MCP 和未知响应保留各自正文与来源", async t => {
 	const { root, chat } = workspace(t);
 	const uri = { scheme: "file", path: "/d:/src/price.ts" };
 	const range = { startLineNumber: 1, startColumn: 2, endLineNumber: 4, endColumn: 6 };
@@ -526,8 +597,9 @@ test("附件、变量引用、MCP 和未知响应只展示各自可核实的投�
 	assert.equal(mcp.attributes?.displayName, "正在启动 MCP 服务器");
 	assert.equal(mcp.outcome, undefined);
 	assert.equal(trace.entities.find(item => item.kind === "copilot.textEditGroup")!.attributes?.editGroups, 2);
-	assert.ok(trace.entities.at(-1)?.evidence[0]?.masked);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.equal(contexts[1]!.attributes?.value, "private-pasted");
+	assert.equal(trace.entities.at(-1)?.text, "private-thought");
+	assert.match(trace.entities.at(-2)!.evidence[0]!.raw!, /private-response/);
 });
 
 test("编辑围栏只保留为事件，嵌套引用两侧的正文按原顺序合并，来源可单独核对", async t => {
@@ -589,7 +661,7 @@ test("引用名称的编码查询不进入合并正文，外部代理的编辑�
 	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["开始〔行内引用〕结束", "```", "```"]);
 });
 
-test("受保护的 Markdown 外层或内层均不能借行内引用进入主线发言", async t => {
+test("不同角色的 Markdown 单独保留在证据里，不通过行内引用拼入主线发言", async t => {
 	const { root, chat } = workspace(t);
 	const response = [
 		{ value: "可见正文" }, { kind: "inlineReference", name: "item", inlineReference: "file:///d:/demo.ts" },
@@ -600,9 +672,12 @@ test("受保护的 Markdown 外层或内层均不能借行内引用进入主线�
 	];
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [{ requestId: "main", response }] }));
 	const { trace } = await readDecoder(plugin, root, entry);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.doesNotMatch(JSON.stringify(trace), /private-image/);
+	for (const label of ["private-thinking", "private-system", "private-developer"]) {
+		assert.ok(trace.entities.some(item => item.evidence[0]?.raw?.includes(label)));
+	}
 	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["可见正文"]);
-	assert.equal(trace.entities.filter(e => e.evidence[0]?.masked).length, 4);
+	assert.equal(trace.entities.filter(e => e.evidence[0]?.masked).length, 1);
 });
 
 test("模型提议仅关联一致的卡片，分别保留参数、确认、命令展示和输出来源", async t => {
@@ -656,10 +731,11 @@ test("旧版摘要只补独立记录，同轮摘要不按轮次标识合并", as
 	assert.deepEqual(trace.entities.filter(item => item.kind === "compaction").map(item => item.attributes?.sourceType),
 		["metadata.summary", "metadata.summaries", "metadata.summaries"]);
 	assert.equal(trace.relations.filter(r => r.kind === "summarizes").length, 3);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "compaction").map(item => item.text),
+		["private-legacy", "private-legacy", "private-new"]);
 });
 
-test("超长凭据和受保护的工具字段不会出现在本地活动及证据中", async t => {
+test("超长凭据跨越标题截断位置，普通环境变量与附件仍可核对", async t => {
 	const { root, chat } = workspace(t);
 	// 让凭据跨过旧标题和列表预览的截断点，同时保留能够安全核对的搜索条件
 	const secret = "x".repeat(80) + " password=private-" + "a".repeat(150);
@@ -674,15 +750,17 @@ test("超长凭据和受保护的工具字段不会出现在本地活动及证�
 	const request = { message: secret, response: [command, search], result: { metadata } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
 	const { trace } = await readDecoder(plugin, root, entry);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.doesNotMatch(JSON.stringify(trace), /private-aaa/);
+	assert.match(JSON.stringify(trace), /private-env/);
+	assert.match(JSON.stringify(trace), /private-file/);
 	const tool = trace.entities.find(item => item.kind === "copilot.toolCall")!;
 	assert.equal(trace.entities.find(item => item.kind === "tool")?.attributes?.output, undefined);
 	assert.equal(tool.attributes!.preview, "shippingFee · src/**/*.ts");
 	assert.equal(tool.attributes!.isRegexp, false);
-	assert.equal(tool.attributes!.output, "src/price.ts");
+	assert.equal(tool.attributes!.output, "private-thought\nsrc/price.ts");
 });
 
-test("粘贴内容、带换行的地址和携带凭据的工具字段都不会进入预览或证据", async t => {
+test("保留粘贴正文，非法地址不作为资源，工具参数只隐藏凭据", async t => {
 	const { root, chat } = workspace(t);
 	const uri = "file:///demo.ts";
 	// 粘贴内容和图片载荷即使伪装为单行文件地址，也不能按文件附件解析
@@ -703,7 +781,8 @@ test("粘贴内容、带换行的地址和携带凭据的工具字段都不会�
 	] };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
 	const { trace } = await readDecoder(plugin, root, entry);
-	assert.doesNotMatch(JSON.stringify(trace), /synthetic-/);
+	assert.match(JSON.stringify(trace), /synthetic-pasted-text/);
+	assert.doesNotMatch(JSON.stringify(trace), /synthetic-(?:image|line|encoded|null|secret|test|pattern|path)/);
 	assert.deepEqual(trace.entities.filter(item => item.kind === "context").map(item => item.attributes?.resource).filter(Boolean),
 		["file:///d:/src/demo.ts"]);
 });

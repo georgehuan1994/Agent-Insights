@@ -29,7 +29,7 @@ test("代理工具和排队协作消息保留明确的来源，不把正文作�
 	const list = toolActivity("ListAgents", {});
 	assert.equal(send.preview, "reviewer · 核对测试");
 	assert.equal(anonymous.preview, undefined);
-	assert.equal(protectedSend.preview, hidden);
+	assert.equal(protectedSend.preview, "token=" + hidden);
 	assert.ok([send, anonymous, handback, list].every(a => a.track === "agent"));
 
 	const peer = attachmentActivity({ type: "queued_command", origin: { kind: "peer", handback: true, senderTaskId: "agent-1", body: "private-body" } });
@@ -75,7 +75,7 @@ test("剩余 Token 只取完整提醒中的安全整数，模型附件只识别�
 	assert.equal(attachmentActivity({ type: "model", identity: { modelId: "private-alias" } }).preview, undefined);
 });
 
-test("截断与思考块丢弃只保留关联和计数，不携带指纹、内部文字或工具定义", () => {
+test("截断与思考块丢弃的摘要保留关联和计数，不重复原始证据", () => {
 	const notice = attachmentActivity({ type: "read_truncation_notice", toolUseID: "read-1", banner: "private-notice" });
 	const drop = attachmentActivity({ type: "thinking_drop", thinkingBlocksSent: 0, thinkingTurnsSent: 0,
 		newlyDropped: { blockCount: 5, turnCount: 2, first: "private-first" }, blockHashes: ["private-hash"] });
@@ -103,7 +103,7 @@ test("附件区分环境与日期更新、已有计划和文件范围，缺少�
 	assert.doesNotMatch(JSON.stringify([environment, plan, file]), /private/);
 });
 
-test("内部记录保留来源和级别，不复制草稿、未知模式和 ATIS 值", () => {
+test("内部记录的列表摘要保留来源和级别，不复制草稿、未知模式和 ATIS 值", () => {
 	const marker = recordActivity({ type: "atis-latch", atis: "private-marker" });
 	const mode = recordActivity({ type: "mode", mode: "normal" });
 	const unknown = recordActivity({ type: "mode", mode: "private-mode" });

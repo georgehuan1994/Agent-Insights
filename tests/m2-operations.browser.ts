@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { buildSync } from "esbuild";
+import { buildFixture } from "./build-fixture.js";
 import source from "../plugins/claude-code/index.js";
 import { launchBrowser } from "./browser.js";
 import { onCleanup, startCliServer } from "./cli-server.js";
@@ -21,12 +21,8 @@ async function workbench(t: TestContext, files: Record<string, string>) {
 	writeFileSync(join(root, "package.json"), JSON.stringify({
 		name: id, version: source.version, agentInsights: { id, entry: "index.mjs", apiVersion: 2 },
 	}));
-	buildSync({
-		stdin: {
-			contents: 'import { createSource } from "./plugins/claude-code/index.ts"; export default { ...createSource("' + id + '"), name: "Sample" };',
-			resolveDir: process.cwd(),
-		},
-		platform: "node", bundle: true, format: "esm", outfile: join(root, "index.mjs"),
+	buildFixture(join(root, "index.mjs"), {
+		contents: 'import { createSource } from "./plugins/claude-code/index.ts"; export default { ...createSource("' + id + '"), name: "Sample" };',
 	});
 	for (const [path, text] of Object.entries(files)) {
 		const file = join(root, "fixtures", path);

@@ -14,8 +14,8 @@ export function sampleHost(root: string, outer: string, inner: string): string {
 	mkdirSync(folder, { recursive: true });
 	const log = join(folder, "acpProtocol.log");
 
-	// 在历史状态中加入不应出现在回放里的提问和配置字段
-	const state = { entries: [{ sessionIdOnAgent: outer, title: "变更调查", firstPrompt: "HIDDEN_PROMPT",
+	// 会话可保留提问的公开部分，不带出凭据和无关配置
+	const state = { entries: [{ sessionIdOnAgent: outer, title: "变更调查", firstPrompt: "核对配置 password=HIDDEN_PROMPT",
 		cwd: "C:/test", agentId: "claude-code", lastUsedAt: Date.now() }] };
 	writeFileSync(join(root, "state.json"), JSON.stringify({ "acp.sessionHistory": state, config: "HIDDEN_SETTINGS" }));
 
@@ -52,7 +52,7 @@ export function sampleHost(root: string, outer: string, inner: string): string {
 	const scope = join(root, "session-changes", "test", "sessions");
 	mkdirSync(scope, { recursive: true });
 	const name = createHash("sha256").update(outer).digest("hex").slice(0, 32);
-	const files = [{ origin: "agent", path: "left.ts", baseline: "HIDDEN_BASELINE", batchCount: 1, batches: [
+	const files = [{ origin: "agent", path: "left.ts", baseline: "mode=dev\npassword=HIDDEN_BASELINE", batchCount: 1, batches: [
 		{ toolCallId, created: true, hunks: [] },
 	] }, { origin: "watched", path: "other.ts", batchCount: 0, batches: [] }];
 	writeFileSync(join(scope, name + ".json"), JSON.stringify({ data: { schemaVersion: 3, sessionId: outer, files } }));

@@ -1,5 +1,6 @@
 export { defineProduct } from "./product.js";
 export { analyzeCommand, type ICommandAnalysis, type IStaticStep } from "./commands.js";
+export { redactSecrets, redactValues } from "./redaction.js";
 
 /** 宿主向工作台传递的展示消息引用，模板仅存放在所属插件的消息目录 */
 export interface ILocalizedMessage extends IMessageRef {
@@ -577,6 +578,15 @@ export interface ISQLite {
 
 /** 数据源发现会话和还原活动时的执行上下文 */
 export interface IPluginContext {
+	/**
+	 * 按显示顺序登记活动中的图片，宿主只保存已读取记录中的定位信息
+	 * @param entity 图片所属的消息、工具回执或其他活动标识
+	 * @param ref 图片所在原始记录的证据，JSONL 需提供从 1 开始的物理行号
+	 * @param value 图片字段原值，支持图片数据 URL、Base64 和本机附件绝对路径，缺省表示只剩图片标记
+	 * @param source 仅当协议明确声明为本机附件时传入 `file`，缺省按内嵌数据处理
+	 */
+	image?: (entity: string, ref: IEvidenceRef, value?: string, source?: "file") => void;
+
 	/**
 	 * 将仍需补充关联的可变活动交给宿主暂存，长正文可延迟读取，后续赋值仍有效
 	 * @param entity 当前任务内正在构造的活动，调用本方法不会向引擎提交批次
@@ -1236,7 +1246,7 @@ export interface IFilesV2 extends Omit<IFiles, "resolve"> {
 }
 
 /** 绑定单个授权根的只读来源服务 */
-export interface IPluginRoot extends Pick<IPluginContext, "sqlite" | "json"> {
+export interface IPluginRoot extends Pick<IPluginContext, "sqlite" | "json" | "image"> {
 	/** 当前根内的只读文件操作 */
 	files: IFilesV2;
 

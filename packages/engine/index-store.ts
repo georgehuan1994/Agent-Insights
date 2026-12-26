@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { ContractError, type IAction, type ICorrelationKey, type IEntity, type IEvidenceRef, type IMeasurement } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
+import type { IImageLocation, TImageIndex } from "./images.js";
 import { snapshotSchema, type IActivitySummary, type IOverview, type IRow } from "./protocol.js";
 import { commandSummary } from "./command-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
@@ -51,14 +52,7 @@ function activitySummary(semantic: IActivityInput): IActivitySummary | undefined
 export function protect<T extends Omit<IEvidenceRef, "label">>(ref: T): T {
 	const raw = ref.raw;
 	if (!raw) return visibleRecord(ref);
-	let visible = safe(raw);
-	try {
-		const data = JSON.parse(raw);
-		const cleaned = safe(data);
-		if (JSON.stringify(cleaned) !== JSON.stringify(data)) visible = JSON.stringify(cleaned);
-	} catch {
-		// 纯文本不尝试补齐为 JSON
-	}
+	const visible = safe(raw);
 	return { ...visibleRecord({ ...ref, raw: undefined }), raw: visible, masked: ref.masked || visible !== raw };
 }
 
@@ -93,9 +87,10 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * @param sample 当前进程的资源采样和取消检查
  * @param action 仅在生成当前行的展示摘要时提取本端动作和可选提示
  * @param materialize 按当前坐标生成完整行，未指定时使用已有实体
+ * @param images 各活动的图片定位，普通查询只发布数量
  */
 export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void,
-	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IEntity) => IEntity): void {
+	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IEntity) => IEntity, images?: TImageIndex): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=DELETE;
@@ -159,6 +154,11 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			const peer = peers.get(n);
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
 			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, activity, match: undefined };
+
+			// 先计算稳定定位值再补充图片计数，保留历史定位链接
+			const count = images?.get(row.id)?.length;
+			if (count) brief.images = count;
+
 			// 全局分页只读身份、范围和时点，扫描过程中无需解码展示字符串或证据
 			if (brief.endpoints) {
 				const { id, sequence, kind, actor, clock, start, scope, outcome, endpoints } = brief;
@@ -169,7 +169,8 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];
 			const search = fields.join("\n").toLowerCase();
 			const end = row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : row.start);
-			put.run(n, row.id, JSON.stringify(brief), full, search, row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
+			put.run(n, row.id, JSON.stringify(brief), count ? JSON.stringify({ ...row, images: count, evidence: refs, commandRaw: semantic?.action.command?.raw }) : full,
+				search, row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
 				row.end ?? (row.duration !== undefined ? end ?? null : null));
 			// 失败调用与回执共享跳转目标，原始两行仍可分别筛选和回查
 			const owner = attributes.callEntity;
@@ -269,6 +270,16 @@ export class IndexStore extends SnapshotReader {
 	currentSchema() {
 		return this.db.prepare("PRAGMA user_version").get()?.user_version === snapshotSchema &&
 			this.db.prepare("SELECT schema FROM snapshot_v2").get()?.schema === snapshotSchema;
+	}
+
+	/**
+	 * 定位本次快照中已登记的原始图片字段
+	 * @param entity 对话或工具结果的活动标识
+	 * @param index 此活动内从 0 开始的图片序号
+	 */
+	image(entity: string, index: number): IImageLocation | undefined {
+		const row = this.db.prepare("SELECT location FROM image_fields WHERE entity=? AND ordinal=?").get(entity, index);
+		return row && JSON.parse(String(row.location));
 	}
 
 	/** 从已发布的只读投影收集演示或测试需要的记录，省略来源私有参数和关联键 */

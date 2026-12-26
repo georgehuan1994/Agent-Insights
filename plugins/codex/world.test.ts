@@ -109,9 +109,9 @@ test("多代理使用提示仅在写入时展示脱敏正文，摘要保留等�
 	assert.match(updated.preview!, /内容已变更/);
 	assert.doesNotMatch(JSON.stringify(updated.fields), /核对工具|核对权限/);
 
-	// 含凭据的行单独遮盖，删除时只展示旧摘要
+	// 含凭据的行仅遮盖对应值，删除时只展示旧摘要
 	const sensitive = world.read({ full: false, state: { multi_agent_usage_hint: "先分工\nsecret=hidden-value\n再汇总" } });
-	assert.equal(sensitive.text, "先分工\n〔内容已遮盖〕\n再汇总");
+	assert.equal(sensitive.text, "先分工\nsecret=〔内容已遮盖〕\n再汇总");
 	assert.equal(sensitive.masked, true);
 	const removed = world.read({ full: false, state: { multi_agent_usage_hint: null } });
 	assert.equal(removed.text, undefined);
@@ -120,7 +120,7 @@ test("多代理使用提示仅在写入时展示脱敏正文，摘要保留等�
 	assert.doesNotMatch(JSON.stringify([sensitive, removed]), /hidden-value/);
 });
 
-test("项目指令等长变更和环境更新可识别，公开投影不携带原始说明、凭据和未知内容", () => {
+test("项目指令等长变更和环境更新可识别，变化摘要不复制指令或未知字段", () => {
 	const world = new WorldState();
 	const initial = world.read({ full: true, state: {
 		agents_md: { directory: "D:\\demo", text: "hidden-instruction-A" },

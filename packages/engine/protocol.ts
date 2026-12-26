@@ -176,6 +176,9 @@ export interface IRowEndpoint extends Pick<IEndpoint, "operation" | "entity" | "
 
 /** 摘要视图，text 截断，attributes 仅含短标量 */
 export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
+	/** 归属于本行的图片数量，包含有记录但无法加载的图片 */
+	images?: number;
+
 	/** 是否仅为补全所选操作而附带的窗外上下文 */
 	context?: boolean;
 
@@ -366,6 +369,9 @@ export interface IDetail {
 
 	/** 含完整正文与证据 */
 	entity: IEntity & {
+		/** 按原始顺序可定位的图片数量 */
+		images?: number;
+
 		/** 插件明确提供的命令原文，仅在加载完整详情时返回 */
 		commandRaw?: string;
 	};

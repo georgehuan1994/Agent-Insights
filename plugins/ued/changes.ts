@@ -1,6 +1,6 @@
 import { localized } from "./translations.js";
 import { createHash } from "node:crypto";
-import type { IEntity, IPluginContext, IResource, ITraceBatch } from "@agent-insights/sdk";
+import { redactSecrets, type IEntity, type IPluginContext, type IResource, type ITraceBatch } from "@agent-insights/sdk";
 import { fields, identifier, protectLine, type TFields } from "./payload.js";
 
 /**
@@ -106,12 +106,15 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 		const { origin, batchCount, baselineSource, created, ignored } = file;
 		const baseline = sharded ? file.baseline === "text" || file.baseline === "null" ? file.baseline : undefined
 			: typeof file.baseline === "string" ? "text" : file.baseline === null ? "null" : undefined;
-		const attrs = { path: file.path, origin, batchCount, baselineSource, baseline, created, ignored };
-		const ref = { path, pointer: "/data/files/" + index, projected: true, raw: JSON.stringify(attrs) };
-		const entity: IEntity = { id, type: "observation", kind: "file", title: file.path, sequence: trace.entities.length,
+		const attrs = { path: redactSecrets(file.path), origin, batchCount, baselineSource, baseline, created, ignored };
+
+		// 旧版索引直接保存基线正文，只在文件证据中保留一次，避免复制到每个变更批次
+		const baselineText = !sharded && typeof file.baseline === "string" ? file.baseline : undefined;
+		const ref = { path, pointer: "/data/files/" + index, projected: true, ...protectLine(JSON.stringify({ ...attrs, baselineText })) };
+		const entity: IEntity = { id, type: "observation", kind: "file", title: attrs.path, sequence: trace.entities.length,
 			attributes: attrs, evidence: [ref] };
 		trace.entities.push(entity);
-		trace.artifacts.push({ id, path: file.path });
+		trace.artifacts.push({ id, path: attrs.path });
 
 		// 路径由合法代次和比较键摘要生成，禁止依据工作区文件路径读取内容
 		let source = path;
@@ -138,14 +141,16 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 		for (const [batchIndex, batch] of batches.entries()) {
 			const child = id + "/" + batchIndex;
 			const tool = identifier(batch?.toolCallId);
-			const diff = patch(batch?.hunks);
+			// 补丁保留完整行号和非敏感内容，证据与版本使用相同文本
+			const original = patch(batch?.hunks);
+			const diff = original === undefined ? undefined : redactSecrets(original);
 			const evidence = [{ path: source, pointer: (sharded ? "/data" : ref.pointer) + "/batches/" + batchIndex,
-				projected: true, ...protectLine(JSON.stringify({ toolCallId: tool, patch: diff })) }];
-			const item: IEntity = { id: child, type: "observation", kind: "file", title: file.path + " · " + (batchIndex + 1),
+				projected: true, raw: JSON.stringify({ toolCallId: tool, patch: diff }), masked: original !== diff }];
+			const item: IEntity = { id: child, type: "observation", kind: "file", title: attrs.path + " · " + (batchIndex + 1),
 				sequence: trace.entities.length, attributes: { ...attrs, toolCallId: tool }, evidence };
 			trace.entities.push(item);
 			trace.relations.push({ from: id, to: child, kind: "contains", confidence: "confirmed" });
-			trace.revisions.push({ id: child, entity: child, artifact: id, patch: evidence[0]!.masked ? undefined : diff, evidence });
+			trace.revisions.push({ id: child, entity: child, artifact: id, patch: diff, evidence });
 
 			// 监听到的变更不推定为智能体写入，多个匹配也不任取一个
 			if (!tool || origin !== "agent") continue;

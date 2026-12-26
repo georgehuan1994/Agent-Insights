@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { buildSync } from "esbuild";
+import { buildFixture } from "./build-fixture.js";
 import { BuildError, run, type IJob, type IRunOptions } from "../packages/engine/process.js";
 import type { IBuildStatus } from "../packages/engine/protocol.js";
 import { openSnapshotV2 } from "../packages/engine/snapshot-v2.js";
@@ -22,7 +22,7 @@ async function fixture(t: TestContext) {
 	const root = join(dir, "input");
 	mkdirSync(root);
 	const module = join(dir, "source.mjs");
-	buildSync({ entryPoints: ["tests/fixtures/m3/faults.ts"], platform: "node", bundle: true, format: "esm", outfile: module });
+	buildFixture(module, "tests/fixtures/m3/faults.ts");
 	const file = join(dir, "snapshot.sqlite");
 	const job: IJob = { id: "faults", module, root, apiVersion: 2, packageVersion: "1.0.0", file, entry: { id: "normal" }, snapshotId: "old" };
 	const original = "stable-" + "s".repeat(8192);

@@ -69,7 +69,8 @@ test("明确的后台启动回执优先于请求意图，停止必须核实同�
 	assert.equal(calls[1]?.attributes?.taskId, "job");
 	assert.equal(results[2]?.attributes?.agentId, "worker");
 	assert.deepEqual(trace.relations.filter(r => r.kind === "references").map(r => [r.from, r.to]), [[calls[1]?.id, calls[0]?.id]]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-output/);
+	assert.match(results[0]!.evidence[0]!.raw!, /private-output/);
+	assert.doesNotMatch(JSON.stringify(calls[0]?.attributes), /private-output/);
 });
 
 test("终端多文件变更按明确路径建版本，缺少补丁、无效行范围和不可用状态均不补造正文", async t => {
@@ -110,7 +111,7 @@ test("前向历史增量按检查点和精确声明匹配，同名异目录、�
 	assert.equal(trace.relations.find(r => r.kind === "reads")?.to, path);
 });
 
-test("任务清单只投影已核实的状态、数量和标识，任务描述与失效状态不泄漏", async t => {
+test("任务清单按已核实状态生成摘要，任务说明和未知状态仍保留在回执证据", async t => {
 	const { calls, results, trace } = await replay(t, [
 		request(1, "TaskCreate"), response(1, { task: { id: "1", subject: "private-title" } }),
 		request(2, "TaskUpdate"), response(2, { taskId: "1", updatedFields: ["status"], success: true, statusChange: { from: "pending", to: "in_progress" } }),
@@ -132,5 +133,7 @@ test("任务清单只投影已核实的状态、数量和标识，任务描述�
 	// 新建、变更和列举各有一个主结果，未确认状态或更新失败时不能重复编号来暗示成功
 	assert.deepEqual(results.map(item => item.previewMessages?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
 		[["taskItem"], ["inProgress"], ["taskCount"], [], []]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.match(results[2]!.evidence[0]!.raw!, /private-description/);
+	assert.match(results[3]!.evidence[0]!.raw!, /private-unrecognized/);
+	assert.doesNotMatch(JSON.stringify(trace.entities.map(e => e.attributes)), /private-/);
 });

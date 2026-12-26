@@ -3,7 +3,7 @@ import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
 import { string } from "./activity.js";
 import { localized, phrase } from "./translations.js";
 
-/** 已通过来源和通知头核验的任务通知，正文、附件及输出地址不进入追踪 */
+/** 已通过来源和通知头核验的任务通知，关联键不保存正文、附件或输出地址 */
 interface INotice {
 	/** 本地后台任务或子代理标识，如 `agent123` */
 	taskId: string;
