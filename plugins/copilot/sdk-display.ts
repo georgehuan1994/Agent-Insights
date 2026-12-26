@@ -1,49 +1,53 @@
-import type { IEntity, ILocalizedMessage } from "@agent-insights/sdk";
+import { redactSecrets, redactValues, type IEntity, type ILocalizedMessage } from "@agent-insights/sdk";
 import { type translations, extendExplanation, localized, localizePreview, phrase } from "./translations.js";
 
 const hidden = "〔内容已遮盖〕";
-const protectedText = /<(?:system(?:-reminder)?|developer|thinking|reasoning|attachment|input_image|env(?:ironment)?_variables)\b|-----BEGIN [\w ]*PRIVATE KEY-----|data:[\w.+/-]+;base64,|"(?:thinking|reasoningText|transformedContent|attachments?|inputState|encrypted_content|signature)"\s*:|"(?:role|type)"\s*:\s*"(?:system|developer|thinking|redacted_thinking|image|document|base64)"/i;
-const secret = /(?:api[-_]?key|password|token|authorization|cookie|secret|credentials?|private[-_]?key|env(?:ironment)?)["']?\s*[:=]|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}/i;
-const privateField = /^(?:env(?:ironment)?|attachments?|inputState|draft|transformedContent|thinking|reasoning(?:Text|Content)?|redactedThinking|rawContent|encryptedContent|signature|(?:system|developer|base)Instructions|systemPrompt|(?:access|refresh|session|auth|id)?token|password|x?apikey|authorization|(?:set)?cookie|(?:client)?secret|privatekey|credentials?)$/i;
-const privateBlocks = new Set(["thinking", "redacted_thinking", "base64", "input_image", "image", "document", "attachment"]);
 
 /**
- * 保护 Copilot 两类日志中会进入标题、工具参数或证据的完整文本，保留可独立核对的非敏感行
- * @param value 已知来源的可见文本
- * @returns 非文本或空白返回空值，无法界定受保护内容时整体遮盖
+ * 在完整原文中替换凭据值，保留命令、日志及其他行的原始格式
+ * @param value 来源明确的可展示文本
+ * @returns 非文本或空白值返回空值
  */
 export function visible(value: unknown): string | undefined {
-	if (typeof value !== "string" || !value.trim()) return;
-	const plain = value.replaceAll('\\"', '"');
-	if (protectedText.test(plain)) return hidden;
-	if (!secret.test(plain)) return value;
-
-	// 仅独占一行的简单赋值可以逐行遮盖，嵌套配置和跨行赋值没有可靠的结束边界
-	const cleaned = value.replace(/^[ \t]*(?:api[-_]?key|password|access[-_]?token|refresh[-_]?token|token|authorization|cookie|secret)[ \t]*[:=][ \t]*[\w.+/=-]+[ \t]*$/gim, hidden);
-	return secret.test(cleaned.replaceAll('\\"', '"')) ? hidden : cleaned;
+	if (typeof value === "string" && value.trim()) return redactSecrets(value);
 }
 
 /**
- * 保留自定义工具的嵌套参数，排除受保护的配置、附件和内部消息
- * @param input SDK 工具执行事件或工作台卡片中的参数及其子项
- * @param depth 当前嵌套深度，根参数为 0
+ * 排除二进制载荷，保留同一容器里的说明、角色、状态和普通附件
+ * @param input SDK 事件或工作台保存的内容
+ * @param depth 当前嵌套深度，根对象为 0
+ * @param attachment 是否处理专用附件数组的成员
  */
-export function argumentsOf(input: unknown, depth = 0): unknown {
-	if (typeof input === "string") return visible(input) ?? input;
+function media(input: unknown, depth: number, attachment = false): unknown {
 	if (!input || typeof input !== "object") return input;
-
-	// 限制不可信数据的递归深度，数组中的受保护块保留占位以免其余下标错位
 	if (depth >= 64) return hidden;
-	if (Array.isArray(input)) return input.map(item => argumentsOf(item, depth + 1));
+	if (Array.isArray(input)) return input.map(item => media(item, depth + 1, attachment));
 	const block = input as Record<string, unknown>;
 	const type = block.type ?? block.kind;
-	if (block.role === "system" || block.role === "developer" ||
-		typeof type === "string" && privateBlocks.has(type)) return hidden;
+	const image = typeof block.mimeType === "string" && /^image\//i.test(block.mimeType);
+	const binary = image || typeof block.mimeType === "string" && /^audio\//i.test(block.mimeType)
+		|| block.$mid === 24 || type === "image" || type === "input_image" || type === "output_image"
+		|| type === "base64" || type === "audio" || type === "redacted_thinking";
 
-	// 自定义工具没有固定字段表，保留其余参数的名称、结构、空值和布尔值
-	return Object.fromEntries(Object.entries(block)
-		.filter(([key]) => !privateField.test(key.replace(/[_-]/g, "")))
-		.map(([key, value]) => [key, argumentsOf(value, depth + 1)]));
+	// 图片文件地址仅供宿主按授权目录定位，附件附近的普通文件和文本仍然可见
+	const imageFile = attachment && type === "file" && typeof block.path === "string"
+		&& (image || /\.(png|jpe?g|gif|webp)$/i.test(block.path));
+	return Object.fromEntries(Object.entries(block).map(([key, value]) => {
+		if (value != null && (binary && /^(?:value|data|bytes|blob)$/.test(key)
+			|| type === "redacted_thinking" && /^(?:text|content|thinking)$/.test(key)
+			|| key === "blob" && typeof block.uri === "string"
+			|| /^(?:\$?base64|base64Data|imageData)$/i.test(key)
+			|| imageFile && key === "path")) return [key, hidden];
+		return [key, media(value, depth + 1, key === "attachments")];
+	}));
+}
+
+/**
+ * 按原始结构保留参数、工具结果和日志证据，敏感字段保留键和占位值
+ * @param input SDK 或工作台中的原始结构
+ */
+export function argumentsOf(input: unknown): unknown {
+	return redactValues(media(input, 0));
 }
 
 /**

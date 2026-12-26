@@ -147,7 +147,7 @@ export class ReadBoundary {
  * @param root 规范化的数据根目录
  * @param key SDK 的相对资源键
  */
-function confined(root: string, key: string): string {
+export function confined(root: string, key: string): string {
 	if (isAbsolute(key) || key.includes("\0") || key.split(/[\\/]/).some(p => p === ".." || p.includes(":"))) throw new Error("无效资源键");
 	const target = resolve(root, key);
 	const real = realpathSync(target);

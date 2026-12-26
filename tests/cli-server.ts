@@ -76,8 +76,10 @@ export async function startCliServer(t: TestContext, args: string[], root?: stri
 	entry = "dist/cli.mjs", cwd = process.cwd()) {
 	if (root) onCleanup(t, () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 	t.signal.throwIfAborted();
+	// 指定公开地址时，控制台只打印代理域名，从启动器的就绪消息取回实际测试端口
+	const proxy = args.includes("--public-url");
 	const child = fork(entry, [...args, "--port", "0", "--no-open"], {
-		cwd, env, execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"],
+		cwd, env: proxy ? { ...env, AGENT_INSIGHTS_MANAGED: "1" } : env, execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"],
 	});
 	onCleanup(t, () => stopServer(child));
 
@@ -85,6 +87,13 @@ export async function startCliServer(t: TestContext, args: string[], root?: stri
 	const signal = AbortSignal.any([t.signal, AbortSignal.timeout(15_000)]);
 	const output = createInterface({ input: child.stdout!, signal });
 	let failure = "";
+	let local: string | undefined;
+	if (proxy) child.on("message", data => {
+		if (data && typeof data === "object" && "type" in data && data.type === "ainsights.ready" && "port" in data) {
+			local = "http://127.0.0.1:" + data.port + "/";
+			output.close();
+		}
+	});
 	child.stderr!.setEncoding("utf8").on("data", chunk => { failure = (failure + chunk).slice(-1024); });
 	child.once("error", error => {
 		failure = error.message;
@@ -94,8 +103,9 @@ export async function startCliServer(t: TestContext, args: string[], root?: stri
 	try {
 		for await (const line of output) {
 			const url = /^Agent Insights\s+(https?:\/\/[^/]+\/)/.exec(line)?.[1];
-			if (url) return url;
+			if (url && !proxy) return url;
 		}
+		if (local) return local;
 		t.signal.throwIfAborted();
 		throw new Error(`工作台服务${signal.aborted ? "启动超时" : "启动失败"} ${failure}`);
 	} finally {

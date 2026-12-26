@@ -52,12 +52,12 @@ function continuation(trace: TTrace, log: Replay, row: number, prompt: IEntity, 
 	const position = buttons.indexOf(choice);
 	if (position < 0 || buttons.lastIndexOf(choice) !== position) return calls;
 
-	// 只提供匹配位置，不把下一请求的原始按钮文字或消息正文复制到确认活动
+	// 匹配依据为确认回复原值，正文留在原始请求的证据中
 	const number = position + 1;
 	prompt.attributes!.matchedButton = number;
 	prompt.attributes!.preview += " · " + indexed("matchedOption", { index: number });
 	(prompt.previewMessages ??= []).push(phrase("matchedOption", { index: number }));
-	prompt.evidence.push(...log.evidence(["requests", row + 1, "confirmation"]).map(ref => ({ ...ref, ...localized("label", "confirmationInSubsequentRequest") })));
+	prompt.evidence.push(...log.evidence(["requests", row + 1, "confirmation"], choice).map(ref => ({ ...ref, ...localized("label", "confirmationInSubsequentRequest") })));
 	trace.relations.push({ from: next.id, to: prompt.id, kind: "references", confidence: "inferred" });
 
 	// 只有上一请求的末轮提议可能延续到确认后的请求，不能扫描整个会话寻找同名调用

@@ -1,5 +1,6 @@
 import type { IAction } from "@agent-insights/sdk";
 import { basename, commandParts, scriptSteps, shorten, summarize, type ICommandStep } from "../sdk/commands.js";
+import { redactionMarker } from "./redact.js";
 export type { ICommandStep } from "../sdk/commands.js";
 
 /** 对话和事件共用的命令语义，执行状态仍由活动及回执给出 */
@@ -44,8 +45,8 @@ export function commandSummary(action: IAction, inferredPurpose?: string): IComm
 	const incomplete = action.command?.truncated === true;
 	const fields: Omit<ICommandSummary, "steps"> = { preview, expandable: expandable || undefined, incomplete: incomplete || undefined };
 
-	// 界面省略不影响解析，来源命令已截断或内容被遮盖时不可猜测后续操作
-	if (incomplete || command.includes("〔内容已遮盖〕")) return { ...fields, steps: [{ operator: "", action: { kind: "run" } }] };
+	// 命令缺少原始参数时保留可见预览，不用缺失的值推断动作
+	if (incomplete || command.includes(redactionMarker)) return { ...fields, steps: [{ operator: "", action: { kind: "run" } }] };
 	const parts = action.command?.argv ? commandParts(raw, action.command.argv) : scriptSteps(command);
 	const last = parts?.at(-1)?.words[0];
 	if (last && parts?.every(step => !step.operator || step.operator === "&&")) fields.program = shorten(basename(last), 80);
@@ -55,7 +56,7 @@ export function commandSummary(action: IAction, inferredPurpose?: string): IComm
 	// 只信任同一请求参数里的说明，权限摘要、终端卡片文案及编辑版本都不能替代 Agent 的原意
 	const purpose = action.purposes?.find(item => item.source === "agent" && (item.role === "description" || item.role === "goal"));
 	const description = purpose?.text;
-	if (typeof description === "string" && description.trim() && !description.includes("〔内容已遮盖〕")) {
+	if (typeof description === "string" && description.trim() && description.trim() !== redactionMarker) {
 		return { ...fields, steps: [], description: shorten(description, 200), agent: true };
 	}
 
@@ -68,6 +69,6 @@ export function commandSummary(action: IAction, inferredPurpose?: string): IComm
 		}
 	}
 	const kind = !parts || parts.length > 1 ? "partial" : "run";
-	const note = inferredPurpose?.trim() && !inferredPurpose.includes("〔内容已遮盖〕") ? shorten(inferredPurpose, 200) : undefined;
+	const note = inferredPurpose?.trim() && inferredPurpose.trim() !== redactionMarker ? shorten(inferredPurpose, 200) : undefined;
 	return { ...fields, steps: [{ operator: "", action: { kind } }], ...(note && { inferredPurpose: note }) };
 }

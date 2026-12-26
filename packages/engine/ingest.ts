@@ -102,7 +102,13 @@ export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options:
 			const trace = stage.finish();
 			signal.throwIfAborted();
 			if (!context.coherent()) continue;
-			return { trace, missing: context.missing, partial: context.partial };
+			// 丢弃分支筛选或配对后未发布的活动，不能通过猜测标识读取这些图片
+			const images = context.images;
+			if (images.size) {
+				const ids = new Set(trace.entities.map(row => row.id));
+				for (const id of images.keys()) if (!ids.has(id)) images.delete(id);
+			}
+			return { trace, missing: context.missing, partial: context.partial, images };
 		} finally {
 			stage.close();
 			context.close();

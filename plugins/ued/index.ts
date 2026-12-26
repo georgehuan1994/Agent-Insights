@@ -1,10 +1,10 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, translations } from "./translations.js";
 import { semantics } from "./semantics.js";
-import { defineProduct, type ISourceDecoder, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { defineProduct, redactSecrets, type ISourceDecoder, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
 import { observe } from "./observe.js";
-import { identifier, protectLine } from "./payload.js";
+import { identifier } from "./payload.js";
 import { catalogFrames, type TBackend } from "./protocol.js";
 
 /** 只保存历史记录中用于定位和显示的字段 */
@@ -23,6 +23,9 @@ interface IHistory {
 
 	/** 经过过滤的标题 */
 	title?: string;
+
+	/** 仅打开会话时提供历史记录中的首轮提示 */
+	firstPrompt?: string;
 
 	/** 工作目录 */
 	workspace?: string;
@@ -60,16 +63,17 @@ interface IHost {
  * @param value 历史标题或工作目录
  */
 function caption(value: unknown): string | undefined {
-	if (typeof value !== "string" || protectLine(JSON.stringify({ value })).masked) return;
-	return value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim() || undefined;
+	if (typeof value !== "string") return;
+	return redactSecrets(value).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim() || undefined;
 }
 
 /**
  * 提取 UED 历史记录，其他配置和首轮完整提示均不进入目录
  * @param ctx 插件资源服务
  * @param path 状态文件路径
+ * @param details 是否为已打开的历史记录保留首轮提示
  */
-async function history(ctx: IPluginContext, path: string): Promise<IHistory[]> {
+async function history(ctx: IPluginContext, path: string, details = false): Promise<IHistory[]> {
 	const entries = (await ctx.json(path))?.["acp.sessionHistory"]?.entries;
 	const rows: IHistory[] = [];
 	if (!Array.isArray(entries)) return rows;
@@ -78,7 +82,8 @@ async function history(ctx: IPluginContext, path: string): Promise<IHistory[]> {
 		const session = identifier(entry?.sessionIdOnAgent);
 		if (!backend || !session) continue;
 		const date = Number(entry.lastUsedAt ?? entry.createdAt);
-		rows.push({ path, index, session, backend, workspace: caption(entry.cwd), title: caption(entry.title)?.slice(0, 100),
+		rows.push({ path, index, session, backend, workspace: caption(entry.cwd), title: caption(entry.title),
+			firstPrompt: details && typeof entry.firstPrompt === "string" ? redactSecrets(entry.firstPrompt) : undefined,
 			updatedAt: Number.isFinite(date) && Math.abs(date) <= 8.64e15 ? date : undefined });
 	}
 	return rows;
@@ -142,7 +147,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 		const keys = Array.from(record.native, value => ({ namespace: backend + ".session", scope: "", value }));
 		const data = { session, logs: [...logs].sort(), states: [...new Set(history.map(row => row.path))],
 			files: files.get(session)?.map(file => file.key) };
-		yield { id, title: first?.title ?? session, workspace: first?.workspace, updatedAt: first?.updatedAt ?? record.last,
+		yield { id, title: first?.title?.slice(0, 100) ?? session, workspace: first?.workspace, updatedAt: first?.updatedAt ?? record.last,
 			client: "UED · " + (backend === "claude" ? "Claude Code" : "Codex"), diagnostic: "session", keys,
 			origin: record.created ? "UED" : undefined, originKeys: record.created ? keys.filter(key => key.value === session) : undefined,
 			entries: [{ id, data }] };
@@ -165,7 +170,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 	const data = entry.data;
 	for (const path of Array.isArray(data?.states) ? data.states : []) {
 		try {
-			for (const row of await history(ctx, path)) {
+			for (const row of await history(ctx, path, true)) {
 				if (row.backend + "~" + row.session !== entry.id) continue;
 				trace.entities.push({ id: path + "#" + row.index, type: "observation", kind: "ued.history", title: row.title ?? row.session,
 					sequence: trace.entities.length, attributes: { ...row }, evidence: [{ path, pointer: "/acp.sessionHistory/entries/" + row.index,
@@ -178,7 +183,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 	}
 	for (const path of entry.resource ? [entry.resource] : Array.isArray(data?.logs) ? data.logs : []) {
 		try {
-			observe(trace, path, await ctx.files.text(path), entry.resource ? undefined : entry.id);
+			observe(trace, path, await ctx.files.text(path), entry.resource ? undefined : entry.id, ctx.image);
 		} catch {
 			ctx.signal.throwIfAborted();
 			trace.diagnostics.push({ ...localized("message", "unableToReadWindowLog"), evidence: [{ path }] });

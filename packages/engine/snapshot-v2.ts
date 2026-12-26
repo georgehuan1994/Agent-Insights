@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import type { TImageIndex } from "./images.js";
 import { ContractError, type IAnalysisBatch, type IDiagnosticV2, type IEntity, type IEntityV2, type IEvidenceRefV2, type IMessageRef, type IPluginV2,
 	type IReadonlySnapshot, type ISessionDescriptor, type ISessionDescriptorV2, type ISnapshotTables, type TDisplayText } from "@agent-insights/sdk";
 import type { IManifest } from "./process.js";
@@ -119,9 +120,10 @@ export function analysisV2(plugin: IPluginV2, batch: IAnalysisBatch, source = fa
  * @param partial 未写完的来源尾行，保留局部提示
  * @param projection 已在独立关联阶段完成的投影
  * @param sample 发布期间的资源采样与取消检查
+ * @param images 仅在当前快照有效的图片位置，按活动和原始顺序索引
  */
 export function publishV2(file: string, id: string, plugin: IPluginV2, staged: TStagedTrace, partial: IEvidenceRefV2[],
-	projection = project(staged), sample?: () => void) {
+	projection = project(staged), sample?: () => void, images?: TImageIndex) {
 	// 在生成展示文本和遮盖原文前完成关联，存入同一事务的两种投影共享同一个版本
 	const { graph, owners, operations, requests, entities: carriers } = projection;
 	const trace = emptyTrace();
@@ -256,6 +258,13 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 
 	// 保存原始证据与推导的身份、状态、时间，查询时不得按筛选后的候选重新配对
 	publish(file, trace, db => {
+		// 图片只记录源字段的字节范围和摘要，不复制原图或附件的绝对路径
+		db.exec("CREATE TABLE image_fields(entity TEXT, ordinal INTEGER, location TEXT, PRIMARY KEY(entity,ordinal)) WITHOUT ROWID");
+		const insertImage = db.prepare("INSERT INTO image_fields VALUES(?,?,?)");
+		if (images) for (const [entity, list] of images) {
+			for (const [index, location] of list.entries()) if (location) insertImage.run(entity, index, JSON.stringify(location));
+		}
+
 		db.exec("CREATE TABLE snapshot_v2(id TEXT PRIMARY KEY, schema INTEGER, source TEXT);" +
 			"CREATE TABLE records_v2(collection TEXT, n INTEGER, body TEXT, PRIMARY KEY(collection,n)) WITHOUT ROWID;");
 		db.prepare("INSERT INTO snapshot_v2 VALUES(?, ?, ?)").run(id, snapshotSchema, plugin.id);
@@ -339,7 +348,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 			carriers.get(candidate.id)?.scope.history !== "current") return { action };
 		const purpose = candidate.action.purposes?.find(item => item.source === "agent" && (item.role === "goal" || item.role === "description"));
 		return { action, inferredPurpose: purpose?.text };
-	}, materialize);
+	}, materialize, images);
 }
 
 /**

@@ -38,7 +38,7 @@ test("工作台固定进度短语保留先后顺序，压缩提示和错误恢�
 	assert.equal(trace.diagnostics.length, 0);
 });
 
-test("进度正文混入工具输入或未知对象只保留附加条数，不能出现在活动或证据中", () => {
+test("非标准进度保留正文与附加条数，凭据仅替换对应值", () => {
 	const trace = replay([
 		{ kind: "progressTaskSerialized", content: { value: "Optimized tool selection\nprivate-command" },
 			progress: [{ toolInput: "private-input" }, { data: { raw: "private-other" } }] },
@@ -52,11 +52,12 @@ test("进度正文混入工具输入或未知对象只保留附加条数，不�
 	const first = trace.entities.find(item => item.attributes?.progressCount === 2)!;
 	assert.deepEqual(first.previewMessages?.[0]?.args, { count: 2 });
 	assert.equal(first.previewMessages?.[0]?.key, "progressExtra");
-	assert.deepEqual(attrs.map(item => item.preview), ["2 条附加进度", "进度正文已省略", "进度正文已省略", "进度正文已省略"]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-|toolInput|Compacted conversation|Optimized tool selection/);
+	assert.deepEqual(attrs.map(item => item.preview), ["Optimized tool selection\nprivate-command · 2 条附加进度", "Compacted conversation", "private-nested", "token=〔内容已遮盖〕"]);
+	assert.match(first.evidence[0]!.raw!, /private-input/);
+	assert.doesNotMatch(JSON.stringify(trace), /private-token/);
 });
 
-test("工作区编辑按条目分别计数新旧资源，不公开内容或生成文件结果", () => {
+test("工作区编辑按条目分别计数新旧资源，原始内容仅作为证据，不生成文件结果", () => {
 	const resource = { scheme: "file", path: "/private-demo.ts" };
 	const trace = replay([
 		{ kind: "workspaceEdit", edits: [
@@ -73,10 +74,11 @@ test("工作区编辑按条目分别计数新旧资源，不公开内容或生�
 	assert.ok(parts.every(item => item.attributes?.track === "file" && !item.outcome));
 	assert.equal(trace.revisions.length, 0);
 	assert.equal(trace.artifacts.length, 0);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.match(parts[0]!.evidence[0]!.raw!, /private-demo\.ts/);
+	assert.match(parts[0]!.evidence[0]!.raw!, /private-body/);
 });
 
-test("自动模式只显示可核对的选择名称，不改变实际模型或公开未核对的标识", () => {
+test("自动模式保留工作台提供的模型显示名，不改变实际模型", () => {
 	const trace = replay([
 		{ kind: "autoModeResolution", resolved: { name: "GPT-4.1 Mini", id: "gpt-4.1-mini", metadata: "private-extra" } },
 		{ kind: "autoModeResolution", resolved: { name: "Claude Sonnet 4", id: "private-unrelated" } },
@@ -84,10 +86,11 @@ test("自动模式只显示可核对的选择名称，不改变实际模型或�
 		{ kind: "autoModeResolution", resolved: { name: { value: "private-name" }, id: "private-id" } },
 	]);
 	const parts = trace.entities.filter(item => item.kind === "copilot.autoModeResolution");
-	assert.deepEqual(parts.map(item => item.attributes?.resolvedName), ["GPT-4.1 Mini", undefined, undefined, undefined]);
+	assert.deepEqual(parts.map(item => item.attributes?.resolvedName), ["GPT-4.1 Mini", "Claude Sonnet 4", "token=〔内容已遮盖〕", undefined]);
 	assert.equal(parts[0]!.attributes!.preview, "GPT-4.1 Mini");
 	assert.ok(parts.every(item => item.attributes?.track === "event" && !item.attributes.model));
-	assert.doesNotMatch(JSON.stringify(trace), /private-|gpt-4\.1-mini|Claude Sonnet 4/);
+	assert.match(parts[0]!.evidence[0]!.raw!, /gpt-4\.1-mini/);
+	assert.doesNotMatch(JSON.stringify(trace), /private-value/);
 });
 
 test("未识别片段原样交回调用方，不合并同名嵌套进度", () => {

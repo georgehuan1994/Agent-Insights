@@ -26,7 +26,7 @@ type TDisplayLine = TChatLine | IAuxiliaryGroup;
  * @param warnings 关联了警告或错误的活动标识
  */
 export function auxiliary(row: IRow, warnings: ReadonlySet<string>) {
-	if (warnings.has(row.id) || row.outcome && row.outcome !== "success" && row.outcome !== "unknown") return false;
+	if (row.images || warnings.has(row.id) || row.outcome && row.outcome !== "success" && row.outcome !== "unknown") return false;
 	return !!row.auxiliaryKind && !row.units?.length && !row.endpoints?.length && !row.message;
 }
 

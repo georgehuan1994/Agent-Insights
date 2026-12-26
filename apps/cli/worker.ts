@@ -106,19 +106,23 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 
 	// 传回插件自己的入口，排除宿主目录使用的展示字段
 	const { title: _title, titleMessage: _message, ...entry } = job.entry;
-	const { trace, missing, partial } = plugin.source
+	const { trace, missing, partial, images } = plugin.source
 		? await ingestV2(plugin, entry, options)
-		: { trace: new TraceStage(plugin, signal).finish(), missing: [], partial: [] };
+		: { trace: new TraceStage(plugin, signal).finish(), missing: [], partial: [], images: undefined };
 	report.unavailable = missing;
 
 	// 资源可用性和残行状态也影响覆盖范围，单独纳入版本，避免只比较实体正文
-	report.version = createHash("sha256").update(JSON.stringify([contentVersion(trace, plugin, budget), missing, partial])).digest("hex");
+	const version = createHash("sha256").update(JSON.stringify([contentVersion(trace, plugin, budget), missing, partial]));
+
+	// 受保护图片不进入活动正文，单独核对字段摘要以识别仅图片发生的变化
+	if (images) for (const [id, list] of images) version.update(JSON.stringify([id, list.map(item => item?.digest)]));
+	report.version = version.digest("hex");
 	if (!job.file) return report;
 
 	await budget.enter("associate");
 	const projection = project(trace);
 	await budget.enter("publish");
-	publishV2(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial, projection, () => budget.sample());
+	publishV2(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial, projection, () => budget.sample(), images);
 	report.count = trace.entities.length;
 	report.hasMessages = trace.entities.some(row => row.type !== "observation" && row.message?.stage !== "delegatedInput" &&
 		(row.message ? ["user", "assistant"].includes(row.message.speaker) : ["message.user", "message.assistant"].includes(row.kind)));

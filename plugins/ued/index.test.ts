@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { readDecoder } from "@agent-insights/testing";
+import { context, readDecoder } from "@agent-insights/testing";
 import { sampleHost } from "./fixture.js";
 import { decoder as plugin } from "./index.js";
 
@@ -34,6 +34,35 @@ function log(root: string, number: number, lines: string[]): void {
 	writeFileSync(join(folder, "acpProtocol.log"), lines.join("\n"));
 }
 
+test("ACP 图片归并到当前会话的发言和工具，保留图片分片的物理行", async t => {
+	const root = temporary(t);
+	const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+	const image = { type: "image", data, mimeType: "image/png" };
+	const notice = (update: unknown, sessionId = "demo") => receive + "Notification 'session/update' params=" + JSON.stringify({ sessionId, update });
+	const message = { sessionUpdate: "agent_message_chunk", messageId: "answer" };
+	log(root, 1, [
+		send + "Request 'session/prompt' (1) params=" + JSON.stringify({ sessionId: "demo", prompt: [image, { ...image, isPrivate: true }] }),
+		notice({ ...message, content: { type: "text", text: "返回截图" } }),
+		notice({ ...message, content: image }),
+		notice({ sessionUpdate: "tool_call", toolCallId: "screenshot", rawInput: image }),
+		notice({ sessionUpdate: "tool_call_update", toolCallId: "screenshot", content: [
+			{ type: "content", content: image }, { type: "content", content: { type: "image", data: "<base64 423 chars>" } },
+		] }),
+		notice({ sessionUpdate: "agent_thought_chunk", content: image }),
+		notice({ ...message, content: image }, "other"),
+		receive + 'Response \'session/prompt\' (1) result={"stopReason":"end_turn"}',
+	]);
+
+	// 同一窗口中其他会话、私有块和工具入参不生成入口，证据仍只有遮盖后内容
+	const { sessions } = await readDecoder(plugin, root, "claude~demo");
+	const ctx = context(root);
+	const seen: unknown[] = [];
+	ctx.image = (id, ref, value) => seen.push([id.slice(ref.path.length), ref.line, value]);
+	const entry = sessions.find(item => item.id === "claude~demo")!.entries[0]!;
+	for await (const batch of plugin.source!.open(ctx, entry)) assert.doesNotMatch(JSON.stringify(batch), /iVBORw0K/);
+	assert.deepEqual(seen, [["#1", 1, data], ["#2", 3, data], ["#4", 5, data], ["#4", 5, undefined]]);
+});
+
 test("一次实时展示与两次历史重放共享原生键，仅实时声明指向文件批次", async t => {
 	const root = temporary(t);
 	sampleHost(root, "demo", "native");
@@ -59,6 +88,8 @@ test("一次实时展示与两次历史重放共享原生键，仅实时声明�
 	assert.equal(trace.artifacts.length, 2);
 	assert.equal(trace.revisions.length, 1);
 	assert.deepEqual(trace.measurements.map(item => [item.mode, item.value]), [["gauge", 25]]);
+	assert.match(JSON.stringify(trace), /核对配置/);
+	assert.match(JSON.stringify(trace), /mode=dev/);
 	assert.doesNotMatch(JSON.stringify({ sessions, trace }), /HIDDEN/);
 });
 
@@ -111,12 +142,12 @@ test("分片文件索引优先，校验代次和比较键，保留局部补丁",
 	const valid = { key: "d:/demo.ts", path: "D:/demo.ts", origin: "agent", gen: "aa12", batchCount: 1 };
 	const invalid = { ...valid, key: "d:/missing.ts", path: "D:/missing.ts", gen: "../private" };
 	writeFileSync(join(dir, "index.json"), JSON.stringify({ data: { sessionId: "outer", schemaVersion: 2, files: [valid, invalid] } }));
-	const hunks = [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ["-left", "+right"] }];
+	const hunks = [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 2, lines: ["-left", "+password=HIDDEN_SECRET", "+right"] }];
 	writeFileSync(join(dir, "files", hash(valid.key) + ".aa12.json"), JSON.stringify({ data: { batches: [{ toolCallId: "read-left", hunks }] } }));
 	const { trace } = await readDecoder(plugin, root, "changes~outer");
 	assert.equal(trace.artifacts.length, 2);
 	assert.equal(trace.revisions.length, 1);
-	assert.equal(trace.revisions[0]?.patch, "@@ -2,1 +2,1 @@\n-left\n+right");
+	assert.equal(trace.revisions[0]?.patch, "@@ -2,1 +2,2 @@\n-left\n+password=〔内容已遮盖〕\n+right");
 	assert.equal(trace.diagnostics.length, 1);
 	assert.doesNotMatch(JSON.stringify(trace), /private|HIDDEN/);
 });

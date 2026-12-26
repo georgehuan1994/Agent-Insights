@@ -24,7 +24,7 @@ interface IFrameHeader {
 	direction: "send" | "receive";
 }
 
-/** 经过两层遮盖的 ACP 正文 */
+/** 经过敏感值处理的 ACP 正文 */
 interface IPayload {
 	/** 过滤敏感内容后的协议正文对象 */
 	data: TFields;
@@ -135,57 +135,57 @@ const header = /^\[(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?\] \[[^\]]+\] \[[^\]]+
 /** 提取帧类别、方法名、请求编号、耗时和正文的消息模式 */
 const message = /^(Request|Response|Notification) '([\w./?-]{1,160})'(?: \(([\w.-]{1,128})\))?(?: \[session=[^\]]+\])?(?: in (\d+|\?)ms)?(?: ERROR)? (params|result|error)=([^\r\n]*)$/u;
 
-/** 需要遮盖的敏感字段名和特殊对象键 */
-const secret = /^(?:env|headers|cookie|.*(?:token|password|secret|api[_-]?key)|auth(?:orization|Status)?|account|credentials|.*instructions?|(?:system|developer)[_-]?prompt|base64|blob|image[_-]?data|reasoning|thought|__proto__|constructor|prototype)$/i;
+/** 窗口日志中各物理行的图片字段，空值表示原始记录仅保留占位 */
+export type TFrameImages = Map<number, (string | undefined)[]>;
 
-/** 协议字符串中需要遮盖的凭据、内部提示和二进制内容特征 */
-const privateValue = /data:[\w.+/-]+;base64,|[A-Za-z0-9+/]{256}|<(?:system(?:-reminder)?|developer|instructions?)\b|\bBearer\s+[\w.-]+|"(?:password|api[_-]?key|access[_-]?token)"\s*:\s*"/i;
+/**
+ * 排除不能作为图片来源的私有容器
+ * @param value 原始协议参数、更新或内容块
+ */
+function privateBlock(value: TFields): boolean {
+	return value.role === "system" || value.role === "developer" || value.type === "thinking" || value.type === "redacted_thinking"
+		|| !!(value.hidden || value.isHidden || value.isPrivate || value.isThinking);
+}
 
-/** 替代已遮盖内容的显示文本 */
-const hidden = "〔内容已遮盖〕";
+/**
+ * 从 ACP 提问、消息分片和工具返回中提取有明确类型的图片，不改动已遮盖的帧投影
+ * @param frame 已通过协议格式检查的帧
+ * @param raw 保留原始图片字段的参数 JSON
+ * @param images 按物理行保存的临时图片表
+ */
+function readImages(frame: TFrame, raw: string, images: TFrameImages): void {
+	const prompt = frame.type === "Request" && frame.direction === "send" && frame.method === "session/prompt";
+	const notification = frame.type === "Notification" && frame.direction === "receive" && frame.method === "session/update";
+	if ((!prompt && !notification) || !frame.masked && !raw.includes('"image"')) return;
+
+	// 宿主可能将多个会话写入同一窗口，按物理行收集，待观察活动核对归属后才提交
+	const data = fields(JSON.parse(raw));
+	const update = fields(data.update);
+	const event = update.sessionUpdate;
+	const tool = event === "tool_call" || event === "tool_call_update";
+	if (privateBlock(data) || privateBlock(update) ||
+		!prompt && !tool && event !== "agent_message_chunk" && event !== "user_message_chunk") return;
+	const content = prompt ? data.prompt : update.content;
+	const values: (string | undefined)[] = [];
+	for (const child of Array.isArray(content) ? content : [content]) {
+		// 工具回执常用 content 外壳，其他嵌套结构和工具参数不解释为发送的图片
+		const item = fields(child);
+		const part = tool && item.type === "content" ? fields(item.content) : item;
+		if (privateBlock(item) || privateBlock(part) || part.type !== "image") continue;
+		const value = part.data;
+		values.push(typeof value === "string" && /^(?:data:image\/[\w.+-]+;base64,)?[A-Za-z0-9+/]+={0,2}$/i.test(value) ? value : undefined);
+	}
+	if (values.length) images.set(frame.line, values);
+}
 
 /**
  * 解析并过滤协议正文，返回可展示的字段表和遮盖状态
  * @param raw `params`、`result` 或 `error` 等号后的 JSON 正文，如 `{"sessionId":"demo01"}`
  */
 function payload(raw: string): IPayload {
-	// 先应用与原生回放一致的通用遮盖规则
-	const safe = protectLine(raw);
-	let masked = safe.masked;
-
-	/**
-	 * 在解析 JSON 时逐项过滤 ACP 的敏感字段和内容块
-	 * @param name 字段名
-	 * @param value 当前字段值
-	 */
-	function scrub(name: string, value: unknown): unknown {
-		if (value == null) return value;
-
-		// 字段名或字符串内容命中敏感规则时，替换整个字段值
-		if (secret.test(name) || typeof value === "string" && privateValue.test(value)) {
-			masked = true;
-			return hidden;
-		}
-		if (typeof value === "object") {
-			const item = fields(value);
-
-			// 思考块只保留事件类型，使其与普通消息区分开
-			if (item.sessionUpdate === "agent_thought_chunk") {
-				masked = true;
-				return { sessionUpdate: item.sessionUpdate };
-			}
-
-			// 整块遮盖系统消息、开发者指令和音频内容
-			if (item.role === "system" || item.role === "developer" || item.type === "audio") {
-				masked = true;
-				return hidden;
-			}
-		}
-		return value;
-	}
-
-	// 应用 ACP 特有的过滤规则，正文顶层必须是非数组对象
-	const data = JSON.parse(safe.raw, scrub);
+	// 消息角色和思考分片只描述原始来源，不据此截断正文
+	const { raw: safe, masked } = protectLine(raw);
+	const data = JSON.parse(safe);
 	if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid-frame");
 	return { data, masked };
 }
@@ -195,8 +195,9 @@ function payload(raw: string): IPayload {
  * @param raw 单行内容，不含换行
  * @param line 物理行号
  * @param offset 行首字节位置
+ * @param images 打开会话时收集的图片，目录发现和普通协议检查省略
  */
-function decode(raw: string, line: number, offset: number): TFrame {
+function decode(raw: string, line: number, offset: number, images?: TFrameImages): TFrame {
 	// 仅保留能从日志头核实的信息，损坏记录不带协议正文
 	const head = header.exec(raw);
 	const meta: IFrameHeader = { line, offset, channel: head ? head[5] + "#" + head[6] : "",
@@ -239,6 +240,7 @@ function decode(raw: string, line: number, offset: number): TFrame {
 	frame.session = identifier(frame.data.sessionId);
 	frame.tool = identifier(fields(frame.data.update).toolCallId) ?? identifier(fields(frame.data.toolCall).toolCallId)
 		?? identifier(frame.data.toolCallId);
+	if (images) readImages(frame, rawData, images);
 	return frame;
 }
 
@@ -420,8 +422,9 @@ function segments(frames: TFrame[]): void {
  * 按物理行解析一份 ACP 日志，返回带配对和会话信息的协议帧
  * @param text 窗口日志的 UTF-8 全文，保留原始换行
  * 单行如 `[03:04:05] [info] [renderer:3] [claude-code#demo] ← Response 'session/load' (1) result={}`
+ * @param images 仅打开时提供的临时图片表，避免将图片内容写入协议帧证据
  */
-export function parseProtocol(text: string): TFrame[] {
+export function parseProtocol(text: string, images?: TFrameImages): TFrame[] {
 	const frames: TFrame[] = [];
 	let offset = 0;
 
@@ -433,7 +436,7 @@ export function parseProtocol(text: string): TFrame[] {
 
 		// 解析时去掉行末回车和文件开头的字节顺序标记
 		const clean = row.endsWith("\r") ? row.slice(0, -1) : row;
-		frames.push(decode(begin ? clean : clean.replace(/^\uFEFF/, ""), frames.length + 1, offset));
+		frames.push(decode(begin ? clean : clean.replace(/^\uFEFF/, ""), frames.length + 1, offset, images));
 
 		// 按原始 UTF-8 字节数累计偏移，计入换行分隔符
 		offset += Buffer.byteLength(row) + 1;

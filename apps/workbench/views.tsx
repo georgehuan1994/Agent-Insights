@@ -186,10 +186,10 @@ function FileHistory({ data, projection }: IView & {
 	const target = typeof rev === "object" ? rev : undefined;
 	const before = compare ? typeof base === "object" ? base.after : undefined : target?.before;
 	const after = target?.after;
-	const patch = compare ? undefined : target?.patch;
 
-	// 宿主可能遮盖整个文件，占位符相同无法证明正文相同，也不能据此推断整份文件被删除
+	// 只缺少可读补丁时仍可使用两侧正文，正文中的局部占位符不影响其他行的比较
 	const hidden = redactionMarker;
+	const patch = compare || target?.patch === hidden && before !== undefined && after !== undefined ? undefined : target?.patch;
 	const masked = mode === "before2" ? target?.before === hidden : mode === "after2" ? after === hidden :
 		patch !== undefined ? patch === hidden : before === hidden || after === hidden;
 	const text = useMemo(() => {

@@ -46,7 +46,7 @@ export const activityBlocks = new Map<string, TKey>([
 	["input", "input"], ["arguments", "arguments"], ["output", "output"], ["command", "command"], ["error", "error"],
 	["toolRequests", "proposedTools"], ["fileEdits", "reportedFileEdits"], ["modelTotals", "usageByModel"],
 	["usage", "usage"], ["timings", "requestTiming"], ["promptTokenDetails", "inputTokenBreakdown"], ["modelUsage", "modelUsage"],
-	["confirmation", "confirmationRecord"], ["range", "referenceRange"], ["questions", "question"], ["edits", "edits"],
+	["confirmation", "confirmationRecord"], ["range", "referenceRange"], ["questions", "question"], ["answers", "answers"], ["edits", "edits"],
 	["permissionRequest", "permissionRequest"], ["latestModelCall", "lastModelCall"], ["outputBuffer", "outputBuffer"],
 	["receipt", "toolReceipt"], ["stdout", "standardOutput"], ["stderr", "standardError"], ["context", "sessionContext"],
 	["userEdited", "userEditedCommand"], ["toolEdited", "toolEditedCommand"], ["forDisplay", "displayCommand"]

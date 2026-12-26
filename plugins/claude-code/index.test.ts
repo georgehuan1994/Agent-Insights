@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
 import { readDecoder } from "@agent-insights/testing";
 import { decoder as plugin } from "./index.js";
 
@@ -51,7 +52,7 @@ function result(id: string, toolUseResult = {}, sourceToolAssistantUUID = "a1") 
 
 test("同一行的四个并行工具以原始块下标和调用 ID 配对乱序返回", async t => {
 	const calls = ["a", "b", "c", "d"].map(id => ({ type: "tool_use", id, name: "Bash", input: { command: id } }));
-	const { root } = fixture(t, [prompt, assistant("a1", "msg", [{ type: "thinking", thinking: "不可展示" }, ...calls]),
+	const { root } = fixture(t, [prompt, assistant("a1", "msg", [{ type: "thinking", thinking: "核对输入" }, ...calls]),
 		...["a", "c", "d", "b"].map(id => result(id, { exitCode: id === "b" ? 1 : 0 }))]);
 	const { trace, sessions } = await readDecoder(plugin, root);
 	assert.equal(sessions[0]?.client, "UED");
@@ -66,7 +67,7 @@ test("同一行的四个并行工具以原始块下标和调用 ID 配对乱序�
 	assert.equal(tools[1]?.attributes?.track, "command");
 	assert.equal(tools[1]?.attributes?.exitCode, 1);
 	assert.equal(tools[1]?.keys?.[0]?.scope, sessionId);
-	assert.ok(!JSON.stringify(trace).includes("不可展示"));
+	assert.equal(trace.entities.find(e => e.kind === "claude.thinking")?.text, "核对输入");
 });
 
 test("六份相同读数只计一次，变化组保留 0 到 353 的全部来源", async t => {
@@ -113,7 +114,7 @@ test("独立子流复用调用 ID，元数据与回执核对派发关系", async
 	assert.deepEqual(trace.measurements.filter(m => m.metric === "tokens.output").map(m => m.value), [0, 7]);
 });
 
-test("文件历史读取保存的备份，压缩只保留边界和计量", async t => {
+test("文件历史读取保存的备份，压缩摘要作为独立上下文保留", async t => {
 	const name = "012a3b4567c89def@v1";
 	const call = { type: "tool_use", name: "Edit", id: "k", input: { file_path: "src/demo.ts" } };
 	const { root } = fixture(t, [prompt, { type: "file-history-snapshot", messageId: "u1", snapshot: { trackedFileBackups: {} } },
@@ -141,7 +142,7 @@ test("文件历史读取保存的备份，压缩只保留边界和计量", async
 	assert.ok(trace.relations.some(r => r.from === boundary.id && r.kind === "references"));
 	assert.ok(trace.relations.some(r => r.kind === "checkpoint"));
 	assert.equal(trace.measurements.find(m => m.metric === "context.tokens")?.value, 21);
-	assert.ok(!JSON.stringify(trace).includes("私有摘要"));
+	assert.equal(trace.entities.find(e => e.kind === "context")?.text, "私有摘要");
 });
 
 test("重复声明和不符的来源 UUID 都保留为诊断", async t => {
@@ -206,7 +207,8 @@ test("读取范围取自回执，多次读取仅关联文件，只有真实修�
 	assert.deepEqual(tools[0]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readStart", { start: 3 }], ["readLimit", { count: 10 }]]);
 	assert.deepEqual(results[0]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readRange", { start: 3, end: 5 }], ["fileTotalLines", { count: 5 }]]);
 	assert.deepEqual(results[1]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readCount", { count: 0 }], ["fileTotalLines", { count: 5 }]]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-file/);
+	assert.equal(JSON.parse(results[0]!.evidence[0]!.raw!).details.fileContent, "private-file");
+	assert.doesNotMatch(JSON.stringify(tools[0]?.attributes), /private-file/);
 	assert.equal(trace.artifacts.length, 1);
 	assert.deepEqual(trace.relations.filter(r => r.kind === "reads").map(r => [r.from, r.to]),
 		tools.slice(0, 2).map(e => [e.id, trace.artifacts[0]?.id]));
@@ -233,7 +235,10 @@ test("检索和网络回执只补充可核实的计数、截断标记和 HTTP �
 	const results = trace.entities.filter(e => e.kind === "tool.result");
 	assert.deepEqual(results.map(e => e.previewMessages?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
 		[["truncated"], ["returnedLineCount"], ["httpCode"], ["searchCount"], []]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	for (const [index, word] of ["path", "grep", "page", "web"].entries()) {
+		assert.ok(results[index]?.evidence[0]?.raw?.includes("private-" + word));
+		assert.doesNotMatch(JSON.stringify(results[index]?.attributes), /private-/);
+	}
 });
 
 test("队列的入队、出队、移除和未知操作都有独立原始位置，补充输入支持前向和反向匹配", async t => {
@@ -281,7 +286,8 @@ test("队列任一键不同、缺失或任一侧出现重复候选时不补配�
 	assert.equal(trace.diagnostics.length, 2);
 	assert.equal(trace.entities.filter(e => e.kind === "claude.attachment").length, 3);
 	assert.equal(trace.entities.filter(e => e.kind === "turn").length, 1);
-	assert.ok(!JSON.stringify(trace).includes("内部附件正文"));
+	assert.ok(trace.entities.filter(e => e.kind === "claude.attachment").every(e => e.evidence[0]?.raw?.includes("内部附件正文")));
+	assert.ok(!trace.entities.some(e => e.kind === "message.user" && e.text === "内部附件正文"));
 });
 
 test("仅为核验过的子代理关联上级移除的任务通知，交付键重复和跨流人工补充不补配", async t => {
@@ -320,7 +326,8 @@ test("仅为核验过的子代理关联上级移除的任务通知，交付键�
 	assert.equal(trace.entities.find(e => e.kind === "tool")?.outcome, "pending");
 	assert.ok(trace.diagnostics.some(d => d.candidates?.length === 3));
 	assert.ok(!trace.measurements.some(m => m.subject === childNotice.id));
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.match(childNotice.evidence[0]!.raw!, /private-notification/);
+	assert.doesNotMatch(JSON.stringify(childNotice.attributes), /private-notification/);
 });
 
 test("权限钩子与唯一调用和规则拒绝共用异常标识，用户中断不记作工具失败", async t => {
@@ -348,10 +355,12 @@ test("权限钩子与唯一调用和规则拒绝共用异常标识，用户中�
 	assert.equal(tools[1]?.attributes?.interrupted, true);
 	assert.equal(tools[2]?.attributes?.answerCount, 1);
 	assert.equal(tools[2]?.attributes?.questionCount, 1);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.match(hint!.evidence[0]!.raw!, /private-banner/);
+	assert.match(permissions[0]!.evidence[0]!.raw!, /private-hook/);
+	assert.match(tools[2]!.evidence[1]!.raw!, /private-answer/);
 });
 
-test("压缩保留段、模式和文件引用只公开结构化元数据，前向摘要关联不被其间附件打断", async t => {
+test("压缩保留段和文件引用保留原有说明，前向摘要关联不被其间附件打断", async t => {
 	const attachments = [
 		{ type: "plan_mode", planExists: false, isSubAgent: true, planFilePath: "private-plan" },
 		{ type: "plan_mode_exit", planExists: true }, { type: "auto_mode", bypass: false, bashFirstSteer: "private-instruction" },
@@ -377,13 +386,16 @@ test("压缩保留段、模式和文件引用只公开结构化元数据，前�
 	assert.equal(contexts[5]?.attributes?.attachedLines, 4);
 	assert.equal(contexts[8]?.attributes?.invokedSkills, 1);
 	assert.equal(trace.revisions.length, 0);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.equal(trace.entities.find(e => e.kind === "context")?.text, "private-summary");
+	assert.match(contexts[0]!.evidence[0]!.raw!, /private-plan/);
+	assert.match(contexts[5]!.evidence[0]!.raw!, /private-lines/);
+	assert.match(contexts[7]!.evidence[0]!.raw!, /private-memory/);
 });
 
-test("十一类上下文附件按用途说明，只公开安全的元数据，提醒不产生独立用量", async t => {
-	// 每一类附加私有文本，避免在新增预览或证据中重新引入系统提示及工作区内容
+test("上下文附件在证据中保留普通字段，只遮盖凭据值，提醒不产生独立用量", async t => {
+	// 摘要沿用已核实的统计项，正文和未识别字段留在各自的物理证据
 	const attachments = [
-		{ type: "environment", snapshot: { platform: "win32", isGitRepo: true, isWorktree: false, additionalWorkingDirectories: ["private-dir"] } },
+		{ type: "environment", snapshot: { platform: "win32", env: { HOME: "demo", SERVICE_TOKEN: "private-token-value" }, isGitRepo: true, isWorktree: false, additionalWorkingDirectories: ["private-dir"] } },
 		{ type: "model", identity: { modelId: "claude-example", description: "private-model" } },
 		{ type: "agent_listing_delta", addedTypes: ["private-name"], removedTypes: [], builtInTypes: ["private-built-in"], isInitial: true },
 		{ type: "skill_listing", skillCount: 0, names: ["private-skill"] },
@@ -399,7 +411,8 @@ test("十一类上下文附件按用途说明，只公开安全的元数据，�
 	const contexts = trace.entities.filter(e => e.kind === "claude.attachment");
 	assert.deepEqual(contexts.map(e => e.attributes?.sourceType), attachments.map(item => item.type));
 	assert.equal(new Set(contexts.slice(0, 11).map(e => e.title)).size, 11);
-	assert.ok(contexts.every(e => e.title !== "会话附件" && e.attributes?.explanation && e.attributes.masked && e.evidence[0]?.projected));
+	assert.ok(contexts.every(e => e.title !== "会话附件" && e.attributes?.explanation && e.evidence[0]?.projected));
+	assert.deepEqual(contexts.filter(e => e.attributes?.masked).map(e => e.title), [contexts[0]!.title]);
 	const fields = contexts.map(e => e.attributes);
 	assert.deepEqual([fields[0]?.platform, fields[0]?.extraDirectoryCount, fields[0]?.isWorktree, fields[1]?.model], ["win32", 1, false, "claude-example"]);
 	assert.deepEqual([fields[2]?.addedTypes, fields[2]?.removedTypes, fields[2]?.builtInTypes, fields[3]?.skillCount], [1, 0, 1, 0]);
@@ -408,10 +421,12 @@ test("十一类上下文附件按用途说明，只公开安全的元数据，�
 	assert.deepEqual([fields[11]?.model, fields[12]?.date, fields[13]?.itemCount], [undefined, undefined, undefined]);
 	assert.equal(trace.measurements.length, 0);
 	assert.equal(trace.entities.filter(e => e.kind === "message.user").length, 1);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.deepEqual(JSON.parse(contexts[0]!.evidence[0]!.raw!).attachment.snapshot.env, { HOME: "demo", SERVICE_TOKEN: "〔内容已遮盖〕" });
+	assert.match(contexts[9]!.evidence[0]!.raw!, /private-prompt/);
+	assert.doesNotMatch(JSON.stringify(trace), /private-token-value/);
 });
 
-test("标题、附件、内部记录和中断按用途小范围投影，不复制草稿、思考或二进制内容", async t => {
+test("草稿和内部记录保留原有类型，附件二进制不进入文本证据", async t => {
 	const { root } = fixture(t, [{ type: "custom-title", customTitle: "人工标题" }, { type: "ai-title", aiTitle: "旧标题" },
 		{ type: "last-prompt", lastPrompt: "保密草稿" }, { type: "atis-latch", uuid: "internal", body: "保密状态" },
 		{ ...prompt, message: { content: [{ type: "text", text: "检查附件" }, { type: "image", source: "保密图片" },
@@ -438,7 +453,10 @@ test("标题、附件、内部记录和中断按用途小范围投影，不复�
 	assert.equal(turns[0]?.attributes?.turnEndReason, "user_interrupt");
 	assert.equal(turns[0]?.attributes?.observedEnd, undefined);
 	assert.ok(trace.relations.some(r => r.from === turns[0]?.id && r.to === document.id && r.kind === "contains"));
-	assert.ok(!JSON.stringify(trace).includes("保密"));
+	assert.match(trace.entities.find(e => e.attributes?.sourceType === "last-prompt")!.evidence[0]!.raw!, /保密草稿/);
+	assert.ok(!trace.entities.some(e => e.kind === "message.user" && e.text?.includes("保密草稿")));
+	assert.equal(trace.entities.find(e => e.kind === "claude.thinking")?.text, "保密思考");
+	assert.doesNotMatch(JSON.stringify(trace), /保密(?:图片|文档)/);
 });
 
 test("图文混排只登记一次提问，保留所有原始块和快照引用，纯附件也有一处发言定位", async t => {
@@ -462,6 +480,58 @@ test("图文混排只登记一次提问，保留所有原始块和快照引用�
 	assert.ok(!JSON.stringify(trace).includes("保密"));
 });
 
+test("用户、工具和助手图片各归属出现的消息或回执，内部消息和同一文件副本不重复登记", async t => {
+	const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "hidden-bytes" } };
+	const path = "D:\\demo\\hidden-file.png";
+	const { root } = fixture(t, [
+		{ ...prompt, message: { content: [image, { type: "text", text: "核对截图" }, image] } },
+		assistant("a1", "m1", [{ type: "tool_use", name: "Read", id: "read", input: {} }]),
+		{ ...result("read", { type: "image", file: { base64: "hidden-copy", filePath: path } }),
+			message: { content: [{ type: "tool_result", tool_use_id: "read", content: [{ type: "text", text: "已读取" }, image] }] } },
+		assistant("a2", "m2", [{ type: "text", text: "输出" }, image, { type: "text", text: "结束" }]),
+		assistant("a3", "m3", [image, { type: "image", source: { type: "url", url: "https://hidden-example.invalid" } }]),
+		{ ...prompt, isMeta: true, message: { content: [image] } },
+		result("missing", { type: "image", file: { filePath: path } }),
+		assistant("a4", "m4", [{ ...image, isHidden: true }]),
+		{ ...result("fallback", { type: "image", file: { filePath: path } }),
+			message: { content: [{ type: "tool_result", tool_use_id: "fallback", content: [{ type: "image" }] }] } },
+		{ ...result("private", { type: "image", file: { filePath: path } }),
+			message: { content: [{ type: "tool_result", tool_use_id: "private", content: [{ ...image, hidden: true }] }] } }
+	]);
+
+	// 通过只读上下文观察登记值，原文证据仍只允许包含类型和同级文本
+	const seen: unknown[] = [];
+	const { trace } = await readDecoder({ ...plugin, source: {
+		...plugin.source,
+		/**
+		 * 以实际入口和原始行号记录回调
+		 * @param ctx 合成来源的只读服务
+		 * @param entry 本次测试的主会话入口
+		 */
+		open(ctx: IPluginContext, entry: IEntryPoint) {
+			return plugin.source.open({ ...ctx,
+				image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
+			}, entry);
+		},
+	} }, root);
+	const user = trace.entities.find(row => row.kind === "message.user")!;
+	const tools = trace.entities.filter(row => row.kind === "tool.result");
+	const replies = trace.entities.filter(row => row.kind === "message.assistant");
+	assert.deepEqual(seen, [
+		[user.id, 1, image.source.data, undefined],
+		[user.id, 1, image.source.data, undefined],
+		[tools[0]!.id, 3, image.source.data, undefined],
+		[replies[0]!.id, 4, image.source.data, undefined],
+		[replies[2]!.id, 5, image.source.data, undefined],
+		[replies[2]!.id, 5, undefined, undefined],
+		[tools[1]!.id, 7, path, "file"],
+		[tools[2]!.id, 9, path, "file"]
+	]);
+	assert.deepEqual(replies[0]!.evidence.map(ref => ref.block), [0, 1]);
+	assert.equal(tools[0]!.attributes?.output, "已读取");
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+});
+
 test("大图截断目录前缀时仍可找到标题，累计成本保留零值和原生计时", async t => {
 	const { root } = fixture(t, [
 		{ type: "queue-operation", operation: "enqueue", content: "图".repeat(70000) },
@@ -477,7 +547,7 @@ test("大图截断目录前缀时仍可找到标题，累计成本保留零值�
 		attrs.totalToolDuration, attrs.totalLinesAdded, attrs.totalLinesRemoved], [123, 800, 500, 900, 0, 0, undefined]);
 });
 
-test("思考块和内部上下文只定位来源，末行工具派发标记可以识别前面的进度发言", async t => {
+test("模型观察显示已记录的明文，签名和密文除外，内部上下文不进入助手发言", async t => {
 	const { root } = fixture(t, [prompt,
 		assistant("a1", "m", [{ type: "thinking", thinking: "保密文本", signature: "保密签名" },
 			{ type: "text", text: "开始读取" }, { type: "redacted_thinking", data: "保密密文" }]),
@@ -491,14 +561,17 @@ test("思考块和内部上下文只定位来源，末行工具派发标记可�
 	const parts = trace.entities.filter(e => e.kind === "claude.thinking");
 	const model = trace.entities.find(e => e.kind === "model")!;
 	assert.deepEqual(parts.map(e => e.evidence[0]?.block), [0, 2]);
-	assert.ok(parts.every(e => e.attributes?.masked && e.attributes.track === "model"
+	assert.deepEqual(parts.map(e => e.text), ["保密文本", undefined]);
+	assert.deepEqual(parts.map(e => e.attributes?.masked), [false, true]);
+	assert.ok(parts.every(e => e.attributes?.track === "model"
 		&& trace.relations.some(r => r.kind === "contains" && r.from === model.id && r.to === e.id)));
 	assert.equal(trace.entities.find(e => e.kind === "message.assistant")?.attributes?.phase, "commentary");
 	const companion = trace.entities.find(e => e.attributes?.turnCompanion)!;
 	assert.deepEqual(companion.evidence.map(r => r.pointer), ["/message/content/0", "/message/content/1"]);
 	assert.ok(trace.relations.some(r => r.kind === "references" && r.from === companion.id
 		&& r.to === trace.entities.find(e => e.kind === "tool")?.id));
-	assert.ok(!JSON.stringify(trace).includes("保密"));
+	assert.equal(companion.text, "保密补充\n保密说明");
+	assert.doesNotMatch(JSON.stringify(trace), /保密(?:签名|密文)/);
 });
 
 test("同一响应的后续有效停止时刻替代较早分块，其他响应不覆盖，停止序列不表示任务成功", async t => {
@@ -516,7 +589,7 @@ test("同一响应的后续有效停止时刻替代较早分块，其他响应�
 	assert.deepEqual(turns[0]?.evidence.map(e => e.line), [1, 3]);
 	assert.equal(turns[1]?.attributes?.turnEndReason, "stop_sequence");
 	assert.equal(turns[1]?.outcome, undefined);
-	assert.ok(!JSON.stringify(trace).includes("保密序列"));
+	assert.ok(trace.entities.some(e => e.kind === "model" && e.evidence.some(ref => ref.raw?.includes("保密序列"))));
 });
 
 test("工具按用途展示范围、搜索和命令，区分拒绝、取消、后台启动和行级回执歧义", async t => {
@@ -530,7 +603,7 @@ test("工具按用途展示范围、搜索和命令，区分拒绝、取消、�
 	].map((item, i) => ({ ...item, id: String(i), type: "tool_use" }));
 	const { root } = fixture(t, [prompt, assistant("a1", "first", tools),
 		result("3", { status: "async_launched" }), result("2", { interrupted: true, stdout: "检查已停止", durationMs: 63.5,
-			attachment: { text: "不应保留附件" }, draft: "不应保留草稿" }),
+			attachment: { text: "回执中的附件" }, draft: "回执中的草稿" }),
 		{ ...result("1"), toolDenialKind: "user-rejected" }, result("0"),
 		{ type: "user", toolUseResult: { exitCode: 2, durationMs: 100 }, toolDenialKind: "user-rejected",
 			message: { content: ["4", "5"].map(id => ({ type: "tool_result", tool_use_id: id, content: "返回 " + id })) } },
@@ -545,7 +618,8 @@ test("工具按用途展示范围、搜索和命令，区分拒绝、取消、�
 	assert.equal(calls[2]?.attributes?.interrupted, true);
 	assert.equal(calls[2]?.attributes?.stdout, "检查已停止");
 	assert.equal(calls[2]?.duration, 63.5);
-	assert.ok(!JSON.stringify(trace).includes("不应保留"));
+	assert.match(calls[2]!.evidence[1]!.raw!, /回执中的附件/);
+	assert.ok(!trace.entities.some(e => e.kind.startsWith("message.") && e.text?.includes("回执中的草稿")));
 	assert.equal(calls[3]?.attributes?.track, "agent");
 
 	// 乱序回执继承各自调用的用途，缺少声明的返回不能根据行级退出码推断用途
@@ -590,7 +664,7 @@ test("停止原因可晚于用量，费用和重试保留零值，缺少备份�
 	const error = trace.entities.find(e => e.kind === "claude.apiError")!;
 	assert.equal(error.attributes?.preview, "HTTP 429 · 0 ms 后重试");
 	assert.equal(error.attributes?.retry, 0);
-	assert.ok(!JSON.stringify(trace).includes("私有错误"));
+	assert.match(trace.entities.find(e => e.kind === "claude.apiError")!.evidence[0]!.raw!, /私有错误/);
 	const costs = trace.entities.filter(e => e.kind === "claude.cost");
 	assert.deepEqual(costs.map(e => e.attributes?.pricingIncomplete), [false, true, undefined]);
 	assert.deepEqual(costs.map(e => e.attributes?.cost), [0, 1, undefined]);
@@ -618,20 +692,39 @@ test("目录和回放都排除缺少旁支标记的子代理记录，时间异�
 	assert.equal(trace.entities.at(-1)?.evidence[0]?.line, 4);
 });
 
-test("工具参数在生成预览和证据前排除草稿、附件、私有推理和凭据，保留可核实的嵌套参数", async t => {
+test("标题、用户正文和回执保留非敏感部分，草稿证据不得创建新提问", async t => {
+	const title = "检查 token=private-title 后重试";
+	const { root } = fixture(t, [
+		{ type: "custom-title", customTitle: title },
+		{ type: "last-prompt", lastPrompt: "未发送 password=private-draft" },
+		{ ...prompt, message: { content: "HOME=/demo password=private-ask --retry" } },
+		assistant("a1", "m", [{ type: "tool_use", name: "Bash", id: "tool", input: { command: "pwd" } }]),
+		result("tool", { stdout: "ok token=private-out 结束", stderr: "提示 api_key=private-error 完成" })
+	]);
+	const { trace, sessions } = await readDecoder(plugin, root);
+	assert.equal(sessions[0]?.title, "检查 token=〔内容已遮盖〕 后重试");
+	assert.deepEqual(trace.entities.filter(row => row.kind === "message.user").map(row => row.text), ["HOME=/demo password=〔内容已遮盖〕 --retry"]);
+	assert.equal(trace.entities.find(row => row.kind === "tool")?.attributes?.stdout, "ok token=〔内容已遮盖〕 结束");
+	assert.match(trace.entities.find(row => row.attributes?.sourceType === "last-prompt")!.evidence[0]!.raw!, /未发送 password=〔内容已遮盖〕/);
+	assert.doesNotMatch(JSON.stringify({ trace, sessions }), /private-/);
+});
+
+test("工具参数和命令仅替换敏感值，草稿和附件文本保留在参数内", async t => {
 	const calls = [
 		{ name: "Grep", input: { pattern: "timeout", path: "src", draft: "private-draft", attachments: [{ text: "private-attachment" }],
 			options: { reasoningText: "private-thought", reasoning_content: "private-other", apiKey: "private-key", limit: 0 },
 			items: [{ kind: "document", text: "private-document" }, { type: "thinking", text: "private-thinking" }, false] } },
-		{ name: "Bash", input: { command: "x".repeat(150) + " token=private-command" } },
+		{ name: "Bash", input: { command: "x".repeat(150) + " token=private-command --mode check" } },
 		{ name: "Agent", input: { description: JSON.stringify({ attachments: [{ text: "private-text" }] }) } },
 	].map((item, i) => ({ type: "tool_use", id: "call-" + i, ...item }));
 	const { root } = fixture(t, [prompt, assistant("a1", "m", calls)]);
 	const { trace } = await readDecoder(plugin, root);
 	const tools = trace.entities.filter(e => e.kind === "tool");
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
-	assert.deepEqual(tools[0]?.attributes?.input, { pattern: "timeout", path: "src", options: { limit: 0 },
-		items: ["〔内容已遮盖〕", "〔内容已遮盖〕", false] });
+	assert.doesNotMatch(JSON.stringify(trace), /private-key|private-command/);
+	assert.deepEqual(tools[0]?.attributes?.input, { pattern: "timeout", path: "src", draft: "private-draft", attachments: [{ text: "private-attachment" }],
+		options: { reasoningText: "private-thought", reasoning_content: "private-other", apiKey: "〔内容已遮盖〕", limit: 0 },
+		items: [{ kind: "document", text: "private-document" }, { type: "thinking", text: "private-thinking" }, false] });
 	assert.deepEqual(JSON.parse(tools[0]!.evidence[0]!.raw!).input, tools[0]?.attributes?.input);
-	assert.deepEqual(tools.map(e => e.attributes?.preview), ["timeout · src", "〔内容已遮盖〕", "〔内容已遮盖〕"]);
+	assert.deepEqual(tools.map(e => e.attributes?.preview), ["timeout · src", "x".repeat(150) + " token=〔内容已遮盖〕 --mode check",
+		JSON.stringify({ attachments: [{ text: "private-text" }] })]);
 });

@@ -77,7 +77,7 @@ test("历史分支用解压字节和排他序号同时截断，507 + 169 行还�
 	assert.equal(trace.entities.length, 676);
 	assert.ok(!trace.entities.slice(0, 669).some(e => e.title === "sample_500"));
 	assert.deepEqual(trace.entities.slice(669).map(e => e.title), Array.from({ length: 7 }, (_, i) => "sample_" + (i + 500)));
-	assert.ok(!JSON.stringify(trace).includes("隐藏指令"));
+	assert.equal(JSON.parse(trace.entities[0]!.evidence[0]!.raw!).payload.base_instructions, "隐藏指令");
 
 	// 相同的序号无法掩盖一个字节的偏差
 	base.end_byte_offset--;
@@ -169,21 +169,27 @@ test("逐块识别项目说明、环境和真实提问，保留原消息及上�
 	assert.match(rows[0]!.text!, /^# AGENTS\.md instructions/);
 	assert.match(rows[0]!.text!, /内容已遮盖/);
 	assert.match(rows[1]!.text!, /pwsh/);
-	assert.ok(rows.slice(0, 2).every(row => row.evidence[0]?.masked && row.evidence[0]?.projected));
-	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+	assert.ok(rows[0]!.evidence[0]?.masked && !rows[1]!.evidence[0]?.masked);
+	assert.equal(rows[1]!.text, environment);
+	assert.match(rows[0]!.text!, /password=〔内容已遮盖〕\n<env>hidden-env<\/env>/);
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-password/);
 });
 
-test("线程快照与配置更新仅提取模型、工作目录和允许展示的运行参数", async t => {
+test("线程快照与配置更新保留普通环境和原始设置，摘要只取常用字段", async t => {
 	const { root, write } = fixture(t);
 	write(thread, [header, event("thread_settings_applied", { thread_settings: {
-		model: "demo", cwd: "D:\\库存", approval_policy: "on-request", env: { HOME: "hidden-home" },
+		model: "demo", cwd: "D:\\库存", approval_policy: "on-request", env: { HOME: "hidden-home", SERVICE_TOKEN: "hidden-token" },
 		permission_profile: { details: "hidden-permissions" }
 	} }), { type: "response_item", payload: { type: "configuration_update", reasoning: { effort: "high", content: "hidden-content" } } }]);
 	const { trace } = await readDecoder(plugin, root);
 	assert.equal(trace.entities[1]?.attributes?.model, "demo");
 	assert.equal(trace.entities[1]?.attributes?.approval, "on-request");
 	assert.equal(trace.entities[2]?.attributes?.effort, "high");
-	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+	const settings = JSON.parse(trace.entities[1]!.evidence[0]!.raw!).payload.thread_settings;
+	assert.deepEqual(settings.env, { HOME: "hidden-home", SERVICE_TOKEN: "〔内容已遮盖〕" });
+	assert.equal(settings.permission_profile.details, "hidden-permissions");
+	assert.match(trace.entities[2]!.evidence[0]!.raw!, /hidden-content/);
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-token/);
 });
 
 test("权限、开发者和系统指令各自保留正文和证据，不混入发言或暴露凭据", async t => {
@@ -213,18 +219,20 @@ test("权限、开发者和系统指令各自保留正文和证据，不混入�
 
 	// 脱敏后的正文和证据一致，只有含凭据的指令需要遮盖
 	const instructions = trace.entities.slice(2, 5);
-	assert.deepEqual(instructions.map(row => row.text), ["只读访问", "核对库存\n〔内容已遮盖〕\n列出缺货商品", "按商品编号排序"]);
+	assert.deepEqual(instructions.map(row => row.text), ["只读访问", "核对库存\npassword=〔内容已遮盖〕\n列出缺货商品", "按商品编号排序"]);
 	for (const row of instructions) {
 		const ref = row.evidence[0]!;
 		assert.equal(JSON.parse(ref.raw!).text, row.text);
 		assert.equal(!!ref.masked, row.title === "开发者指令");
 	}
 
-	assert.equal(trace.entities[7]?.attributes?.preview, "保留注释");
-	assert.equal(trace.entities[8]?.text, "〔内容已遮盖〕");
+	assert.equal(trace.entities[7]?.attributes?.preview, "password=〔内容已遮盖〕");
+	assert.equal(trace.entities[6]?.text, "hidden-unknown");
+	assert.equal(trace.entities[8]?.text, "<INSTRUCTIONS>\nsecret: |\n  〔内容已遮盖〕\n</INSTRUCTIONS>");
+	assert.ok(trace.entities.some(row => row.kind === "context" && row.text === "hidden-reasoning"));
 	assert.equal(trace.entities.filter(row => row.kind.startsWith("message.")).length, 1);
 	assert.equal(trace.entities.at(-1)?.text, "已完成核对");
-	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-(?:developer|here|yaml|image|cipher)/);
 });
 
 test("工具声明按清单统计，缺失与零项分开，状态更新只使用本条可见字段", async t => {
@@ -257,9 +265,35 @@ test("工具声明按清单统计，缺失与零项分开，状态更新只使�
 	assert.deepEqual(records.map(row => row.title), ["环境状态更新", "环境状态快照", "环境状态更新", "环境状态"]);
 	assert.match(String(records[0]?.attributes?.explanation), /缺少完整基线/);
 	assert.deepEqual(records[1]?.attributes?.state, { cwd: "D:\\库存" });
+	assert.match(tools[0]!.evidence[0]!.raw!, /hidden-description/);
+	assert.match(records[1]!.evidence[0]!.raw!, /hidden-account/);
+	assert.doesNotMatch(records[2]!.evidence[0]!.raw!, /hidden-account/);
 	assert.deepEqual(records[2]?.attributes?.state, { current_date: "2026-12-10" });
 	assert.doesNotMatch(String(records[2]?.attributes?.explanation), /缺少完整基线/);
-	assert.doesNotMatch(JSON.stringify(trace), /hidden-/);
+});
+
+test("标题、指令、工具请求和命令保留普通内容，值级遮盖不能合并原本不同的发言", async t => {
+	const { root, write } = fixture(t);
+	const title = "检查 password=private-title 的配置";
+	writeFileSync(join(root, "session_index.jsonl"), JSON.stringify({ id: thread, thread_name: title }));
+	const cmd = "MODE=debug demo --password private-pass --target src";
+	const text = "MODE=debug demo --password 〔内容已遮盖〕 --target src";
+	const args = { cmd, env: { HOME: "/demo", API_KEY: "private-key" }, signature: "普通签名" };
+	write(thread, [header, event("task_started"),
+		{ type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "c", arguments: JSON.stringify(args) } },
+		{ type: "response_item", payload: { type: "function_call_output", call_id: "c", output: "首行\ntoken=private-token\n末行" } },
+		event("item_completed", { item: { type: "CommandExecution", id: "cmd", command: ["demo", "--password", "private-pass", "src"] } }),
+		{ type: "response_item", payload: { type: "message", role: "assistant", id: "a", content: cmd } },
+		event("item_completed", { item: { type: "AgentMessage", id: "a", content: cmd.replace("private-pass", "private-other") } }),
+		event("task_complete")]);
+	const { trace, sessions } = await readDecoder(plugin, root);
+	assert.equal(sessions[0]?.title, "检查 password=〔内容已遮盖〕 的配置");
+	const call = trace.entities.find(row => row.kind === "tool")!;
+	assert.deepEqual(call.attributes?.input, { cmd: text, env: { HOME: "/demo", API_KEY: "〔内容已遮盖〕" }, signature: "普通签名" });
+	assert.equal(call.attributes?.output, "首行\ntoken=〔内容已遮盖〕\n末行");
+	assert.equal(trace.entities.find(row => row.kind === "command")?.attributes?.command, "demo --password 〔内容已遮盖〕 src");
+	assert.deepEqual(trace.entities.filter(row => row.kind === "message.assistant").map(row => row.text), [text, text]);
+	assert.doesNotMatch(JSON.stringify(trace), /private-/);
 });
 
 test("双写顺序不影响已确认的阶段，重复标识与无标识短句不猜测最终答复", async t => {
@@ -441,6 +475,9 @@ function observed(hooks: {
 	/** 单个活动交付给宿主的时点 */
 	stage?: IPluginContext["stage"];
 
+	/** 打开入口时登记的图片及其原始证据 */
+	image?: IPluginContext["image"];
+
 	/** 每次实际打开物理日志时收到相对路径 */
 	read: (path: string) => void;
 
@@ -459,7 +496,7 @@ function observed(hooks: {
 		 */
 		async *open(ctx: IPluginContext, entry: IEntryPoint) {
 			for await (const batch of plugin.source!.open({
-				...ctx, stage: hooks.stage, signal: hooks.signal ?? ctx.signal,
+				...ctx, stage: hooks.stage, image: hooks.image, signal: hooks.signal ?? ctx.signal,
 				/**
 				 * 跟踪物理文件的读取顺序
 				 * @param path 正在打开的相对路径
@@ -476,6 +513,159 @@ function observed(hooks: {
 		},
 	} };
 }
+
+test("图片登记优先使用内嵌版本，纯图、多图及客户端先写时均沿用原消息", async t => {
+	const { root, write } = fixture(t);
+	const first = imagePair(1), second = imagePair(2), third = imagePair(3);
+
+	// 第一条消息按客户端先写的顺序保存两图，第二条仅有图片，第三条缺少模型侧副本
+	const file = "D:\\demo\\hidden-second.png";
+	first.completed.payload.item.content.push({ type: "local_image", path: file });
+	first.response.payload.content.push({ type: "input_text", text: '<image name=[Image #2] path="' + file + '">' },
+		{ type: "input_image", image_url: "data:image/png;base64,hidden-second" }, { type: "input_text", text: "</image>" });
+	first.response.payload.internal_chat_message_metadata_passthrough.content_item_kinds.push("user.text", "user.image", "user.text");
+	second.completed.payload.item.content.shift();
+	second.response.payload.content.shift();
+	second.response.payload.internal_chat_message_metadata_passthrough.content_item_kinds.shift();
+	write(thread, [header, event("task_started"), first.completed, first.response, second.response, second.completed,
+		third.completed, event("task_complete")], 0, true);
+
+	const seen: unknown[] = [];
+	const { trace } = await readDecoder(observed({
+		read: () => {}, batch: () => {},
+		image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
+	}), root);
+	const users = trace.entities.filter(row => row.kind === "message.user");
+	assert.deepEqual(users.map(row => row.evidence.map(ref => ref.line)), [[3, 4], [5, 6], [7]]);
+	assert.deepEqual(seen, [
+		[users[0]!.id, 4, "data:image/png;base64,hidden-bytes", undefined],
+		[users[0]!.id, 4, "data:image/png;base64,hidden-second", undefined],
+		[users[1]!.id, 5, "data:image/png;base64,hidden-bytes", undefined],
+		[users[2]!.id, 7, third.completed.payload.item.content[1]!.path, "file"]
+	]);
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-|data:image|Image #/);
+});
+
+test("保留用户正文中的附件说明，工具回执与生图结果不额外公开图片载荷和路径", async t => {
+	const { root, write } = fixture(t);
+	const file = "D:\\demo\\hidden-image.png";
+	const image = { type: "input_image", image_url: "data:image/png;base64,hidden-bytes" };
+
+	// 正文自带的图片文件名和路径应原样展示，生图记录中的独立保存路径仍只用于读图
+	const preamble = "# Files mentioned by the user:\n\n## screenshot.png: D:/demo/screenshot.png\nImage attachment: true\n\n# My request:\n检查图片";
+	write(thread, [header, event("task_started"),
+		{ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: preamble }, image] } },
+		{ type: "response_item", payload: { type: "function_call", name: "read", call_id: "call", arguments: "{}" } },
+		{ type: "response_item", payload: { type: "function_call_output", call_id: "call", output: [
+			{ type: "input_text", text: "已读取" }, image, { type: "input_image", image_url: "https://hidden-example.invalid/x.png" }
+		] } },
+		event("item_completed", { item: { type: "ImageGeneration", id: "i1", saved_path: file } }),
+		{ type: "response_item", payload: { type: "image_generation_call", id: "i1", status: "completed", result: "hidden-generation" } },
+		event("item_completed", { item: { type: "ImageGeneration", id: "i2", saved_path: file } }),
+		event("item_completed", { item: { type: "McpToolCall", id: "mcp", result: { Ok: { content: [{ type: "image", data: "hidden-mcp" }] } } } }),
+		{ type: "response_item", payload: { type: "message", role: "assistant", content: [image] } },
+		event("task_complete")]);
+	const seen: unknown[] = [];
+	const { trace } = await readDecoder(observed({
+		read: () => {}, batch: () => {},
+		image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
+	}), root);
+	assert.deepEqual(seen, [
+		[thread + "/2", 3, image.image_url, undefined],
+		[thread + "/4", 5, image.image_url, undefined],
+		[thread + "/4", 5, undefined, undefined],
+		[thread + "/6", 7, "hidden-generation", undefined],
+		[thread + "/7", 8, file, "file"],
+		[thread + "/8", 9, "hidden-mcp", undefined],
+		[thread + "/9", 10, image.image_url, undefined]
+	]);
+	assert.equal(trace.entities.filter(row => row.kind === "message.assistant").length, 3);
+	assert.equal(trace.entities.find(row => row.kind === "message.user")!.text, preamble);
+	assert.equal(trace.entities.find(row => row.kind === "tool.result")!.attributes?.output, "已读取");
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-|data:image/);
+});
+
+test("JSON 字符串形式的图片回执先剥离载荷再暂存，普通 JSON 和终端文本保持原样", async t => {
+	const { root, write } = fixture(t);
+	const file = "D:\\demo\\hidden-capture.png";
+	const data = "iVBORw0KGgoA" + "A".repeat(500_000);
+	const plain = '{ "content": [{ "type": "text", "text": "image" }] }';
+	const terminal = '打印示例 [{"type":"local_image","path":"C:/example.png"}]';
+
+	// 同一图同时在 MCP 结果和序列化模型回执中出现，超长原值只交给私有定位服务
+	const image = { type: "output_image", data };
+	write(thread, [header, event("task_started"),
+		event("item_completed", { item: { type: "McpToolCall", id: "mcp", call_id: "c1", result: { content: [image] } } }),
+		{ type: "response_item", payload: { type: "function_call_output", call_id: "c1",
+			output: JSON.stringify([{ type: "text", text: "完成" }, image]) } },
+		{ type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c2",
+			output: JSON.stringify({ content: [{ type: "local_image", path: file }, { type: "image_generation_call", result: "hidden-generated" }] }) } },
+		{ type: "response_item", payload: { type: "function_call_output", call_id: "c3",
+			output: JSON.stringify({ role: "system", content: [image] }) } },
+		{ type: "response_item", payload: { type: "function_call_output", call_id: "c4", output: plain } },
+		{ type: "response_item", payload: { type: "function_call_output", call_id: "c5", output: terminal } },
+		event("task_complete")]);
+	const seen: unknown[] = [];
+	const excluded = /hidden-|A{256}/;
+	const { trace } = await readDecoder(observed({
+		read: () => {}, batch: () => {},
+		stage: entity => assert.doesNotMatch(JSON.stringify(entity), excluded),
+		image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
+	}), root);
+	assert.deepEqual(seen, [
+		[thread + "/3", 4, data, undefined],
+		[thread + "/4", 5, file, "file"],
+		[thread + "/4", 5, "hidden-generated", undefined]
+	]);
+	assert.deepEqual(trace.entities.filter(row => row.kind === "tool.result").map(row => row.attributes?.output),
+		["完成", undefined, undefined, plain, terminal]);
+	assert.doesNotMatch(JSON.stringify(trace), excluded);
+});
+
+test("同轮 MCP 执行与回执的整组图片一致时仅登记回执，同一工具返回的其他图片仍可见", async t => {
+	const { root, write } = fixture(t);
+	const item = { type: "McpToolCall", id: "mcp", call_id: "c1", result: { content: [{ type: "image", data: "hidden-mcp" }] } };
+	write(thread, [header, event("task_started"), event("item_completed", { item }),
+		{ type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: [
+			{ type: "input_image", image_url: "data:image/png;base64,hidden-mcp" }
+		] } },
+		event("item_completed", { item: { ...item, id: "other", result: { content: [{ type: "image", data: "hidden-different" }] } } }),
+		event("task_complete")]);
+	const seen: unknown[] = [];
+	const { trace } = await readDecoder(observed({
+		read: () => {}, batch: () => {},
+		image: (id, ref, value) => seen.push([id, ref.line, value])
+	}), root);
+	assert.deepEqual(seen, [[thread + "/3", 4, "data:image/png;base64,hidden-mcp"], [thread + "/4", 5, "hidden-different"]]);
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-|data:image/);
+});
+
+test("模型侧缺图时只回退到已配对的本机附件，内部来源和伪装成图片的正文不能登记原值", async t => {
+	const { root, write } = fixture(t);
+	const first = imagePair(1), second = imagePair(2);
+	for (const pair of [first, second]) {
+		const block = pair.response.payload.content[2]!;
+		if ("image_url" in block) block.image_url = "";
+	}
+	const image = { type: "input_image", image_url: "data:image/png;base64,hidden-image" };
+	write(thread, [header, event("task_started"), first.response, first.completed, second.completed, second.response,
+		{ type: "response_item", payload: { type: "message", role: "user", content: [image],
+			internal_chat_message_metadata_passthrough: { content_item_kinds: ["developer.image"] } } },
+		{ type: "response_item", payload: { type: "message", role: "assistant", content: [{ ...image, isHidden: true }] } },
+		{ type: "response_item", payload: { type: "message", role: "user", content: [{ ...image, type: "input_text", text: "<image>" }] } },
+		event("task_complete")]);
+	const seen: unknown[] = [];
+	const { trace } = await readDecoder(observed({
+		read: () => {}, batch: () => {},
+		image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
+	}), root);
+	assert.deepEqual(seen, [
+		[thread + "/2", 4, first.completed.payload.item.content[1]!.path, "file"],
+		[thread + "/4", 5, second.completed.payload.item.content[1]!.path, "file"],
+		[thread + "/8", 9, undefined, undefined]
+	]);
+	assert.doesNotMatch(JSON.stringify(trace), /hidden-|data:image/);
+});
 
 test("M3 跨批次核对迟到的重复键，父级交付后读取子代理并保留长输出及原始定位", async t => {
 	const { root, write } = fixture(t);

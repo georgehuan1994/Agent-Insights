@@ -1,6 +1,7 @@
 import { indexed, localized, phrase } from "./translations.js";
 import type { IEntity, IEntryPoint, IEvidenceRef, IPluginContext, ISourceLine, ITraceBatch } from "@agent-insights/sdk";
 import { argumentsOf, describe, visible } from "./sdk-display.js";
+import { privateImage, rememberAsset, sdkImages, type ISdkImages } from "./images.js";
 
 /** 一份 SDK 日志还原的活动、关系和证据 */
 type TTrace = Required<ITraceBatch>;
@@ -52,13 +53,11 @@ function tokens(value: unknown): number | undefined {
 }
 
 /**
- * 仅发布已解释的字段，保留原始行号和偏移，排除系统指令、附件和私有推理
+ * 保留原始记录中的补充字段和物理位置，避免用活动摘要替换证据
  * @param line 当前物理行
- * @param fields 该事件允许展示的业务字段
  */
-function evidence(line: ISourceLine, fields: Record<string, unknown>): IEvidenceRef {
-	const { id, type, timestamp, occurredAt, agentId } = line.value as IEvent;
-	const raw = JSON.stringify({ id, type, timestamp: string(timestamp), occurredAt: string(occurredAt), agentId: string(agentId), data: fields });
+function evidence(line: ISourceLine): IEvidenceRef {
+	const raw = JSON.stringify(argumentsOf(line.value));
 	return { ...line.ref, projected: true, raw, masked: raw.includes("〔内容已遮盖〕") || undefined };
 }
 
@@ -144,6 +143,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 	const turns = new Map<string, IEntity>();
 	const agents = new Map<string, IEntity>();
 	const pending = new Map<string, IEntity | null>();
+	const images: ISdkImages = { assets: new Map(), deferred: [] };
 	let model: string | undefined;
 	let verified = false;
 
@@ -190,6 +190,8 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 
 		// parentId 表示事件日志的前驱，各代理的对话和执行归属单独维护
 		const { id, type, data } = event;
+		const image = ctx.image && !privateImage(event) && !privateImage(data) ? ctx.image : undefined;
+		if (image && type === "session.binary_asset") rememberAsset(images.assets, data, location);
 		const start = time(event.occurredAt) ?? time(event.timestamp);
 		const caller = string(data.parentToolCallId);
 		const agentId = string(event.agentId);
@@ -214,7 +216,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 			// 消息正文单独渲染，避免再将全文复制到属性表和检索字段
 			const { content, ...attributes } = fields;
 			const item: IEntity = { id, type: "event", kind, ...(typeof title === "string" ? { title } : title), sequence: line.ref.line!, start, actor,
-				text: string(content), attributes: { sourceType: type, eventId: id, agentId, parentToolCallId: caller, ...attributes }, evidence: [evidence(line, fields)] };
+				text: string(content), attributes: { sourceType: type, eventId: id, agentId, parentToolCallId: caller, ...attributes }, evidence: [evidence(line)] };
 			trace.entities.push(item);
 			if (owner) trace.relations.push({ from: owner.id, to: id, kind: "contains", confidence: "confirmed" });
 			return item;
@@ -264,6 +266,9 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 			const item = add("message.user", localized("title", "user"), { content: visible(data.content), messageId: string(data.messageId),
 				delivery: string(data.delivery) }, steering ? parent : agents.get(actor));
 			item.actor = "user";
+
+			// SDK 通过来源字段标记技能自动注入的隐藏输入
+			if (!string(data.source)?.startsWith("skill-")) sdkImages(image, images, item.id, location, data);
 			actors.set("user", "用户");
 			if (!steering) {
 				users.set(actor, item);
@@ -285,7 +290,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 		}
 		if (type === "assistant.turn_end") {
 			if (turn && turnId === turn.attributes?.turnId) {
-				finish(trace, turn, start, turn.outcome === "pending" ? "success" : turn.outcome, event, evidence(line, { turnId }));
+				finish(trace, turn, start, turn.outcome === "pending" ? "success" : turn.outcome, event, evidence(line));
 				turns.delete(actor);
 			} else {
 				// 轮次号不匹配时，不能挂到碰巧仍在进行中的另一轮
@@ -310,7 +315,10 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 			const text = usage ? undefined : visible(data.content);
 			const requests = !usage && Array.isArray(data.toolRequests) ? data.toolRequests.map(tool => ({
 				name: visible(tool?.name), toolCallId: string(tool?.toolCallId), arguments: argumentsOf(tool?.arguments) })) : undefined;
-			const item = add(text ? "message.assistant" : "model", text ? "Copilot" : localized("title", usage ? "modelUsage" : requests?.length ? "requestedTools" : "modelResponse"),
+
+			// 纯图片答复也保留一条助手发言，避免归入折叠的模型活动
+			const message = !usage && sdkImages(image, images, id, location, data) || text;
+			const item = add(message ? "message.assistant" : "model", message ? "Copilot" : localized("title", usage ? "modelUsage" : requests?.length ? "requestedTools" : "modelResponse"),
 				{ content: text, toolRequests: requests, model: visible(data.model), messageId: string(data.messageId),
 					apiCallId: string(data.apiCallId), inputTokens: tokens(data.inputTokens), outputTokens: tokens(data.outputTokens),
 					cacheReadTokens: tokens(data.cacheReadTokens) }, parent);
@@ -331,11 +339,11 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 		const permission = type === "permission.requested" || type === "permission.completed";
 		const agent = type === "subagent.started" || type === "subagent.completed" || type === "subagent.failed";
 		if (!permission && !agent && type !== "tool.execution_start" && type !== "tool.execution_complete") {
-			// 未核实的事件只保留协议名及原始位置，不读取同名业务字段或推断执行关系
+			// 未核实的事件仅在证据中展示原始字段，不能从同名参数推断工具执行关系
 			const sourceType = /^[a-z][\w.:-]{0,127}$/i.test(type) ? type : undefined;
 			trace.entities.push({ id, kind: "copilot.record", type: "observation", ...localized("title", "unknownSdkEvent"),
 				sequence: line.ref.line!, attributes: { sourceType, ...localized("explanation", "onlyTheRecognizedTypeAndLog") },
-				evidence: [{ ...location, projected: true, raw: JSON.stringify({ type: sourceType }) }] });
+				evidence: [evidence(line)] });
 			continue;
 		}
 		const key = permission ? requestId : toolCallId;
@@ -405,7 +413,7 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 			: { toolCallId, cancelled, success: typeof data.success === "boolean" ? data.success : undefined,
 				result: data.result && { content, detailedContent }, error: data.error && { message: error, code: errorCode },
 				shellExecution: data.shellExecution && { exitCode }, fileEdits };
-		const ref = evidence(line, fields);
+		const ref = evidence(line);
 		let item = pending.get(token);
 
 		// 兼容只写派发调用标识的旧记录，两端都给出代理标识时必须一致
@@ -424,8 +432,14 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 		item.text = [error, detailedContent ?? content].filter(Boolean).join("\n") || undefined;
 		Object.assign(item.attributes!, { decision, exitCode, fileEdits, errorCode, cancelled });
 		if (permission) item.attributes!.toolCallId ??= toolCallId;
-		if (type === "tool.execution_complete") recordEdits(trace, files, item, fileEdits, ref);
+		if (type === "tool.execution_complete") {
+			recordEdits(trace, files, item, fileEdits, ref);
+			if (data.result) sdkImages(image, images, item.id, location, data.result, true);
+		}
 	}
+
+	// 资产可能晚于使用它的消息写入，读取完整事件流后再逐条登记
+	for (const publish of images.deferred) publish();
 
 	// 先核对完整区间及冷恢复边界，最后生成活动摘要和用途说明
 	for (const item of trace.entities) describe(item);

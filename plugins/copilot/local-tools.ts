@@ -83,13 +83,13 @@ function masked(value: unknown): boolean {
 }
 
 /**
- * 仅提取补丁协议中的原生文件头，忽略普通上下文、增删行和被遮盖的正文
+ * 仅提取补丁协议中的原生文件头，其他修改行中的敏感值不影响目标文件识别
  * @param patch 工具输入中的完整补丁
  */
 export function patchTargets(patch: unknown) {
-	if (typeof patch !== "string" || masked(patch) || !/^\*\*\* Begin Patch\r?\n/.test(patch)) return [];
+	if (typeof patch !== "string" || !/^\*\*\* Begin Patch\r?\n/.test(patch)) return [];
 	const headers = patch.matchAll(/^\*\*\* (?:(?:Add|Delete|Update) File|Move to): ([^\r\n]+)\r?$/gm);
-	const values = Array.from(headers, match => resource(match[1])).filter((item): item is string => !!item);
+	const values = Array.from(headers, match => resource(match[1])).filter((item): item is string => !!item && !masked(item));
 	return [...new Set(values)];
 }
 

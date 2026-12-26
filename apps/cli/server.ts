@@ -7,12 +7,13 @@ import { type ManagementService, message } from "./management.js";
 import { languageLimit } from "./settings.js";
 import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
 import { Workspace } from "../../packages/engine/workspace.js";
+import { ImageError } from "../../packages/engine/images.js";
 import { BuildError } from "../../packages/engine/process.js";
 import { operationPage } from "../../packages/engine/operation-query.js";
 import { statistics } from "../../packages/engine/statistics.js";
 import { operationOptions, workbenchQuery } from "../../packages/engine/workbench-query.js";
 
-const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; ";
+const policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; ";
 const language = new AsyncLocalStorage<ReturnType<typeof localeContext>>();
 setLocaleProvider(() => language.getStore());
 
@@ -102,6 +103,9 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse, v
 
 /** 启动时确定的代理来源和管理能力，演示模式不提供写接口 */
 interface IServerOptions {
+	/** 启动服务时由主机用户额外授权的图片目录 */
+	imageRoots?: readonly string[];
+
 	/** 是否仅加载随包合成会话 */
 	demo?: boolean;
 
@@ -159,6 +163,42 @@ function allowedOrigin(req: IncomingMessage, external?: string) {
  */
 export function server(workspace: Workspace, options: IServerOptions = {}) {
 	const { service } = options;
+	let imageReaders = 0;
+
+	/**
+	 * 只向同源工作台返回已登记的原图，图片读取失败不暴露主机文件信息
+	 * @param params 快照、实体、图片序号和可选的预览版本
+	 * @param res 当前图片响应
+	 */
+	async function image(params: URLSearchParams, res: ServerResponse) {
+		const index = params.get("index");
+		if (!index || !/^(0|[1-9]\d{0,8})$/.test(index)
+			|| [...params.keys()].some(key => !["snapshot", "entity", "index", "version"].includes(key))) {
+			return res.writeHead(400).end();
+		}
+		if (options.demo) return res.writeHead(404).end();
+		if (imageReaders >= 8) return res.writeHead(429).end();
+		const controller = new AbortController();
+		res.once("close", () => controller.abort());
+		imageReaders++;
+		try {
+			const result = await workspace.image(params.get("snapshot") ?? "", params.get("entity") ?? "", Number(index),
+				options.imageRoots ?? [], controller.signal);
+
+			// 已缓存的预览被逐出后，仅允许放大相同版本的原图
+			if (params.has("version") && params.get("version") !== result.version) throw new ImageError(409);
+			res.writeHead(200, { "Content-Type": result.type, "Content-Length": result.bytes.length,
+				"X-Image-Source": result.source, "X-Image-Version": result.version });
+			res.end(result.bytes);
+		} catch (error) {
+			if (res.destroyed) return;
+			const status = error instanceof ImageError ? error.status : 404;
+			res.writeHead(status).end(JSON.stringify({ code: "image." + status }));
+		} finally {
+			imageReaders--;
+		}
+	}
+
 	const app = createServer((req, res) => {
 		const selected = req.headers["x-agent-insights-language"];
 		if (typeof selected === "string" && selected.length <= 64) return language.run(localeContext(selected), handle, req, res);
@@ -186,6 +226,7 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 			if (req.headers["x-agent-insights"] !== "1") return res.writeHead(403).end();
 			res.setHeader("Content-Type", "application/json; charset=utf-8");
 			const route = url.pathname.slice(5);
+			if (!write && route === "image") return await image(url.searchParams, res);
 			let data: unknown;
 			if (write && (route === "statistics" || route === "events") && url.searchParams.get("workbench") === "1") {
 				// 大量行号通过同源请求体传输，只允许严格递增的非负位置，不在服务端持久化

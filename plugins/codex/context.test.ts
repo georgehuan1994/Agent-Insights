@@ -95,13 +95,13 @@ test("开发者消息按块保留指令正文，列表摘要仍按来源说明�
 		internal_chat_message_metadata_passthrough: { content_item_kinds: ["ghp_" + "x".repeat(30)] }
 	}, "developer");
 	assert.equal(fallback.contexts[0]?.title, "开发者指令");
-	assert.equal(fallback.contexts[0]?.text, "检查配置\n〔内容已遮盖〕\n汇总结果");
+	assert.equal(fallback.contexts[0]?.text, "检查配置\nsecret=〔内容已遮盖〕\n汇总结果");
 	assert.equal(fallback.contexts[0]?.masked, true);
 	assert.doesNotMatch(JSON.stringify([mixed, fallback]), /hidden-|ghp_/);
 });
 
 test("指令缺少正文时区分空文本和非文本块，不把附件或推理内容当成开发者指令", () => {
-	// 即使消息角色相同或内容块带指令标记，也只能从文本类型读取正文
+	// 即使角色相同，附件和推理的明文也保留在独立上下文中
 	const parts = messageParts({
 		content: [
 			{ type: "input_text", text: "" }, { type: "thinking", text: "hidden-reasoning" },
@@ -112,6 +112,7 @@ test("指令缺少正文时区分空文本和非文本块，不把附件或推�
 		}
 	}, "developer");
 	assert.equal(parts.contexts[0]?.preview, "未记录指令正文");
-	assert.ok(parts.contexts.slice(1).every(row => row.masked && !row.text));
-	assert.doesNotMatch(JSON.stringify(parts), /hidden-/);
+	assert.deepEqual(parts.contexts.slice(1).map(row => row.text), ["hidden-reasoning", "hidden-attachment", "hidden-thinking"]);
+	assert.ok(parts.contexts.slice(1).every(row => row.title === "非指令上下文" && !row.masked));
+	assert.equal(parts.body, "");
 });

@@ -98,7 +98,8 @@ test("排队终态、运行快照和命令启动各有证据，后台失败不�
 	assert.equal(snapshot.attributes?.taskStatus, "running");
 	assert.equal(snapshot.outcome, undefined);
 	assert.deepEqual(trace.relations.filter(r => r.kind === "references" && r.to === call.id).map(r => r.from), [snapshot.id, notice.id]);
-	assert.doesNotMatch(JSON.stringify(trace), /private-|<task-notification>/);
+	assert.match(notice.evidence[0]!.raw!, /private-content/);
+	assert.doesNotMatch(JSON.stringify(call.attributes), /private-content|<task-notification>/);
 });
 
 test("代理重复通知仅采用完整标识作为终态依据，保留两次通知和代理委派关系", async t => {
@@ -116,7 +117,7 @@ test("代理重复通知仅采用完整标识作为终态依据，保留两次�
 	assert.equal(trace.relations.filter(link => link.kind === "references" && link.to === agent.id).length, 2);
 	assert.deepEqual(call.evidence.map(ref => ref.line), [1, 2, 4]);
 	assert.equal(trace.entities.filter(item => item.kind === "turn").length, 1);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.ok(notices.every(item => item.kind === "context" && item.text?.includes("private-summary")));
 });
 
 test("子流纯文本启动提示必须同时核对来源、调用标识、任务标识和完整地址", async t => {
@@ -134,7 +135,9 @@ test("子流纯文本启动提示必须同时核对来源、调用标识、任�
 	assert.equal(trace.entities.find(item => item.kind === "agent")?.outcome, "cancelled");
 	assert.equal(trace.entities.find(item => item.title === "Agent")?.outcome, "cancelled");
 	assert.equal(trace.entities.filter(item => item.attributes?.taskStatus === "failed").length, 0);
-	assert.doesNotMatch(JSON.stringify(trace.entities.filter(item => item.kind === "context")), /private-|other/);
+	const notices = trace.entities.filter(item => item.kind === "context");
+	assert.ok(notices.some(item => item.text?.includes("/other/")));
+	assert.ok(notices.some(item => item.text?.includes("/private-dir/")));
 });
 
 test("转发内容、伪造来源、重复标签和矛盾标识不得改变后台任务", async t => {

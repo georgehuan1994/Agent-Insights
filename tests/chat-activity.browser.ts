@@ -1,4 +1,6 @@
 import { strict as assert } from "node:assert";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { launchBrowser } from "./browser.js";
 import { createActivitySession } from "./fixtures/activity.js";
@@ -79,4 +81,71 @@ test("对话合并逆序回执，按原始 ID 跳转并按需展开辅助记录�
 	assert.equal(await reads.locator('.operation-result[data-search="hit"]').count(), 2);
 	assert.equal(await reads.locator(".match-excerpt").count(), 0);
 	assert.deepEqual(errors, []);
+});
+
+test("正文和命令只遮盖凭据值，展开、复制、证据和搜索保留上下文", { timeout: 35_000 }, async t => {
+	const { url, root } = await managedServer(t);
+	const project = join(root, "claude", "projects", "D--demo");
+	mkdirSync(project, { recursive: true });
+
+	// 命令刻意短于列表预览上限，展开后仍要保留命令内的连续空格
+	const sessionId = "123e4567-e89b-42d3-a456-426614174057";
+	const question = "检查 api_key=fixture-body 之后的 public-question 配置";
+	const command = "example-cli  password=fixture-command  --mode public-request";
+	const output = "received secret=fixture-result status=public-result";
+	const rows = [
+		{ type: "user", uuid: "question", message: { content: question } },
+		{ type: "assistant", uuid: "call", message: { id: "call", content: [
+			{ type: "tool_use", name: "Bash", id: "check", input: { command, description: "保留普通选项" } }
+		] } },
+		{ type: "user", uuid: "reply", sourceToolAssistantUUID: "call", toolUseResult: { stdout: output, exitCode: 0 },
+			message: { content: [{ type: "tool_result", tool_use_id: "check", content: output }] } }
+	];
+	writeFileSync(join(project, sessionId + ".jsonl"), rows.map(row => JSON.stringify({ sessionId, ...row })).join("\n") + "\n");
+	const browser = await launchBrowser(t);
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1720, height: 1100 } });
+	page.setDefaultTimeout(8000);
+	await page.request.get(url + "api/catalog?refresh=1", { headers: { "x-agent-insights": "1" } });
+	await page.goto(url);
+
+	// 只拦截测试页内的复制，比较每处完整可见文字，不修改系统剪贴板
+	await page.evaluate(() => {
+		navigator.clipboard.writeText = async text => sessionStorage.setItem("copy", text);
+	});
+	const chat = page.locator("#events");
+	const detail = page.locator("#detail");
+	const body = question.replace("fixture-body", "〔内容已遮盖〕");
+	const visible = command.replace("fixture-command", "〔内容已遮盖〕");
+	const hidden = /fixture-(?:body|command|result)/;
+	await chat.locator(".message.user").filter({ hasText: body }).click();
+	await detail.getByRole("button", { name: "复制正文", exact: true }).click();
+	assert.equal(await page.evaluate(() => sessionStorage.getItem("copy")), body);
+
+	// 命令预览、原文、复制和证据都应保留凭据后的选项
+	await chat.locator(".process-toggle").last().click();
+	const operation = chat.locator(".operation").filter({ hasText: "public-request" });
+	await operation.locator(".expand-command").click();
+	await page.waitForFunction(expected => document.querySelector("#events .command-body code")?.textContent === expected, visible);
+	await operation.locator(".operation-title").click();
+	await detail.getByRole("button", { name: "查看command原文", exact: true }).click();
+	assert.equal(await detail.locator("pre.raw-value").textContent(), visible);
+	await detail.getByRole("button", { name: "复制command", exact: true }).click();
+	assert.equal(await page.evaluate(() => sessionStorage.getItem("copy")), visible);
+	await page.getByRole("tab", { name: "证据", exact: true }).click();
+	await detail.locator(".proof").filter({ hasText: "public-request" }).waitFor();
+	await detail.getByRole("button", { name: "复制证据正文" }).click();
+	const evidence = await page.evaluate(() => sessionStorage.getItem("copy"));
+	assert.ok(evidence && evidence.includes(visible));
+	assert.doesNotMatch(evidence, hidden);
+	assert.doesNotMatch(await page.locator("body").textContent() ?? "", hidden);
+
+	// 已遮盖值不能反向检索，但同一字段末尾的普通文字仍可命中
+	const query = page.locator("#query");
+	const count = page.locator(".match-count");
+	for (const [publicTerm, secret] of [["public-question", "fixture-body"], ["public-request", "fixture-command"], ["public-result", "fixture-result"]] as const) {
+		await query.fill(publicTerm);
+		await chat.locator("mark").filter({ hasText: publicTerm }).first().waitFor();
+		await query.fill(secret);
+		await count.filter({ hasText: /^0$/ }).waitFor();
+	}
 });

@@ -1,9 +1,10 @@
 import { extendExplanation, indexed, localized, localizePreview, phrase, translations } from "./translations.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
+import type { IEntity, IPluginContext, ITraceBatch } from "@agent-insights/sdk";
 import { resource } from "./edits.js";
 import { connectFragments } from "./fragments.js";
+import { imageAttachment, localImages, privateImage, publishImages, type TLocalImages } from "./images.js";
 import { historyEvents, requestEvents, retryEvent } from "./local-history.js";
 import { describePart } from "./local-parts.js";
 import { pairTools, type IRequestTools } from "./local-pairing.js";
@@ -34,7 +35,7 @@ function index(map: TCandidates, value: unknown, entity: IEntity): void {
 const privateParts = new Set(["thinking", "redacted_thinking", "reasoning", "image", "input_image", "document", "attachment", "base64", "draft"]);
 
 /**
- * 独立核对工作台角色和两种内容标记，外层标记优先于内层可见字符串
+ * 区分主线发言和附属内容，不能把系统提示、草稿或思考片段拼入助手回答
  * @param value 待提取正文的工作台容器
  */
 function protectedPart(value: any): boolean {
@@ -43,7 +44,7 @@ function protectedPart(value: any): boolean {
 }
 
 /**
- * 读取可见的 Markdown 正文，忽略思考、信任设置和未提交草稿
+ * 读取主线消息中的 Markdown 正文，附属片段在独立活动中保留
  * @param value Markdown 对象或普通字符串
  * @returns 文字内容，无法识别时返回 undefined
  */
@@ -178,7 +179,7 @@ function location(value: any) {
  */
 function contextFields(item: TRecordData, attachment: boolean) {
 	// 图片只发布附件类别和粘贴标记，不传入原图、文件地址或剪贴板内容
-	if (attachment && item.kind === "image") {
+	if (attachment && imageAttachment(item)) {
 		return { materialKind: "image", sourceType: "variableData.variables", ...localized("displayName", "imageAttachment"),
 			name: undefined, isPasted: typeof item.isPasted === "boolean" ? item.isPasted : undefined,
 			...localized("explanation", "theRequestIncludesAnImageOnly"), masked: true };
@@ -190,12 +191,13 @@ function contextFields(item: TRecordData, attachment: boolean) {
 	const status = item.options?.status?.kind;
 	const availability = Number.isInteger(status) ? ([undefined, "complete2", "partial", "omitted"] as const)[status] : undefined;
 
-	// 粘贴文本、图片和提示文件可能内嵌全文，只允许已确认的地址结构或文件地址字符串
+	// 粘贴文本即使以文件协议开头也保留为文本，不将其当作文件目标
 	const address = typeof value === "string" ? /^(?:file|vscode-remote):\/\//i.test(value) ? value : undefined :
 		value?.uri || typeof value?.path === "string" ? value : undefined;
 	const fields = location(address);
 	return {
 		materialKind: visible(item.kind), name, ...fields, automaticallyAdded: item.automaticallyAdded,
+		value: attachment && !file ? protectToolData(item.value) : undefined,
 		sourceType: attachment ? "variableData.variables" : "contentReferences",
 		...localized("displayName", attachment ? fields.range ? "attachmentSelection" : "inputAttachment" : "responseReference"),
 		...localized("explanation", attachment ? "onlyVerifiableNamesResourceAddressesAnd"
@@ -213,9 +215,10 @@ function contextFields(item: TRecordData, attachment: boolean) {
  * @param request 请求字段
  * @param row 从 0 开始的请求下标
  * @param turn 所属交互
+ * @param images 可见的响应图片，保留到卡片与模型回执配对结束
  * @returns 按工具调用标识归组的卡片，重复标识保留所有候选
  */
-function response(trace: TTrace, log: Replay, request: TRecordData, row: number, turn: IEntity): TCandidates {
+function response(trace: TTrace, log: Replay, request: TRecordData, row: number, turn: IEntity, images?: TLocalImages): TCandidates {
 	const calls: TCandidates = new Map();
 	const parts: IEntity[] = [];
 	for (const [position, raw] of list(request.response).entries()) {
@@ -231,6 +234,15 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 			attributes: attrs,
 		};
 		switch (category) {
+			case "image":
+				// 独立图片片段没有正文，保留助手消息入口，隐藏的片段仍只占用原始位置
+				attrs.masked = true;
+				if (images && !privateImage(part)) {
+					entity.type = "event";
+					entity.kind = "message.assistant";
+					entity.title = "Copilot";
+				}
+				break;
 			case "toolInvocationSerialized":
 				card(entity, part);
 				index(calls, part.toolCallId, entity);
@@ -240,11 +252,12 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				break;
 			case "markdown":
 			case "markdownContent": {
-				// 先核对外层权限，不能借由 content 回退绕开隐藏标记或产生空白发言
-				const text = protectedPart(part) ? undefined : markdown(raw) ?? markdown(part.content);
+				// 角色不同的附属记录仍可核对原始内容，但不归入助手发言
+				const auxiliary = protectedPart(part) || protectedPart(part.content);
+				const text = auxiliary ? undefined : markdown(raw) ?? markdown(part.content);
 				if (!text?.trim()) {
-					attrs.masked = protectedPart(part) || protectedPart(part.content);
-					Object.assign(attrs, localized("displayName", attrs.masked ? "protectedResponseFragment" : "emptyResponseFragment"));
+					if (auxiliary) attrs.fragment = protectToolData(raw);
+					Object.assign(attrs, localized("displayName", auxiliary ? "protectedResponseFragment" : "emptyResponseFragment"));
 					Object.assign(attrs, localized("explanation", "noVisibleTextOnlyTheResponse"));
 					break;
 				}
@@ -261,9 +274,13 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				attrs.track = "event";
 				break;
 			case "thinking":
+			case "reasoning":
+			case "redacted_thinking":
 				Object.assign(attrs, localized("displayName", "thinkingFragment"));
 				Object.assign(attrs, localized("explanation", "onlyTheFragmentPositionIsRetained"));
-				attrs.masked = true;
+				if (category !== "redacted_thinking") {
+					entity.text = visible(part.value) ?? visible(part.thinking) ?? visible(part.text) ?? visible(part.content);
+				}
 				break;
 			case "undoStop":
 				Object.assign(entity, localized("title", "undoBoundary"));
@@ -309,15 +326,12 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				Object.assign(entity, localized("title", "question"));
 				attrs.track = "event";
 				Object.assign(attrs, localized("explanation", "questionIdsAndAnswerCountsAre"));
-				if (protectedPart(part)) {
-					attrs.masked = true;
-					break;
-				}
-
-				// 只列出可见的问题，不读取自由输入、所选值和默认答案
+				// 分别展示原问题、候选项和实际答复，不把默认值当作已选值
 				const questions = list(part.questions);
 				const ids = new Set(questions.map(item => item?.id).filter(id => typeof id === "string" && id));
-				attrs.questions = questions.filter(item => !protectedPart(item)).map(item => markdown(item?.title) ?? markdown(item?.message)).filter(Boolean);
+				attrs.questions = questions.map(item => markdown(item?.title) ?? markdown(item?.message)).filter(Boolean);
+				attrs.questionDetails = protectToolData(part.questions);
+				attrs.answers = protectToolData(part.data);
 				if (Array.isArray(part.questions)) attrs.questionCount = questions.length;
 				if (typeof part.allowSkip === "boolean") attrs.allowSkip = part.allowSkip;
 				if (typeof part.isUsed === "boolean") attrs.isUsed = part.isUsed;
@@ -333,14 +347,13 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 			case "confirmation": {
 				// 继续执行的确认卡只报告请求的轮次上限，不能由按钮或使用标记推断实际选择
 				const limit = part.data?.copilotRequestedRoundLimit;
-				const roundLimit = Number.isSafeInteger(limit) && limit > 0 && !protectedPart(part) ? limit : undefined;
+				const roundLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
 				Object.assign(entity, localized("title", roundLimit !== undefined ? "requestContinuation" : "confirmAction"));
 				attrs.track = "event";
 				Object.assign(attrs, localized("explanation", "savedConfirmationPromptTheUsedFlag"));
-				if (protectedPart(part)) {
-					attrs.masked = true;
-					break;
-				}
+				attrs.buttons = protectToolData(part.buttons);
+				attrs.data = protectToolData(part.data);
+				attrs.message = protectToolData(part.message);
 				attrs.requestedRoundLimit = roundLimit;
 				if (Array.isArray(part.buttons)) attrs.buttonCount = part.buttons.length;
 				if (typeof part.isUsed === "boolean") attrs.isUsed = part.isUsed;
@@ -356,10 +369,11 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				break;
 		}
 
-		// 只保存展示所需的字段，思考片段保留位置并标记遮盖
-		entity.evidence = log.evidence(["requests", row, "response", position], {
-			...projected(attrs), text: entity.text, startedAt: entity.start, completedAt: entity.end,
-		});
+		// 资源引用沿用已解码核对的地址，其余片段保留源字段，便于检查未知响应和完整卡片
+		const keys = ["requests", row, "response", position];
+		localImages(images, log, id, keys, part, "response");
+		const reference = category === "inlineReference" || category === "codeblockUri";
+		entity.evidence = log.evidence(keys, reference ? projected(attrs) : raw);
 		if (attrs.masked) entity.evidence[0]!.masked = true;
 		trace.entities.push(entity);
 		parts.push(entity);
@@ -435,9 +449,10 @@ function duplicateSummary(legacy: unknown, current: unknown): boolean {
  * @param row 从 0 开始的请求下标
  * @param turn 所属交互
  * @param rounds 会话内轮次候选，用于跨请求摘要
+ * @param images 可见的模型回执图片，按完整调用标识登记
  * @returns 当前请求的模型提议，按工作台调用标识分组
  */
-function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, turn: IEntity, rounds: TCandidates): TCandidates {
+function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, turn: IEntity, rounds: TCandidates, images?: TLocalImages): TCandidates {
 	const root = ["requests", row, "result", "metadata"];
 	const results = record(metadata.toolCallResults);
 	const issued: TCandidates = new Map();
@@ -493,6 +508,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 				attributes: info, actor: turn.actor, previewMessages,
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
 			if (paired) {
+				localImages(images, log, proposal.id, [...root, "toolCallResults", full], record(result), "result");
 				proposal.attributes!.modelResultFrom = proposal.evidence.length;
 				proposal.evidence.push(...log.evidence([...root, "toolCallResults", full], { output }));
 			}
@@ -506,6 +522,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 	for (const [full, result] of Object.entries(results)) {
 		if (occurrences.get(full) === 1) continue;
 		const id = turn.id + "/result/" + fingerprint(full);
+		localImages(images, log, id, [...root, "toolCallResults", full], record(result), "result");
 		const output = toolOutput(result);
 		const isError = record(result).isError;
 		trace.entities.push({ id, kind: "copilot.modelResult", type: "event", ...localized("title", "toolResult"), actor: turn.actor,
@@ -547,11 +564,14 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 				.filter(Boolean).join(" · ") || translations.summaryLocationOnly.zh };
 		const id = turn.id + "/summary/" + (i < 0 ? "legacy" : i);
 		const ref = i < 0 ? [...root, "summary"] : [...root, "summaries", i];
+		const text = visible(typeof summary === "string" ? summary : summary.text);
+		const brief = !duplicate && !origin && summaryCount === undefined && !status ? text : undefined;
+		if (brief) attrs.preview = brief;
 		const entity: IEntity = { id, ...localized("title", "contextSummary"), type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
-			sequence: trace.entities.length, duration, evidence: log.evidence(ref, { ...fields, durationMs: duration }) };
-		localizePreview(entity, undefined, duplicate && phrase("possibleDuplicate"), origin && phrase(origin),
+			sequence: trace.entities.length, duration, text, evidence: log.evidence(ref, summary) };
+		localizePreview(entity, brief, duplicate && phrase("possibleDuplicate"), origin && phrase(origin),
 			summaryCount !== undefined ? phrase("summaryRounds", { count: summaryCount }) : undefined, status && phrase(status),
-			!duplicate && !origin && summaryCount === undefined && !status ? phrase("summaryLocationOnly") : undefined);
+			!text && !duplicate && !origin && summaryCount === undefined && !status ? phrase("summaryLocationOnly") : undefined);
 		trace.entities.push(entity);
 		if (signature) index(previous, signature, entity);
 		if (duplicate) trace.relations.push({ from: id, to: duplicate.id, kind: "references", confidence: "inferred" });
@@ -683,8 +703,10 @@ function mergeHistory(trace: TTrace, history: IEntity[]): void {
  * 从已还原状态生成交互、对话、上下文和模型活动
  * @param trace 待填充的追踪
  * @param log 唯一工作台快照
+ * @param image 宿主提供的可选图片登记服务
  */
-export function conversation(trace: TTrace, log: Replay): void {
+export function conversation(trace: TTrace, log: Replay, image?: IPluginContext["image"]): void {
+	const pending: TLocalImages | undefined = image ? new Map() : undefined;
 	const rounds: TCandidates = new Map();
 	const requests = new Map<number, IRequestTools>();
 	const actors = new Set<string>();
@@ -706,6 +728,7 @@ export function conversation(trace: TTrace, log: Replay): void {
 		const { requestId, responseId, responseTimestamp, modelId, modeInfo, isSystemInitiated, modelState, timeSpentWaiting,
 			promptTokens, completionTokens, lastCallCompletionTokens, cachedTokens, promptTokenDetails, outputBuffer, copilotCredits, modelTotals } = request;
 		const metadata = record(request.result?.metadata);
+		const images = !isSystemInitiated && !privateImage(request) ? pending : undefined;
 		const status = responseStatus(modelState?.value);
 		const attrs = { requestId, responseId, responseTimestamp, model: modelId, mode: modeInfo?.kind, isSystemInitiated,
 			state: modelState?.value, ...(status && localized("responseStatus", status)), timeSpentWaiting, promptTokens, completionTokens, lastCallCompletionTokens,
@@ -714,7 +737,7 @@ export function conversation(trace: TTrace, log: Replay): void {
 			preview: [isSystemInitiated ? "系统发起" : undefined, modelId, modeInfo?.kind, status && translations[status].zh].filter(Boolean).join(" · "),
 			outputBuffer, copilotCredits, modelTotals, latestModelCall: request.latestModelCall, usage: metadata.usage,
 			metadataPromptTokens: count(metadata.promptTokens), metadataCompletionTokens: count(metadata.completionTokens ?? metadata.outputTokens),
-			timings: request.result?.timings, error: request.result?.errorDetails };
+			timings: request.result?.timings, error: protectToolData(request.result?.errorDetails), confirmation: protectToolData(request.confirmation) };
 		const statuses = ["pending", "success", "cancelled", "failed", "pending"] as const;
 		const root = ["requests", row];
 		const input = markdown(request.message) ?? visible(list(request.message?.parts).map(markdown).join("")) ?? "";
@@ -734,7 +757,7 @@ export function conversation(trace: TTrace, log: Replay): void {
 			...localized("title", isSystemInitiated ? "systemInitiated" : "user"), text: input, start: turn.start, sequence: trace.entities.length,
 			attributes: { requestId, sourceType: "message", isSystemInitiated,
 				...localized("explanation", isSystemInitiated ? "theWorkbenchInitiatedThisRequestIt" : "userMessageSubmittedWithThisRequest") },
-			evidence: log.evidence([...root, "message"], { text: input }) });
+			evidence: log.evidence([...root, "message"], request.message) });
 		trace.relations.push({ from: id, to: user, kind: "contains", confidence: "confirmed" });
 		requestEvents(trace, log, row, turn);
 
@@ -745,12 +768,17 @@ export function conversation(trace: TTrace, log: Replay): void {
 			trace.relations.push({ from: id, to: event.id, kind: "contains", confidence: "confirmed" });
 		}
 
-		// 区分输入附件和响应引用，正文中不暴露隐含提示或大块文件数据
+		// 区分输入附件和响应引用，图片通过独立通道定位
 		for (const field of ["variables", "contentReferences"]) {
 			const keys = field === "variables" ? ["variableData", field] : [field];
 			const items = field === "variables" ? request.variableData?.variables : request.contentReferences;
 			for (const [i, item] of list(items).entries()) {
 				const child = id + "/" + field + "/" + i;
+
+				// 用户图只归属发言，避免下方的附件上下文在执行段中重复计数
+				if (field === "variables" && !privateImage(record(request.variableData))) {
+					localImages(images, log, user, [...root, ...keys, i], record(item), "attachment");
+				}
 				const data = contextFields(record(item), field === "variables");
 				const entity: IEntity = { id: child, type: "event", kind: "context", title: data.name ?? data.displayName, attributes: data,
 					sequence: trace.entities.length, evidence: log.evidence([...root, ...keys, i], projected(data)) };
@@ -761,15 +789,17 @@ export function conversation(trace: TTrace, log: Replay): void {
 		}
 
 		// 先还原最终展示的响应，再核对模型提议与用量
-		const cards = response(trace, log, request, row, turn);
+		const cards = response(trace, log, request, row, turn, images);
 		const last = trace.entities.at(-1);
 		const prompt = last?.kind === "copilot.confirmation" && last.attributes?.requestedRoundLimit ? last : undefined;
-		const issued = models(trace, log, metadata, row, turn, rounds);
+		const issued = models(trace, log, metadata, row, turn, rounds,
+			privateImage(record(request.result)) || privateImage(metadata) ? undefined : images);
 		requests.set(row, { turn, cards, issued, prompt });
 		usage(trace, log, request, row, turn);
 	}
 
 	// 先收齐相邻请求的工具和确认回复，再核对是否存在跨请求执行的末轮卡片
 	for (const [row, request] of requests) pairTools(trace, log, row, request, requests.get(row + 1));
+	if (pending && image) publishImages(pending, trace, image);
 	mergeHistory(trace, history);
 }

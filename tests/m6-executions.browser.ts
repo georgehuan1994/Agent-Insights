@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { buildSync } from "esbuild";
+import { buildFixture } from "./build-fixture.js";
 import { launchBrowser } from "./browser.js";
 import { startCliServer } from "./cli-server.js";
 
@@ -12,7 +12,7 @@ test("M6 大入口区分操作、原始记录和执行页，同载体的多次�
 	writeFileSync(join(root, "package.json"), JSON.stringify({
 		name: "segmented", version: "1.0.0", agentInsights: { id: "segmented", entry: "index.mjs", apiVersion: 2 },
 	}));
-	buildSync({ entryPoints: ["tests/fixtures/m6/attempts.ts"], platform: "node", bundle: true, format: "esm", outfile: join(root, "index.mjs") });
+	buildFixture(join(root, "index.mjs"), "tests/fixtures/m6/attempts.ts");
 	mkdirSync(join(root, "fixtures"));
 	writeFileSync(join(root, "fixtures", "events.jsonl"), "{}\n".repeat(2002));
 	const url = await startCliServer(t, ["plugin", "dev", root], root, {

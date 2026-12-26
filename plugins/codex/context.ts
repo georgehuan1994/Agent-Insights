@@ -1,6 +1,7 @@
 import { type translations, localized } from "./translations.js";
 import { string } from "./catalog.js";
-import type { ILocalizedMessage } from "@agent-insights/sdk";
+import { imageBlock, visibleSource } from "./images.js";
+import { redactSecrets, type ILocalizedMessage } from "@agent-insights/sdk";
 
 /** 本插件声明的上下文及工具用途消息 */
 type TKey = keyof typeof translations;
@@ -52,38 +53,25 @@ interface IMessageParts {
 	/** 是否有明确的用户文本来源标记 */
 	human: boolean;
 
-	/** 是否出现用户图片或其包装，配对前还需核对附件是否相同 */
-	image: boolean;
+	/** 可单独定位的图片或缺失标记在原始内容数组中的下标，从 0 开始 */
+	images: number[];
 
 	/** 各上下文块，按原始顺序排列 */
 	contexts: IContext[];
 }
 
-// 在保留正文的同时标明其中被省略的敏感片段
 const hidden = "〔内容已遮盖〕";
-const credential = /(?:api[-_]?key|password|authorization|cookie|token|secret|credentials?|private[-_]?key|encrypted_content|base_instructions|developer_instructions|thinking|reasoning_content|raw_content|signature|env(?:ironment)?)(?:["'])?\s*[:=]|(?:sk|ghp|gho|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{12,}|data:[\w.+/-]+;base64,|<\|(?:im_start|channel)\|>|"role"\s*:\s*"(?:system|developer)"/i;
 
 /**
- * 保留可见正文和换行，避免从混合消息中截取出未遮盖的敏感片段
- * @param text 来自已核实角色或来源的文本
+ * 保留原始上下文中的标签、换行和普通环境变量，只替换敏感值
+ * @param text 记录中的说明、标题或附带内容
  */
 export function visible(text: string): string {
-	// 多行的受保护区段须整体替换，缺少结束标签时保守地遮盖至末尾
-	const body = text.replace(/<(system(?:-reminder)?|developer(?:_instructions)?|permissions(?: instructions)?|env(?:ironment)?(?:_variables)?|thinking|reasoning|attachment|input_image)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, hidden)
-		.replace(/-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|$)/g, hidden);
-
-	// 跨行的赋值或嵌套配置没有可靠的结束位置，不能只删除字段名而留下下一行的值
-	if (/(?:api[-_]?key|password|authorization|cookie|token|secret|credentials?|private[-_]?key|encrypted_content|base_instructions|developer_instructions|env(?:ironment)?)["']?\s*[:=][ \t]*(?:[\r\n{|>[\x60]|["'][^\r\n"']*(?:\r?\n|$)|[^\r\n]*\\\r?\n)/i.test(body)) return hidden;
-
-	// 项目指令可能混入凭据、命令行环境变量或序列化的配置，按行保留其余说明
-	return body.replace(/[^\r\n]+/g, line => {
-		const plain = line.replaceAll('\\"', '"');
-		return credential.test(plain) || /(?:^|\s)(?:export\s+|set\s+|\$env:)?[A-Z_][A-Z0-9_]*\s*=/.test(plain) ? hidden : line;
-	});
+	return redactSecrets(text);
 }
 
 /**
- * 将环境或配置信息限定为已知的可展示字段
+ * 为列表摘要提取稳定的环境和配置字段，完整设置由原始证据提供
  * @param value 原始状态或设置对象
  * @param depth 当前环境对象的嵌套层数，根对象为 0
  */
@@ -91,7 +79,7 @@ function stateFields(value: unknown, depth = 0): Record<string, unknown> {
 	const result: Record<string, unknown> = {};
 	if (!value || typeof value !== "object" || Array.isArray(value)) return result;
 
-	// 不遍历未知对象，尤其不能展开环境变量表、凭据、指令或工具描述
+	// 只从已知路径提取顶层摘要，避免把工具参数中的同名字段误作主机配置
 	for (const [name, field] of Object.entries(value)) {
 		if (/^(cwd|shell|current_date|timezone|os|platform|model|effort|approval_policy|sandbox_mode|network_access|workspace_root|working_directory)$/.test(name)) {
 			if (typeof field === "string") result[name] = visible(field);
@@ -105,21 +93,18 @@ function stateFields(value: unknown, depth = 0): Record<string, unknown> {
 }
 
 /**
- * 从环境说明中保留有明确边界的可见字段，未知字段不按普通文本回放
+ * 保留消息写入时的环境说明，从明确字段提取列表摘要
  * @param body 用户角色中附带的环境说明
  */
 function environment(body: string): IContext {
-	// 先移除整段私密内容，避免把变量表里碰巧同名的字段当作工作目录
-	const safe = visible(body);
+	// 列表按工作目录和终端等常用字段生成摘要，详情保留整个环境说明
+	const text = visible(body);
 	const fields = /<(cwd|shell|current_date|timezone|os|platform|workspace_root|working_directory)>([^<>]*)<\/\1>/gi;
-	const parts = Array.from(safe.matchAll(fields));
-	const remainder = safe.replace(fields, "").replace(/<\/?environment_context\s*>/gi, "").trim();
-	const text = remainder ? parts.map(match => match[0]).join("\n") : safe;
+	const parts = Array.from(text.matchAll(fields));
 	return {
-		...localized("title", "environmentDetails"), text: parts.length ? text : undefined, masked: !!remainder || text.includes(hidden),
-		...localized("explanation", parts.length ? "workingEnvironmentSuppliedToTheModel" :
-			"noSafeEnvironmentFieldsToDisplay"),
-		...(parts.length ? { preview: parts.map(match => match[2]).join(" · ").slice(0, 200) } : localized("preview", "noVisibleEnvironmentFields"))
+		...localized("title", "environmentDetails"), text, masked: text !== body,
+		...localized("explanation", "workingEnvironmentSuppliedToTheModel"),
+		preview: (parts.length ? parts.map(match => match[2]).join(" · ") : text).slice(0, 200)
 	};
 }
 
@@ -157,9 +142,12 @@ const instructions = new Map<string, [title: TKey, preview: TKey, explanation: T
  * @returns 可公开的上下文，普通发言返回空值
  */
 function contextBlock(role: string, kind: string, text: string): IContext | undefined {
-	// 附件和推理块可能与指令共用消息角色，不能按角色将其文本当作指令
+	// 有明文的附件与推理保留在独立上下文，不能按消息角色当作系统指令或助手发言
 	if (/(?:reasoning|thinking|attachment|input_image)/i.test(kind)) {
-		return { ...localized("title", "otherContext"), ...localized("explanation", "thisBlockRecordsAnAttachmentOr"), ...localized("preview", "protectedContent"), masked: true };
+		const content = visible(text);
+		return { ...localized("title", "otherContext"), ...localized("explanation", "thisBlockRecordsAnAttachmentOr"),
+			text: content || undefined, masked: content !== text,
+			...(content ? { preview: content.slice(0, 200) } : localized("preview", "noTextRecorded")) };
 	}
 
 	// 同一条消息中的来源标记优先，旧版日志再按包装和角色识别
@@ -174,7 +162,7 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 	if (instruction) {
 		const [title, preview, explanation] = instruction;
 
-		// 仅剥离包住整个指令块的协议标签，正文中的凭据和嵌套私密区段仍按原规则处理
+		// 仅剥离包住整个指令块的协议标签，内层说明和普通变量均保留
 		const wrapped = body.match(/^<(system(?:-reminder)?|developer(?:_instructions)?|permissions(?: instructions)?)\b[^>]*>([\s\S]*?)<\/\1\s*>\s*$/i);
 		const content = visible(wrapped?.[2] ?? text);
 		if (!content.trim()) return { ...localized("title", title), ...localized("explanation", explanation), ...localized("preview", "noInstructionTextRecorded") };
@@ -197,7 +185,9 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 		if (!kind || kind === "user.text") return;
 	}
 	if (role === "assistant") return;
-	return { ...localized("title", "unknownContext"), ...localized("explanation", "unverifiedSourceExcludedFromUserAnd"), ...localized("preview", "unknownSource"), masked: true };
+	const content = visible(text);
+	return { ...localized("title", "unknownContext"), ...localized("explanation", "unverifiedSourceExcludedFromUserAnd"),
+		...localized("preview", "unknownSource"), text: content, masked: content !== text };
 }
 
 /**
@@ -212,18 +202,22 @@ export function messageParts(payload: any, role: string): IMessageParts {
 	const contexts: IContext[] = [];
 	const body: string[] = [];
 	let human = false;
-	let image = false;
+	const images: number[] = [];
 	for (const [index, block] of blocks.entries()) {
 		// 来源数组有缺口时只允许已识别的包装，不将缺失标记当作旧版普通消息
 		const kind = kinds == null ? "" : (Array.isArray(kinds) && string(kinds[index])) || "unknown";
 		const isText = /^(input_text|output_text|text)$/i.test(block?.type);
-		const text = isText ? string(block.text) ?? "" : "";
+		const reasoning = block?.type === "thinking" || block?.type === "reasoning";
+		const text = isText ? string(block.text) ?? "" : reasoning ? string(block.thinking) ?? string(block.text) ?? "" : "";
 
 		// 图片包装也可能标为用户文本，路径只参与原始记录的内存比对，残缺标签同样不能回放
 		const wrapper = /^\s*<\/?image(?:\s|>|$)/i.test(text);
-		if (role === "user" && (wrapper || kind === "user.image" || /^(?:local_image|input_image|image)$/i.test(block?.type))) {
-			image = true;
-			if (wrapper && (blocks[index - 1]?.type === "input_image" || blocks[index + 1]?.type === "input_image")) continue;
+		if (role === "user" && (wrapper || kind === "user.image" || imageBlock(block))) {
+			if (wrapper && (/^\s*<\/image/i.test(text) || imageBlock(blocks[index + 1]))) continue;
+			if (visibleSource(payload) && visibleSource(block) && (!kind || kind === "user.image" || wrapper && kind === "user.text")) {
+				images.push(index);
+				if (kind === "user.image") human = true;
+			}
 			contexts.push({
 				...localized("title", "imageAttachment"), ...localized("preview", "protectedContent"), masked: true, index,
 				...localized("explanation", "anImageOrImageMarkerAppears")
@@ -231,7 +225,13 @@ export function messageParts(payload: any, role: string): IMessageParts {
 			continue;
 		}
 
-		const context = contextBlock(role, kind, text);
+		// 助手图片只在所属回复登记，不将系统、开发者或推理块提升为附件
+		if (role === "assistant" && imageBlock(block)) {
+			if (visibleSource(payload) && visibleSource(block) && (!kind || kind === "assistant.image")) images.push(index);
+			continue;
+		}
+
+		const context = contextBlock(role, reasoning ? block.type : kind, text);
 		if (context) {
 			if (Array.isArray(content) && content.length) context.index = index;
 			if (!text && !context.masked && (!isText || payload.encrypted_content)) {
@@ -241,14 +241,16 @@ export function messageParts(payload: any, role: string): IMessageParts {
 			}
 
 			// 未知来源也可能包含伪装成标记的凭据，和工具名一样只保留通过校验的值
-			if (/^[\w.-]{1,100}$/.test(kind) && visible(kind) !== hidden) context.fields = { contentKind: kind };
+			if (/^[\w.-]{1,100}$/.test(kind) && visible(kind) === kind) context.fields = { contentKind: kind };
 			contexts.push(context);
 		} else {
 			if (kind === "user.text" && role === "user") human = true;
 			body.push(text);
 		}
 	}
-	return { body: body.join("\n"), human, image, contexts };
+
+	// 保留 Desktop 写入正文的附件说明，读图仍只使用已识别的结构化图片块
+	return { body: body.join("\n"), human, images, contexts };
 }
 
 /** 工具声明中的可见名称和本地提供的用途说明 */
@@ -305,7 +307,7 @@ function toolSummary(declaration: unknown, namespace?: string): IToolSummary {
 		(nested && typeof nested === "object" && "name" in nested && string(nested.name));
 	if (typeof name !== "string" || !/^[\w.:-]{1,200}$/.test(name) || visible(name) === hidden) return {};
 
-	// 名称之外的描述、参数、示例和执行指令均不进入投影
+	// 详情中的原始声明单独保留，列表用途按已知工具名生成
 	const purpose = toolPurposes.get(namespace === undefined ? name : namespace + "." + name);
 	return purpose ? { name, ...localized("purpose", purpose) } : { name };
 }
@@ -350,7 +352,7 @@ export function toolContext(tools: unknown, dynamic: boolean): IContext {
  * @param sourceType 原始记录类别，如 `turn_context`
  */
 export function settingsContext(payload: any, sourceType: string): IContext {
-	// 线程快照使用独立的设置对象，配置更新仅采集推理强度，不保留推理内容
+	// 线程快照使用独立的设置对象，预览只摘取模型与运行设置
 	const settings = sourceType === "thread_settings_applied" ? payload.thread_settings ?? payload : payload;
 	const values = stateFields(settings);
 	const model = values.model, cwd = values.cwd, approval = values.approval_policy;

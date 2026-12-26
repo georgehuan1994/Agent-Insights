@@ -41,6 +41,46 @@ function write(root: string, events: TSample[], producer = "copilot-agent", id =
 	return path;
 }
 
+test("SDK 附件逐张引用原始资产，配对后的工具只登记一次相同输出", async t => {
+	const root = workspace(t);
+	const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+	const png = { type: "image", mimeType: "image/png", data };
+	const path = "D:\\demo\\private.png";
+	write(root, [
+		["session.binary_asset", { ...png, assetId: "img" }],
+		["user.message", { content: "", attachments: [
+			{ type: "blob", mimeType: "image/png", assetId: "img" }, { type: "file", path },
+			{ type: "file", path, mimeType: "image/png", assetId: "later" },
+			{ type: "file", path: "D:\\demo\\note.txt" }, { ...png, hidden: true },
+		] }],
+		["tool.execution_start", { toolCallId: "t", toolName: "view" }],
+		["tool.execution_complete", { toolCallId: "t", success: true, result: { contents: [
+			png, { type: "resource", resource: { mimeType: "image/png", blob: data } },
+		],
+			binaryResultsForLlm: [png, { type: "image", omittedReason: "too_large" }] } }],
+		["assistant.message", { attachments: [png] }],
+		["assistant.message", { attachments: [png], isPrivate: true }],
+		["session.binary_asset", { ...png, assetId: "later" }],
+		["user.message", { attachments: [png], source: "skill-demo" }],
+	]);
+
+	// 图片数据通过登记服务提供，普通活动和证据里不含原图和附件地址
+	const { sessions } = await readDecoder(plugin, root, session);
+	const ctx = context(root);
+	const seen: [string, number | undefined, string | undefined, string | undefined][] = [];
+	ctx.image = (id, ref, value, source) => seen.push([id, ref.line, value, source]);
+	for await (const batch of plugin.source!.open(ctx, sessions[0]!.entries[0]!)) {
+		assert.equal(batch.entities?.find(item => item.id === "e5")?.kind, "message.assistant");
+		assert.doesNotMatch(JSON.stringify(batch), /iVBORw0K|private\.png/);
+	}
+
+	// 同一回执里两张相同图片均应保留，只有另一份表示中的副本被去除
+	assert.deepEqual(seen.sort(([a], [b]) => a.localeCompare(b)), [
+		["e2", 2, data, undefined], ["e2", 3, path, "file"], ["e2", 8, data, undefined],
+		["e3", 5, data, undefined], ["e3", 5, data, undefined], ["e3", 5, undefined, undefined], ["e5", 6, data, undefined],
+	]);
+});
+
 test("VS Code 和 CLI 共用事件格式，重复的轮次号不合并，工具提议与实际执行分开", async t => {
 	const root = workspace(t);
 	for (const producer of ["copilot-agent", "vscode-copilot-migration"]) {
@@ -65,7 +105,9 @@ test("VS Code 和 CLI 共用事件格式，重复的轮次号不合并，工具�
 		assert.equal(sessions[0]?.title, "排查失败");
 		assert.equal(sessions[0]?.workspace, "D:\\demo");
 		assert.equal(trace.diagnostics.length, 0);
-		assert.doesNotMatch(JSON.stringify(trace), /内部上下文|内部推理/);
+		assert.match(trace.entities.find(item => item.id === "e1")!.evidence[0]!.raw!, /内部上下文/);
+		assert.match(trace.entities.find(item => item.id === "e13")!.evidence[0]!.raw!, /内部推理/);
+		assert.equal(trace.entities.find(item => item.id === "e13")?.text, "已通过");
 		assert.deepEqual(trace.entities.filter(e => e.kind === "turn").map(e => e.title), ["demo", "demo-2"]);
 		assert.deepEqual(trace.entities.filter(e => e.kind === "command").map(e => [
 			e.title, e.text, e.outcome, e.end! - e.start!, e.evidence.map(ref => ref.line)
@@ -214,7 +256,7 @@ test("忽略空白聊天与无正文的 SDK 目录，拒绝身份冲突并在打
 	const path = write(root, [["user.message", { content: "password=sample" }]]);
 	const { sessions } = await readDecoder(plugin, root);
 	assert.equal(sessions.length, 1);
-	assert.equal(sessions[0]?.title, session);
+	assert.equal(sessions[0]?.title, "password=〔内容已遮盖〕");
 
 	// 模拟选择之后日志被替换，不能使用旧描述符继续读取另一会话
 	writeFileSync(path, JSON.stringify({ type: "session.start", id: "other", data: { sessionId: "different" } }));
@@ -355,11 +397,11 @@ test("子代理取消、孤立结果和会话错误各自保留依据，不为�
 	}
 });
 
-test("先保护完整标题、参数和输出，未知 SDK 载荷只保留类型和位置", async t => {
+test("先替换标题、参数和输出中的凭据，未知 SDK 事件保留原始证据", async t => {
 	const root = workspace(t);
 
 	// 长凭据跨过目录和活动的预览长度，截断后的开头已不足以识别完整凭据
-	const secret = "x".repeat(94) + "sk-private-" + "x".repeat(180);
+	const secret = "x".repeat(93) + " sk-private-" + "x".repeat(180);
 	write(root, [
 		["user.message", { content: "公开提问", attachments: [{ text: "private-attachment" }] }],
 		["session.title_changed", { title: secret }],
@@ -371,19 +413,23 @@ test("先保护完整标题、参数和输出，未知 SDK 载荷只保留类型
 		["future.operation", { parentToolCallId: "private-call", content: "private-payload", command: "private-command" }],
 	]);
 	const { sessions, trace } = await readDecoder(plugin, root);
-	assert.equal(sessions[0]?.title, "公开提问");
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.ok(sessions[0]?.title.startsWith("x".repeat(90)));
+	assert.doesNotMatch(JSON.stringify({ sessions, trace }), /private-key|sk-private-/);
+	assert.match(JSON.stringify(trace), /private-attachment/);
+	assert.match(JSON.stringify(trace), /private-env/);
+	assert.match(JSON.stringify(trace), /private-thought/);
+	assert.match(JSON.stringify(trace), /private-file/);
 	const [, title, command, other] = trace.entities.slice(1);
 	assert.equal(title?.attributes?.masked, true);
 	assert.equal(command?.attributes?.masked, true);
-	assert.equal(command?.text, "首段\n〔内容已遮盖〕\n可见尾段");
+	assert.equal(command?.text, "首段\npassword=〔内容已遮盖〕\n可见尾段");
 	assert.ok(command?.evidence.every(ref => ref.masked));
 	assert.equal(other?.attributes?.sourceType, "future.operation");
 	assert.equal(other?.evidence[0]?.line, 6);
-	assert.deepEqual(JSON.parse(other!.evidence[0]!.raw!), { type: "future.operation" });
+	assert.equal(JSON.parse(other!.evidence[0]!.raw!).data.content, "private-payload");
 });
 
-test("自定义工具的嵌套参数保留空值和数组位置，受保护字段不进入详情和证据", async t => {
+test("自定义工具的嵌套参数保留字段、空值和数组位置，只替换敏感值", async t => {
 	const root = workspace(t);
 	const filters = { labels: ["demo", ""], enabled: false, offset: 0, cursor: null };
 	write(root, [
@@ -394,8 +440,9 @@ test("自定义工具的嵌套参数保留空值和数组位置，受保护字�
 	]);
 	const { trace } = await readDecoder(plugin, root);
 	const tool = trace.entities[1]!;
-	const expected = { options: { filters }, parts: ["〔内容已遮盖〕", { type: "text", text: "可见" }] };
+	const expected = { options: { filters, credentials: { name: "private-name" }, accessToken: "〔内容已遮盖〕" },
+		parts: [{ type: "document", data: "private-document" }, { type: "text", text: "可见" }] };
 	assert.deepEqual(tool.attributes?.arguments, expected);
 	assert.deepEqual(JSON.parse(tool.evidence[0]!.raw!).data.arguments, expected);
-	assert.doesNotMatch(JSON.stringify(trace), /private-/);
+	assert.doesNotMatch(JSON.stringify(trace), /private-token/);
 });

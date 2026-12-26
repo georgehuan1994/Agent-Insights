@@ -416,11 +416,11 @@ test("一条 Copilot 提问可覆盖多个助手轮次，不借用未结束或�
 	assert.deepEqual(prompts.map(e => [e.id, e.start, e.end]), [["ask", 0, 6]]);
 });
 
-test("未确认的轮次边界不会补齐跨度，短标签移除控制符并保护已遮盖内容", () => {
+test("未确认的轮次边界不会补齐跨度，短标签移除控制符并保留遮盖值周围的可见文字", () => {
 	const data = snapshot([
 		{ ...activity("turn", "turn", 0, 20), clock: "other" },
 		{ ...activity("ask", "message.user", 1), text: "请\n检查\u202e 文件" },
-		{ ...activity("hide", "message.user", 2), attributes: { masked: true }, text: "不可作为标签" },
+		{ ...activity("hide", "message.user", 2), attributes: { masked: true }, text: "检查 token=〔内容已遮盖〕 配置" },
 		{ ...activity("follow", "message.user", 3), attributes: { delivery: "steering" }, text: "x".repeat(110) },
 		{ ...activity("observation", "message.user", 4), type: "observation" },
 	], new Map([["ask", "turn"]]));
@@ -430,5 +430,5 @@ test("未确认的轮次边界不会补齐跨度，短标签移除控制符并�
 	assert.equal(prompts[0]!.label, "请 检查 文件");
 	assert.ok(prompts.every(e => e.start === e.end));
 	assert.equal(prompts.at(-1)!.label!.length, 80);
-	assert.doesNotMatch(JSON.stringify(result), /不可作为标签/);
+	assert.equal(prompts[1]!.label, "检查 token=〔内容已遮盖〕 配置");
 });

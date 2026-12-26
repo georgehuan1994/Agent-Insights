@@ -49,6 +49,7 @@
     "CONTRIBUTING.md",
     "packages/sdk/index.ts",
     "packages/sdk/commands.ts",
+    "packages/sdk/redaction.ts",
     "packages/sdk/product.ts",
     "packages/testing/index.ts",
     "examples/my-agent/index.ts"

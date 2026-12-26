@@ -1,5 +1,6 @@
 import { indexed, localized, phrase } from "./translations.js";
 import type { IDiagnostic, IEvidenceRef } from "@agent-insights/sdk";
+import { argumentsOf } from "./sdk-display.js";
 
 /** 工作台存储的无固定模式对象，仅在逐项校验后解释字段 */
 export type TRecordData = Record<string, any>;
@@ -342,6 +343,10 @@ export class Replay {
 	 * @returns 最终赋值位置，以及字段更新与被替换卡片或提问的证据
 	 */
 	public evidence(keys: TKey[], projection?: unknown): IEvidenceRef[] {
+		// 标记局部替换，仍可按原始行和指针查看其余字段
+		const raw = JSON.stringify(argumentsOf(projection));
+		const body = { raw, masked: raw?.includes("〔内容已遮盖〕") || undefined, projected: true };
+
 		// 逐层进入最终对象，遇到单独写入的字段时切换到该操作的来源
 		let node: any = this.state;
 		let ref = this.base;
@@ -349,12 +354,12 @@ export class Replay {
 			// 消息等可选字段可能未写入，物理证据只能停留在已存在的父对象
 			if (node == null || !Object.hasOwn(node, key)) {
 				const logicalPointer = keys.reduce<IEvidenceRef>(child, { path: ref.path }).pointer;
-				return [{ ...ref, logicalPointer, projected: true, raw: JSON.stringify(projection) }];
+				return [{ ...ref, logicalPointer, ...body }];
 			}
 			ref = this.locations.get(node)?.get(key) ?? child(ref, key);
 			node = node?.[key];
 		}
-		const result: IEvidenceRef[] = [{ ...ref, projected: true, raw: JSON.stringify(projection) }];
+		const result: IEvidenceRef[] = [{ ...ref, ...body }];
 		if (node && typeof node === "object") {
 			for (const value of this.locations.get(node)?.values() ?? []) result.push(value);
 			result.push(...this.history.get(node) ?? []);

@@ -1,10 +1,10 @@
 import { indexed, localizePreview, localized, phrase, translations } from "./translations.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { IEntity, IEvidenceRef, IPluginContext } from "@agent-insights/sdk";
+import { redactSecrets, type IEntity, type IEvidenceRef, type IPluginContext } from "@agent-insights/sdk";
 import type { TTrace } from "./conversation.js";
 import { count, list, projected, record, type TRecordData, type Replay } from "./replay.js";
-import { visible } from "./sdk-display.js";
+import { argumentsOf, visible } from "./sdk-display.js";
 
 /**
  * 统一序列化 URI 和工作台对象形式，排除含控制字符、受保护信息或附件正文的地址
@@ -371,7 +371,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		const entity = add(pointer, String(type) + " · " + uri, { type, path: uri, requestId, epoch, active, currentEpoch: cursor,
 			sourceType: type, ...(operationNames.has(type) ? localized("displayName", operationNames.get(type)!) : {}), preview: next && type === "rename" ? uri + " → " + next : uri,
 			...localized("explanation", "onlyEditsBeforeTheCurrentCursor"),
-			newUri: type === "rename" ? next : undefined, edits: type === "textEdit" || type === "notebookEdit" ? data.edits : undefined });
+			newUri: type === "rename" ? next : undefined, edits: type === "textEdit" || type === "notebookEdit" ? argumentsOf(data.edits) : undefined });
 
 		// 只根据已保存的内容和操作恢复版本，缺失正文时保留未知
 		let before = version?.text;
@@ -438,5 +438,11 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		const before = await content(ctx, path, originalHash, trace, entity);
 		const after = isDeleted ? undefined : await content(ctx, path, currentHash, trace, entity);
 		trace.revisions.push({ id: entity.id, entity: entity.id, artifact: artifact(uri), before, after, evidence: entity.evidence });
+	}
+
+	// 必须先用原始字节和列号完成所有编辑，替换后的字符串长度不能影响后续位置
+	for (const revision of trace.revisions) {
+		if (revision.before !== undefined) revision.before = redactSecrets(revision.before);
+		if (revision.after !== undefined) revision.after = redactSecrets(revision.after);
 	}
 }

@@ -1957,12 +1957,14 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	];
 	writeFileSync(join(chat, "demo.jsonl"), rows.map(row => JSON.stringify(row)).join("\n"));
 
-	// 两次修改后均触发整份文件遮盖，覆盖一侧遮盖和两侧都遮盖的差异展示
+	// 依次插入敏感字段、增加普通文字、仅替换敏感值，验证文件正文和版本比较的边界
 	const edit = join(scope, "chatEditingSessions", "demo");
 	mkdirSync(edit, { recursive: true });
-	const timeline = { currentEpoch: 4, fileBaselines: [[uri + "::r1", { uri, requestId: "r1", epoch: 1, content: "原价" }]],
+	const secretRange = { ...range, endColumn: '新价{"token":"synthetic"}原价'.length + 1 };
+	const timeline = { currentEpoch: 5, fileBaselines: [[uri + "::r1", { uri, requestId: "r1", epoch: 1, content: "原价" }]],
 		operations: [{ type: "textEdit", uri, requestId: "r1", epoch: 2, edits },
-			{ type: "textEdit", uri, requestId: "r1", epoch: 3, edits: [{ range, text: "新价" }] }] };
+			{ type: "textEdit", uri, requestId: "r1", epoch: 3, edits: [{ range, text: "新价" }] },
+			{ type: "textEdit", uri, requestId: "r1", epoch: 4, edits: [{ range: secretRange, text: '新价{"token":"replacement"}原价' }] }] };
 	writeFileSync(join(edit, "state.json"), JSON.stringify({ version: 2, timeline }));
 	const url = await startWorkbench(t, root);
 	const browser = await launchBrowser(t);
@@ -2018,7 +2020,7 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	await detail.locator(".context-preview").filter({ hasText: "src/price.ts · 第 1–40 行" }).waitFor();
 	assert.match(await detail.innerText(), /模型工具提议/);
 	assert.doesNotMatch(await detail.innerText(), /63 ms/);
-	assert.doesNotMatch(await page.locator("#events").innerText(), /未发送的草稿|private-image|private-content|private-answer/);
+	assert.doesNotMatch(await page.locator("#events").innerText(), /未发送的草稿|private-image|private-content/);
 
 	// 队列变化只保留数量与投递方式，重写后的提问仍能反查首次出现位置
 	await page.keyboard.press("Control+k");
@@ -2032,8 +2034,9 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	await search.fill("questionCarousel");
 	await page.locator(".commands [cmdk-item]").filter({ hasText: "questionCarousel" }).click();
 	await detail.locator(".context-preview").filter({ hasText: "1 条答复记录" }).waitFor();
-	assert.doesNotMatch(await detail.innerText(), /private-answer/);
+	await detail.locator(".block").filter({ hasText: "private-answer" }).first().waitFor();
 	await page.getByRole("tab", { name: "证据", exact: true }).click();
+	await detail.locator(".proof").filter({ hasText: "private-answer" }).waitFor();
 	await detail.getByRole("button", { name: "下一条证据" }).click();
 	await detail.locator(".proof-address").filter({ hasText: /demo\.jsonl:4\b/ }).waitFor();
 	await page.getByRole("tab", { name: "详情", exact: true }).click();
@@ -2052,20 +2055,27 @@ test("Copilot 本地聊天按用途分轨，索引、中间状态和卡片可以
 	const tracks = page.frameLocator('iframe[title="执行轨道"]').locator("aside");
 	for (const label of ["观察", "工具", "命令", "代理", "事件"]) await tracks.getByText(label, { exact: true }).waitFor();
 
-	// V3 将请求基线单独保留为 v1。v2、v3 是两次修改，不得把遮盖占位符当作正文或生成补丁
+	// 可读的字段名和普通文本仍参与差异，只有敏感值不显示
 	await page.getByRole("tab", { name: "文件", exact: true }).click();
 	const files = page.locator(".file-content");
 	await files.getByText("v1", { exact: true }).waitFor();
 	await files.getByText("v2", { exact: true }).click();
-	await files.getByText(/文件内容已遮盖，无法比较差异/).waitFor();
+	const visible = '{"token":"〔内容已遮盖〕"}原价';
+	await files.locator(".patch-view").filter({ hasText: visible }).waitFor();
+	assert.doesNotMatch(await files.innerText(), /synthetic/);
 	await page.getByRole("radio", { name: "修改前", exact: true }).click();
 	await files.getByText("原价", { exact: true }).waitFor();
 	await files.getByText("v3", { exact: true }).click();
-	await files.getByText("此版本的文件内容已遮盖。", { exact: true }).waitFor();
+	await files.getByText(visible, { exact: true }).waitFor();
 	await page.getByRole("radio", { name: "差异", exact: true }).click();
-	await files.getByText(/文件内容已遮盖，无法比较差异/).waitFor();
+	await files.locator(".patch-view").filter({ hasText: "新价" + visible }).waitFor();
 	await files.getByText("文件证据 1", { exact: true }).click();
 	assert.doesNotMatch(await files.innerText(), /内容一致|synthetic/);
+
+	// 两次遮盖得到相同文本，不足以证明两个版本的原始秘密相同
+	await files.getByText("v4", { exact: true }).click();
+	await files.getByText("可见部分相同，已遮盖的值无法比较", { exact: true }).waitFor();
+	assert.doesNotMatch(await files.innerText(), /内容一致|synthetic|replacement/);
 	assert.deepEqual(errors, []);
 });
 
@@ -2371,7 +2381,7 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	assert.equal(stripes[0]!.background, stripes[2]!.background);
 	assert.notEqual(stripes[0]!.background, stripes[1]!.background);
 
-	// 命名空间和普通工具同时出现，展开后仅显示已识别的名称和本地用途
+	// 声明列表只显示名称和本地用途，原始描述与示例仍可从证据中核对
 	await activity(ids.tools).filter({ hasText: "附加工具声明" }).click();
 	await readFull(ids.tools);
 	await detail.locator(".tool-declarations > .tool-line").filter({ hasText: "read_labels" }).waitFor();
@@ -2381,6 +2391,9 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await group.locator(".tool-line").filter({ hasText: /exec.*运行 JavaScript/ }).waitFor();
 	await group.locator(".tool-line").filter({ hasText: /wait.*等待代码/ }).waitFor();
 	assert.doesNotMatch(await detail.textContent() ?? "", /hidden-(namespace|description|arguments)/);
+	await page.getByRole("tab", { name: "证据", exact: true }).click();
+	await proof.filter({ hasText: "hidden-namespace" }).filter({ hasText: "hidden-description" }).filter({ hasText: "hidden-arguments" }).waitFor();
+	await page.getByRole("tab", { name: "详情", exact: true }).click();
 
 	// 项目约定末尾须可查阅，不能把列表中的短预览误当成全文
 	await activity(ids.project).filter({ hasText: "AGENTS.md" }).click();
@@ -2396,10 +2409,11 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await detail.getByRole("button", { name: "复制正文", exact: true }).click();
 	const copied = await page.evaluate(() => sessionStorage.getItem("project"));
 	assert.ok(copied && copied.endsWith("保留原有文本。".repeat(48) + "\n核对模板引用后再修改。\n</INSTRUCTIONS>"));
+	assert.match(copied, /secret=〔内容已遮盖〕/);
 	assert.doesNotMatch(copied, /fixture-hidden-value/);
 	await page.getByRole("tab", { name: "证据", exact: true }).click();
 	await proof.locator(".proof-address").filter({ hasText: /\.jsonl:4\b.*\/payload\/content\/0/ }).waitFor();
-	await proof.getByText("已遮盖", { exact: true }).waitFor();
+	await proof.getByText("部分值已遮盖", { exact: true }).waitFor();
 	assert.match(await proof.innerText(), /核对模板引用后再修改/);
 	assert.doesNotMatch(await proof.textContent() ?? "", /fixture-hidden-value/);
 

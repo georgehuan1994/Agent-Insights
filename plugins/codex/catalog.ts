@@ -1,4 +1,4 @@
-import type { IEntryPoint, IPluginContext, IResource, ISessionDescriptor, ISourceLine } from "@agent-insights/sdk";
+import { redactSecrets, type IEntryPoint, type IPluginContext, type IResource, type ISessionDescriptor, type ISourceLine } from "@agent-insights/sdk";
 
 const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 const rollout = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-(" + uuid + ")(?:_(" + uuid + "))?\\.jsonl(?:\\.zst)?$", "i");
@@ -30,12 +30,14 @@ export function string(value: unknown): string | undefined {
 }
 
 /**
- * 去除控制符并排除含凭据的标题
+ * 先遮盖标题中实际的凭据值，再整理空白并截取目录预览
  * @param value 用户名称、自动标题或索引名称
  */
 function caption(value: unknown): string | undefined {
-	const title = string(value)?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
-	if (!title || /(?:api[_-]?key|password|access_token|authorization|cookie)["']?\s*[:=]|(?:sk|ghp|github_pat)[-_][\w-]{20,}|Bearer\s+[\w.-]{16,}|PRIVATE KEY/i.test(title)) return;
+	const raw = string(value);
+	if (!raw) return;
+	const title = redactSecrets(raw).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
+	if (!title) return;
 	return title.length > 100 ? title.slice(0, 99) + "…" : title;
 }
 
