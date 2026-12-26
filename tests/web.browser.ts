@@ -1639,13 +1639,25 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	await page.locator('#events [data-entity="' + codex + '"]').waitFor();
 	assert.equal(await rows.locator(".client-badge").count(), 0);
 
-	// 快捷按钮与下拉菜单双向同步，选中按钮不再通过内阴影绘制底部高亮线
+	// 点击左侧文字只收起已展开的选项，不打开下拉框或关闭整个筛选面板
 	const more = library.getByRole("button", { name: "更多筛选" });
 	await more.click();
-	const agent = page.getByRole("combobox", { name: "Agent", exact: true });
+	const filters = page.getByRole("dialog", { name: "更多筛选" });
+	const client = filters.getByRole("combobox", { name: "客户端" });
+	await client.click();
+	assert.ok(await client.evaluate(node => node.matches(":open")));
+	for (const name of ["客户端", "Agent", "项目", "时间", "状态"]) {
+		await filters.getByText(name, { exact: true }).click();
+		assert.equal(await filters.locator("select:open").count(), 0);
+	}
+	assert.ok(await filters.isVisible());
+	assert.equal(await client.inputValue(), "");
+
+	// 快捷按钮与下拉菜单双向同步，选中按钮不再通过内阴影绘制底部高亮线
+	const agent = filters.getByRole("combobox", { name: "Agent", exact: true });
 	assert.equal(await agent.inputValue(), "codex");
 	await agent.selectOption("claude");
-	await page.getByRole("combobox", { name: "客户端" }).selectOption("UED");
+	await client.selectOption("UED");
 	await page.keyboard.press("Escape");
 	await more.and(page.locator(":focus")).waitFor();
 	assert.deepEqual(await selected.allTextContents(), ["Claude"]);
