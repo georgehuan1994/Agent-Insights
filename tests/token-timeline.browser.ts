@@ -146,6 +146,9 @@ test("TAA 已选压缩切换到顺序轴后可见，斜线以真实序号为落�
 	page.setDefaultTimeout(6500);
 	await page.goto(url);
 	const frame = page.frameLocator('iframe[title="执行轨道"]');
+
+	// 演示入口需要先发现会话并生成首屏轨道，待上下文行就绪后再按普通交互时限定位压缩
+	await frame.locator('[data-track-part="context"]').waitFor({ timeout: 20_000 });
 	const next = frame.getByRole("button", { name: "定位下一次压缩" });
 	await next.click();
 	await page.locator("#detail .compaction-summary pre").waitFor();
