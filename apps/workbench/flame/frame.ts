@@ -1,7 +1,7 @@
 import { setLocale, setLanguagePacks, tr } from "../../../packages/i18n/index.ts";
 import { tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameApi, type IFlameCallbacks, type IFlameData, type TFlameInterval, type IFlameState } from "./contract.ts";
-import { configureScale, formatTime, painter, type IStrip } from "./draw.ts";
+import { formatTime, painter, type IStrip } from "./draw.ts";
 import { candidates, hitTest, type IRegion } from "./hit-test.ts";
 import { layout } from "./layout.ts";
 
@@ -20,7 +20,6 @@ let languageRevision = -1;
 function applyLanguage(language: NonNullable<IFlameData["language"]>) {
 	setLanguagePacks(language.packs);
 	setLocale(language.locale);
-	configureScale(language.compact);
 	document.documentElement.lang = language.locale;
 	document.documentElement.dir = language.dir;
 	document.title = w("executionTimeline");

@@ -305,8 +305,10 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 	assert.ok(agentBox.y + agentBox.height <= (await bar.boundingBox())!.y + 1);
 	await page.locator(".chart-hint").filter({ hasText: /输入 Token.*主助手.*子代理/ }).waitFor();
 
-	// 默认视窗的输入峰值为 6340，中文在一万之前保留完整刻度
-	await frame.locator('[data-visual="input"] small').filter({ hasText: /^0–6340$/ }).waitFor();
+	// 中文界面也按千缩写输入峰值，悬停刻度仍能读到完整数值
+	const scale = frame.locator('[data-visual="input"] small').filter({ hasText: /^0–6\.3k$/ });
+	await scale.waitFor();
+	assert.equal(await scale.getAttribute("title"), "0–6,340");
 
 	// 先标记所选文件读取，再框选一段与当前视窗不同的范围，防止放大面板误触发时间缩放
 	await bookmark.click();

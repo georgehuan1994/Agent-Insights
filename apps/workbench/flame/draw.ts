@@ -1,4 +1,4 @@
-import { getLocale, number, tr } from "../../../packages/i18n/index.ts";
+import { number, tr } from "../../../packages/i18n/index.ts";
 import { quantity, tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameEntry, type IFlameTrack, type TFlameInterval } from "./contract.ts";
 import { buckets, failed, firstVisible, step, type IRowLayout, type ISpan } from "./layout.ts";
@@ -73,30 +73,17 @@ const small = '11px Consolas,"SFMono-Regular",monospace';
 const tokenFont = '10px Consolas,"SFMono-Regular",monospace';
 const sans = '12px "Segoe UI","Microsoft YaHei UI",sans-serif';
 
-// 同一批用量柱复用格式器，避免在单位边界提前进位
-let options: Intl.NumberFormatOptions = { notation: "compact", roundingMode: "trunc" };
-let compactTokens: Intl.NumberFormat | undefined;
-let compactLocale = "";
-
-/**
- * 切换用量刻度的格式选项并丢弃旧的数字格式器
- * @param next 主页面使用的紧凑数值格式
- */
-export function configureScale(next: Intl.NumberFormatOptions) {
-	options = next;
-	compactTokens = undefined;
-}
+// 各语言共用美式千进制缩写，截断小数以免在单位边界提前进位
+const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", roundingMode: "trunc" });
 
 /**
  * 缩写柱顶和刻度上的 Token 数，悬停明细仍显示完整读数
  * @param value 单次用量或区间合计，如 `22578` 显示为 `22k`
  */
 export function formatTokens(value: number) {
-	if (!compactTokens || compactLocale !== getLocale()) {
-		compactLocale = getLocale();
-		compactTokens = new Intl.NumberFormat(compactLocale, options);
-	}
-	return compactTokens.format(value);
+	// 原生格式从一万亿起改用 T，时间轴的最大单位固定为 B
+	if (value >= 1e12) return Math.trunc(value / 1e9) + "B";
+	return compactTokens.format(value).replace("K", "k");
 }
 
 /**
@@ -268,7 +255,7 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 			const rangeLabel = number(0) + "–" + tokenCount.format(peak);
 			if (scale && scale.title !== rangeLabel) {
 				scale.title = rangeLabel;
-				scale.textContent = number(0) + "–" + formatTokens(peak);
+				scale.textContent = "0–" + formatTokens(peak);
 			}
 
 			const bottom = top + h - 2;

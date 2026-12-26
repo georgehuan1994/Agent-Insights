@@ -261,8 +261,7 @@ export function Timeline({ data, axis, extensions, light, collapsed, expanded, l
 		packs: getLanguagePacks().flatMap(pack => {
 			const messages = Object.fromEntries(Object.entries(pack.messages).filter(([key]) => key.startsWith("web.")));
 			return Object.keys(messages).length ? [{ ...pack, messages }] : [];
-		}),
-		compact: { notation: "compact", roundingMode: "trunc" }
+		})
 	}), [language]);
 	const source = useMemo<IFlameData>(() => ({
 		language: frameLanguage,

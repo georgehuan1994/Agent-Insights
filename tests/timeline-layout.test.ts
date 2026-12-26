@@ -29,26 +29,27 @@ function region(track: IFlameTrack, item: IFlameEntry, left: number, right: numb
 	return { track, entry: item, left, right, top: 0, bottom: 20, parent };
 }
 
-test("英文用量标签保留小额读数，按千、百万和十亿截断，不在单位边界提前进位", t => {
+test("各语言的用量标签统一使用 k、M、B，保留小额读数且不在单位边界提前进位", t => {
 	const previous = getLocale();
 	t.after(() => setLocale(previous));
-	setLocale("en-US");
 
-	// 千位保留一位小数，达到一万后只留整数，避免相邻柱顶数字挤在一起
-	assert.deepEqual([0, 999, 1_000, 6_340, 9_999, 10_000, 22_578].map(formatTokens),
-		["0", "999", "1K", "6.3K", "9.9K", "10K", "22K"]);
-	assert.deepEqual([999_999, 1_000_000, 1_299_999, 999_999_999, 1_000_000_000].map(formatTokens),
-		["999K", "1M", "1.2M", "999M", "1B"]);
+	// 覆盖按万计数、逗号小数点和非拉丁数字的地区，确保切换语言不改变柱顶读数
+	for (const locale of ["zh-CN", "en-US", "de-DE", "ja-JP", "ar-EG"]) {
+		setLocale(locale);
+		assert.deepEqual([0, 999, 1_000, 6_340, 9_999, 10_000, 22_578, 999_999].map(formatTokens),
+			["0", "999", "1k", "6.3k", "9.9k", "10k", "22k", "999k"]);
+		assert.deepEqual([1_000_000, 2_130_000, 999_999_999, 1_000_000_000, 1_000_000_000_000].map(formatTokens),
+			["1M", "2.1M", "999M", "1B", "1000B"]);
+	}
 });
 
-test("用量缩写、完整数值和时间小数点随地区切换，单位文案按模板语言回退", t => {
+test("完整用量和时间小数点随地区切换，单位文案按模板语言回退", t => {
 	const previous = getLocale();
 	t.after(() => setLocale(previous));
 
-	// 德语使用点号分隔千位，中文按万缩写，确保切换后格式器同步失效
+	// 德语使用点号分隔千位、逗号分隔小数，单位文案回退到英文
 	for (const locale of ["zh-CN", "en-US", "de-DE"]) {
 		setLocale(locale);
-		assert.equal(formatTokens(22_578), new Intl.NumberFormat(locale, { notation: "compact", roundingMode: "trunc" }).format(22_578));
 		assert.equal(formatTime(1_250, false), locale === "de-DE" ? "1,25 s" : "1.25 s");
 		assert.equal(quantity("tokens", 22_578), locale === "zh-CN" ? "22,578 Token" : locale === "de-DE" ? "22.578 tokens" : "22,578 tokens");
 	}

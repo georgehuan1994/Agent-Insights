@@ -89,9 +89,6 @@ export interface IFlameData {
 
 		/** 仅包含工作台资源的纯文本词典 */
 		packs: ILanguagePack[];
-
-		/** 用量刻度缩写策略，悬停时保留完整数值 */
-		compact: Intl.NumberFormatOptions;
 	};
 
 	/** 当前可见的有序轨道 */
