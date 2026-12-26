@@ -18,7 +18,11 @@ export function languageQuery() {
 /** 让当前和前进后退恢复的页面沿用最新语言，保留场景、活动定位与浏览历史键 */
 function syncLanguageUrl() {
 	const url = new URL(location.href);
-	if ((url.searchParams.get("lang") ?? undefined) === linkedLanguage) return;
+
+	// 使用对应语言的静态入口，让分享平台无需执行脚本即可读到当前语言的卡片
+	const path = new URL(linkedLanguage === "zh-CN" ? "zh-CN.html" : "./", url).pathname;
+	if (url.pathname === path && (url.searchParams.get("lang") ?? undefined) === linkedLanguage) return;
+	url.pathname = path;
 	if (linkedLanguage) url.searchParams.set("lang", linkedLanguage);
 	else url.searchParams.delete("lang");
 	history.replaceState(history.state, "", url);
@@ -106,7 +110,7 @@ export async function refreshWebLanguages(read: () => Promise<ILanguagePack[]>) 
 /** 初始化浏览器语言，安装目录暂时不可用时仍可离线使用内置文案 */
 export function initializeLanguage() {
 	// 站点指定的初始语言不写入偏好，嵌入示例也不读取其他页面保存的语言
-	choice = requestedLanguage ?? (pagesMode ? "zh-CN" : "auto");
+	choice = requestedLanguage ?? "auto";
 	try {
 		if (!embedded && !requestedLanguage) choice = localStorage.getItem("ai.language") || choice;
 	} catch {

@@ -4,6 +4,7 @@ import { compactionReadings } from "../workbench/compaction-readings.ts";
 import { selectPlugin } from "../workbench/messages.ts";
 import { receiptText } from "../workbench/receipt-text.ts";
 import { formatTokens } from "../workbench/flame/format.ts";
+import { entry as siteEntry } from "./metadata.mjs";
 
 /**
  * 将合成日志中的文本转义后放入 HTML 正文或双引号属性
@@ -30,7 +31,7 @@ function seconds(elapsed) {
  */
 function detail(step, entry, lang, t) {
 	const location = new URLSearchParams({ entry, entity: step.id, tab: "events", inspect: "details" });
-	const href = step.scene ? "./demo/?scene=" + step.scene + "&lang=" + lang : "./demo/?lang=" + lang + "#" + location;
+	const href = "./demo/" + (step.scene ? siteEntry(lang, { scene: step.scene }) : siteEntry(lang) + "#" + location);
 	const lines = step.lines.map(line => {
 		const kind = line.startsWith("+ ") ? "plus" : line.startsWith("- ") ? "minus" : step.failed ? "error" : "";
 		return '<code class="' + kind + '">' + escape(line) + "</code>";

@@ -13,10 +13,10 @@
 </p>
 
 <p align="center">
-  <a href="https://georgehuan1994.github.io/Agent-Insights/?lang=zh-CN">官方网站 Official website</a> ·
-  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?lang=zh-CN">在线演示 Demo</a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/zh-CN.html">官方网站 Official website</a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html">在线演示 Demo</a> ·
   <a href="#快速开始">快速开始 Quick start</a> ·
-  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/?lang=zh-CN">用户指南 User guide</a>
+  <a href="https://georgehuan1994.github.io/Agent-Insights/docs/zh-CN.html">用户指南 User guide</a>
 </p>
 
 <p align="center">
@@ -25,10 +25,10 @@
 
 Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe Editor** 的会话日志整理成可搜索的时间轴，串联对话、工具调用、子代理活动和文件改动。
 
-[![回放一次模拟的 TAA 拖影排查，从读取文件、测试失败和上下文压缩，到修改一行着色器代码并通过复测。](screenshots/timeline.zh-CN.gif)](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&lang=zh-CN)
+[![回放一次模拟的 TAA 拖影排查，从读取文件、测试失败和上下文压缩，到修改一行着色器代码并通过复测。](screenshots/timeline.zh-CN.gif)](https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html?scene=taa-read)
 
 <p align="center">
-  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&amp;lang=zh-CN"><strong>打开这段时间轴</strong></a> ·
+  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html?scene=taa-read"><strong>打开这段时间轴</strong></a> ·
   <a href="#复盘一次任务">查看完整工作台截图</a>
 </p>
 
@@ -40,13 +40,13 @@ Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe 
 
 ### 在线演示
 
-[打开在线演示](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=zh-CN)，无需安装即可浏览 **12 段合成的游戏开发会话**。演示基于 `main` 分支，不读取你的日志。
+[打开在线演示](https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html)，无需安装即可浏览 **12 段合成的游戏开发会话**。演示基于 `main` 分支，不读取你的日志。
 
 时间轴默认聚焦 TAA 拖影排查的最后两轮对话。
 
-- [Agent 实际读了多少行？](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&lang=zh-CN) 它请求读取 `TAAHistory.hlsli` 的前 80 行，工具只返回了 12 行。
-- [哪条命令输出了 `-320`？](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search&lang=zh-CN) 在搜索框中按 `Enter`，从输出跳回对应的 `python3` 命令。
-- [压缩摘要保留了哪些要求？](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=zh-CN) 对照压缩后保留的两条消息，核对用户允许修改的范围。
+- [Agent 实际读了多少行？](https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html?scene=taa-read) 它请求读取 `TAAHistory.hlsli` 的前 80 行，工具只返回了 12 行。
+- [哪条命令输出了 `-320`？](https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html?scene=taa-search) 在搜索框中按 `Enter`，从输出跳回对应的 `python3` 命令。
+- [压缩摘要保留了哪些要求？](https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html?scene=taa-compaction) 对照压缩后保留的两条消息，核对用户允许修改的范围。
 
 点击「返回全局」可回看先前的相机检查和抓帧对比。示例中的 Token 数和耗时均为模拟数据。
 
@@ -87,7 +87,7 @@ pnpm install --frozen-lockfile
 
 ## 复盘一次任务
 
-Agent 是否只改了坐标换算？选中[压缩后的首次编辑](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-edit&lang=zh-CN)，对照时间轴下方的用户要求和右侧的代码改动。
+Agent 是否只改了坐标换算？选中[压缩后的首次编辑](https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html?scene=taa-edit)，对照时间轴下方的用户要求和右侧的代码改动。
 
 [![Agent Insights 工作台左侧选中 TAA 拖影排查会话，中间显示时间轴和对话，右侧展示对 TAAHistory.hlsli 的编辑详情。](screenshots/screenshot-001.png)](screenshots/screenshot-001.png)
 

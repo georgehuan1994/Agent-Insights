@@ -61,6 +61,67 @@ async function visit(t: TestContext) {
 	return { page: await context.newPage(), requests };
 }
 
+test("禁用脚本时六个中英文入口仍提供正文、分享卡片和对应的站点地图地址", async t => {
+	const page = await browser.newPage({ javaScriptEnabled: false });
+	t.after(() => page.close());
+	const published = "https://georgehuan1994.github.io/Agent-Insights/";
+	const image = published + "social-preview.png";
+	const urls: string[] = [];
+
+	// 直接访问每种语言的静态路径，避免切换语言的脚本掩盖原始页面缺失的内容
+	for (const path of ["", "docs/", "demo/"]) {
+		const en = published + path, zh = en + "zh-CN.html";
+		for (const [lang, url] of [["en", en], ["zh-CN", zh]] as const) {
+			urls.push(url);
+			assert.equal((await page.goto(root + url.slice(published.length)))?.status(), 200);
+			assert.equal(await page.locator("html").getAttribute("lang"), lang);
+			const text = await page.locator(path === "demo/" ? "body noscript" : "main h1").innerText();
+			assert.ok(text.trim() && /\p{Script=Han}/u.test(text) === (lang === "zh-CN"), url);
+
+			// 规范地址指向当前语言，未匹配语言的读者使用英文目录入口
+			const head = page.locator("head");
+			assert.equal(await head.locator('link[rel="canonical"]').getAttribute("href"), url);
+			for (const [language, href] of Object.entries({ en, "zh-CN": zh, "x-default": en })) {
+				assert.equal(await head.locator(`link[rel="alternate"][hreflang="${language}"]`).getAttribute("href"), href);
+			}
+
+			// 两种分享卡片复用当前页的标题、摘要和同一幅产品图
+			const title = await page.title();
+			const description = await head.locator('meta[name="description"]').getAttribute("content");
+			const alt = await head.locator('meta[property="og:image:alt"]').getAttribute("content");
+			assert.ok(title.trim() && description?.trim() && alt?.trim(), url);
+			const tags = {
+				"og:url": url, "og:type": "website", "og:locale": lang === "en" ? "en_US" : "zh_CN",
+				"og:title": title, "og:description": description, "og:image": image,
+				"og:image:type": "image/png", "og:image:width": "1280", "og:image:height": "640",
+				"twitter:card": "summary_large_image", "twitter:title": title, "twitter:description": description,
+				"twitter:image": image, "twitter:image:alt": alt
+			};
+			for (const [key, value] of Object.entries(tags)) {
+				const attribute = key.startsWith("og:") ? "property" : "name";
+				assert.equal(await head.locator(`meta[${attribute}="${key}"]`).getAttribute("content"), value, url + " " + key);
+			}
+		}
+	}
+
+	// 从预览服务读取实际发布的地图和 PNG，排除重复地址、额外场景链接及图片路径错误
+	const sitemap = await page.request.get(root + "sitemap.xml");
+	assert.ok(sitemap.ok());
+	const locations = await page.evaluate(xml => {
+		const doc = new DOMParser().parseFromString(xml, "application/xml");
+		if (doc.querySelector("parsererror")) throw new Error("站点地图 XML 格式错误");
+		return Array.from(doc.querySelectorAll("urlset > url > loc"), node => node.textContent?.trim());
+	}, await sitemap.text());
+	assert.deepEqual(locations.sort(), urls.sort());
+
+	// 直接检查 PNG 文件头中的宽高，避免只验证网页声明的尺寸
+	const response = await page.request.get(root + "social-preview.png");
+	assert.ok(response.ok());
+	assert.equal(response.headers()["content-type"], "image/png");
+	const png = await response.body();
+	assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1280, 640]);
+});
+
 test("首页用量默认显示输入与主助手估算，切换柱图不改变回放位置和上下文", async t => {
 	const { page, requests } = await visit(t);
 	await page.goto(root + "?lang=zh-CN");
@@ -201,8 +262,10 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	const links = await page.evaluate(() => Array.from(document.links, link => link.href));
 	assert.equal(requests.some(url => /\/demo\/|\.sqlite|\.wasm/.test(url)), false);
 	assert.equal(readdirSync("dist/web/assets").some(name => /worker|sqlite|\.wasm/.test(name)), false);
-	assert.deepEqual(readdirSync("apps/site/dist").sort(), ["demo", "docs", "index.html", "mark.svg", "site.css", "site.js"]);
-	assert.deepEqual(readdirSync("apps/site/dist/docs"), ["index.html"]);
+	assert.deepEqual(readdirSync("apps/site/dist").sort(), [
+		"demo", "docs", "index.html", "mark.svg", "site.css", "site.js", "sitemap.xml", "social-preview.png", "zh-CN.html"
+	]);
+	assert.deepEqual(readdirSync("apps/site/dist/docs").sort(), ["index.html", "zh-CN.html"]);
 	assert.deepEqual(readdirSync("apps/site/dist/demo/flame").sort(), ["frame.js", "index.html"]);
 	const version = await page.locator("footer span").innerText();
 	assert.match(version, /本地预览|main 预览 · [a-f0-9]{8}/);
@@ -237,9 +300,9 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 			assert.ok((await tool.getAttribute("aria-label"))?.includes("返回于 " + read.end / 1000 + " s"));
 		}
 		const href = await target.getAttribute("href");
-		if (scene) assert.equal(href, "./demo/?scene=" + scene + "&lang=zh-CN");
+		if (scene) assert.equal(href, "./demo/zh-CN.html?scene=" + scene);
 		else {
-			assert.ok(href && href.startsWith("./demo/?lang=zh-CN#"));
+			assert.ok(href && href.startsWith("./demo/zh-CN.html#"));
 			const params = new URLSearchParams(new URL(href, root).hash.slice(1));
 			assert.match(params.get("entry") ?? "", /^[a-f0-9]{32}$/);
 			assert.equal(params.get("entity"), id);
@@ -280,7 +343,7 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 		["edit", "return prevUV * PrevViewSize"], ["success", "TAA.HistoryUV ... Passed"]
 	] as const) {
 		await page.locator('button[data-tool][data-scene="taa-' + name + '"]').click();
-		assert.equal(await target.getAttribute("href"), "./demo/?scene=taa-" + name + "&lang=zh-CN");
+		assert.equal(await target.getAttribute("href"), "./demo/zh-CN.html?scene=taa-" + name);
 		await target.click();
 		await page.locator("#detail .block").filter({ hasText: text }).first().waitFor();
 		if (name === "read") await verifyTimeline(page);
@@ -294,7 +357,7 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	for (const scene of ["taa-failure", "taa-success"]) {
 		await page.locator('button[data-tool][data-scene="' + scene + '"]').click();
 		assert.equal(await pressed.getAttribute("data-scene"), scene);
-		assert.equal(await target.getAttribute("href"), "./demo/?scene=" + scene + "&lang=zh-CN");
+		assert.equal(await target.getAttribute("href"), "./demo/zh-CN.html?scene=" + scene);
 		const evidence = await detail.innerText();
 		assert.notEqual(evidence, previous);
 		previous = evidence;
@@ -302,7 +365,7 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	}
 	await page.locator("a.doc-link").click();
 	await page.locator("article h1").waitFor();
-	assert.equal(new URL(page.url()).search, "?lang=zh-CN");
+	assert.equal(page.url(), root + "docs/zh-CN.html");
 	assert.equal(await page.locator("article iframe").count(), 2);
 	assert.equal(await page.locator("article img").count(), 0);
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -311,8 +374,8 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	for (const link of [...links, ...guide]) {
 		if (!link.startsWith(root)) continue;
 		const { pathname, hash } = new URL(link);
-		assert.match(pathname, /^\/Agent-Insights\/(docs\/|demo\/)?$/);
-		if (pathname.endsWith("/docs/") && hash) assert.ok(ids.includes(decodeURIComponent(hash.slice(1))), link);
+		assert.match(pathname, /^\/Agent-Insights\/(docs\/|demo\/)?(zh-CN\.html)?$/);
+		if (pathname.includes("/docs/") && hash) assert.ok(ids.includes(decodeURIComponent(hash.slice(1))), link);
 	}
 });
 
@@ -344,7 +407,7 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	await page.locator(".language").click();
 	await page.locator('html[lang="zh-CN"]').waitFor({ state: "attached" });
 	assert.match(await page.locator("#trace-detail").innerText(), /0% tests passed, 1 tests failed/);
-	assert.equal(await page.locator("#trace-detail a").getAttribute("href"), "./demo/?scene=taa-failure&lang=zh-CN");
+	assert.equal(await page.locator("#trace-detail a").getAttribute("href"), "./demo/zh-CN.html?scene=taa-failure");
 	await page.locator(".doc-link").click();
 	await page.locator("article h1").waitFor();
 	assert.match(await page.title(), /使用指南/);
@@ -353,6 +416,8 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	await page.goto(root + "docs/#timing");
 	await page.locator('aside a[href="#timing"][aria-current="location"]').waitFor();
 	assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+	assert.equal(await page.locator('meta[property="og:locale"]').getAttribute("content"), "zh_CN");
+	assert.equal(await page.locator('meta[property="og:title"]').getAttribute("content"), await page.title());
 	await switchGuideLanguage(page, "#timing");
 	await page.waitForURL(root + "docs/?lang=en#timing");
 	assert.equal(await page.locator("#timing h2").innerText(), "Analyze a time range");
@@ -390,9 +455,9 @@ test("快速开始从各自的 README 展示单语正文和相同命令，安装
 
 		// 演示首页与压缩详情各有独立入口，两个链接都应沿用正在阅读的语言
 		const link = quick.getByRole("link", { name: lang === "en" ? "Open the live demo" : "打开在线演示", exact: true });
-		assert.equal(await link.getAttribute("href"), "../demo/?lang=" + lang);
+		assert.equal(await link.getAttribute("href"), lang === "en" ? "../demo/?lang=en" : "../demo/zh-CN.html");
 		const compaction = quick.getByRole("link", { name: lang === "en" ? /compaction summary/ : /压缩摘要/ });
-		assert.equal(await compaction.getAttribute("href"), "../demo/?scene=taa-compaction&lang=" + lang);
+		assert.equal(await compaction.getAttribute("href"), lang === "en" ? "../demo/?scene=taa-compaction&lang=en" : "../demo/zh-CN.html?scene=taa-compaction");
 		assert.equal(await quick.locator('a[href$="/plugins.md"]').getAttribute("href"),
 			"https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/plugins.md");
 		assert.deepEqual(await quick.locator(".terminal code").allTextContents(), quickStartCommands);
@@ -447,7 +512,7 @@ test("手机直达示例时正文占满内容区，换行标题不遮挡示例�
 			&& figure.clientWidth > innerWidth * 0.8 && document.documentElement.scrollWidth <= innerWidth;
 	}));
 	await switchGuideLanguage(page, "#taa-search");
-	await page.waitForURL(root + "docs/?lang=zh-CN#taa-search");
+	await page.waitForURL(root + "docs/zh-CN.html#taa-search");
 	assert.ok(await example.evaluate(figure => figure.getBoundingClientRect().top < innerHeight / 3));
 	await page.evaluate(() => window.scrollTo(0, 0));
 	await page.locator("aside summary").click();
@@ -770,6 +835,8 @@ test("英文场景直达工作台，切换语言保留活动、场景和窄屏�
 	await page.getByRole("menuitem", { name: "Display language" }).click();
 	await page.getByRole("menuitemradio", { name: "简体中文" }).click();
 	await page.getByRole("tab", { name: "事件", selected: true }).waitFor();
+	assert.equal(new URL(page.url()).pathname, "/Agent-Insights/demo/zh-CN.html");
+	assert.equal(await page.locator('meta[property="og:locale"]').getAttribute("content"), "zh_CN");
 	assert.equal(new URL(page.url()).search, "?scene=taa-search&lang=zh-CN");
 	assert.equal(new URL(page.url()).hash, hash);
 	assert.equal(await page.locator("a.brand").getAttribute("href"), "../?lang=zh-CN");

@@ -54,7 +54,8 @@ node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-ag
 在仓库根目录运行 `pnpm build:pages`，再运行 `pnpm preview:pages`，按终端打印的地址访问 `/Agent-Insights/`。指南和完整演示分别在 `docs/` 和 `demo/`。修改源码或会话后重新构建。运行 `pnpm test:pages` 会重新构建站点，核对公开数据、SQLite 查询结果和浏览器交互。
 
 - 主页在 `apps/site/home.html`。构建时，`apps/site/trace.mjs` 从公开的 TAA 数据库中提取工具、模型响应和用户指令，`apps/site/timeline.mjs` 按实际时间生成轨道。调整合成案例时同步检查调用摘录和工作台链接。逐项回放按调用发起顺序切换，每项展示 2.5 秒，时间轴上的位置和耗时保持原始记录。
-- 主页和指南首次访问默认使用英文，切换后浏览器会记住选择。可以通过 `?lang=en` 或 `?lang=zh-CN` 指定语言。嵌入示例和完整演示沿用链接中的界面语言，原始会话记录保持不变。
+- 主页和指南首次访问默认使用英文，切换后浏览器会记住选择。演示未指定语言时优先使用已保存的偏好，否则跟随浏览器。旧链接中的 `?lang=en` 和 `?lang=zh-CN` 仍可指定界面语言，原始会话记录保持不变。
+- 分享主页、指南或演示时，英文使用对应的目录地址，中文使用同目录的 `zh-CN.html`，例如 `demo/zh-CN.html?scene=taa-edit`。分享平台无需运行脚本就能读取对应语言的标题和摘要。文案与站点地图在 `apps/site/metadata.mjs` 中维护，三处入口共用 `screenshots/social-preview.png`。修改分享图尺寸时同步更新图片元数据和站点测试。
 - 英文指南从 [README.md](README.md) 提取「快速开始」，中文指南从 [README.zh-CN.md](README.zh-CN.md) 提取对应章节。标题和正文各用一种语言，段落可独立组织。保留标记章节范围的“快速开始”和“复盘一次任务”书签。修改命令时同步更新两份文档，构建时会核对命令块和标题层级。
 - 其余章节在[中文指南](docs/workbench.md)和[英文指南](apps/site/guide.en.md)中同步维护。两种语言按相同顺序共用 `apps/site/build.mjs` 的章节锚点，构建时检查标题数量和层级。命令块复用工作台的语法高亮。独占一段的场景链接在 Markdown 中打开完整演示，构建时替换为可操作的工作台组件。保留文字说明，方便离线阅读。
 - 新增教学场景时，在 `scripts/export-demo.ts` 中按活动内容定位唯一目标。要在指南中嵌入它，还需在 `apps/site/build.mjs` 注册标题，并在 `apps/workbench/host.ts` 和 `example.tsx` 中指定组件及初始状态。用 `demo/?scene=taa-search` 核对完整演示，用 `demo/?embed=taa-search` 单独调试搜索示例。

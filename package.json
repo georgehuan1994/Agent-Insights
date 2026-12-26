@@ -1,7 +1,21 @@
 {
   "name": "@agent-insights/cli",
   "license": "MIT",
-  "description": "Local session explorer, plugin manager and personal server for Agent Insights",
+  "description": "Replay Codex, Claude Code, GitHub Copilot, and Universe Editor sessions locally on an interactive timeline.",
+  "homepage": "https://georgehuan1994.github.io/Agent-Insights/",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "openai-codex",
+    "github-copilot",
+    "universe-editor",
+    "coding-agents",
+    "agent-observability",
+    "session-replay",
+    "timeline",
+    "developer-tools",
+    "local-first"
+  ],
   "repository": { "type": "git", "url": "git+https://github.com/georgehuan1994/Agent-Insights.git" },
   "publishConfig": { "access": "public" },
   "type": "module",
