@@ -1,5 +1,37 @@
 # 更新日志
 
+## v0.3.0 (2026-12-26)
+
+- [@agent-insights/sdk](https://www.npmjs.com/package/@agent-insights/sdk/v/0.3.0) 0.2.0 → 0.3.0
+- [@agent-insights/testing](https://www.npmjs.com/package/@agent-insights/testing/v/0.3.0) 0.2.0 → 0.3.0
+- [@agent-insights/plugin-codex](https://www.npmjs.com/package/@agent-insights/plugin-codex/v/1.2.0) 1.1.0 → 1.2.0
+- [@agent-insights/plugin-claude-code](https://www.npmjs.com/package/@agent-insights/plugin-claude-code/v/1.2.0) 1.1.0 → 1.2.0
+- [@agent-insights/plugin-copilot](https://www.npmjs.com/package/@agent-insights/plugin-copilot/v/1.2.0) 1.1.0 → 1.2.0
+- [@agent-insights/plugin-ued](https://www.npmjs.com/package/@agent-insights/plugin-ued/v/1.2.0) 1.1.0 → 1.2.0
+- [@agent-insights/cli](https://www.npmjs.com/package/@agent-insights/cli/v/0.3.0) 0.2.0 → 0.3.0
+
+### 破坏性变更
+
+- ` sdk · 统一插件接口命名，移除旧配置迁移并加速 Web 测试 (#28) ` ([6229b0c](https://github.com/georgehuan1994/Agent-Insights/commit/6229b0ca3c428fca444d95530da3b9192edbf0bc))
+
+### 新功能
+
+- timeline · 展示 Token 累计消耗、上下文占用和压缩过程 ([83f635d](https://github.com/georgehuan1994/Agent-Insights/commit/83f635dc79313b01fd7c2379caf6fa30c595adfb))
+- workbench · 恢复常用命令摘要并支持脚本两行预览和选中展开 ([ed53942](https://github.com/georgehuan1994/Agent-Insights/commit/ed539425cac3add6c2e8a8558e660ac67c52cb3f))
+- workbench · 支持查看会话图片并仅遮盖敏感字段的值 ([f5bf686](https://github.com/georgehuan1994/Agent-Insights/commit/f5bf686b75a2dc6af4f34deb1a696c2525e96944))
+
+### 修复
+
+- codex · 合并带图用户输入的两条来源记录 ([36748c7](https://github.com/georgehuan1994/Agent-Insights/commit/36748c779670ffea10f900c11a4cd1db473dd748))
+- workbench · 避免点击会话筛选文字时重新打开下拉菜单 ([204cc4b](https://github.com/georgehuan1994/Agent-Insights/commit/204cc4b96b8ebfed198ac4b0b2eefae43b9855d0))
+
+### 其他
+
+- readme · 中英文说明各自使用对应语言的章节标题 ([f7cede9](https://github.com/georgehuan1994/Agent-Insights/commit/f7cede95fbc9450133154fecf86256f1c5db16a1))
+- workbench · 统一各语言的用量缩写策略并固定美式千进制格式 ([4cfd34b](https://github.com/georgehuan1994/Agent-Insights/commit/4cfd34b2af82fd933dd9730c11f47aa785222684))
+
+[查看全部变更](https://github.com/georgehuan1994/Agent-Insights/compare/v0.2.0-retry.1...v0.3.0)
+
 ## v0.2.0 (2026-12-25)
 
 - [@agent-insights/sdk](https://www.npmjs.com/package/@agent-insights/sdk/v/0.2.0) 0.1.2 → 0.2.0
