@@ -277,7 +277,7 @@ function normalize(actors: TActors, owners: Map<string, TOwner>, rows: IMeasurem
 /**
  * 在同一个快照事务内建立曲线、上下文与压缩索引
  * @param db 当前待提交的 SQLite 数据库
- * @param trace 参与者和已确认的委派关系
+ * @param trace 提供参与者和子代理角色的会话
  * @param raw 发布前的原始读数，包括所有历史分支
  * @param sample 发布过程资源采样及取消检查
  */
@@ -292,7 +292,6 @@ export function tokenIndex(db: DatabaseSync, trace: TTrace, raw: IMeasurement[],
 	const mark = db.prepare("INSERT INTO token_compactions VALUES(?,?,?,?,?,?,?)");
 	const scope = db.prepare("INSERT INTO token_ranges VALUES(?,?,?,?,?,?)");
 	const children = new Set(trace.actors.filter(actor => actor.role === "subagent").map(actor => actor.id));
-	const delegated = new Set<string>();
 	const deltas = new Set(["tokens.total", "tokens.input", "tokens.output", "tokens.cached", "tokens.created"]);
 	const reports = new Set(["copilot.turn.input", "copilot.turn.output", "copilot.turn.cached"]);
 	const rows = raw.filter(row => row.unit === "token" && (row.metric === "context.tokens" && row.mode === "gauge" ||
@@ -309,7 +308,6 @@ export function tokenIndex(db: DatabaseSync, trace: TTrace, raw: IMeasurement[],
 	function observe(row: IRow, marks: ITimeMark[]) {
 		const { id, actor, start, end, clock, sequence, kind, duration, scope, attributes } = row;
 		const history = scope?.history ?? "current";
-		if (kind === "agent" || row.delegatedBy) delegated.add(id);
 		const group = histories.get(history) ?? new Map<string, IRange>();
 		histories.set(history, group);
 		for (const target of ranges(group, actor)) {
@@ -380,21 +378,14 @@ export function tokenIndex(db: DatabaseSync, trace: TTrace, raw: IMeasurement[],
 		}));
 	}
 
-	/** 从全量原始主体建立各历史视图，常规单分支快照只需一份数据 */
-	function finish() {
-		// 委派可能只指向轮次，子活动继承已确认的包含关系，不依据时间重叠或名称判断
-		if (delegated.size) {
-			const descendants = new Map<string, string[]>();
-			for (const edge of trace.relations) if (edge.kind === "contains" && edge.confidence === "confirmed") {
-				const ids = descendants.get(edge.from) ?? [];
-				ids.push(edge.to);
-				descendants.set(edge.from, ids);
-			}
-			for (const id of delegated) {
-				for (const child of descendants.get(id) ?? []) delegated.add(child);
-				const row = owners.get(id);
-				if (row) row.child = true;
-			}
+	/**
+	 * 从全量原始主体建立各历史视图，常规单分支快照只需一份数据
+	 * @param delegated 已确认的委派活动及其子活动标识
+	 */
+	function finish(delegated: ReadonlySet<string>) {
+		for (const id of delegated) {
+			const row = owners.get(id);
+			if (row) row.child = true;
 		}
 		if (histories.size > 1) {
 			const combined: TActors = new Map();

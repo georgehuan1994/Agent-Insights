@@ -229,6 +229,9 @@ export interface IRow extends Omit<IDecodedEntity, "evidence" | "keys"> {
 	/** 已确认的父派发实体，多个父级存在争议时省略 */
 	delegatedBy?: string;
 
+	/** 是否为子代理消息，即使派发或父轮次在另一页也不进入主线目录 */
+	delegatedMessage?: boolean;
+
 	/** 列表专用的操作摘要，独立于可能已经缩短的通用预览 */
 	activity?: IActivitySummary;
 

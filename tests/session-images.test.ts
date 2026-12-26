@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,7 +20,8 @@ const headers = { "x-agent-insights": "1" };
  * @param remote 是否以个人服务器模式加载压缩日志并授权两个图片目录
  */
 async function fixture(t: TestContext, remote: boolean) {
-	const root = mkdtempSync(join(tmpdir(), "ainsights-images-"));
+	// macOS 临时目录可能经符号链接访问，附件记录必须与服务器授权的真实目录一致
+	const root = mkdtempSync(join(realpathSync(tmpdir()), "ainsights-images-"));
 	const env = {
 		...process.env, TEMP: root, TMP: root, TMPDIR: root, AGENT_INSIGHTS_HOME: join(root, "profile"),
 		AGENT_INSIGHTS_MARKET: resolve("market.json"), AGENT_INSIGHTS_RELEASES: join(root, "releases"),

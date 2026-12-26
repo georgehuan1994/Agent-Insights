@@ -132,6 +132,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			({ ...row, evidence: undefined, id: String(sourceOrder), sourceOrder })), sample);
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
 		const peers = toolPeers(trace.entities, trace.relations);
+		const delegated = new Set<string>();
 		for (const [n, item] of trace.entities.entries()) {
 			if (n % 256 === 0) sample?.();
 			const { keys, evidence, ...values } = materialize?.(item) ?? item;
@@ -208,6 +209,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 
 			// 原始记录只占一个顺序坐标，同一记录的端点可在不同真实时钟独立定位
 			const marks = timeMarks(brief);
+			if (brief.kind === "agent" || brief.delegatedBy) delegated.add(brief.id);
 			tokens.observe(brief, marks);
 			for (const item of marks) mark.run(n, item.clock, item.start, item.end);
 			for (const key of keys ?? []) if (key.value) link.run(identity(key), row.id);
@@ -239,7 +241,25 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 				material: item.after !== undefined ? "updatedContents" : item.patch !== undefined ? "partialDiff" : "recordOnly",
 			})));
 		}
-		tokens.finish();
+		// 委派可能只指向轮次，消息目录与用量曲线共用完整快照上的归属，不依赖当前页是否包含父项
+		if (delegated.size) {
+			const descendants = new Map<string, string[]>();
+			for (const edge of trace.relations) if (edge.kind === "contains" && edge.confidence === "confirmed") {
+				const ids = descendants.get(edge.from) ?? [];
+				ids.push(edge.to);
+				descendants.set(edge.from, ids);
+			}
+			for (const id of delegated) {
+				for (const child of descendants.get(id) ?? []) delegated.add(child);
+			}
+
+			// 只标记跨页消息查询读取的摘要，原始详情与定位校验值保持不变
+			const markMessage = db.prepare("UPDATE activity SET brief=json_set(brief,'$.delegatedMessage',json('true')) WHERE id=?");
+			for (const row of trace.entities) {
+				if ((row.kind === "message.user" || row.kind === "message.assistant") && delegated.has(row.id)) markMessage.run(row.id);
+			}
+		}
+		tokens.finish(delegated);
 		const measurements = readings(trace.measurements);
 		const record = db.prepare("INSERT INTO usage VALUES((SELECT n FROM activity WHERE id=?),?)");
 		for (const item of measurements) record.run(item.subject, JSON.stringify(visibleRecord(item)));

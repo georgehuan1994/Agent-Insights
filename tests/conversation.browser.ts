@@ -164,9 +164,15 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 		if (event) assert.equal(await caption.locator(".activity-source").evaluate(node => getComputedStyle(node).order), "1");
 	}
 
-	// 首次进入仅显示对话和摘要，前置上下文、失败命令和子代理输入均不占用正文行
+	// 首次打开需要发现目录并索引五千项活动，单独等待快照发布，避免占用后续界面交互的等待时间
 	const opened = performance.now();
-	await page.goto(url);
+	const [snapshot] = await Promise.all([
+		page.waitForResponse("**/api/open?*", { timeout: 30_000 }),
+		page.goto(url),
+	]);
+	if (!snapshot.ok()) assert.fail("打开会话失败 " + await snapshot.text());
+
+	// 首次进入仅显示对话和摘要，前置上下文、失败命令和子代理输入均不占用正文行
 	await selected(ids.ask).filter({ hasText: "检查复用文本标识" }).waitFor();
 	const ready = performance.now() - opened;
 	await activity(ids.progress).filter({ hasText: "我先检查模板引用" }).waitFor();
@@ -382,14 +388,18 @@ test("五千项 Codex 活动从对话和时间轴定位原记录，展开异常�
 	await page.getByRole("button", { name: "上一项异常", exact: true }).click();
 	await active.filter({ hasText: "check-batch 0" }).waitFor();
 
-	// 目录只列真实发言，进度按需显示，最终回复没有时间戳也必须可定位
+	// 目录先显示当前页的发言，等末页回复出现再核对完整目录，避免漏检异步补入的子代理消息
 	await page.getByRole("button", { name: "消息目录", exact: true }).click();
+	const answer = directory.locator('[data-message="' + ids.answer + '"]').filter({ hasText: "文本标识检查已完成" });
+	await answer.waitFor();
 	await directory.locator("[data-message]").filter({ hasText: "检查复用文本标识" }).waitFor();
 	assert.doesNotMatch(await directory.innerText(), /子代理专属|我先检查模板引用|AGENTS\.md/);
+
+	// 进度按需显示，最终回复没有时间戳也必须可定位
 	await directory.getByRole("checkbox", { name: "包含进度" }).check();
 	await directory.locator("[data-message]").filter({ hasText: "我先检查模板引用" }).waitFor();
 	const jump = performance.now();
-	await directory.locator("[data-message]").filter({ hasText: "文本标识检查已完成" }).click();
+	await answer.click();
 	await selected(ids.answer).waitFor();
 	const located = performance.now() - jump;
 	await page.locator(".chart-hint").filter({ hasText: "顺序轴" }).waitFor();

@@ -619,7 +619,9 @@ export function MessageDirectory({ messages }: {
 	const matched = useMemo(() => {
 		if (!open) return [];
 		const term = query.trim().toLowerCase();
-		return (directory ?? messages).filter(row => (progress || row.attributes?.phase !== "commentary") &&
+
+		// 当前页预览和跨页结果都可能缺少派发行，统一按快照中的消息归属排除子代理
+		return (directory ?? messages).filter(row => !row.delegatedMessage && (progress || row.attributes?.phase !== "commentary") &&
 			(!term || activityLabel(row).toLowerCase().includes(term)));
 	}, [open, messages, directory, query, progress]);
 	return <>
