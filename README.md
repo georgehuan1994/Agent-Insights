@@ -31,11 +31,11 @@ Why did the agent search the entire project for a two-line change? Did it read f
 
 <a name="快速开始"></a>
 
-## 快速开始 · Quick start
+## Quick start
 
 <a name="体验演示会话"></a>
 
-### 在线演示 · Live demo
+### Live demo
 
 [Open the live demo](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en) to explore **12 simulated game development sessions**. The demo previews the `main` branch, requires no installation, and never reads your logs.
 
@@ -46,7 +46,7 @@ The demo opens the TAA ghosting session in **Conversation**. The assistant asked
 <a name="查看自己的会话"></a>
 <a name="本地安装"></a>
 
-### 本地安装 · Local installation
+### Local installation
 
 To run locally on Windows, macOS, or Linux, you’ll need [Node.js](https://nodejs.org/en/download) 22.23.2 or later and npm.
 
@@ -63,7 +63,7 @@ If the port is busy, run `ainsights --port 0` to pick a free one. Add `--no-open
 
 <a name="本地开发"></a>
 
-### 本地开发 · Local development
+### Local development
 
 With Git, Node.js 22.23.2 or later, and [pnpm](https://pnpm.io/installation) installed, clone the repository and install dependencies.
 
@@ -79,7 +79,7 @@ pnpm install --frozen-lockfile
 
 <a name="复盘一次任务"></a>
 
-## 复盘一次任务 · Review a task
+## Review a task
 
 | What to check | Where to look |
 | --- | --- |
@@ -94,7 +94,7 @@ What you can verify depends on the logs. A memory load shows what context was av
 
 <a name="数据来源"></a>
 
-## 数据来源 · Session sources
+## Session sources
 
 The four bundled plugins read session logs on the server host without modifying them. You can configure GitHub Copilot CLI / SDK and local VS Code chat separately.
 
@@ -112,7 +112,7 @@ The workbench stores settings, plugins, and app versions in `~/.agent-insights`.
 
 <a name="个人部署与维护"></a>
 
-## 个人部署与维护 · Self-hosting and maintenance
+## Self-hosting and maintenance
 
 Run `ainsights serve` to start a personal server. By default, it listens only on `127.0.0.1` and does not open a browser.
 
@@ -124,7 +124,7 @@ Run `ainsights serve` to start a personal server. By default, it listens only on
 
 <a name="开发与贡献"></a>
 
-## 开发与贡献 · Development and contributing
+## Development and contributing
 
 We welcome pull requests for bug fixes, feature improvements, and documentation updates. Please read the [contributing guide](CONTRIBUTING.md) before opening a PR.
 
@@ -142,6 +142,6 @@ node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-ag
 
 <a name="许可证"></a>
 
-## 许可证 · License
+## License
 
 Agent Insights is distributed under the [MIT license](LICENSE). Bundled third-party components and icons retain their respective licenses and copyright notices.
