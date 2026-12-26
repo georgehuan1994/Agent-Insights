@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { Workspace } from "../packages/engine/workspace.js";
 import type { IInstallation } from "../packages/engine/process.js";
 import { snapshotSchema, type IRelated, type ISessionRow } from "../packages/engine/protocol.js";
+import { tokenIndexes } from "../packages/engine/token-index.js";
+import { isTaaDemo, taaExcerpt } from "../apps/workbench/demo-scene.js";
 import type { IDemoManifest, IPublicSnapshot } from "../apps/workbench/static/protocol.js";
 
 /** 本次构建内已完成解析的私有工作区快照 */
@@ -104,10 +106,16 @@ function unique<T>(scene: string, items: T[]): T {
  * @param sources 同批次所有入口
  */
 async function scenes(sources: ISource[]) {
-	const taa = unique("taa-search / taa-read", sources.filter(s => s.session.plugin === "claude" &&
-		s.session.title === "动态分辨率切换时的 TAA 拖影"));
+	const taa = unique("taa-search / taa-read", sources.filter(s => isTaaDemo(s.session)));
 	const { store } = taa.cached;
 	const entry = taa.snapshot.entry;
+	// 默认视窗与本机演示同源，保留全会话参与搜索和原始活动定位
+	const rows = (await store.page("", 0, taa.snapshot.count)).items;
+	const excerpt = taaExcerpt(rows);
+	assert.ok(excerpt, "TAA 演示缺少唯一的读取及完整的诊断、修复两轮");
+	const [start, end] = excerpt.window;
+	const target = { entry, window: excerpt.window };
+
 	const result = await store.page("command:python3 output:-320", 0, 3);
 	assert.equal(result.total, 2, "taa-search 应命中同一次调用的请求与结果");
 	const hit = unique("taa-search", result.items.filter(r => r.kind === "tool.result" && r.hits?.some(h => h.role === "receipt")));
@@ -116,6 +124,7 @@ async function scenes(sources: ISource[]) {
 
 	// 教学入口依据同一个投影中的结构化动作和请求状态定位，按原始输入核对合成样本的行号与上限
 	const projection = store.projection()!;
+	const compaction = unique("taa-compaction", projection.trace.entities.filter(row => row.kind === "compaction"));
 	const calls = projection.trace.entities.flatMap(row => row.facts?.flatMap(fact => {
 		if (fact.role !== "invocation") return [];
 		const request = projection.requests.get(projection.graph.canonical.get(fact.id)!);
@@ -126,6 +135,7 @@ async function scenes(sources: ISource[]) {
 		const input = JSON.parse(r.action.input!);
 		return input.file_path === "/workspace/Renderer/src/TAAHistory.hlsli" && input.offset === 1 && input.limit === 80;
 	}));
+	assert.equal(read.id, excerpt.entity, "TAA 本机读取与静态教学起点不一致");
 
 	// 分清同一命令的两次执行，主页链接分别落在修改前的失败与修改后的复测
 	const edit = unique("taa-edit", calls.filter(r => r.action?.kind === "file.edit" && r.outcome === "success"));
@@ -133,11 +143,18 @@ async function scenes(sources: ISource[]) {
 	const failure = unique("taa-failure", tests.filter(r => r.outcome === "failed"));
 	const success = unique("taa-success", tests.filter(r => r.outcome === "success"));
 	assert.equal(failure.action?.command?.raw, success.action?.command?.raw, "taa-success 复测命令不一致");
-	assert.ok(failure.sequence < edit.sequence && edit.sequence < success.sequence, "taa-edit 与复测顺序不符");
-	return {
-		"taa-search": { entry, entity: hit.id }, "taa-read": { entry, entity: read.id },
-		"taa-edit": { entry, entity: edit.id }, "taa-failure": { entry, entity: failure.id }, "taa-success": { entry, entity: success.id }
+	assert.ok(failure.sequence < compaction.sequence && compaction.sequence < edit.sequence && edit.sequence < success.sequence,
+		"taa-compaction 应落在首次失败与编辑之间，随后才复测");
+	const targets = {
+		"taa-search": { ...target, entity: hit.id }, "taa-read": { ...target, entity: read.id },
+		"taa-compaction": { ...target, entity: compaction.id },
+		"taa-edit": { ...target, entity: edit.id }, "taa-failure": { ...target, entity: failure.id }, "taa-success": { ...target, entity: success.id }
 	};
+	for (const [scene, { entity }] of Object.entries(targets)) {
+		const at = rows.find(row => row.id === entity)?.start;
+		assert.ok(at !== undefined && at >= start && at <= end, scene + " 不在 TAA 默认视窗内");
+	}
+	return targets;
 }
 
 /**
@@ -170,6 +187,12 @@ export function publicDatabase(workspace: Workspace, source: ISource, byEntry: M
 			CREATE UNIQUE INDEX by_reading ON reading(n);
 			CREATE TABLE points AS SELECT n,seq,clock,start,end,issue,failed,history,actor FROM source.points ORDER BY n;
 			CREATE TABLE timeline_points AS SELECT n,clock,start,end FROM source.timeline_points ORDER BY rowid;
+			CREATE TABLE token_ranges AS SELECT history,actor,clock,start,end,body FROM source.token_ranges ORDER BY rowid;
+			CREATE TABLE token_usage AS SELECT history,actor,clock,at,n,total,input,output,cached,created,main,child,
+				childInput,childOutput,restart,prefix FROM source.token_usage ORDER BY rowid;
+			CREATE TABLE token_contexts AS SELECT history,actor,clock,stream,at,n,segment,value,body FROM source.token_contexts ORDER BY rowid;
+			CREATE TABLE token_compactions AS SELECT history,actor,clock,start,end,n,body FROM source.token_compactions ORDER BY rowid;
+			${tokenIndexes}
 			CREATE TABLE edges AS SELECT n,src,dst,body FROM source.edges ORDER BY n;
 			CREATE TABLE compact AS SELECT body FROM source.compact;
 			CREATE TABLE overview(body TEXT);

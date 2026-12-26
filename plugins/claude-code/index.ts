@@ -58,7 +58,7 @@ function text(content: unknown): string {
 }
 
 /**
- * 排除附有私有标记或属于内部角色的图片来源
+ * 排除附有私有标记或属于内部角色的消息及附件来源
  * @param value 原始消息、附件、回执或内容块
  */
 function visibleSource(value: any): boolean {
@@ -502,6 +502,7 @@ function measure(trace: TTrace, model: IEntity) {
 	if (!samples.length) return;
 	const value = samples.findLast(sample => sample.stop) ?? samples.at(-1);
 	const usage = value.usage;
+	const at = value.time === undefined ? undefined : { clock: "unix", ms: value.time };
 	const changed = samples.some(sample => JSON.stringify(sample.usage) !== JSON.stringify(usage));
 	model.attributes!.usage = usage;
 	Object.assign(model.attributes!, localized("usageStatus", value.stop ? "readingAtStop" : changed ? "latestChangingReading" : "localReading"));
@@ -513,9 +514,62 @@ function measure(trace: TTrace, model: IEntity) {
 		["tokens.input", input.length ? input.reduce((a, b) => a + b, 0) : undefined], ["tokens.output", usage.output_tokens],
 		["tokens.cached", usage.cache_read_input_tokens], ["tokens.created", usage.cache_creation_input_tokens]
 	]);
+
+	// 仅使用有采样时间和完整输入分项的普通调用估算占用，摘要及其他内部行不提供估值
+	if (at && value.ordinary && input.length === 3 && values.get("tokens.input") > 0) {
+		model.attributes!.contextInputEstimate = true;
+		model.attributes!.contextLimit = count(usage.context_window) || undefined;
+	}
+
+	// 显式总量独立于分项，缺少全部输入输出时仍可计入累计总消耗
+	const total = count(usage.total_tokens);
+	if (total !== undefined) {
+		model.attributes!.tokenTotal = total;
+		if (!input.length && count(usage.output_tokens) === undefined) values.set("tokens.total", total);
+	}
 	for (const [metric, amount] of values) if (count(amount) !== undefined) {
-		trace.measurements.push({ metric, mode: "delta", unit: "token", scope: model.actor!, subject: model.id, value: amount,
+		trace.measurements.push({ metric, mode: "delta", unit: "token", scope: model.actor!, subject: model.id, value: amount, at,
 			deduplicationKey: model.id + "/" + metric, evidence: [model.evidence[value.evidence]!] });
+	}
+}
+
+/**
+ * 在当前执行流读完后核实压缩摘要和显式保留的消息，避免附件、时间倒序和同名标识干扰归属
+ * @param trace 活动与已确认的关系
+ * @param boundaries 压缩边界及原文件按序列出的保留消息标识，未提供清单时为空值
+ * @param summaries 仅含压缩摘要的候选索引
+ * @param messages 可回放的用户和助手正文，按原始 UUID 索引
+ */
+function resolveCompactions(trace: TTrace, boundaries: Map<IEntity, unknown[] | undefined>, summaries: TCandidates, messages: TCandidates) {
+	for (const [entity, ids] of boundaries) {
+		// 摘要可能写在数条附件之后，只有锚点唯一命中时才将其内容交给压缩活动
+		const fields = entity.attributes!;
+		const candidates = summaries.get(string(fields.anchor) ?? "");
+		const summary = candidates?.length === 1 ? candidates[0] : undefined;
+		entity.text = summary?.text;
+		fields.summaryState = summary?.attributes?.summaryState ?? (candidates?.length ? "ambiguous" : "missing");
+		if (summary) entity.evidence.push(...summary.evidence);
+		if (!ids) continue;
+
+		// 只引用明确列出的消息，缺失、重复和多候选不借相邻行补齐，也不重复发布原文或用量
+		const retained = [];
+		const unique = new Set(ids);
+		for (const key of unique) {
+			if (typeof key !== "string" || !key) continue;
+			const matches = messages.get(key);
+			const target = matches?.[0];
+			if (!matches || !target?.message || target.sequence >= entity.sequence) continue;
+
+			// 同一原始行的助手正文可以分成多块，跨行重用的 UUID 则没有唯一归属
+			if (matches.some(row => row.evidence[0]?.line !== target.evidence[0]?.line || row.message?.speaker !== target.message?.speaker)) continue;
+			const body = matches.length === 1 ? target.text : redactSecrets(matches.map(row => row.text).join("\n"));
+			const masked = body?.includes(hidden) || undefined;
+			retained.push({ role: target.message.speaker, entity: target.id, masked, text: masked || matches.length > 1 ? body : undefined });
+			for (const row of matches) trace.relations.push({ from: entity.id, to: row.id, kind: "retains", confidence: "confirmed" });
+		}
+		fields.retainedMessages = retained;
+		fields.retainedCount = retained.length;
+		fields.retainedUnresolved = unique.size - retained.length;
 	}
 }
 
@@ -840,6 +894,8 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 	const uuids: TCandidates = new Map();
 	const snapshots: TCandidates = new Map();
 	const summaries: TCandidates = new Map();
+	const messages: TCandidates = new Map();
+	const boundaries = new Map<IEntity, unknown[] | undefined>();
 	const models = new Map<string, IEntity>();
 	const replies: IEntity[] = [];
 	const owners = new Map<IEntity, IEntity>();
@@ -929,8 +985,19 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 				referenceCount: Array.isArray(preserved?.allUuids) ? preserved.allUuids.length : undefined,
 				headUuid: string(m?.preservedSegment?.headUuid), tailUuid: string(m?.preservedSegment?.tailUuid),
 				anchor: string(m?.preservedSegment?.anchorUuid), uuid: string(row.uuid) };
-			const body = row.isCompactSummary ? redactSecrets(text(content)) : undefined;
+			// 摘要本身属于上下文，正文只保留明确可见的文本块，避免把私有块通过证据再次暴露
+			const readable = row.isCompactSummary && visibleSource(row) && visibleSource(msg);
+			const body = readable ? string(redactSecrets(text(blocks.filter(visibleSource)))) : undefined;
+			const summaryState = !readable ? "masked" : !body?.trim() ? "missing" : body.includes(hidden) ? "masked"
+				: row.truncated || blocks.some((block: any) => !visibleSource(block) || block?.truncated) ? "partial" : "available";
 			const attributes = { ...facts, sourceType: row.isCompactSummary ? "isCompactSummary" : "compact_boundary",
+				...(row.isCompactSummary ? { summaryState } : {
+					compactionStage: start === undefined && duration !== undefined ? "duration" : "checkpoint",
+					contextBefore: facts.before, contextBeforeQuality: facts.before === undefined ? undefined : "measured",
+					contextAfter: facts.after, contextAfterQuality: facts.after === undefined ? undefined : "measured",
+					contextQuality: facts.after === undefined ? undefined : "measured",
+					contextLimit: count(m?.contextWindow) || undefined,
+				}),
 				...localized("explanation", row.isCompactSummary ? "internalCompactionSummaryOnlyVerifiableMetadata" : "contextSizesBeforeAndAfterCompaction"),
 				masked: body?.includes(hidden) || undefined, preview: preview(facts.trigger,
 					facts.before === undefined ? undefined : "压缩前 " + facts.before + " Token",
@@ -940,8 +1007,11 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 			localizePreview(entity, facts.trigger, tally("beforeTokens", facts.before), tally("afterTokens", facts.after));
 			add(uuids, row.uuid, entity);
 			if (row.type === "user" && row.isCompactSummary) add(summaries, row.uuid, entity);
+			if (row.isCompactSummary) continue;
+			boundaries.set(entity, Array.isArray(preserved?.uuids) ? preserved.uuids : undefined);
 			if (attributes.anchor) links.push([entity, summaries, attributes.anchor, "references"]);
 			if (attributes.after !== undefined) trace.measurements.push({ subject: entity.id,
+				at: start === undefined ? undefined : { clock: "unix", ms: start },
 				metric: "context.tokens", mode: "gauge", unit: "token", value: attributes.after, scope, evidence: entity.evidence });
 			continue;
 		}
@@ -1005,6 +1075,9 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 					attributes: { ...facts, sourceType, ...localized("explanation", "aUserFollowUpWasDelivered") } });
 				if (commandUuid && deliveryId) add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
 				add(uuids, row.uuid, entity);
+				if (visibleSource(row) && visibleSource(attachment) && (!Array.isArray(attachment.prompt) || attachment.prompt.every(visibleSource))) {
+					add(messages, row.uuid, entity);
+				}
 			} else {
 				const { facts: metadata, previewMessages, ...description } = attachmentActivity(attachment);
 				const visible = { ...facts, ...metadata };
@@ -1088,7 +1161,10 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 						...localized("explanation", "usageSamplesAreMergedByResponse") }
 				});
 				if (messageId) models.set(messageId, model);
-				else if (msg?.usage) trace.diagnostics.push({ ...localized("message", "missingMessageIdUsageExcludedFrom"), entity: model.id });
+				else if (msg?.usage) {
+					model.attributes!.tokenIncomplete = true;
+					trace.diagnostics.push({ ...localized("message", "missingMessageIdUsageExcludedFrom"), entity: model.id });
+				}
 			}
 			const attributes = model.attributes!;
 			attributes.model ??= string(msg?.model);
@@ -1110,7 +1186,8 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 				}
 			}
 			if (msg?.usage) (model.attributes!.samples as any[]).push({
-				usage: msg.usage, line: ref.line, stop: msg.stop_reason, evidence: model.evidence.length - 1
+				usage: msg.usage, line: ref.line, time: start, stop: msg.stop_reason, evidence: model.evidence.length - 1,
+				ordinary: visibleSource(row) && visibleSource(msg) && !row.isApiErrorMessage && !row.isCompactSummary && msg.model !== "<synthetic>"
 			});
 			add(uuids, row.uuid, model);
 		}
@@ -1142,6 +1219,7 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 					message: { speaker: "user", stage: agentId ? "delegatedInput" : "input" } });
 				imageOwner = entity;
 				add(uuids, row.uuid, entity);
+				if (visibleSource(row) && visibleSource(msg) && blocks.every(visibleSource)) add(messages, row.uuid, entity);
 			}
 		}
 
@@ -1201,6 +1279,7 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 				const entity = emit(assistant ? "message.assistant" : "message.user", localized("title", assistant ? "assistant" : agentId ? "dispatchedInput" : "user"),
 					project(ref, { type: block.type, text: body }, index), { text: body, attributes,
 						message: assistant ? { speaker: "assistant", stage: "unknown" } : { speaker: "user", stage: agentId ? "delegatedInput" : "input" } }, model ?? turn);
+				if (visibleSource(row) && visibleSource(msg) && visibleSource(block)) add(messages, row.uuid, entity);
 				if (assistant) {
 					replies.push(entity);
 					imageOwner ??= entity;
@@ -1234,6 +1313,7 @@ async function stream(ctx: TReader, trace: TTrace, session: string, path: string
 		if (allowImages && imageOwner) registerImages(ctx, imageOwner, ref, content);
 	}
 	pair(trace, calls, results, owners);
+	resolveCompactions(trace, boundaries, summaries, messages);
 
 	// 停止原因可能出现在同一响应的末行，结束轮次与显式最终答复分开
 	for (const reply of replies) {
@@ -1345,6 +1425,7 @@ export const decoder = {
 		metrics: [
 			{ id: "tokens.input", ...localized("title", "input"), unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "tokens.output", ...localized("title", "output"), unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "tokens.total", ...localized("title", "totalTokens"), unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "tokens.cached", ...localized("title", "cacheHits"), unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "tokens.created", ...localized("title", "cacheWrites"), unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "context.tokens", ...localized("title", "postCompactionReading"), unit: "token", aggregation: "last", mode: "gauge" },

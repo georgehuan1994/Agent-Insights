@@ -40,7 +40,11 @@ async function query(request: IQueryRequest, signal: AbortSignal) {
 			return workbenchQuery(reader, request.endpoint, new URLSearchParams(query), signal, request.count,
 				visibleRows ? JSON.parse(visibleRows) : undefined);
 		}
-		case "inspect": return reader.inspect(params.entity ?? "", params.side === "before");
+		case "inspect": {
+			const id = params.entity ?? "";
+			if (params.retainedOffset !== undefined) return reader.retained(id, Number(params.retainedOffset));
+			return reader.inspect(id, params.side === "before", params.compact === "1");
+		}
 		case "revision": return reader.revision(params.id ?? "");
 		default: throw new Error("demoUnsupported");
 	}

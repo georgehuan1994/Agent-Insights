@@ -25,6 +25,8 @@ export function demoSources(base) {
 	return sources.map(([id, name, write, roots]) => {
 		const root = join(folder, id);
 		write(root);
-		return { id, root, roots, module: join(base, "plugins", name + ".mjs") };
+		// 仅演示工作区允许用合成时钟补充 Claude 压缩区间，本机安装的插件仍直接解析原生日志
+		const module = id === "claude" ? join(base, "demo-claude.mjs") : join(base, "plugins", name + ".mjs");
+		return { id, root, roots, module };
 	});
 }

@@ -119,6 +119,8 @@ export const translations = {
 	conflictingUsageForOneResponseReadings: { zh: "同一响应出现冲突的用量读数，已排除", en: "Conflicting usage for one response. Readings excluded." },
 	modelResponse: { zh: "模型响应", en: "Model response" },
 	contextReading: { zh: "上下文读数", en: "Context reading" },
+	totalTokens: { zh: "总用量", en: "Total tokens" },
+	compactionStarted: { zh: "压缩开始通知", en: "Compaction started" },
 	compactionCompleted: { zh: "压缩完成通知", en: "Compaction completed" },
 	contextCompaction: { zh: "上下文压缩", en: "Context compaction" },
 	user: { zh: "用户", en: "User" },

@@ -338,6 +338,33 @@ test("工具提议、上下文输出和分块接口用量分别说明，零读�
 		["copilot.contextOutput", 10, "call"], ["tokens.input", 12, "call"], ["tokens.output", 0, "call"],
 		["tokens.cached", 0, "call"], ["tokens.output", 14, "call"]
 	]);
+	assert.deepEqual(trace.measurements.at(-1)?.at, { clock: "unix", ms: Date.parse("2026-01-02T03:04:05.300Z") });
+});
+
+test("SDK 只有调用报告的总量可以单独计量，助手消息的同名字段不能补成用量", async t => {
+	const root = workspace(t);
+	write(root, [
+		["assistant.message", { content: "处理完成", totalTokens: 30 }],
+		["assistant.usage", { apiCallId: "call", totalTokens: 32 }]
+	]);
+	const { trace } = await readDecoder(plugin, root);
+	assert.deepEqual(trace.measurements.map(m => [m.metric, m.value, m.deduplicationKey]), [["tokens.total", 32, "call"]]);
+	assert.equal(trace.entities.at(-1)?.attributes?.tokenTotal, 32);
+});
+
+test("SDK 同一调用键的分块更正不覆盖子代理的独立用量", async t => {
+	const root = workspace(t);
+	write(root, [
+		["assistant.usage", { apiCallId: "call", inputTokens: 12, outputTokens: 0 }],
+		["assistant.usage", { apiCallId: "call", inputTokens: 21, outputTokens: 9 }, "worker"],
+		["assistant.usage", { apiCallId: "call", outputTokens: 14 }]
+	]);
+	const { trace } = await readDecoder(plugin, root);
+	const [early, child, final] = trace.measurements.filter(m => m.metric === "tokens.output");
+	assert.equal(early?.scope, final?.scope);
+	assert.notEqual(early?.scope, child?.scope);
+	assert.equal(child?.deduplicationKey, early?.deduplicationKey);
+	assert.equal(final?.at?.ms, Date.parse("2026-01-02T03:04:05.300Z"));
 });
 
 test("授权与执行分开，失败命令保留已写入的文件，工具参数能说明操作范围", async t => {

@@ -130,6 +130,32 @@ test("提问工具的唯一标识可补充子代理归属，重复标识或跨�
 	assert.equal(items[0]!.evidence[1]?.label, "子代理归属 · 提问工具");
 });
 
+test("摘要耗时与本轮完成时刻分开，窗口读数和完整请求用量各自标明覆盖范围", async () => {
+	const requests = [
+		{ timestamp: 10, modelState: { value: 1, completedAt: 42 }, contextUsage: { currentTokens: 143, tokenLimit: 2048 },
+			modelTotals: [{ inputTokens: 100, outputTokens: 25 }, { inputTokens: 20, outputTokens: 3 }],
+			result: { metadata: { summaries: [{ text: "核实 token=private-key", durationMs: 23, outcome: "success",
+				contextLengthBefore: 1600, usage: { total_tokens: 777 } }] } } },
+		{ modelState: { value: 1, completedAt: 90 }, modelTotals: [{ inputTokens: 40 }], completionTokens: 11,
+			result: { isPrivate: true, metadata: { summary: "private-summary" } } }
+	];
+	const trace = await replay([{ kind: 0, v: { requests } }]);
+	const turns = trace.entities.filter(row => row.kind === "turn");
+	assert.deepEqual(turns.map(row => row.attributes?.includesSubagents), [true, undefined]);
+	assert.deepEqual([turns[0]?.attributes?.contextLimit, turns[0]?.attributes?.contextQuality], [2048, "measured"]);
+	assert.deepEqual(trace.measurements.filter(m => m.subject === turns[0]?.id).map(m => [m.metric, m.value, m.at?.ms]),
+		[["context.tokens", 143, 42], ["tokens.input", 120, 42], ["tokens.output", 28, 42]]);
+	assert.ok(trace.measurements.filter(m => m.subject === turns[1]?.id).every(m => m.at === undefined));
+	const [summary, hidden] = trace.entities.filter(row => row.kind === "compaction");
+	assert.deepEqual([summary?.attributes?.compactionStage, summary?.duration, summary?.start, summary?.end, summary?.outcome],
+		["duration", 23, undefined, undefined, "success"]);
+	assert.deepEqual([summary?.attributes?.contextBefore, summary?.attributes?.contextAfter, summary?.attributes?.retainedCount],
+		[1600, undefined, undefined]);
+	assert.deepEqual([summary?.attributes?.summaryState, summary?.text, hidden?.attributes?.summaryState, hidden?.text],
+		["masked", "核实 token=〔内容已遮盖〕", "masked", undefined]);
+	assert.doesNotMatch(JSON.stringify(trace), /private-key|private-summary/);
+});
+
 test("同轮摘要仅在正文、用量和耗时均相同的情况下标记疑似副本，保留全部位置", async () => {
 	const first = { toolCallRoundId: "round", text: "private-body", usage: { total_tokens: 100 }, durationMs: 500 };
 	const summaries = [{ ...first, outcome: "success", source: "background" }, first, { ...first, text: "private-new" }];

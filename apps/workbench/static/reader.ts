@@ -59,10 +59,12 @@ export class DemoReader extends SnapshotReader {
 	 * 重建活动边界状态并附带构建时核实的关联记录
 	 * @param id 活动标识
 	 * @param before 是否只查看活动发生前的状态
+	 * @param compact 是否只读取紧凑列表所需的短属性
 	 * @returns 活动详情，找不到相应活动时返回 undefined
 	 */
-	inspect(id: string, before: boolean): IDetail | undefined {
-		const detail = this.detail(id, before);
+	inspect(id: string, before: boolean, compact = false): IDetail | undefined {
+		const detail = this.detail(id, before, compact);
+		if (compact) return detail;
 		if (!detail) return;
 		const row = this.db.prepare("SELECT body FROM related WHERE id=?").get(id);
 		if (row) detail.related = JSON.parse(String(row.body));

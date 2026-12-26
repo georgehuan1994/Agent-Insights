@@ -1,6 +1,7 @@
 import { pluginField, pluginText, quantity, w } from "./messages.ts";
 import { tr } from "../../packages/i18n/index.ts";
 import { commandText, scriptText } from "./command-text.ts";
+import { compactionReadings } from "./compaction-readings.ts";
 import { receiptText } from "./receipt-text.ts";
 import type { IRow } from "../../packages/engine/protocol.ts";
 import { redactionMarker } from "../../packages/engine/redact.ts";
@@ -226,6 +227,14 @@ export function oneLine(text: string): string {
  * @param row 已脱敏的活动摘要，缺少结构化信息时保留原有活动标题
  */
 export function activityHeading(row: IRow): string | undefined {
+	// 主活动明确标出压缩和前后读数，只有可直接比较的实测占用才附带降幅
+	if (row.kind === "compaction") {
+		const { values, percent } = compactionReadings(row);
+		const stage = row.attributes?.compactionStage;
+		const point = stage === "started" ? w("tokenStart") : stage === "completed" ? w("tokenEnd") : undefined;
+		return [w("tokenCompaction"), values || point, percent && "−" + percent].filter(Boolean).join(" · ");
+	}
+
 	const { path, pattern, glob, command, script } = row.activity ?? {};
 
 	// 只为有静态命令步骤的脚本附加用途，其余脚本保留原生工具名

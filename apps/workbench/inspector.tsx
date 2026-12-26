@@ -8,6 +8,7 @@ import { ArrowRight, BracketsCurly, CaretLeft, CaretRight, ExternalLink, fileIco
 import { InspectorCode, previewValue, sourceFile } from "./inspector-code.tsx";
 import { InspectorPatch } from "./inspector-patch.tsx";
 import { records, ToolDeclarations, WorldChanges } from "./context-details.tsx";
+import { CompactionDetails, compactionFields } from "./compaction-details.tsx";
 import { activityBlocks, activityFields, ActivityValue, IndexTiming } from "./activity-details.tsx";
 import { activityHeading, activityTitle, oneLine } from "./conversation.ts";
 import { primaryPoint, roleLabels } from "./operation-members.ts";
@@ -31,6 +32,9 @@ const previewIcons = { command: Terminal, output: TextOutput, json: BracketsCurl
 // 命令、补丁和输出优先展开，简短的定位信息与退出状态归入活动属性
 const primary = ["command", "cmd", "changes", "patch", "input", "arguments", "output", "stdout", "stderr", "aggregated_output"];
 const metadata = new Map<string, TKey>([
+	["contextLimit", "compactionLimit"], ["tokenTotal", "compactionUsage"], ["tokenBase", "compactionBase"],
+	["tokenReset", "compactionReset"], ["includesSubagents", "compactionInclusive"], ["compactionTurn", "compactionTurnId"],
+	["tokenIncomplete", "compactionIncomplete"],
 	["exitCode", "exitCode"], ["exit_code", "exitCode"], ["cwd", "workingDirectory"], ["path", "filePath"],
 	["sourceType", "originalType"], ["sourceRole", "originalRole"], ["contentKind", "contentSource"], ["phase", "replyPhase"],
 	["human", "userInput"], ["model", "model"], ["effort", "reasoningEffort"], ["toolCount", "declaredEntries"], ["full", "fullSnapshot"],
@@ -341,6 +345,9 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	const extra = entity.attributes ?? {};
 	const blocks = extensions?.inspectors ?? [];
 	const handled = new Set(blocks.flatMap(b => b.fields));
+	// 占用曲线的来源标志由专属文案解释，避免在每次模型响应下展示内部布尔值
+	for (const key of ["contextInputEstimate", "contextQuality", "summaryState", "compactionStage"]) handled.add(key);
+	if (detail.compaction) for (const field of compactionFields) handled.add(field);
 	for (const key of ["displayNameKey", "explanationKey", "explanationArgs", "previewKey", "previewGenerated", "previewOriginal", "inputKind",
 		"inputSourceKey", "parameterSourceKey", "outputSourceKey", "inputFromHost", "responseStatusKey", "confirmationLabelKey",
 		"usageStatusKey", "reviewStatusKey", "availabilityKey"]) handled.add(key);
@@ -399,6 +406,13 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	const language = useLanguageVersion();
 	const labels = useMemo(() => {
 		const result = new Map(Array.from(metadata, ([key, label]) => [key, w(label)]));
+		if (key === "compaction") {
+			result.set("responseId", w("compactionResponseId"));
+			result.set("itemId", w("compactionItemId"));
+			result.set("replacementCount", w("compactionReplacementCount"));
+			result.set("window", w("compactionWindow"));
+			result.set("previousWindow", w("compactionPrevious"));
+		}
 		if (labeled) for (const [key, title] of activityFields) result.set(key, w(title));
 		if (reference) {
 			result.set("type", w("materialType"));
@@ -409,7 +423,7 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 			if (field.title !== field.id) result.set(field.id, field.title);
 		}
 		return result;
-	}, [labeled, reference, request, extensions?.fields, language]);
+	}, [key, labeled, reference, request, extensions?.fields, language]);
 
 	// 将实际命令、输入和输出放在通用属性前，保留插件声明的字段分组及重复参数的原文
 	const fields = Object.entries(extra).filter(([k]) => !handled.has(k) && !primary.includes(k));
@@ -426,10 +440,12 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	}
 
 	return <>
+		{detail.compaction && <CompactionDetails key={data.snap.id + ":" + entity.id} snapshot={data.snap.id} entity={entity}
+			info={detail.compaction} actor={actor?.name ? pluginText(actor.name, actor.nameMessage) : entity.actor}/>}
 		{explanation && <p className="context-explanation">{pluginField(explanation, extra.explanationKey, extra.explanationArgs)}</p>}
 		{declarations && <ToolDeclarations groups={declarations}/>}
 		{changes && <WorldChanges entries={changes} full={extra.full === true}/>}
-		{preview && !declarations && !changes && preview !== extra.command && preview !== entity.text &&
+		{preview && !detail.compaction && !declarations && !changes && preview !== extra.command && preview !== entity.text &&
 			<p className="note context-preview">{preview}</p>}
 		{index && <IndexTiming fields={extra}/>}
 		{call && <button className="stretch" onClick={() => select(call.id, true, { view: "events", panel: "details" })}>
@@ -462,14 +478,14 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 			return <Block key={k} name={k} label={label && w(label)} value={value} type={code ? "code" : undefined}
 				collapsed={!!duplicate || !!detail.endpoints?.length && largeOutput}/>;
 		})}
-		{entity.text !== undefined && <Block name={terminal ? w("result2") : w("text")} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
-		<details open>
+		{!detail.compaction && entity.text !== undefined && <Block name={terminal ? w("result2") : w("text")} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
+		<details open={!detail.compaction}>
 			<Summary>{w("activityProperties")}</Summary>
 			<dl>
 				<dt>{w("type")}</dt><dd>{entity.kind} · {entity.type}</dd>
 				{entity.phase && <><dt>{w("phase")}</dt><dd>{entity.phase}</dd></>}
 				{entity.actor && <><dt>{w("actor")}</dt><dd>{actor?.name ? pluginText(actor.name, actor.nameMessage) : entity.actor}</dd></>}
-				{!index && <><dt>{roundTime ? w("recordedAt") : firstRecord ? w("firstRecord") : w("start")}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd></>}
+				{!index && !detail.compaction && <><dt>{roundTime ? w("recordedAt") : firstRecord ? w("firstRecord") : w("start")}</dt><dd className="mono" title={String(entity.start ?? "")}>{time(entity)} {entity.clock}</dd></>}
 				{roundTime && <><dt>{w("duration")}</dt><dd>{w("turnTimestampOnlyDurationIsUnavailable")}</dd></>}
 				{compact.map(([k]) => <ActivityValue key={k} name={k} label={labels.get(k)!} value={displayValue(k)} date={k === "responseTimestamp" || k === "observedEnd" || k === "costStartTime"}/>)}
 				{metrics.map((m, i) => <div className="pair" key={i}>
@@ -479,14 +495,14 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 			</dl>
 		</details>
 		{blocks.map(b => {
-			const fields = b.fields.filter(k => Object.hasOwn(extra, k));
+			const fields = b.fields.filter(k => Object.hasOwn(extra, k) && !(detail.compaction && compactionFields.has(k)));
 			if (!fields.length) return null;
-			if (b.type === "properties") return <details open key={b.id}><Summary>{b.title}</Summary>
+			if (b.type === "properties") return <details open={!detail.compaction} key={b.id}><Summary>{b.title}</Summary>
 				<dl>{fields.map(k => <ActivityValue key={k} name={k} label={labels.get(k) ?? k} value={displayValue(k)} date={k === "observedEnd" || k === "costStartTime"}/>)}</dl>
 			</details>;
 			return <section key={b.id}><h3>{b.title}</h3>{fields.map(k => <Block key={k} name={k} type={b.type} value={extra[k]}/>)}</section>;
 		})}
-		{fields.filter(field => !compact.includes(field)).map(([k, v]) => <Block key={k} collapsed={index && k === "timing" ||
+		{fields.filter(field => !compact.includes(field)).map(([k, v]) => <Block key={k} collapsed={!!detail.compaction || index && k === "timing" ||
 			!!detail.endpoints?.length && (/Id$/.test(k) || /_id$/.test(k) || !!v && typeof v === "object" && !blockLabels?.has(k))}
 			shownOutput={toolRequest && k === "receipt" ? extra.output : undefined}
 			label={index && k === "timing" ? w("rawIndexTime") : blockLabels?.has(k) ? w(blockLabels.get(k)!) : undefined}
@@ -714,8 +730,13 @@ export function Inspector({ data: loaded, extensions, large, toggle, onClose }: 
 	const [generation, setGeneration] = useState(0);
 	const [expanded, setExpanded] = useState<string>();
 	const key = JSON.stringify([loaded.snap.id, selected]);
-	const compact = !!loaded.page && expanded !== key && panel === "details" && !base;
+	const compact = !!loaded.page && expanded !== key && panel === "details" && !base && loaded.byId.get(selected)?.kind !== "compaction";
 	const [, detail, error] = useDetail(loaded.snap.id, selected, side, panel === "relations", generation, compact);
+
+	// 时间轴可定位到当前页之外的压缩，紧凑查询确认类别后只为本次选中的活动补读摘要
+	useEffect(() => {
+		if (compact && detail?.compaction) setExpanded(key);
+	}, [key, compact, detail?.compaction]);
 
 	// 局部读数、版本和关系只用于本次检查与比较，不能反写当前列表或其他活动
 	const data = useMemo(() => detail?.materials ? { ...loaded, info: { ...loaded.info, ...detail.materials } } : loaded,

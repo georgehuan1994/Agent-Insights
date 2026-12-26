@@ -19,6 +19,8 @@
 			--mark: #d3af77;
 			--danger: #ff8179;
 			--current: #ff8652;
+			--agent: #b69efb;
+			--assistant: #7adab8;
 		}
 		:root.light {
 			color-scheme: light;
@@ -30,9 +32,11 @@
 			--mark: #875500;
 			--danger: #b42318;
 			--current: #b94b0c;
+			--agent: #7352b6;
+			--assistant: #147d63;
 		}
 		/* 下拉轨道名为原生箭头留出空间，横向时间与滚动坐标始终向右递增 */
-		:root:has(.tokens select) { --label-width: clamp(112px, 13vw, 118px) }
+		:root:has(.tokens select, .usage-part) { --label-width: clamp(112px, 13vw, 136px) }
 		body { direction: ltr }
 		:root[dir=rtl] :is(aside header, aside span, aside button, aside select, #tooltip) { direction: rtl; unicode-bidi: isolate }
 		body { margin: 0; display: flex; height: calc(100vh - var(--scroll-height)); overflow: hidden; background: var(--bg); color: var(--text); font: 12px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif }
@@ -60,18 +64,43 @@
 		aside button:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
 		aside .tokens { display: flex; flex-direction: column; align-items: start; justify-content: center; line-height: 15px }
 		aside .tokens span { padding: 0 6px 0 12px }
-		aside .tokens select {
+		aside .tokens select, aside .usage-part select {
 			margin-left: 4px; padding-left: 3px; width: calc(var(--label-width) - 9px); height: clamp(16px, calc(var(--row-height) - 18px), 23px);
 			font: 12px "Segoe UI","Microsoft YaHei UI",sans-serif; color: var(--accent); background-color: var(--track-hover);
 			border: 1px solid var(--line); border-radius: 3px; cursor: pointer
 		}
-		aside .tokens option { color: var(--text); background-color: var(--bg) }
+		aside option { color: var(--text); background-color: var(--bg) }
 		aside .tokens small { margin-left: 12px; font: 10px/13px Consolas,monospace; white-space: nowrap }
+		/* 子行控件与柱图共用一个标题容器，右侧的实际命中区由画布单独管理 */
+		aside span.usage-part {
+			position: absolute; display: flex; flex-direction: column; justify-content: center;
+			width: var(--label-width); padding: 0 6px; line-height: 15px; color: var(--accent);
+			box-shadow: inset 0 -1px var(--line); gap: 1px;
+		}
+		aside .usage-part.primary { color: var(--assistant) }
+		aside .usage-part.child { color: var(--agent) }
+		aside .usage-part[data-track-part=compactions] { color: var(--current) }
+		aside .usage-part button {
+			position: static; width: 100%; padding: 0 2px; line-height: 15px; color: inherit;
+			font-size: 12px; border-radius: 2px; overflow: hidden; text-overflow: ellipsis;
+		}
+		aside .usage-part button:enabled:hover { background-color: var(--track-hover) }
+		aside .usage-part button:disabled { cursor: default; color: var(--muted) }
+		aside .usage-part button:focus-visible { outline: 1px solid currentColor }
+		aside .usage-part button::before { display: none }
+		aside .usage-part small { display: block; margin: 0; font: 11px/14px Consolas,monospace; color: var(--text) }
+		aside .usage-part select { width: 100%; margin: 0; height: 18px; color: inherit; font-size: 11px; text-overflow: ellipsis }
+		aside .usage-part.tight { flex-direction: row; align-items: center; gap: 3px; padding: 0 4px }
+		aside .usage-part.tight select { min-width: 47px; padding: 0; flex: 1; }
+		aside .usage-part.tight button { font-size: 11px; }
+		aside .usage-part.tight select + button { width: auto; max-width: 55%; padding: 0 }
+		aside .usage-part.tight small { float: right; font-size: 10px; line-height: 15px }
+		.usage-cursor { position: absolute; top: var(--ruler-height); bottom: 0; width: 1px; background: var(--accent); opacity: .8; pointer-events: none }
 		main, #chart { position: relative; min-width: 0; flex: auto; display: flex }
 		main { margin-right: 8px; margin-left: var(--label-width); border-left: 1px solid var(--line) }
 		canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; user-select: none }
 		canvas:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px }
-		#tooltip { position: fixed; max-width: min(440px, 82vw); padding: 5px 8px; pointer-events: none; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; box-shadow: 0 2px 8px #0003 }
+		#tooltip { position: fixed; max-width: min(440px, 82vw); max-height: calc(100vh - 18px); padding: 5px 8px; pointer-events: none; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 2px 8px #0003; font-variant-numeric: tabular-nums }
 		#vertical { position: absolute; right: -8px; top: var(--ruler-height); bottom: 0; width: 8px; overflow-y: scroll; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent }
 		#vertical::-webkit-scrollbar { width: 7px }
 		#vertical::-webkit-scrollbar-thumb { border: 1px solid transparent; background: var(--muted); background-clip: padding-box; border-radius: 7px }
@@ -79,6 +108,7 @@
 		#overlays, #scrollbar { position: absolute; left: 0; width: 100% }
 		#overlays { top: calc(var(--ruler-height) - 1px); bottom: 0; overflow: hidden; pointer-events: none }
 		#overlays i { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--current) }
+		#overlays .current { opacity: .8 }
 		#overlays .terminal { transform: translateX(-1px) }
 		#overlays .range { border-inline: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent) }
 		#overlays .mark { border-color: var(--mark); border-left-style: dashed }

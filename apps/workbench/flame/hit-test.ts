@@ -34,6 +34,9 @@ export interface IRegion {
 
 	/** 用量聚合区间或父条的补充提示 */
 	detail?: string;
+
+	/** 同一屏幕位置上的压缩记录，优先于曲线和普通计量命中 */
+	compactions?: IFlameEntry[];
 }
 
 /**
@@ -58,7 +61,7 @@ export function hitTest(regions: IRegion[], x: number, y: number) {
 		const region = regions[i]!;
 		const r = partAt(region, x, y);
 		if (y < r.top || y >= r.bottom || x < r.left || x > r.right) continue;
-		if (r !== region || r.track.visual === "agent" || r.expand) return r;
+		if (r.compactions || r !== region || r.track.visual === "agent" || r.expand) return r;
 		if (!best || Math.abs(r.left + r.right - 2 * x) < Math.abs(best.left + best.right - 2 * x)) best = r;
 	}
 	return best;

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
-import { readDecoder } from "@agent-insights/testing";
-import { decoder as plugin } from "./index.js";
+import { readDecoder, readPluginV2 } from "@agent-insights/testing";
+import source, { decoder as plugin } from "./index.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174010";
 const prompt = { type: "user", uuid: "u1", cwd: "D:\\demo", entrypoint: "universe-editor", message: { content: "检查库存" } };
@@ -358,6 +358,73 @@ test("权限钩子与唯一调用和规则拒绝共用异常标识，用户中�
 	assert.match(hint!.evidence[0]!.raw!, /private-banner/);
 	assert.match(permissions[0]!.evidence[0]!.raw!, /private-hook/);
 	assert.match(tools[2]!.evidence[1]!.raw!, /private-answer/);
+});
+
+test("压缩摘要按锚点定位，保留消息只引用已核实的发言，用量使用选定采样的时刻", async t => {
+	const stamp = "2026-01-01T00:00:03Z";
+	const after = "2026-01-01T00:00:04Z";
+	const { root } = fixture(t, [prompt, { ...assistant("a1", "model", [{ type: "text", text: "检查 token=private-text" }]),
+		timestamp: "2026-01-01T00:00:01Z" }, { ...assistant("a2", "model", [], 35, true), timestamp: stamp },
+		{ type: "system", subtype: "compact_boundary", timestamp: after, compactMetadata: {
+			preTokens: 10520, postTokens: 2750, contextWindow: 16000, durationMs: 100, trigger: "manual",
+			preservedSegment: { anchorUuid: "summary" }, preservedMessages: { uuids: ["a1", "u1", "a1", "missing"] } } },
+		{ type: "attachment", attachment: { type: "plan_mode" } },
+
+		// 摘要行的时间比边界更早且带私有块，不能按时间猜测归属或保留不可见内容
+		{ type: "user", uuid: "summary", timestamp: stamp, isCompactSummary: true, message: { content: [
+			{ type: "text", text: "核实完毕" }, { type: "text", text: "private-rule", hidden: true }
+		] } }]);
+	const { trace } = await readPluginV2(source, root);
+	assert.ok(trace);
+	const mark = trace.entities.find(row => row.kind === "compaction")!;
+	const attrs = mark.attributes!;
+	assert.deepEqual([mark.text, attrs.summaryState, attrs.compactionStage, mark.duration, mark.start, mark.end],
+		["核实完毕", "partial", "checkpoint", 100, Date.parse(after), undefined]);
+	assert.deepEqual([attrs.contextBefore, attrs.contextBeforeQuality, attrs.contextAfter, attrs.contextAfterQuality, attrs.contextLimit],
+		[10520, "measured", 2750, "measured", 16000]);
+	assert.deepEqual([attrs.retainedCount, attrs.retainedUnresolved], [2, 1]);
+	const retained = attrs.retainedMessages as Record<string, unknown>[];
+	assert.deepEqual(retained.map(row => row.role), ["assistant", "user"]);
+	assert.deepEqual([retained[0]?.masked, retained[0]?.text], [true, "检查 token=〔内容已遮盖〕"]);
+	assert.equal(trace.relations.filter(edge => edge.kind.endsWith(".record.retains") && edge.confidence === "confirmed").length, 2);
+	assert.equal(trace.entities.find(row => row.kind === "model")?.attributes?.contextInputEstimate, true);
+	assert.deepEqual(trace.measurements.filter(m => m.mode === "delta").map(m => [m.value, m.at?.ms]),
+		[9520, 35, 8000, 1200].map(value => [value, Date.parse(stamp)]));
+	assert.equal(trace.measurements.find(m => m.metric === "context.tokens")?.at?.ms, Date.parse(after));
+	assert.doesNotMatch(JSON.stringify(trace), /private-rule|private-text/);
+});
+
+test("人工排队输入和同一原始行的多段助手发言可以保留，重用标识和内部附件不能冒充发言", async t => {
+	const { root } = fixture(t, [prompt, { type: "attachment", uuid: "q", attachment: { type: "queued_command",
+		prompt: "补充提问", origin: { kind: "human" }, humanTurn: true } },
+		{ type: "attachment", uuid: "internal", attachment: { type: "queued_command", prompt: "内部提示", isMeta: true } },
+		assistant("a", "first", [{ type: "text", text: "第一段" }, { type: "text", text: "第二段" }]),
+		assistant("repeat", "second", [{ type: "text", text: "重复标识一" }]),
+		assistant("repeat", "third", [{ type: "text", text: "重复标识二" }]),
+		{ type: "system", subtype: "compact_boundary", compactMetadata: { preservedMessages: { uuids: ["q", "internal", "a", "repeat"] } } }]);
+	const { trace } = await readDecoder(plugin, root);
+	const attrs = trace.entities.find(row => row.kind === "compaction")!.attributes!;
+	assert.deepEqual([attrs.retainedCount, attrs.retainedUnresolved], [2, 2]);
+	const retained = attrs.retainedMessages as Record<string, unknown>[];
+	assert.deepEqual(retained.map(item => [item.role, item.text]), [["user", undefined], ["assistant", "第一段\n第二段"]]);
+	assert.equal(trace.entities.find(row => row.id === retained[0]!.entity)?.text, "补充提问");
+});
+
+test("重复锚点、隐藏摘要和不含读数的压缩独立标记，不能借附近正文或耗时补齐", async t => {
+	const boundary = { type: "system", subtype: "compact_boundary", compactMetadata: {
+		preservedSegment: { anchorUuid: "same" }, durationMs: 250 } };
+	const summary = { type: "user", uuid: "same", isCompactSummary: true, message: { content: "摘要候选" } };
+	const { root } = fixture(t, [prompt, boundary, summary, summary,
+		{ ...boundary, compactMetadata: { preservedSegment: { anchorUuid: "hidden" } } },
+		{ ...summary, uuid: "hidden", isPrivate: true, message: { content: "private-hidden" } },
+		{ ...boundary, compactMetadata: {} }]);
+	const { trace } = await readDecoder(plugin, root);
+	const marks = trace.entities.filter(row => row.kind === "compaction");
+	assert.deepEqual(marks.map(row => row.attributes?.summaryState), ["ambiguous", "masked", "missing"]);
+	assert.ok(marks.every(row => !row.text && row.start === undefined && row.end === undefined && row.attributes?.retainedCount === undefined));
+	assert.equal(marks[0]?.attributes?.compactionStage, "duration");
+	assert.equal(trace.measurements.length, 0);
+	assert.doesNotMatch(JSON.stringify(trace), /private-hidden/);
 });
 
 test("压缩保留段和文件引用保留原有说明，前向摘要关联不被其间附件打断", async t => {

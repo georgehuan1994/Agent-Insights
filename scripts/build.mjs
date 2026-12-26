@@ -56,6 +56,7 @@ await Promise.all([
 	build({ ...options, entryPoints: ["apps/cli/index.ts"], outfile: "dist/cli.mjs", banner: { js: "#!/usr/bin/env node" } }),
 	build({ ...options, entryPoints: ["apps/cli/worker.ts"], outfile: "dist/worker.mjs" }),
 	build({ ...options, entryPoints: ["examples/demo/index.mjs"], outfile: "dist/demo.mjs" }),
+	build({ ...options, entryPoints: ["examples/demo/demo-claude.mjs"], outfile: "dist/demo-claude.mjs" }),
 	build({ ...options, entryPoints: ["packages/sdk/index.ts"], outfile: "dist/sdk.mjs" }),
 	build({ ...options, entryPoints: ["packages/testing/index.ts"], outfile: "packages/testing/dist/index.js" }),
 	build({ ...options, entryPoints: ["packages/sdk/index.ts"], outfile: "packages/sdk/dist/index.js" }),

@@ -449,10 +449,11 @@ function duplicateSummary(legacy: unknown, current: unknown): boolean {
  * @param row 从 0 开始的请求下标
  * @param turn 所属交互
  * @param rounds 会话内轮次候选，用于跨请求摘要
+ * @param hidden 是否由请求或响应容器明确标记为私有
  * @param images 可见的模型回执图片，按完整调用标识登记
  * @returns 当前请求的模型提议，按工作台调用标识分组
  */
-function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, turn: IEntity, rounds: TCandidates, images?: TLocalImages): TCandidates {
+function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, turn: IEntity, rounds: TCandidates, hidden: boolean, images?: TLocalImages): TCandidates {
 	const root = ["requests", row, "result", "metadata"];
 	const results = record(metadata.toolCallResults);
 	const issued: TCandidates = new Map();
@@ -557,18 +558,25 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		const summaryCount = count(numRounds);
 		const fields = { toolCallRoundId, source, outcome, summarizationMode, numRounds, numRoundsSinceLastSummarization, usage,
 			model: visible(summary.model), contextLengthBefore: count(summary.contextLengthBefore) };
-		const attrs = { ...fields, sourceType: i < 0 ? "metadata.summary" : "metadata.summaries", track: "model",
+
+		// 摘要自身可能只有耗时，所概括轮次和请求的起止时间都不能代替它的时刻
+		const masked = hidden || privateImage(record(summary));
+		const text = masked ? undefined : visible(typeof summary === "string" ? summary : summary.text);
+		const attrs = { ...fields, sourceType: i < 0 ? "metadata.summary" : "metadata.summaries",
+			compactionStage: duration === undefined ? "checkpoint" : "duration",
+			summaryState: masked || text?.includes("〔内容已遮盖〕") ? "masked" : !text ? "missing" : summary.truncated ? "partial" : "available",
+			contextBefore: fields.contextLengthBefore, contextBeforeQuality: fields.contextLengthBefore === undefined ? undefined : "measured",
 			...localized("explanation", "theModelSummarizedPreviousContextUsage"),
 			preview: [duplicate && translations.possibleDuplicate.zh, origin && translations[origin].zh,
 				summaryCount !== undefined ? indexed("summaryRounds", { count: summaryCount }) : undefined, status && translations[status].zh]
 				.filter(Boolean).join(" · ") || translations.summaryLocationOnly.zh };
 		const id = turn.id + "/summary/" + (i < 0 ? "legacy" : i);
 		const ref = i < 0 ? [...root, "summary"] : [...root, "summaries", i];
-		const text = visible(typeof summary === "string" ? summary : summary.text);
 		const brief = !duplicate && !origin && summaryCount === undefined && !status ? text : undefined;
 		if (brief) attrs.preview = brief;
+		const result = status ?? (outcome === "cancelled" || outcome === "canceled" ? "cancelled" : undefined);
 		const entity: IEntity = { id, ...localized("title", "contextSummary"), type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
-			sequence: trace.entities.length, duration, text, evidence: log.evidence(ref, summary) };
+			sequence: trace.entities.length, duration, outcome: result, text, evidence: log.evidence(ref, { ...fields, durationMs: duration, text }) };
 		localizePreview(entity, brief, duplicate && phrase("possibleDuplicate"), origin && phrase(origin),
 			summaryCount !== undefined ? phrase("summaryRounds", { count: summaryCount }) : undefined, status && phrase(status),
 			!text && !duplicate && !origin && summaryCount === undefined && !status ? phrase("summaryLocationOnly") : undefined);
@@ -594,6 +602,21 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
  */
 function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, turn: IEntity): void {
 	const totals = list(request.modelTotals);
+
+	// 最终请求汇总已包括子代理，只有在两项分量覆盖全部模型时才能给出请求总量
+	const completeRequest = totals.length > 0 && totals.every(item => count(item?.inputTokens) !== undefined && count(item?.outputTokens) !== undefined);
+	if (completeRequest) turn.attributes!.includesSubagents = true;
+	else if (totals.length || request.promptTokens != null || request.completionTokens != null) turn.attributes!.tokenIncomplete = true;
+	const at = turn.end !== undefined && (turn.start === undefined || turn.end >= turn.start) ? { clock: "unix", ms: turn.end } : undefined;
+
+	// 明确记录的当前窗口与请求累计分别保存，末次输入和摘要调用量不补作窗口读数
+	const context = record(request.contextUsage);
+	const current = count(context.currentTokens);
+	if (current !== undefined) {
+		Object.assign(turn.attributes!, { contextQuality: "measured", contextLimit: count(context.tokenLimit) || undefined });
+		trace.measurements.push({ metric: "context.tokens", mode: "gauge", scope: turn.actor!, subject: turn.id, unit: "token",
+			value: current, at, evidence: log.evidence(["requests", row, "contextUsage"], { currentTokens: current, tokenLimit: count(context.tokenLimit) }) });
+	}
 	const metrics = [
 		["promptTokens", "tokens.input", "inputTokens"],
 		["completionTokens", "tokens.output", "outputTokens"],
@@ -606,7 +629,7 @@ function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, tu
 		const value = complete ? totals.reduce((sum, item) => sum + item[aggregate], 0) : count(request[field]);
 		if (value === undefined) continue;
 		const source = complete ? "modelTotals" : field;
-		trace.measurements.push({ metric, subject: turn.id, value, unit: "token",
+		trace.measurements.push({ metric, subject: turn.id, value, unit: "token", at: completeRequest && complete ? at : undefined,
 			mode: complete || field === "completionTokens" ? "cumulative" : "gauge", scope: turn.id,
 			evidence: log.evidence(["requests", row, source], request[source]) });
 	}
@@ -792,8 +815,8 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 		const cards = response(trace, log, request, row, turn, images);
 		const last = trace.entities.at(-1);
 		const prompt = last?.kind === "copilot.confirmation" && last.attributes?.requestedRoundLimit ? last : undefined;
-		const issued = models(trace, log, metadata, row, turn, rounds,
-			privateImage(record(request.result)) || privateImage(metadata) ? undefined : images);
+		const hidden = privateImage(request) || privateImage(record(request.result)) || privateImage(metadata);
+		const issued = models(trace, log, metadata, row, turn, rounds, hidden, hidden ? undefined : images);
 		requests.set(row, { turn, cards, issued, prompt });
 		usage(trace, log, request, row, turn);
 	}

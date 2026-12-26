@@ -1,10 +1,59 @@
 import type { ILanguagePack } from "../../../packages/i18n/index.ts";
+import type { ICompactionMark, IContextPoint, ITokenCoverage, ITokenSeries, ITokenStream, ITokenTotal } from "../../../packages/engine/token-protocol.ts";
 
 /** 同一时钟内的起止毫秒或从 1 开始的顺序轴编号 */
 export type TFlameInterval = [number, number];
 
 /** 单行用量柱图可展示的指标 */
 export type TTokenMetric = "input" | "output";
+
+/** 当前范围内独立核对上下文的执行流 */
+export interface IContextLane extends ITokenStream {
+	/** 界面上用于区分同名子代理的短名称 */
+	name: string;
+
+	/** 仅包含本执行流的可见读数与可延续的前序读数 */
+	samples: IContextPoint[];
+}
+
+/** 按时点累加到桶尾的各项用量 */
+export interface IUsageStep extends ITokenTotal {
+	/** 桶内最初的坐标，早于终点时需要精确查询桶内累计 */
+	start: number;
+
+	/** 这次阶梯包含的最后一个坐标 */
+	at: number;
+
+	/** 是否遇到新的可靠基数，不能从上一段连接过来 */
+	restart?: boolean;
+}
+
+/** 时间轴同一用量区域中的累计曲线、独立窗口与可定位的压缩活动 */
+export interface IUsageTrack {
+	/** 视窗左侧已有的消耗，只有上下文时省略 */
+	base?: ITokenTotal;
+
+	/** 各个桶的累计消耗，不受输入或输出柱切换影响 */
+	steps: IUsageStep[];
+
+	/** 可切换的上下文名称和读数 */
+	streams: IContextLane[];
+
+	/** 当前展示的占用轨，分行对照时主助手在前 */
+	lanes: IContextLane[];
+
+	/** 全局参与者范围内的压缩标记，独立于当前查看的上下文 */
+	marks: IFlameEntry[];
+
+	/** 是否在当前时钟的任意位置存在压缩记录 */
+	hasMarks: boolean;
+
+	/** 读数缺失、时间与归属限制 */
+	coverage: ITokenCoverage;
+
+	/** 是否只选中一个参与者且未单独记录其消耗 */
+	separateMissing: boolean;
+}
 
 /** 时间轴显示的活动摘要，不传入原始证据或完整消息 */
 export interface IFlameEntry {
@@ -49,6 +98,9 @@ export interface IFlameEntry {
 
 	/** 计量轨道的采样值，普通活动省略 */
 	value?: number;
+
+	/** 可定位的压缩记录或同一列内的压缩集合，不包含摘要正文 */
+	compaction?: ICompactionMark;
 }
 
 /** 同类活动共用一条轨道，重叠区间在轨道内分层 */
@@ -57,7 +109,10 @@ export interface IFlameTrack {
 	key: string;
 
 	/** 可使用专用布局的活动类别，其他轨道保留通用分层 */
-	visual?: "prompt" | TTokenMetric | "file" | "command" | "agent";
+	visual?: "prompt" | TTokenMetric | "file" | "command" | "agent" | "usage";
+
+	/** 用量区域内随当前时钟与分析范围更新的辅助曲线 */
+	usage?: IUsageTrack;
 
 	/** 轨道名称 */
 	title: string;
@@ -138,6 +193,18 @@ export interface IFlameCallbacks {
 
 	/** 原位切换用量指标，保持当前分析范围 */
 	metric?: (metric: TTokenMetric) => void;
+
+	/** 切换局部上下文，保持全局参与者筛选 */
+	context?: (stream: string) => void;
+
+	/** 揭示一次压缩或同一像素内所有可定位的压缩 */
+	compactions?: (marks: ICompactionMark[]) => void;
+
+	/** 补读密集桶内的精确累计与各线程末次占用，指针离开后取消 */
+	probe?: (at: number, signal: AbortSignal) => Promise<Pick<ITokenSeries, "probe" | "contexts"> | undefined>;
+
+	/** 画布宽度发生变化时请求相匹配的查询精度 */
+	columns?: (width: number) => void;
 
 	/** 显示同一位置的所有候选活动 */
 	cluster: (ids: string[], visual?: IFlameTrack["visual"]) => void;

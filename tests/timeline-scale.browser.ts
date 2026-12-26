@@ -39,16 +39,20 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 						const actor = child ? slot % 2 ? "b" : "a" : "main";
 						const output = slot === 2 || slot === 3 || slot === 6;
 						const agent = slot === 0 || slot === 1;
-						const kind = !i ? "message.user" : agent ? "agent" : output ? "message.assistant" : "command";
+						const compacted = i % 10000 === 5007;
+						const kind = !i ? "message.user" : agent ? "agent" : output ? "message.assistant" : compacted ? "compaction" : "command";
 						const duration = !i || output ? undefined : agent ? 64 : i < 10 ? 10000 : 8;
 						const start = 1000000 + (i < 10 ? i * 20000 : 200000 + i * 8);
 						entities.push({ id, actor, kind, sequence: i, label: { raw: "活动 " + i }, scope, type: duration ? "span" : "event",
+							...(output && { attributes: { tokenTotal: 1 + i % 400 } }),
+							...(compacted && { attributes: { compactionStage: "interval", contextBefore: 192000, contextAfter: 48000,
+								contextBeforeQuality: "measured", contextAfterQuality: "measured" } }),
 							start, ...(duration && { end: start + duration, duration }),
 							status: j === 999 ? "failed" : "success", ...(agent ? dispatch(id, start, start + duration) : { evidence: [] }) });
 						if (child) relations.push({ from: { type: "entity", id: "e" + (i - slot + slot % 2) },
 							to: { type: "entity", id }, basis: "nativeReference", kind: "contains", confidence: "confirmed" });
 						if (output) measurements.push({ id: "output-" + i, subject: id, metric: "tokens.output", scope: actor,
-							mode: "delta", unit: "token", value: 1 + i % 400 });
+							mode: "delta", unit: "token", value: 1 + i % 400, at: { clock: "unix", ms: start } });
 					}
 					yield { entities, measurements, relations };
 				}
@@ -71,6 +75,8 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 	]);
 	const batch: IPage = await first.json();
 	const layer: ITimelinePage = await timeline.json();
+	const bytes = await Promise.all([first, summary, timeline].map(async response => (await response.body()).byteLength));
+	t.diagnostic("首屏活动、概览和时间轴响应合计 " + bytes.reduce((sum, n) => sum + n, 0) + " 字节");
 	assert.ok(layer.items.length <= 1000 && layer.measurements.length > 0 && layer.measurements.length < 29_997);
 	assert.equal((await summary.json()).measurements.length, 0);
 	const full = new URL(summary.url());
@@ -80,6 +86,18 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 	assert.equal(batch.items.length, 200);
 	assert.equal(overview.measurements.length, 29_997);
 	assert.equal(overview.relations.length, 39_996);
+
+	// 完整曲线和局部窗口共用同一累计起点，十个压缩标记不能随代表行抽样而消失
+	const expected = overview.measurements.reduce((sum, reading) => sum + reading.value, 0);
+	assert.equal(layer.tokens!.buckets.reduce((sum, bucket) => sum + bucket.total!, 0), expected);
+	assert.equal(layer.tokens!.compactions.length, 10);
+	const window = new URL(timeline.url());
+	window.searchParams.set("start", "1960000");
+	window.searchParams.set("end", String(layer.end));
+	window.searchParams.set("tokensOnly", "1");
+	const zoomed: ITimelinePage = await (await page.request.get(window.href, { headers: { "x-agent-insights": "1" } })).json();
+	assert.equal(zoomed.tokens!.buckets.reduce((sum, bucket) => sum + bucket.total!, zoomed.tokens!.base.total!), expected);
+	assert.equal(zoomed.tokens!.compactions.length, 1);
 	await page.getByRole("tab", { name: "事件", exact: true }).click();
 	await page.locator(".exceptions").filter({ hasText: /^异常\s*100$/ }).waitFor();
 	await page.locator("#detail h2").waitFor();

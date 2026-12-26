@@ -1,9 +1,11 @@
 import { ContractError } from "@agent-insights/sdk";
 import type { IPage, IRow, ITimelinePage } from "./protocol.js";
 import type { IQueryDatabase, TBinding } from "./snapshot-reader.js";
+import type { ITokenQuery } from "./token-protocol.js";
+import { tokenWindow } from "./token-window.js";
 
 /** 大入口的定位、范围和可选轻量行 */
-export interface IWindow {
+export interface IWindow extends ITokenQuery {
 	/** 反向定位的实体内端点下标，从零开始 */
 	ordinal?: number;
 
@@ -154,6 +156,11 @@ export function decorate(db: IQueryDatabase, page: IPage, options: IWindow) {
  */
 export function timelinePage(db: IQueryDatabase, options: IWindow, limit: number): ITimelinePage {
 	if (!limit) throw new ContractError("query.range");
+
+	// 光标、密集候选和小会话只查预先计算的范围与用量索引
+	const layer = options.tokenView ? tokenWindow(db, options, limit) : undefined;
+	if (layer && (options.tokenView !== "series" || options.tokensOnly)) return layer;
+
 	// 先限制授权快照中的历史与参与者，计时层与顺序层共享同一筛选范围
 	const filters: string[] = [];
 	const bindings: TBinding[] = [];
@@ -167,12 +174,12 @@ export function timelinePage(db: IQueryDatabase, options: IWindow, limit: number
 	}
 	const scope = filters.join(" AND ") || "1";
 	const timed = "(SELECT t.n,t.clock,t.start,t.end FROM timeline_points t JOIN points p USING(n) WHERE " + scope + ")";
-	const clocks = db.prepare("SELECT DISTINCT clock FROM " + timed + " ORDER BY clock").all(...bindings).map(row => String(row.clock));
+	const clocks = layer?.clocks ?? db.prepare("SELECT DISTINCT clock FROM " + timed + " ORDER BY clock").all(...bindings).map(row => String(row.clock));
 	if (!clocks.includes("sequence")) clocks.push("sequence");
 	const clock = options.clock && clocks.includes(options.clock) ? options.clock : clocks.includes("unix") ? "unix" : clocks[0]!;
 	const sequence = clock === "sequence";
 	const table = sequence ? "(SELECT n,seq FROM points WHERE " + scope + ")" : timed;
-	const range = sequence ? db.prepare("SELECT min(seq) AS a,max(seq) AS b FROM " + table).get(...bindings)!
+	const range = layer ? { a: layer.start, b: layer.end } : sequence ? db.prepare("SELECT min(seq) AS a,max(seq) AS b FROM " + table).get(...bindings)!
 		: db.prepare("SELECT min(start) AS a,max(end) AS b FROM " + table + " WHERE clock=?").get(...bindings, clock)!;
 	const start = Number(range.a), end = Number(range.b);
 	const changed = options.clock !== undefined && options.clock !== clock;
@@ -215,5 +222,5 @@ export function timelinePage(db: IQueryDatabase, options: IWindow, limit: number
 	const relations = db.prepare("WITH layer AS (SELECT value FROM json_each(?)) " +
 		"SELECT body FROM edges WHERE src IN layer AND dst IN layer ORDER BY n")
 		.all(JSON.stringify(items.map(item => item.id))).map(row => JSON.parse(String(row.body)));
-	return { clock, start, end, clocks, items, measurements, relations };
+	return { clock, start, end, clocks, items, measurements, relations, ...(layer && { tokens: layer.tokens }) };
 }

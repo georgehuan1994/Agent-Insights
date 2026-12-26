@@ -3,9 +3,16 @@ import { readdirSync } from "node:fs";
 import { after, before, test, type TestContext } from "node:test";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { preview, type PreviewServer } from "vite";
+import { formatTokens } from "../../apps/workbench/flame/format.js";
 import { executablePath } from "../chromium.js";
 
 const { verifyTimeline } = await import(new URL("../../scripts/verify-timeline.mjs", import.meta.url).href);
+
+// 读数和时间来自本次导出的合成快照，演示内容改变时仍校验界面与来源一致
+const { readTrace } = await import(new URL("../../apps/site/trace.mjs", import.meta.url).href);
+const { renderTrace } = await import(new URL("../../apps/site/timeline.mjs", import.meta.url).href);
+const trace = readTrace("apps/site/dist/demo/data");
+const { compaction, models, contexts } = trace;
 
 let server: PreviewServer;
 let browser: Browser;
@@ -54,6 +61,134 @@ async function visit(t: TestContext) {
 	return { page: await context.newPage(), requests };
 }
 
+test("首页用量默认显示输入与主助手估算，切换柱图不改变回放位置和上下文", async t => {
+	const { page, requests } = await visit(t);
+	await page.goto(root + "?lang=zh-CN");
+	const metric = page.getByRole("combobox", { name: "切换 Token 指标" });
+	const selected = page.locator('button[data-tool][aria-pressed="true"]');
+	const context = page.locator(".context>span small");
+	const bars = page.locator(".reading");
+	const after = models.find((model: { start: number }) => model.start >= compaction.end);
+	assert.equal(await metric.inputValue(), "input");
+	assert.match(await page.locator(".trace-head").innerText(), /模拟会话节选/);
+	assert.equal(await bars.first().innerText(), formatTokens(models[0].input));
+	assert.equal(await page.locator(".turn span").first().innerText(), String(trace.turns[0].number).padStart(2, "0"));
+	assert.ok(trace.window[0] > 0 && contexts[0].start < trace.window[0]);
+	assert.equal(await bars.and(page.locator(".child")).count(), 4);
+	assert.equal(await context.innerText(), "约 " + formatTokens(after.input));
+	const description = await page.locator(".context-plot").getAttribute("aria-label");
+	assert.ok(description?.endsWith(["约 " + formatTokens(contexts[0].value), formatTokens(compaction.before),
+		formatTokens(compaction.after), "约 " + formatTokens(contexts.at(-1).value)].join(" → ")));
+	assert.equal(await page.locator(".context-plot .estimated").count(), 2);
+	assert.equal(await page.locator(".context-plot .measured").count(), 1);
+
+	// 第三次用量上报晚于对应的模型活动，柱图和占用曲线都应采用真实读数时刻
+	const tooltip = await bars.nth(2).getAttribute("title");
+	assert.ok(tooltip?.includes(models[2].start / 1000 + " s") && tooltip.includes("输入 " + models[2].input) &&
+		tooltip.includes("输出 " + models[2].output));
+	await metric.press("ArrowDown");
+	assert.equal(await metric.inputValue(), "output");
+	assert.equal(await bars.first().innerText(), formatTokens(models[0].output));
+	assert.equal(await context.innerText(), "约 " + formatTokens(after.input));
+	assert.equal(await selected.getAttribute("data-scene"), "taa-edit");
+
+	// 选择子代理的调用时仍然查看主助手的窗口，窄屏只省略冲突的数字
+	await page.locator('button[data-child="true"]').first().click();
+	assert.equal(await context.innerText(), "约 " + formatTokens(models[2].input));
+	await page.setViewportSize({ width: 390, height: 844 });
+	await metric.selectOption("input");
+	await page.waitForFunction(() => {
+		const labels = Array.from(document.querySelectorAll(".reading .input"))
+			.filter(item => getComputedStyle(item).visibility === "visible").map(item => item.getBoundingClientRect());
+		return labels.length > 1 && labels.every((box, i) => !i || box.left >= labels[i - 1]!.right);
+	});
+	assert.equal(await bars.count(), 14);
+	assert.equal(requests.some(url => /\/demo\/|\.sqlite|\.wasm/.test(url)), false);
+});
+
+test("首页的单点压缩只示意落差，缺少可比实测时保留已有时间和读数", async () => {
+	// 改变同一段节选的可用证据，确保展示层也不根据耗时倒推起点
+	const browserPage = await browser.newPage();
+	try {
+		const render = (fields: Record<string, unknown>) => renderTrace({ ...trace, compaction: { ...compaction, ...fields } },
+			"zh-CN", (_en: unknown, zh: unknown) => zh);
+		const point = render({ start: compaction.end, stage: "checkpoint" });
+		assert.doesNotMatch(point, /class="compaction-band"/);
+		await browserPage.setContent(point);
+		assert.equal(await browserPage.locator(".bridge").evaluate(node => node.getBoundingClientRect().width), 18);
+		assert.equal(await browserPage.locator(".compactions button").getAttribute("data-time"), compaction.end / 1000 + " s");
+
+		for (const fields of [{ before: undefined }, { beforeQuality: "estimated" }, { beforeQuality: "response" }]) {
+			const partial = render(fields);
+			assert.match(partial, /class="compaction-band"/);
+			assert.doesNotMatch(partial, /class="bridge"|释放 [\d,]+ Token|自动压缩 · −/);
+		}
+	} finally {
+		await browserPage.close();
+	}
+});
+
+test("首页的压缩标记按时间参加回放，打开工作台可核对摘要和两条保留消息", async t => {
+	const { page, requests } = await visit(t);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.goto(root + "?lang=zh-CN");
+	const mark = page.locator('button[data-scene="taa-compaction"]');
+	const detail = page.locator("#trace-detail");
+	await page.waitForFunction(() => {
+		const bounds = document.querySelector(".compactions button")!.getBoundingClientRect();
+		return bounds.left >= document.querySelector(".compactions>span")!.getBoundingClientRect().right &&
+			bounds.right <= document.querySelector(".scope")!.getBoundingClientRect().right;
+	});
+	const freed = compaction.before - compaction.after;
+	const drop = Math.round(1000 * freed / compaction.before) / 10;
+	assert.ok((await mark.innerText()).includes(`自动压缩 · −${drop}% · ${compaction.duration / 1000} s`));
+	assert.ok((await mark.getAttribute("title"))?.includes("释放 " + freed.toLocaleString("zh-CN") + " Token"));
+
+	// 色带与斜线使用同一个真实区间，不能把时间戳当成相对节选的宽度
+	const plot = (await page.locator(".context-plot").boundingBox())!;
+	const band = (await page.locator(".compaction-band").boundingBox())!;
+	const bridge = (await page.locator(".bridge").boundingBox())!;
+	assert.ok(Math.abs(band.x - plot.x - (compaction.start - trace.window[0]) * plot.width / trace.duration) < 1);
+	assert.ok(Math.abs(band.width - compaction.duration * plot.width / trace.duration) < 1);
+	assert.ok(Math.abs(bridge.x - band.x) < 1 && Math.abs(bridge.width - band.width) < 1);
+	const line = page.locator(".bridge line");
+	assert.ok(Number(await line.getAttribute("y1")) < Number(await line.getAttribute("y2")));
+	assert.ok(await line.getAttribute("stroke-dasharray"));
+	await mark.click();
+	assert.equal(await page.locator(".cursor span").innerText(), compaction.end / 1000 + " s");
+	assert.equal(await page.locator(".context>span small").innerText(), formatTokens(compaction.after));
+	assert.ok((await detail.innerText()).includes(compaction.before.toLocaleString("zh-CN") + " → " + compaction.after.toLocaleString("zh-CN") + " Token"));
+	assert.match(await detail.innerText(), /原版测试.*失败.*固定尺寸通过/);
+	assert.match(await detail.innerText(), /用户只允许修改坐标换算/);
+
+	// 测试失败后压缩，随后才首次修改
+	await mark.press("ArrowLeft");
+	assert.equal(await page.locator('.call[aria-pressed="true"]').getAttribute("data-scene"), "taa-failure");
+	await page.keyboard.press("ArrowRight");
+	assert.equal(await mark.getAttribute("aria-pressed"), "true");
+	await page.keyboard.press("ArrowRight");
+	assert.equal(await page.locator('.call[aria-pressed="true"]').getAttribute("data-scene"), "taa-edit");
+	await page.keyboard.press("ArrowLeft");
+	assert.equal(requests.some(url => /\/demo\/|\.sqlite|\.wasm/.test(url)), false);
+
+	// 语言切换后仍选中压缩活动，进入公开快照后按需展开保留消息
+	await page.locator(".language").click();
+	await page.locator('html[lang="en"]').waitFor({ state: "attached" });
+	assert.match(await detail.innerText(), /2 messages kept/);
+	assert.equal(await detail.locator("a").getAttribute("href"), "./demo/?scene=taa-compaction&lang=en");
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await detail.locator("a").click();
+	const compression = page.locator("#detail .compaction-details");
+	await compression.locator(".compaction-summary pre").filter({ hasText: "尚未修改代码" }).waitFor();
+	assert.match(await page.locator("footer").innerText(), /Simulated usage/);
+	await compression.locator(".retained-list summary").click();
+	const retained = compression.locator(".retained-message pre");
+	await retained.nth(1).waitFor();
+	assert.equal(await retained.count(), 2);
+	assert.match(await retained.first().innerText(), /建议把历史采样换算改用 .*PrevViewSize.*还没改代码。$/);
+	assert.match(await retained.last().innerText(), /^只改这处坐标换算/);
+});
+
 test("主页时间轴可切换工具并直达真实活动，站内目录和指南锚点可直接访问", async t => {
 	const { page, requests } = await visit(t);
 	const home = root + "?lang=zh-CN";
@@ -90,7 +225,8 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 		if (scene === "taa-read") {
 			// 首页与工作台都从回执提取行号，不能用请求上限 80 行替代
 			assert.equal(await detail.locator(".result").innerText(), "第 1–12 行");
-			assert.match(await tool.getAttribute("aria-label") ?? "", /返回于 6\.64 s/);
+			const read = trace.tools.find((step: { scene?: string }) => step.scene === scene);
+			assert.ok((await tool.getAttribute("aria-label"))?.includes("返回于 " + read.end / 1000 + " s"));
 		}
 		const href = await target.getAttribute("href");
 		if (scene) assert.equal(href, "./demo/?scene=" + scene + "&lang=zh-CN");
@@ -106,15 +242,16 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 	assert.equal(await page.locator('button[data-tool][data-scene]').count(), 4);
 	assert.equal(requests.length, initial);
 
-	// 时间轴展示的是第 21 条工具请求，不能借用活动搜索场景定位到第 22 条结果
+	// 时间轴展示工具请求，不能借用活动搜索场景定位到对应回执
 	const python = tools.filter({ hasText: "python3" });
 	await python.click();
 	assert.equal(await python.getAttribute("data-scene"), null);
-	assert.match(await detail.innerText(), /#21\b/);
+	const requestSequence = await detail.locator(".activity span").first().innerText();
+	assert.match(requestSequence, /^#\d+$/);
 	const requestId = await python.getAttribute("data-tool");
 	await target.click();
 	await page.locator("#detail .block").filter({ hasText: "python3" }).first().waitFor();
-	assert.equal(await page.locator("#detail .identity .mono").first().innerText(), "#21");
+	assert.equal(await page.locator("#detail .identity .mono").first().innerText(), requestSequence);
 	assert.equal(await page.locator('.event[aria-selected="true"]').getAttribute("data-entity"), requestId);
 	await page.locator("a.brand").click();
 	await page.waitForURL(home);
@@ -198,7 +335,7 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	await page.locator('button[data-scene="taa-failure"]').click();
 	await page.locator(".language").click();
 	await page.locator('html[lang="zh-CN"]').waitFor({ state: "attached" });
-	assert.match(await page.locator("#trace-detail").innerText(), /#29/);
+	assert.match(await page.locator("#trace-detail").innerText(), /0% tests passed, 1 tests failed/);
 	assert.equal(await page.locator("#trace-detail a").getAttribute("href"), "./demo/?scene=taa-failure&lang=zh-CN");
 	await page.locator(".doc-link").click();
 	await page.locator("article h1").waitFor();
@@ -244,9 +381,12 @@ test("快速开始从各自的 README 展示单语正文和相同命令，旧书
 
 		// 站点不显示 README 的双语标题、另一种语言的正文或语言切换链接
 		assert.doesNotMatch(await quick.innerText(), lang === "en" ? /\p{Script=Han}/u : /Open the live demo|Local installation|Local development/);
-		const link = quick.locator('a[href*="demo/"]');
-		assert.equal(await link.innerText(), lang === "en" ? "Open the live demo" : "打开在线演示");
+
+		// 演示首页与压缩详情各有独立入口，两个链接都应沿用正在阅读的语言
+		const link = quick.getByRole("link", { name: lang === "en" ? "Open the live demo" : "打开在线演示", exact: true });
 		assert.equal(await link.getAttribute("href"), "../demo/?lang=" + lang);
+		const compaction = quick.getByRole("link", { name: lang === "en" ? /compaction summary/ : /压缩摘要/ });
+		assert.equal(await compaction.getAttribute("href"), "../demo/?scene=taa-compaction&lang=" + lang);
 		assert.equal(await quick.locator('a[href$="/plugins.md"]').getAttribute("href"),
 			"https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/plugins.md");
 		assert.deepEqual(await quick.locator(".terminal code").allTextContents(), quickStartCommands);
@@ -335,9 +475,9 @@ test("时间轴按实际发起顺序回放，方向键和手动选中可以暂�
 	await pressed.press("ArrowRight");
 	assert.match(await detail.innerText(), /1842\.json/);
 	assert.equal(await play.getAttribute("aria-pressed"), "false");
-	await page.getByRole("button", { name: "下一次工具调用" }).click();
+	await page.getByRole("button", { name: "下一条活动" }).click();
 	assert.equal(await pressed.getAttribute("data-child"), "true");
-	await page.getByRole("button", { name: "上一次工具调用" }).click();
+	await page.getByRole("button", { name: "上一条活动" }).click();
 	assert.match(await detail.innerText(), /1842\.json/);
 });
 
@@ -412,18 +552,18 @@ test("静态工作台按操作检索，从统计分母、确认影响和当前�
 	await page.goto(root + "demo/?scene=taa-read&lang=zh-CN");
 	await page.locator("#detail").filter({ hasText: "TAAHistory.hlsli" }).waitFor();
 
-	// 单个教学快照中有十三个请求，全部提供回执，执行证据缺失仍标为未知
+	// 默认视窗只限制展示，统计仍包含前史的六个请求和节选中的十三个请求，执行证据缺失仍标为未知
 	const tab = (name: string) => page.getByRole("tab", { name, exact: true }).click();
 	await tab("统计");
 	const stats = page.locator("#events.stats");
 	await stats.getByText(/执行次数未知/).waitFor();
 	const coverage = stats.locator(".rate-row").filter({ hasText: "请求终回执覆盖率" });
-	await coverage.locator("summary").first().filter({ hasText: "13 / 13" }).click();
+	await coverage.locator("summary").first().filter({ hasText: "19 / 19" }).click();
 	const denominator = coverage.locator(".stat-row").filter({ hasText: "分母" });
 	await denominator.locator("summary").click();
 	const entities = denominator.locator("[data-stat-entity]");
 	await entities.first().waitFor();
-	assert.equal(await entities.count(), 13);
+	assert.equal(await entities.count(), 19);
 	const request = await entities.first().getAttribute("data-stat-entity");
 	await entities.first().click();
 	await page.locator('#detail[data-ready-entity="' + request + '"]').waitFor();
@@ -498,7 +638,7 @@ test("两个原生组件独立搜索、展开、跳转和还原，手机上也�
 	await open.click();
 	const full = await next;
 	await full.locator("#detail").filter({ hasText: "tool.result" }).filter({ hasText: "-320" }).waitFor();
-	assert.equal(await full.locator("#detail .identity .mono").first().innerText(), "#22");
+	assert.equal(await full.locator('.event[aria-selected="true"]').getAttribute("data-entity"), await hits.last().getAttribute("data-entity"));
 	assert.equal(new URL(full.url()).search, "?lang=zh-CN");
 	assert.doesNotMatch(full.url(), /embed|python3|-320/);
 	await full.close();

@@ -64,7 +64,15 @@ export async function workbenchQuery(store: SnapshotReader, route: "events" | "s
 	};
 
 	// 初始活动页不套用筛选，反向定位时单独补入锚点所需的邻边
-	if (route === "timeline") return store.timeline(window, size(params.get("limit"), 1000, 2000));
+	if (route === "timeline") {
+		const tokenView = params.get("tokenView") ?? undefined;
+		if (tokenView !== undefined && tokenView !== "series" && tokenView !== "probe" && tokenView !== "members") throw new ContractError("query.window");
+		const coordinate = (name: string) => params.has(name) ? Number(params.get(name)?.trim() || NaN) : undefined;
+		return store.timeline({ ...window, tokenView, tokensOnly: params.get("tokensOnly") === "1",
+			columns: size(params.get("columns"), 1000, 4096), contextStream: params.get("contextStream") || undefined,
+			at: coordinate("at"), offset: size(params.get("offset"), 0, 1e9), overlapAt: coordinate("overlapAt"),
+		}, size(params.get("limit"), 1000, 2000));
+	}
 	if (route === "events" && params.get("workbench") !== "1") {
 		const scan = params.get("scan") === "1";
 		const positions = params.get("positions")?.split(",").map(Number);

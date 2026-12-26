@@ -256,6 +256,11 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 		}
 	}
 
+	// 来源声明不允许求和的增量不纳入时间轴累计，原始读数和旧指标轨仍可单独查看
+	const nonAdditive = new Set(plugin.contributes?.metrics?.filter(metric => metric.mode === "delta" &&
+		metric.aggregation !== "sum").map(metric => metric.id));
+	const usage = nonAdditive.size ? staged.measurements.filter(row => !nonAdditive.has(row.metric)) : staged.measurements;
+
 	// 保存原始证据与推导的身份、状态、时间，查询时不得按筛选后的候选重新配对
 	publish(file, trace, db => {
 		// 图片只记录源字段的字节范围和摘要，不复制原图或附件的绝对路径
@@ -348,7 +353,7 @@ export function publishV2(file: string, id: string, plugin: IPluginV2, staged: T
 			carriers.get(candidate.id)?.scope.history !== "current") return { action };
 		const purpose = candidate.action.purposes?.find(item => item.source === "agent" && (item.role === "goal" || item.role === "description"));
 		return { action, inferredPurpose: purpose?.text };
-	}, materialize, images);
+	}, materialize, images, usage);
 }
 
 /**

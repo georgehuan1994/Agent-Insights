@@ -137,7 +137,7 @@ function Analysis({ data, layout, patch, expanded, setExpanded, extensions, shor
 	const clock = useApp(s => s.at.clock);
 	const [locate, setLocate] = useState(0);
 	useSummary(data.snap.id, data.info.pending);
-	const { data: timeline, axis } = useTimelinePage(data, clock, layout.collapsed);
+	const { data: timeline, axis, usage } = useTimelinePage(data, clock, layout.collapsed);
 
 	// 临时放大期间沿用原先的高度偏好，还原时按新窗口的可用空间重新计算
 	const height = layout.height || overviewHeight;
@@ -178,7 +178,7 @@ function Analysis({ data, layout, patch, expanded, setExpanded, extensions, shor
 		}}>
 			<Panel id="overview" panelRef={chart} minSize={106} maxSize={expandedHeight} defaultSize={layout.collapsed ? 32 : expanded ? expandedHeight : height}
 				collapsible collapsedSize={32} groupResizeBehavior={layout.height && !expanded ? "preserve-pixel-size" : "preserve-relative-size"}>
-				<Timeline data={timeline} axis={axis} extensions={extensions} light={layout.light} shortcut={shortcut} locate={locate}
+				<Timeline data={timeline} axis={axis} usage={usage} extensions={extensions} light={layout.light} shortcut={shortcut} locate={locate}
 					expanded={expanded} expand={value => {
 						setExpanded(value);
 						chart.current?.resize(value ? expandedHeight : height);
@@ -450,6 +450,8 @@ function App() {
 			</Group>
 			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer === "inspect" ? inspector : library}{notification}</Drawer>}
 			<footer className="row"><span>{pagesMode ? preview : host}</span>
+				{(pagesMode || document.documentElement.dataset.demo === "true") &&
+					<span>{tr("web.demo.simulatedUsage", "演示数据 · 模拟用量", "Demo data · Simulated usage")}</span>}
 				{data && <><span>{quantity("activities", data.snap.count)}</span><span>{quantity("actors", data.info.actors.length)}</span>
 					{(data.info.issues ?? failures.count) > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>
 						{data.page ? quantity("issues", data.info.issues ?? 0) : failures.label}</span>}

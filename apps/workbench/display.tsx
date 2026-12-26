@@ -16,6 +16,9 @@ export const outcomes = { success: "success", failed: "failed", pending: "pendin
  * @param row 当前活动
  */
 export function group(row: Pick<IEntity, "type" | "kind" | "attributes">): string {
+	// 压缩检查点可能来自观察事件，仍与有完整起止时间的压缩共用入口
+	if (row.kind === "compaction") return "compaction";
+
 	// VS Code 的工具卡片仍是观察记录，展示用途不会改变原始类型或计时
 	const track = row.attributes?.track;
 	if (typeof track === "string" && Object.hasOwn(groups, track)) return track;

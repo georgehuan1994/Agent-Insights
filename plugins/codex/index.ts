@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, translations } from "./translations.js";
 import { defineProduct, type ISourceDecoder, localizePreview, redactSecrets, redactValues, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
@@ -7,6 +8,7 @@ import { prepare, register, semantics } from "./semantics.js";
 import { messageParts, settingsContext, toolContext, type IContext } from "./context.js";
 import { imageBlock, registerImage, registerMessageImages, toolImages, toolImageSignature, visibleSource, type TMessageImages } from "./images.js";
 import { WorldState } from "./world.js";
+import { checkpoint, resolveCompactions, type IRetained } from "./compaction.js";
 
 /** 单个线程已完成本地核验、尚未交付的追踪 */
 type TTrace = Required<ITraceBatch>;
@@ -381,6 +383,11 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 	const pictured = new WeakSet<IEntity>();
 	const owners = new Map<IEntity, IEntity>();
 	const usage = new Map<string, IEntity>();
+	const lastModel = new Map<string, IEntity>();
+	const unverified = new Map<string, number>();
+	const retained = new Map<IEntity, IRetained[]>();
+	const compactions: IEntity[] = [];
+	const excludedEstimates = new Set<IEntity>();
 
 	// 第二遍按原始位置还原实体，同一行被重新解码后不能再用对象引用判断是否为入口首行
 	let previous: INearbyMessage | undefined;
@@ -403,7 +410,9 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		const item = (event === "item_completed" || event === "item_started") && p.item;
 		const response = value?.type === "response_item" ? p.type : undefined;
 		// 子代理复制段的 timestamp 属于复制动作，不得覆盖父请求的原始时点
-		const time = row.segment.thread === thread && value?.ordinal < boundary ? undefined : number(Date.parse(value?.timestamp));
+		const timestamp = string(value?.timestamp);
+		const copied = row.segment.thread === thread && value?.ordinal < boundary;
+		const time = !copied && timestamp && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp) ? number(Date.parse(timestamp)) : undefined;
 		const stream = streamOf(row, thread, boundary, meta.parent_thread_id);
 		const active = open.get(stream) ?? new Set<string>();
 		open.set(stream, active);
@@ -527,9 +536,12 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		if (value?.type === "token_usage_record") {
 			const responseId = string(p.response_id);
 			const attributes = { model: p.model ?? turn?.attributes?.model, responseId, usage: p.usage,
+				contextLimit: number(p.model_context_window) || number(turn?.attributes?.contextWindow) || undefined,
 				threadTotal: p.thread_token_usage?.total_tokens, turnTotal: p.turn_token_usage?.total_tokens };
 			if (!responseId) {
-				emit("codex.usage", localized("title", "usageWithoutAResponseId"), { attributes });
+				if (!unverified.has(stream)) unverified.set(stream, first + trace.entities.length);
+				lastModel.delete(turnKey);
+				emit("codex.usage", localized("title", "usageWithoutAResponseId"), { attributes: { ...attributes, tokenIncomplete: true } });
 				trace.diagnostics.push({ ...localized("message", "missingResponseIdUsageExcludedFrom"), entity: id });
 				continue;
 			}
@@ -537,7 +549,11 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			const model = models.get(responseKey);
 			if (model) {
 				model.evidence.push(ref);
-				if (JSON.stringify(model.attributes?.usage) !== JSON.stringify(p.usage)) {
+				if (attributes.threadTotal !== model.attributes?.threadTotal) model.attributes!.threadTotal = undefined;
+				if (!isDeepStrictEqual(model.attributes?.usage, p.usage)) {
+					model.attributes!.tokenIncomplete = true;
+					unverified.set(stream, Math.min(unverified.get(stream) ?? Infinity, model.sequence));
+					lastModel.delete(turnKey);
 					trace.diagnostics.push({ entity: model.id, ...localized("message", "conflictingUsageForOneResponseReadings") });
 					usage.delete(responseKey);
 				}
@@ -545,25 +561,65 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 			}
 			const entity = emit("model", attributes.model ?? localized("title", "modelResponse"), { attributes });
 			models.set(responseKey, entity);
+			lastModel.set(turnKey, entity);
 			usage.set(responseKey, entity);
 			continue;
 		}
 		if (event === "token_count") {
 			const last = p.info?.last_token_usage;
+
+			// 重新估算窗口时仅更新总数，其余分项清零，普通最近响应的总量不能当作实测占用
+			const total = number(last?.total_tokens);
+			const estimate = total !== undefined && total > 0 && last.input_tokens === 0 && last.output_tokens === 0 &&
+				[last.cached_input_tokens, last.cache_write_input_tokens, last.reasoning_output_tokens].every(value => value === 0 || value === undefined);
+			const contextLimit = number(p.info?.model_context_window) || number(turn?.attributes?.contextWindow) || undefined;
+			const recent = lastModel.get(turnKey)?.attributes;
+			const responseUsage = recent?.usage as Record<string, unknown> | undefined;
+
+			// 只有同轮且输入和总量都能核对的快照才补足响应自身没有记录的窗口容量
+			if (contextLimit && recent && !estimate && total !== undefined && total === responseUsage?.total_tokens &&
+				number(last.input_tokens) !== undefined && last.input_tokens === responseUsage.input_tokens) recent.contextLimit ??= contextLimit;
 			const entity = emit("context", localized("title", "contextReading"), { attributes: { sourceType: event,
-				last, total: p.info?.total_token_usage, window: p.info?.model_context_window } });
-			if (number(last?.total_tokens) !== undefined) trace.measurements.push({
-				metric: "context.tokens", mode: "gauge", subject: entity.id, scope: stream, unit: "token", value: last.total_tokens, evidence: [ref]
+				last, total: p.info?.total_token_usage, window: p.info?.model_context_window, contextLimit, turnId,
+				contextQuality: total === undefined ? undefined : estimate ? "estimated" : "response" } });
+			if (total !== undefined) trace.measurements.push({
+				metric: "context.tokens", mode: "gauge", subject: entity.id, scope: stream, unit: "token", value: total,
+				at: time === undefined ? undefined : { clock: "unix", ms: time }, evidence: [ref]
 			});
 			continue;
 		}
 		if (value?.type === "compacted" || item?.type === "ContextCompaction") {
-			const attributes = { window: p.window_id, previousWindow: p.previous_window_id, responseId: p.compaction_response_id,
+			const stage = !item ? "checkpoint" : event === "item_started" ? "started" : "completed";
+			const responseId = string(p.compaction_response_id) ?? string(item?.compaction_response_id);
+			const itemId = string(item?.id) ?? string(p.compaction_item_id) ?? string(p.item_id);
+			const started = copied ? undefined : number(p.started_at_ms);
+			const completed = copied ? undefined : number(p.completed_at_ms);
+			const duration = number(item?.duration_ms ?? p.duration_ms);
+			const attributes = { window: string(p.window_id), previousWindow: string(p.previous_window_id), responseId, itemId,
+				startedAt: started, contextLimit: number(turn?.attributes?.contextWindow) || undefined,
+				compactionStage: stage, compactionTurn: turnId, summaryState: "missing", trigger: string(item?.trigger ?? p.trigger),
 				replacementCount: Array.isArray(p.replacement_history) ? p.replacement_history.length : undefined };
-			const entity = emit(item ? "codex.compactionNotice" : "compaction", localized("title", item ? "compactionCompleted" : "contextCompaction"),
-				{ attributes, evidence: [sourceEvidence(ref, item || { ...p, replacement_history: undefined })], keys: keys("item", item?.id) });
-			const model = models.get(JSON.stringify([stream, p.compaction_response_id]));
-			if (model) trace.relations.push({ from: entity.id, to: model.id, kind: "uses", confidence: "confirmed" });
+
+			// 只投影本次压缩的元数据，替代历史及其平行元数据不可作为原始证据整包交付
+			const status = string(item?.status ?? p.status);
+			const outcome = status === "failed" || p.error || item?.error ? "failed"
+				: status === "cancelled" || status === "canceled" ? "cancelled" : status === "completed" ? "success" : undefined;
+			const title = stage === "checkpoint" ? "contextCompaction" : stage === "started" ? "compactionStarted" : "compactionCompleted";
+			const stamp = stage === "started" ? started : stage === "completed" ? completed : undefined;
+			const entity = emit("compaction", localized("title", title), { attributes, outcome, duration, start: stamp ?? time,
+				keys: keys("item", itemId), evidence: [sourceEvidence(ref, { type: event ?? value.type, item_id: itemId,
+					compaction_response_id: responseId, window_id: attributes.window, previous_window_id: attributes.previousWindow,
+					started_at_ms: started, completed_at_ms: completed, duration_ms: duration, status, trigger: attributes.trigger })] });
+			compactions.push(entity);
+			if (!item) {
+				// 缺少压缩响应键时不把紧邻的用量认定为普通输入，也不依据行号建立压缩调用关系
+				const recent = lastModel.get(turnKey);
+				if (!responseId && recent && recent.sequence + 1 === entity.sequence) excludedEstimates.add(recent);
+				lastModel.delete(turnKey);
+				const messages = checkpoint(entity, p);
+				if (messages) retained.set(entity, messages);
+				ctx.stage?.(entity);
+			}
 			continue;
 		}
 
@@ -764,12 +820,50 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		if (ids.size === 1) turn.attributes!.rootTurn = ids.values().next().value;
 		else trace.diagnostics.push({ ...localized("message", "multipleRootTurnsInOneTurn"), entity: turn.id });
 	}
+
+	// 压缩请求的输入只计入消耗，不能作为压缩后的窗口估值，响应明细允许晚于检查点写入
+	for (const entity of compactions) {
+		const responseId = string(entity.attributes?.responseId);
+		const model = responseId && models.get(JSON.stringify([entity.actor, responseId]));
+		if (!model) continue;
+		excludedEstimates.add(model);
+		trace.relations.push({ from: entity.id, to: model.id, kind: "uses", confidence: "confirmed" });
+	}
+	if (compactions.length) resolveCompactions(trace, retained, originals, excludedEstimates);
+	const priorTotals = new Map<string, number | undefined>();
 	for (const model of usage.values()) {
 		ctx.signal.throwIfAborted();
 		const tokens = model.attributes?.usage as Record<string, number> | undefined;
-		for (const [key, metric] of [["input_tokens", "tokens.input"], ["output_tokens", "tokens.output"], ["cached_input_tokens", "tokens.cached"]] as const) {
+		const total = number(tokens?.total_tokens);
+		const input = number(tokens?.input_tokens);
+		const output = number(tokens?.output_tokens);
+		const delta = total ?? (input !== undefined && output !== undefined ? input + output : undefined);
+		const cumulative = number(model.attributes?.threadTotal);
+		const actor = model.actor!;
+		const previous = priorTotals.get(actor);
+
+		// 首个完整响应可证明恢复前带入的基数，重置后的累计不能沿用前段的基数
+		if (total !== undefined) model.attributes!.tokenTotal = total;
+		if (delta === undefined) model.attributes!.tokenIncomplete = true;
+		if (!priorTotals.has(actor) && actor === thread && !superseded && model.sequence < (unverified.get(actor) ?? Infinity)
+			&& cumulative !== undefined && delta !== undefined && cumulative >= delta) {
+			model.attributes!.tokenBase = cumulative - delta;
+		}
+		if (previous !== undefined && cumulative !== undefined && cumulative < previous) model.attributes!.tokenReset = true;
+		priorTotals.set(actor, cumulative);
+
+		// 仅有可靠时刻且输入没有与缓存子项、总数矛盾的普通调用可提供上下文估值
+		const cached = number(tokens?.cached_input_tokens);
+		if (actor === thread && model.start !== undefined && input && !excludedEstimates.has(model)
+			&& (cached === undefined || cached <= input) && (total === undefined || input <= total)) model.attributes!.contextInputEstimate = true;
+
+		// 显式总量与完整分项二选一，缺少所有输入输出时保留独立的总数读数
+		const metrics: [string, string][] = [["input_tokens", "tokens.input"], ["output_tokens", "tokens.output"], ["cached_input_tokens", "tokens.cached"]];
+		if (total !== undefined && input === undefined && output === undefined) metrics.push(["total_tokens", "tokens.total"]);
+		for (const [key, metric] of metrics) {
 			const value = number(tokens?.[key]);
-			if (value !== undefined) trace.measurements.push({ metric, subject: model.id, value, mode: "delta", unit: "token", scope: model.actor!,
+			if (value !== undefined) trace.measurements.push({ metric, subject: model.id, value, mode: "delta", unit: "token", scope: actor,
+				at: model.start === undefined ? undefined : { clock: "unix", ms: model.start },
 				deduplicationKey: model.actor + "/" + model.attributes!.responseId + "/" + metric, evidence: model.evidence });
 		}
 	}
@@ -945,6 +1039,7 @@ export const decoder = {
 		metrics: [
 			{ id: "tokens.input", ...localized("title", "input"), unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "tokens.output", ...localized("title", "output"), unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "tokens.total", ...localized("title", "totalTokens"), unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "tokens.cached", ...localized("title", "cacheHits"), unit: "token", aggregation: "sum", mode: "delta" },
 			{ id: "context.tokens", ...localized("title", "contextReading"), unit: "token", aggregation: "last", mode: "gauge" }
 		]

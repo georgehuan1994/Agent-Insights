@@ -27,7 +27,7 @@ Agent Insights turns local session logs from **Codex, Claude Code, GitHub Copilo
 
 Why did the agent search the entire project for a two-line change? Did it read files outside the task’s scope? Which instructions or memories might have influenced its choices?
 
-![The pinned TAA conversation shows the assistant’s search and file read. Dots mark responses on the timeline, and the inspector shows the shader code.](screenshots/screenshot-001.png)
+![The TAA timeline shows a pale orange interval with a dashed line connecting the context readings before and after compaction. The cursor selects the first edit afterward, with the shader changes in the inspector.](screenshots/screenshot-001.png)
 
 <a name="快速开始"></a>
 
@@ -39,7 +39,9 @@ Why did the agent search the entire project for a two-line change? Did it read f
 
 [Open the live demo](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en) to explore **12 simulated game development sessions**. The demo previews the `main` branch, requires no installation, and never reads your logs.
 
-The demo opens the TAA ghosting session in **Conversation**. The assistant asked for the first 80 lines of `TAAHistory.hlsli` and received 12. Open **Files** and use the timeline to check whether the assistant waited for approval before editing the shader.
+The TAA ghosting demo opens on the last two turns of a longer investigation. In **Conversation**, the assistant asks for 80 lines of `TAAHistory.hlsli` and receives 12. Choose **Reset view** to see the earlier captures and camera checks.
+
+Between the failed test and the first edit, an orange dashed line connects the context readings before and after automatic compaction. [Read the compaction summary and the two retained messages](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=en) to check the diagnosis and the scope of the user’s approval. The token counts and timings are simulated.
 
 <a name="try-locally"></a>
 <a name="在本机试用-npm-正式版"></a>
