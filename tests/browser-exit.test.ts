@@ -35,27 +35,35 @@ test("浏览器测试正常退出时不保活，遗留计时器时输出诊断�
 
 	/**
 	 * 在独立的测试运行器中模拟浏览器测试文件，限制回归时的等待时间
-	 * @param leak 是否在用例通过后保留一个阻止进程退出的计时器
+	 * @param mode 模拟慢速正常关闭、资源泄漏或关闭失败后仍有资源占用
 	 */
-	function run(leak: boolean) {
+	function run(mode: "slow" | "leak" | "failed") {
 		writeFileSync(file, `
 			import { test } from "node:test";
+			import { setTimeout as delay } from "node:timers/promises";
 			import { watchBrowserExit } from ${JSON.stringify(watcher.href)};
-			watchBrowserExit(200);
-			test("sample", () => { ${leak ? "setInterval(() => {}, 60_000);" : ""} });
+			watchBrowserExit(async () => {
+				if ("${mode}" === "slow") await delay(350);
+				if ("${mode}" === "failed") throw new Error("close failed");
+			}, 200);
+			test("sample", () => { if ("${mode}" !== "slow") setInterval(() => {}, 60_000); });
 		`);
 		return spawnSync(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", file], {
 			env: { ...process.env, NODE_TEST_CONTEXT: undefined }, encoding: "utf8", windowsHide: true, timeout: 10_000,
 		});
 	}
 
-	const clean = run(false);
+	// 正常关闭耗时超过退出宽限，诊断计时必须从关闭完成后开始
+	const clean = run("slow");
 	assert.equal(clean.status, 0, clean.stdout + clean.stderr);
 	assert.doesNotMatch(clean.stdout + clean.stderr, /活跃资源/);
 
 	// Node 会将测试文件的标准错误并入测试报告，诊断必须在外层命令中可见
-	const stuck = run(true);
-	const log = stuck.stdout + stuck.stderr;
-	assert.equal(stuck.status, 1, log);
-	assert.match(log, /sample\.browser\.mjs PID \d+ 活跃资源 .*"Timeout":[1-9]/);
+	for (const mode of ["leak", "failed"] as const) {
+		const stuck = run(mode);
+		const log = stuck.stdout + stuck.stderr;
+		assert.equal(stuck.status, 1, log);
+		assert.match(log, /sample\.browser\.mjs PID \d+ 活跃资源 .*"Timeout":[1-9]/);
+		if (mode === "failed") assert.match(log, /close failed/);
+	}
 });
