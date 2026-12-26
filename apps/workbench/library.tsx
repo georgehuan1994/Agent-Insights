@@ -370,25 +370,26 @@ export function Library({ directory, onClose }: {
 				</div>
 				{!host && <Popup label={w("moreFilters")} icon={Filter} open={extra} onOpenChange={setExtra}>
 					<div className="session-filters">
-						<label>Agent<select aria-label="Agent" value={plugin} onChange={e => setFilters({ ...filters, plugin: e.target.value })}>
+						{/* 左侧文字不关联控件，点击时由浏览器收起当前展开的原生下拉菜单 */}
+						<div><span>Agent</span><select aria-label="Agent" value={plugin} onChange={e => setFilters({ ...filters, plugin: e.target.value })}>
 							<option value="">{w("allAgents")}</option>
 							{agents.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-						</select></label>
-						<label>{w("client")}<select aria-label={w("client")} value={client} onChange={e => setFilters({ ...filters, client: e.target.value })}>
+						</select></div>
+						<div><span>{w("client")}</span><select aria-label={w("client")} value={client} onChange={e => setFilters({ ...filters, client: e.target.value })}>
 							<option value="">{w("allClients")}</option>{distinct("client").map(c => <option key={c}>{c}</option>)}
-						</select></label>
-						<label>{w("project")}<select aria-label={w("project")} value={workspace} onChange={e => setFilters({ ...filters, workspace: e.target.value })}>
+						</select></div>
+						<div><span>{w("project")}</span><select aria-label={w("project")} value={workspace} onChange={e => setFilters({ ...filters, workspace: e.target.value })}>
 							<option value="">{w("allProjects")}</option>{distinct("workspace").map(c => <option key={c}>{c}</option>)}
-						</select></label>
-						<label>{w("time")}<select aria-label={w("time")} value={period} onChange={e => setFilters({ ...filters, period: +e.target.value })}>
+						</select></div>
+						<div><span>{w("time")}</span><select aria-label={w("time")} value={period} onChange={e => setFilters({ ...filters, period: +e.target.value })}>
 							<option value={0}>{w("allDates")}</option>{[1, 7, 30].map(n => <option key={n} value={n}>{message("web.recentDays", "Last {count} days", {
 								zh: "最近 {count} 天", en: { one: "Last {count} day", other: "Last {count} days" }
 							}, { count: n }, "count")}</option>)}
-						</select></label>
-						<label>{w("status")}<select aria-label={w("status")} value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
+						</select></div>
+						<div><span>{w("status")}</span><select aria-label={w("status")} value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
 							<option value="">{w("regularSessions")}</option><option value="all">{w("allSessions")}</option><option value="pinned">{w("pinnedSessions")}</option>
 							<option value="archived">{w("archived")}</option><option value="children">{w("subagent")}</option><option value="unavailable">{w("unavailable")}</option>
-						</select></label>
+						</select></div>
 						<button disabled={!filterCount} onClick={() => resetFilters()}>{w("resetFilters")}</button>
 					</div>
 				</Popup>}

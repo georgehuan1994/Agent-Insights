@@ -100,11 +100,11 @@
 	gap:5px;
 	width:min(260px,77vw);
 }
-.popup .session-filters label {
+.session-filters>div {
 	display:grid;
 	grid-template-columns:44px minmax(0,1fr);
 	align-items:center;
-	height:auto;
+	gap:8px;
 	padding:1px 3px;
 	font-size:12px;
 }
