@@ -25,9 +25,12 @@
 
 Agent Insights turns local session logs from **Codex, Claude Code, GitHub Copilot, and Universe Editor** into a searchable timeline of conversations, tool calls, subagent activity, and file changes.
 
-Why did the agent search the entire project for a two-line change? Did it read files outside the task’s scope? Which instructions or memories might have influenced its choices?
+[![Replay a simulated TAA investigation. The agent reads the shader, runs a failing test, then fixes one line after context compaction and passes the same test.](screenshots/timeline.en.gif)](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&lang=en)
 
-![The TAA timeline shows a pale orange interval with a dashed line connecting the context readings before and after compaction. The cursor selects the first edit afterward, with the shader changes in the inspector.](screenshots/screenshot-001.png)
+<p align="center">
+  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&amp;lang=en"><strong>Explore this timeline</strong></a> ·
+  <a href="screenshots/screenshot-001.png">Full workbench screenshot</a>
+</p>
 
 <a name="快速开始"></a>
 
@@ -39,9 +42,13 @@ Why did the agent search the entire project for a two-line change? Did it read f
 
 [Open the live demo](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en) to explore **12 simulated game development sessions**. The demo previews the `main` branch, requires no installation, and never reads your logs.
 
-The TAA ghosting demo opens on the last two turns of a longer investigation. In **Conversation**, the assistant asks for 80 lines of `TAAHistory.hlsli` and receives 12. Choose **Reset view** to see the earlier captures and camera checks.
+The timeline opens on the last two turns of a TAA ghosting investigation.
 
-Between the failed test and the first edit, an orange dashed line connects the context readings before and after automatic compaction. [Read the compaction summary and the two retained messages](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=en) to check the diagnosis and the scope of the user’s approval. The token counts and timings are simulated.
+- [How many lines did the agent read?](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&lang=en) It requested 80 lines of `TAAHistory.hlsli`. The tool returned 12.
+- [Which command printed `-320`?](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search&lang=en) Press `Enter` in the search box to jump from the output to the `python3` command.
+- [Did the compaction summary preserve the user’s limits?](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=en) Compare it with the two retained messages.
+
+Choose **Reset view** to see earlier captures and camera checks. Token counts and timings are simulated.
 
 <a name="本地安装"></a>
 

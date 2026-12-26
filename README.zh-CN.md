@@ -25,9 +25,12 @@
 
 Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe Editor** 的会话日志整理成可搜索的时间轴，串联对话、工具调用、子代理活动和文件改动。
 
-只改了两行代码，Agent 为什么搜遍了整个项目？它读过任务范围外的文件吗？哪些指令或记忆可能影响了它的选择？
+[![回放一次模拟的 TAA 拖影排查，从读取文件、测试失败和上下文压缩，到修改一行着色器代码并通过复测。](screenshots/timeline.zh-CN.gif)](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&lang=zh-CN)
 
-![TAA 拖影排查时间轴中，淡橙色时段标出自动压缩的起止，斜虚线连接压缩前后读数。竖线选中压缩后的首次 Edit，右侧展示着色器修改内容。](screenshots/screenshot-001.png)
+<p align="center">
+  <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&amp;lang=zh-CN"><strong>打开这段时间轴</strong></a> ·
+  <a href="screenshots/screenshot-001.png">查看完整工作台截图</a>
+</p>
 
 <a name="快速开始"></a>
 
@@ -39,9 +42,13 @@ Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe 
 
 [打开在线演示](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=zh-CN)，无需安装即可浏览 **12 段合成的游戏开发会话**。演示基于 `main` 分支，不读取你的日志。
 
-演示默认聚焦 TAA 拖影排查的最后两轮。在「对话」里，助手请求读取 `TAAHistory.hlsli` 的前 80 行，工具实际返回了 12 行。点击「返回全局」可以回看先前的相机检查和抓帧对比。
+时间轴默认聚焦 TAA 拖影排查的最后两轮对话。
 
-测试失败后、首次修改前，橙色斜虚线连接自动压缩前后的上下文读数。[查看压缩摘要和保留的两条消息](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=zh-CN)，核对助手的诊断和用户授权的修改范围。示例中的 Token 数和耗时均为模拟数据。
+- [Agent 实际读了多少行？](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&lang=zh-CN) 它请求读取 `TAAHistory.hlsli` 的前 80 行，工具只返回了 12 行。
+- [哪条命令输出了 `-320`？](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-search&lang=zh-CN) 在搜索框中按 `Enter`，从输出跳回对应的 `python3` 命令。
+- [压缩摘要保留了哪些要求？](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=zh-CN) 对照压缩后保留的两条消息，核对用户允许修改的范围。
+
+点击「返回全局」可回看先前的相机检查和抓帧对比。示例中的 Token 数和耗时均为模拟数据。
 
 <a name="本地安装"></a>
 
