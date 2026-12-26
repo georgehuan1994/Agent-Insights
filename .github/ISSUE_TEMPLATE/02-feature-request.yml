@@ -1,0 +1,25 @@
+name: Feature request / 功能建议
+description: Suggest a way to improve Agent Insights. 提出新功能或改进建议。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Chinese. **Issues are public.** Use made-up examples and keep real logs, private screenshots, and credentials out of your request.
+
+        中英文均可。**Issue 公开可见。** 请使用虚构示例，勿上传真实日志、私人会话截图或凭据。
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do? / 你想完成什么任务？
+      description: What gets in the way today? 目前遇到了什么困难？
+      placeholder: |
+        I want to compare two runs of the same task to see which tool calls took longer.
+        我想对比同一任务的两次执行，找出哪些工具调用变慢了。
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested change / 改进建议
+      description: What would make this easier? 怎样改进会更方便？

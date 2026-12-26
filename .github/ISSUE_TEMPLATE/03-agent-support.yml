@@ -1,0 +1,30 @@
+name: New agent or log format / 接入新 Agent 或日志格式
+description: Request support for another session source. 希望 Agent Insights 能读取新的会话来源。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Chinese. **Issues are public.** Share only public documentation or made-up examples. Never attach real session files, databases, or credentials.
+
+        中英文均可。**Issue 公开可见。** 请只提供公开文档或虚构示例，勿上传真实会话文件、数据库或凭据。
+  - type: input
+    id: source
+    attributes:
+      label: Agent or log format / Agent 或日志格式
+      description: Name the client and version if known. 如果知道客户端名称和版本，请一并填写。
+      placeholder: Example Agent CLI 1.0 · JSONL
+    validations:
+      required: true
+  - type: textarea
+    id: activities
+    attributes:
+      label: What would you like to review? / 想复盘哪些活动？
+      placeholder: |
+        I want to match each subagent's tool calls to the files it changed.
+        我想把每个子代理的工具调用与它修改的文件对应起来。
+  - type: input
+    id: documentation
+    attributes:
+      label: Public documentation / 公开文档
+      description: Link to the log format or export instructions. 可填写日志格式或导出说明的公开链接。

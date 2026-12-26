@@ -1,0 +1,32 @@
+name: Bug report / 问题反馈
+description: Report unexpected behavior in Agent Insights. 反馈使用 Agent Insights 时遇到的异常。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write in English or Chinese. **Issues are public.** Use demo or made-up data only. Keep real logs, private screenshots, paths, and credentials out of your report.
+
+        中英文均可。**Issue 公开可见。** 请只用演示或虚构数据，勿上传真实日志、私人会话截图、真实路径或凭据。
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened? / 遇到了什么问题？
+      description: What did you expect to see, and what did you see instead? 请说明预期结果和实际表现。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: |
+        If possible, share the steps in the [live demo](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=en).
+        如果能在[在线演示](https://georgehuan1994.github.io/Agent-Insights/demo/zh-CN.html)中复现，请写下操作步骤。
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 使用环境
+      description: |
+        Include the agent, OS, and browser if relevant. For local installs, add the app and launcher versions from the first line of `ainsights --version`.
+        可填写相关的 Agent、操作系统和浏览器。本地安装时，可附上 `ainsights --version` 首行的应用和启动器版本号。
+      placeholder: Claude Code · Windows 11 · Edge · Application 0.3.0, launcher 0.3.0

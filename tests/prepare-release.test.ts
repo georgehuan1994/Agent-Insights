@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { inc } from "semver";
 
 const { affects, bump } = await import(new URL("../scripts/prepare-release.mjs", import.meta.url).href);
@@ -137,6 +137,19 @@ test("升版只推主线，修复后恢复原版本，正式标签绑定通过�
 	git("commit", "-m", "feat(codex): support new events");
 	const tag = "plugin-codex-v" + codex;
 	assert.deepEqual(run(), ["v" + cli, ["plugin-codex", codex], ["cli", cli]]);
+
+	// 在隔离仓库预览尚未提交的版本介绍，版本和功能记录仍只取自已提交的改动
+	const intro = join(cwd, ".github/release-notes", tag + ".md");
+	mkdirSync(dirname(intro), { recursive: true });
+	writeFileSync(intro, "# Event support\n\nNew event details\n");
+	const preview = execFileSync(process.execPath, [fileURLToPath(script), "--only", "plugin-codex", "--dry-run"], options);
+	assert.ok(preview.includes("# @agent-insights/plugin-codex v" + codex + " · Event support"));
+	assert.ok(preview.includes("New event details"));
+	assert.ok(preview.includes("support new events"));
+	assert.ok(preview.includes("未写入或推送"));
+	rmSync(intro);
+	assert.equal(git("status", "--porcelain"), "");
+
 	assert.deepEqual(run("plugin-codex", true), [tag, ["plugin-codex", codex]]);
 	const initial = git("rev-parse", "HEAD");
 	assert.equal(git("-C", origin, "rev-parse", "main"), initial);

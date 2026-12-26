@@ -5,13 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { renderChangelog } from "./changelog.mjs";
-import { releaseNotes } from "./github-release.mjs";
+import { previewRelease, publishedTag, releasePage } from "./github-release.mjs";
 import { metadata, plan as registryPlan, releasePackages, selectPackages, shouldPublish, stable } from "./release.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }).trimEnd();
 const levels = ["major", "minor", "patch"];
-// 这两版的正式标签早于实际发布提交，仅在读取历史差异时识别对应的成功标签
-const published = new Map([["v0.2.0-retry.1", "v0.2.0"], ["v0.3.0-retry.4", "v0.3.0"]]);
 const help = "pnpm release [patch|minor|major] [--only sdk|testing|plugin-codex|plugin-claude-code|plugin-copilot|plugin-ued] [--dry-run]";
 
 /**
@@ -62,7 +60,7 @@ function history(remote) {
 	const refs = new Map();
 	for (const row of git("tag", "--merged", "HEAD", "--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)").split("\n")) {
 		const [tag, object, commit] = row.split("\t");
-		const match = /^(?:(sdk|testing|plugin-[a-z-]+)-)?v\d+\.\d+\.\d+$/.exec(published.get(tag) ?? tag);
+		const match = /^(?:(sdk|testing|plugin-[a-z-]+)-)?v\d+\.\d+\.\d+$/.exec(publishedTag(tag));
 		if (!match || (remote && remote.get("refs/tags/" + tag) !== object)) continue;
 		const sha = commit || object;
 		if (!refs.has(sha)) refs.set(sha, []);
@@ -99,7 +97,7 @@ export function prepare(level, only, remote) {
 		const before = JSON.parse(git("show", base + ":" + pkg.path));
 		assert.equal(pkg.version, before.version, "请先在 Actions 恢复未完成的 Release，或检查手工升版与缺失的标签 " + pkg.name);
 		const expected = base.startsWith("v") ? "v" + packages.at(-1).version : pkg.slug + "-v" + before.version;
-		assert.equal(published.get(base) ?? base, expected, "基线标签与版本不符 " + base);
+		assert.equal(publishedTag(base), expected, "基线标签与版本不符 " + base);
 		if (!diffs.has(base)) {
 			// 不合并重命名的路径，跨包移动时原目录和目标目录都需要发版
 			const paths = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--").split("\0").filter(Boolean);
@@ -198,7 +196,7 @@ export function candidate(event) {
 
 	// 标签只能来自升版提交的标题，不能由手动任务任意指定
 	const tag = /^chore\(release\): (.+)$/.exec(git("show", "-s", "--format=%s", commit))?.[1];
-	releaseNotes(tag, readFileSync("CHANGELOG.md", "utf8"));
+	releasePage(tag, readFileSync("CHANGELOG.md", "utf8"));
 	assert.ok(!git("tag", "--list", tag), "正式标签已存在，请在原发布任务中重跑失败步骤 " + tag);
 	const selected = selectPackages(tag, releasePackages());
 	const paths = git("diff", "--name-only", "--no-renames", "-z", commit, "HEAD", "--").split("\0").filter(Boolean);
@@ -248,7 +246,7 @@ async function main() {
 	assert.equal(git("rev-parse", "--is-shallow-repository"), "false", "请使用完整的 Git 历史");
 	let remote;
 	if (values["dry-run"]) {
-		if (git("status", "--porcelain")) console.log("预览仅计算已提交到 HEAD 的改动");
+		if (git("status", "--porcelain")) console.log("版本和日志只计算已提交到 HEAD 的改动，介绍预览包含工作区编辑，发版前请提交");
 	} else {
 		clean();
 		assert.equal(git("branch", "--show-current"), "main", "请在 main 分支执行正式发版");
@@ -256,8 +254,12 @@ async function main() {
 	}
 	const plan = prepare(level, values.only, remote);
 	if (!plan) return console.log("没有需要发版的改动");
+	if (values["dry-run"]) {
+		console.log(plan.changelog.match(/^## (.+)$/m)[1]);
+		console.log(previewRelease(plan.tag, plan.changelog));
+		return console.log("仅预览，未写入或推送");
+	}
 	console.log(plan.changelog.split(/^## /m)[1].trimEnd());
-	if (values["dry-run"]) return console.log("仅预览，未写入或推送");
 	const packages = releasePackages();
 	await Promise.all(packages.map(async pkg => {
 		const current = await metadata(pkg);
