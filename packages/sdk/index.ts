@@ -49,7 +49,7 @@ export function pluginLabels<T extends TTranslations>(translations: T, indexLoca
  * @param original 不进入翻译模板的原生名称、命令或用户输入
  * @param parts 来自已核对的枚举和读数，保留缺失值与零值的差别
  */
-export function localizePreview(item: IEntity, original: unknown, ...parts: (IPreviewMessage | undefined)[]) {
+export function localizePreview(item: IDecodedEntity, original: unknown, ...parts: (IPreviewMessage | undefined)[]) {
 	const messages = parts.filter(p => p !== undefined);
 	if (!messages.length || !item.attributes) return;
 	item.previewMessages = messages;
@@ -58,7 +58,7 @@ export function localizePreview(item: IEntity, original: unknown, ...parts: (IPr
 }
 
 /** 插件向工作台注册的展示与统计规则 */
-export interface IContributions {
+export interface IDecodedContributions {
 	/** 可检索或展示的活动属性 */
 	fields?: IField[];
 
@@ -77,7 +77,7 @@ export interface IContributions {
 
 /** 活动属性在工作台中的字段定义 */
 export interface IField {
-	/** 活动属性在 `IEntity.attributes` 中的键名，如 `stage` */
+	/** 活动属性在 `IDecodedEntity.attributes` 中的键名，如 `stage` */
 	id: string;
 
 	/** 字段显示名称 */
@@ -110,8 +110,8 @@ export interface IMetric {
 	/** 计量单位，如 `token` */
 	unit: string;
 
-	/** 读数口径，与 `IMeasurement.mode` 一致 */
-	mode: IMeasurement["mode"];
+	/** 读数口径，与 `IDecodedMeasurement.mode` 一致 */
+	mode: IDecodedMeasurement["mode"];
 
 	/** 组内读数去重后的汇总方式，仅增量可求和 */
 	aggregation: "sum" | "last" | "max" | "none";
@@ -172,7 +172,7 @@ export interface IInspector {
 }
 
 /** 活动、关系或分析结果在原始材料中的出处 */
-export interface IEvidenceRef {
+export interface IDecodedEvidenceRef {
 	/** 证据文件相对于数据根目录的路径，如 `sessions/demo01.jsonl` */
 	path: string;
 
@@ -223,7 +223,7 @@ export interface ICorrelationKey {
 }
 
 /** 会话目录中可单独打开的分支或诊断入口 */
-export interface IEntryPoint {
+export interface IDecodedEntryPoint {
 	/** 会话内唯一的入口标识，Codex 物理日志 ID 如 `123e4567-e89b-42d3-a456-426614174001` */
 	id: string;
 
@@ -241,7 +241,7 @@ export interface IEntryPoint {
 }
 
 /** 会话或宿主诊断项的目录信息 */
-export interface ISessionDescriptor {
+export interface IDecodedSessionDescriptor {
 	/** 来源内唯一的目录项标识，Codex 逻辑线程 ID 如 `123e4567-e89b-42d3-a456-426614174000` */
 	id: string;
 
@@ -252,7 +252,7 @@ export interface ISessionDescriptor {
 	titleMessage?: ILocalizedMessage;
 
 	/** 可打开的入口列表，无可用入口时为空数组 */
-	entries: IEntryPoint[];
+	entries: IDecodedEntryPoint[];
 
 	/** 首选入口 ID，省略时工作台默认选取首个入口 */
 	preferred?: string;
@@ -307,7 +307,7 @@ export interface IActor {
 }
 
 /** 会话中的一条活动记录，如用户消息或工具调用 */
-export interface IEntity {
+export interface IDecodedEntity {
 	/** 入口内稳定且唯一的活动标识，如 `tool-7` */
 	id: string;
 
@@ -363,7 +363,7 @@ export interface IEntity {
 	keys?: ICorrelationKey[];
 
 	/** 活动的来源证据，可为空数组 */
-	evidence: IEvidenceRef[];
+	evidence: IDecodedEvidenceRef[];
 }
 
 /** 活动或文件之间的有向关系 */
@@ -381,7 +381,7 @@ export interface IRelation {
 	confidence: "confirmed" | "inferred";
 
 	/** 关系本身的证据 */
-	evidence?: IEvidenceRef[];
+	evidence?: IDecodedEvidenceRef[];
 }
 
 /** 会话中跟踪的工作区文件 */
@@ -394,7 +394,7 @@ export interface IArtifact {
 }
 
 /** 与一次活动关联的文件版本或变更记录 */
-export interface IRevision {
+export interface IDecodedRevision {
 	/** 入口内唯一的修订标识，如 `tool-7:src/cart.ts` */
 	id: string;
 
@@ -423,11 +423,11 @@ export interface IRevision {
 	active?: boolean;
 
 	/** 文件修订的来源证据 */
-	evidence?: IEvidenceRef[];
+	evidence?: IDecodedEvidenceRef[];
 }
 
 /** 一次活动的指标读数，如模型响应的输出 Token 数 */
-export interface IMeasurement {
+export interface IDecodedMeasurement {
 	/** 指标标识，如 `tokens.output` */
 	metric: string;
 
@@ -453,11 +453,11 @@ export interface IMeasurement {
 	at?: ITime;
 
 	/** 读数的来源证据 */
-	evidence?: IEvidenceRef[];
+	evidence?: IDecodedEvidenceRef[];
 }
 
 /** 会话还原或分析中发现的数据缺失、歧义等问题 */
-export interface IDiagnostic {
+export interface IDecodedDiagnostic {
 	/** 诊断原因码，宿主生成的部分读取提示使用 `source.partial` */
 	code?: string;
 
@@ -477,16 +477,16 @@ export interface IDiagnostic {
 	candidates?: string[];
 
 	/** 诊断依据在原始记录中的位置 */
-	evidence?: IEvidenceRef[];
+	evidence?: IDecodedEvidenceRef[];
 }
 
 /** 数据源从选定入口还原的一批追踪记录 */
-export interface ITraceBatch {
+export interface IDecodedTraceBatch {
 	/** 会话参与者 */
 	actors?: IActor[];
 
 	/** 会话活动记录 */
-	entities?: IEntity[];
+	entities?: IDecodedEntity[];
 
 	/** 活动或文件间的有向关系 */
 	relations?: IRelation[];
@@ -495,13 +495,13 @@ export interface ITraceBatch {
 	artifacts?: IArtifact[];
 
 	/** 文件版本与变更记录 */
-	revisions?: IRevision[];
+	revisions?: IDecodedRevision[];
 
 	/** 各项活动的指标读数 */
-	measurements?: IMeasurement[];
+	measurements?: IDecodedMeasurement[];
 
 	/** 数据缺失或关联歧义等诊断信息 */
-	diagnostics?: IDiagnostic[];
+	diagnostics?: IDecodedDiagnostic[];
 }
 
 /** 插件数据根目录下的源文件信息 */
@@ -520,7 +520,7 @@ export interface IResource {
 }
 
 /** 一条 JSONL 记录的解析结果及原文位置 */
-export interface ISourceLine {
+export interface IDecodedSourceLine {
 	/** 本行（含换行符）之后的首个字节偏移，从 0 开始，按解压后内容计算 */
 	endOffset: number;
 
@@ -528,11 +528,11 @@ export interface ISourceLine {
 	value: any;
 
 	/** 本行的路径、行号、起始偏移和原文 */
-	ref: IEvidenceRef;
+	ref: IDecodedEvidenceRef;
 }
 
 /** 数据根目录内的只读文件服务 */
-export interface IFiles {
+export interface IDecoderFiles {
 	/**
 	 * 枚举匹配的文件，跳过符号链接
 	 * @param pattern 相对路径通配模式，如 `sessions/*.jsonl`
@@ -565,7 +565,7 @@ export interface IFiles {
 	 * @param entry 目录中选定的文件入口
 	 * @returns 文件相对于数据根目录的路径，如 `sessions/demo01.jsonl`
 	 */
-	resolve(entry: IEntryPoint): Promise<string>;
+	resolve(entry: IDecodedEntryPoint): Promise<string>;
 }
 
 /** 数据源的 SQLite 只读查询服务 */
@@ -580,7 +580,7 @@ export interface ISQLite {
 }
 
 /** 数据源发现会话和还原活动时的执行上下文 */
-export interface IPluginContext {
+export interface IDecoderContext {
 	/**
 	 * 按显示顺序登记活动中的图片，宿主只保存已读取记录中的定位信息
 	 * @param entity 图片所属的消息、工具回执或其他活动标识
@@ -588,16 +588,16 @@ export interface IPluginContext {
 	 * @param value 图片字段原值，支持图片数据 URL、Base64 和本机附件绝对路径，缺省表示只剩图片标记
 	 * @param source 仅当协议明确声明为本机附件时传入 `file`，缺省按内嵌数据处理
 	 */
-	image?: (entity: string, ref: IEvidenceRef, value?: string, source?: "file") => void;
+	image?: (entity: string, ref: IDecodedEvidenceRef, value?: string, source?: "file") => void;
 
 	/**
 	 * 将仍需补充关联的可变活动交给宿主暂存，长正文可延迟读取，后续赋值仍有效
 	 * @param entity 当前任务内正在构造的活动，调用本方法不会向引擎提交批次
 	 */
-	stage?: (entity: IEntity) => void;
+	stage?: (entity: IDecodedEntity) => void;
 
 	/** 源文件的只读访问服务 */
-	files: IFiles;
+	files: IDecoderFiles;
 
 	/** 来源数据库的只读查询服务 */
 	sqlite: ISQLite;
@@ -609,7 +609,7 @@ export interface IPluginContext {
 	 * 逐行解析 JSONL，跳过空白行并保留原始位置
 	 * @param path 日志相对路径，如 `sessions/demo01.jsonl`
 	 */
-	jsonl(path: string): AsyncIterable<ISourceLine>;
+	jsonl(path: string): AsyncIterable<IDecodedSourceLine>;
 
 	/**
 	 * 将整个文件解析为一个 JSON 值
@@ -618,23 +618,23 @@ export interface IPluginContext {
 	json(path: string): Promise<any>;
 
 	/** 会话目录项的构造工具 */
-	session: ISessionHelpers;
+	session: IDecoderSessionHelpers;
 
 	/** 活动记录的构造工具 */
-	events: IEventHelpers;
+	events: IDecoderEventHelpers;
 }
 
 /** 单文件会话的目录项构造工具 */
-export interface ISessionHelpers {
+export interface IDecoderSessionHelpers {
 	/**
 	 * 以文件相对路径为会话 ID 和入口 ID，生成单入口会话
 	 * @param file `ctx.files.glob` 返回的文件信息
 	 */
-	fromFile(file: IResource): ISessionDescriptor;
+	fromFile(file: IResource): IDecodedSessionDescriptor;
 }
 
 /** 从来源记录中提取的一条对话消息 */
-export interface IMessage {
+export interface IDecodedMessage {
 	/** 发送者角色，如 `user` 或 `assistant` */
 	role: string;
 
@@ -645,36 +645,36 @@ export interface IMessage {
 	time?: number;
 
 	/** 消息在原始记录中的位置 */
-	evidence: IEvidenceRef;
+	evidence: IDecodedEvidenceRef;
 }
 
 /** 将对话消息封装为追踪事件的工具 */
-export interface IEventHelpers {
+export interface IDecoderEventHelpers {
 	/**
 	 * 将对话消息转换为单个事件
 	 * @param message 带来源证据的对话消息
 	 * @returns 仅含该事件的批次，事件序号在当前上下文中从 0 递增
 	 */
-	message(message: IMessage): ITraceBatch;
+	message(message: IDecodedMessage): IDecodedTraceBatch;
 }
 
 /** 负责发现会话和还原执行过程的插件数据源 */
-export interface ISourceProvider {
+export interface IDecoderSource {
 	/**
 	 * 枚举会话目录项及其可用入口
 	 * @param ctx 会话发现阶段的上下文
 	 */
-	discover(ctx: IPluginContext): AsyncIterable<ISessionDescriptor>;
+	discover(ctx: IDecoderContext): AsyncIterable<IDecodedSessionDescriptor>;
 
 	/**
 	 * 分批还原所选入口的追踪记录
 	 * @param ctx 本次还原的执行上下文
 	 * @param entry 从会话目录中选定的入口
 	 */
-	open(ctx: IPluginContext, entry: IEntryPoint): AsyncIterable<ITraceBatch>;
+	open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncIterable<IDecodedTraceBatch>;
 }
 
-/** API 2 模板参数的语义类型，时间与时长以毫秒计 */
+/** 模板参数的语义类型，时间与时长以毫秒计 */
 export type TArgKind = "raw" | "number" | "integer" | "durationMs" | "instantMs" | "bytes" | "list" | "message";
 
 /** 地区复数规则的类别 */
@@ -717,7 +717,7 @@ export type TDisplayText = {
 };
 
 /** 标注读取来源和资源版本的证据，位置沿用解压后的字节与物理行 */
-export interface IEvidenceRefV2 extends Omit<IEvidenceRef, "label" | "labelMessage"> {
+export interface IEvidenceRef extends Omit<IDecodedEvidenceRef, "label" | "labelMessage"> {
 	/** 已授权的逻辑根，如 `default` */
 	root: string;
 
@@ -1014,13 +1014,13 @@ export type TFact = IFactBase & ({
 /** 按角色提取事实分支，便于插件和分析器声明单一角色的输入输出 */
 export type TFactOf<Role extends TFact["role"]> = Extract<TFact, Record<"role", Role>>;
 
-/** API 2 实体保留原始载体与作用域，将结果放在对应事实中 */
-export interface IEntityV2 extends Omit<IEntity, "title" | "titleMessage" | "previewMessages" | "outcome" | "evidence"> {
+/** 实体保留原始载体与作用域，将结果放在对应事实中 */
+export interface IEntity extends Omit<IDecodedEntity, "title" | "titleMessage" | "previewMessages" | "outcome" | "evidence"> {
 	/** 无操作结果的记录附注，如进度或归档摘要 */
 	annotations?: IResult["summaries"];
 
 	/** 记录自身的状态，不能替代操作事实的结论 */
-	status?: IEntity["outcome"];
+	status?: IDecodedEntity["outcome"];
 
 	/** 活动的历史归属 */
 	scope: IScope;
@@ -1038,7 +1038,7 @@ export interface IEntityV2 extends Omit<IEntity, "title" | "titleMessage" | "pre
 	facts?: TFact[];
 
 	/** 该实体的证据，事实按下标引用 */
-	evidence: IEvidenceRefV2[];
+	evidence: IEvidenceRef[];
 }
 
 /** 入口内的对象引用，类型与局部 ID 共同决定身份 */
@@ -1065,7 +1065,7 @@ interface ILinkBase {
 	basis: string;
 
 	/** 关系本身的证据 */
-	evidence?: IEvidenceRefV2[];
+	evidence?: IEvidenceRef[];
 }
 
 /** 两端都在本地入口的显式关系 */
@@ -1084,16 +1084,16 @@ export interface IKeyReference extends ILinkBase {
 }
 
 /** 可区分初始状态、状态快照和真实变化的修订 */
-export interface IRevisionV2 extends Omit<IRevision, "evidence"> {
+export interface IRevision extends Omit<IDecodedRevision, "evidence"> {
 	/** 所表示的版本类别 */
 	kind: "baseline" | "snapshot" | "change";
 
 	/** 修订证据 */
-	evidence?: IEvidenceRefV2[];
+	evidence?: IEvidenceRef[];
 }
 
 /** 可核对来源顺序和原始身份的读数 */
-export interface IMeasurementV2 extends Omit<IMeasurement, "evidence" | "deduplicationKey"> {
+export interface IMeasurement extends Omit<IDecodedMeasurement, "evidence" | "deduplicationKey"> {
 	/** 入口内的稳定读数 ID */
 	id: string;
 
@@ -1104,11 +1104,11 @@ export interface IMeasurementV2 extends Omit<IMeasurement, "evidence" | "dedupli
 	sourceOrder?: number;
 
 	/** 该读数的来源证据 */
-	evidence?: IEvidenceRefV2[];
+	evidence?: IEvidenceRef[];
 }
 
 /** 使用稳定错误码和消息引用的诊断 */
-export interface IDiagnosticV2 extends Omit<IDiagnostic, "message" | "messageRef" | "evidence"> {
+export interface IDiagnostic extends Omit<IDecodedDiagnostic, "message" | "messageRef" | "evidence"> {
 	/** 诊断原因码 */
 	code: string;
 
@@ -1116,13 +1116,13 @@ export interface IDiagnosticV2 extends Omit<IDiagnostic, "message" | "messageRef
 	message: IMessageRef;
 
 	/** 问题出处 */
-	evidence?: IEvidenceRefV2[];
+	evidence?: IEvidenceRef[];
 }
 
-/** API 2 的单个追踪批次，局部引用可跨批前向指向 */
-export interface ITraceBatchV2 extends Pick<ITraceBatch, "actors" | "artifacts"> {
+/** 单个追踪批次，局部引用可跨批前向指向 */
+export interface ITraceBatch extends Pick<IDecodedTraceBatch, "actors" | "artifacts"> {
 	/** 活动实体 */
-	entities?: IEntityV2[];
+	entities?: IEntity[];
 
 	/** 本地关系 */
 	relations?: ILink[];
@@ -1131,22 +1131,22 @@ export interface ITraceBatchV2 extends Pick<ITraceBatch, "actors" | "artifacts">
 	references?: IKeyReference[];
 
 	/** 文件变化和状态 */
-	revisions?: IRevisionV2[];
+	revisions?: IRevision[];
 
 	/** 计量读数 */
-	measurements?: IMeasurementV2[];
+	measurements?: IMeasurement[];
 
 	/** 来源诊断 */
-	diagnostics?: IDiagnosticV2[];
+	diagnostics?: IDiagnostic[];
 }
 
 /** 独立分析器允许追加的输出 */
-export interface IAnalysisBatch extends Pick<ITraceBatchV2, "diagnostics" | "measurements"> {}
+export interface IAnalysisBatch extends Pick<ITraceBatch, "diagnostics" | "measurements"> {}
 
 /** 产品在同一批原始记录上补全标准事实、作用域与显式关系的映射函数 */
-export type TSemanticMapper = (source: Required<ITraceBatch>, batch: Required<ITraceBatchV2>) => void;
+export type TSemanticMapper = (source: Required<IDecodedTraceBatch>, batch: Required<ITraceBatch>) => void;
 
-/** 插件内部使用的记录解码器，由产品语义映射生成正式的 V3 数据源 */
+/** 插件内部使用的记录解码器，由产品语义映射生成插件数据源 */
 export interface ISourceDecoder {
 	/** 插件唯一标识，以小写英文字母开头，可含小写字母、数字、点和连字符，如 `my-agent` */
 	id: string;
@@ -1158,10 +1158,10 @@ export interface ISourceDecoder {
 	version: string;
 
 	/** 插件的会话数据源 */
-	source: ISourceProvider;
+	source: IDecoderSource;
 
 	/** 工作台展示与统计规则 */
-	contributes?: IContributions;
+	contributes?: IDecodedContributions;
 
 	/** 随插件版本发布的语言资源，消息标识仅在当前插件内生效 */
 	translations: TTranslations;
@@ -1176,8 +1176,8 @@ export interface ISourceDecoder {
 	diagnostic?: boolean;
 }
 
-/** API 2 目录入口，资源路径相对于指定根 */
-export interface IEntryPointV2 extends Omit<IEntryPoint, "title" | "titleMessage"> {
+/** 目录入口，资源路径相对于指定根 */
+export interface IEntryPoint extends Omit<IDecodedEntryPoint, "title" | "titleMessage"> {
 	/** 原生名称或生成的入口名称 */
 	label?: TDisplayText;
 
@@ -1185,35 +1185,35 @@ export interface IEntryPointV2 extends Omit<IEntryPoint, "title" | "titleMessage
 	root?: string;
 }
 
-/** 支持多入口与多授权根的 API 2 会话目录 */
-export interface ISessionDescriptorV2 extends Omit<ISessionDescriptor, "title" | "titleMessage" | "entries" | "notice" | "noticeMessage"> {
+/** 支持多入口与多授权根的会话目录 */
+export interface ISessionDescriptor extends Omit<IDecodedSessionDescriptor, "title" | "titleMessage" | "entries" | "notice" | "noticeMessage"> {
 	/** 用户提供的标题或插件的生成名称 */
 	label: TDisplayText;
 
 	/** 可打开的入口，诊断项允许为空 */
-	entries: IEntryPointV2[];
+	entries: IEntryPoint[];
 
 	/** 入口的来源说明或状态提示 */
 	notice?: TDisplayText;
 }
 
-/** API 2 带版本证据的 JSONL 记录 */
-export interface ISourceLineV2 extends Omit<ISourceLine, "ref"> {
+/** 带版本证据的 JSONL 记录 */
+export interface ISourceLine extends Omit<IDecodedSourceLine, "ref"> {
 	/** 记录的授权根、资源版本及定位 */
-	ref: IEvidenceRefV2;
+	ref: IEvidenceRef;
 }
 
-/** API 2 单文件会话的构造辅助 */
-export interface ISessionHelpersV2 {
+/** 单文件会话的构造辅助 */
+export interface ISessionHelpers {
 	/**
 	 * 根据文件和当前根生成带稳定身份的会话
 	 * @param file 当前根枚举的资源
 	 */
-	fromFile(file: IResource): ISessionDescriptorV2;
+	fromFile(file: IResource): ISessionDescriptor;
 }
 
 /** 纯消息插件的最小输入 */
-export interface IMessageV2 extends Omit<IMessage, "role" | "evidence"> {
+export interface IMessage extends Omit<IDecodedMessage, "role" | "evidence"> {
 	/** 原始发言角色 */
 	role: IMessageRole["speaker"];
 
@@ -1224,55 +1224,55 @@ export interface IMessageV2 extends Omit<IMessage, "role" | "evidence"> {
 	scope?: IScope;
 
 	/** 原始消息出处 */
-	evidence: IEvidenceRefV2;
+	evidence: IEvidenceRef;
 }
 
-/** API 2 的活动构造辅助 */
-export interface IEventHelpersV2 {
+/** 活动构造辅助 */
+export interface IEventHelpers {
 	/**
 	 * 将一条原始发言构造成追踪批次，不制造操作事实
 	 * @param message 原始发言与证据
 	 */
-	message(message: IMessageV2): ITraceBatchV2;
+	message(message: IMessage): ITraceBatch;
 }
 
-/** API 2 入口解析时同时核验所属逻辑根 */
-export interface IFilesV2 extends Omit<IFiles, "resolve"> {
+/** 入口解析时同时核验所属逻辑根 */
+export interface IFiles extends Omit<IDecoderFiles, "resolve"> {
 	/**
 	 * 返回已核验的入口相对路径
 	 * @param entry 在当前授权根打开的入口
 	 */
-	resolve(entry: IEntryPointV2): Promise<string>;
+	resolve(entry: IEntryPoint): Promise<string>;
 }
 
 /** 绑定单个授权根的只读来源服务 */
-export interface IPluginRoot extends Pick<IPluginContext, "sqlite" | "json" | "image"> {
+export interface IPluginRoot extends Pick<IDecoderContext, "sqlite" | "json" | "image"> {
 	/** 当前根内的只读文件操作 */
-	files: IFilesV2;
+	files: IFiles;
 
 	/**
 	 * 逐行解析来源并标明资源版本
 	 * @param path 相对于当前根的 JSONL 文件名
 	 */
-	jsonl(path: string): AsyncIterable<ISourceLineV2>;
+	jsonl(path: string): AsyncIterable<ISourceLine>;
 
 	/**
 	 * 获取本次任务已读取的文件定位
 	 * @param path 已读取文件相对于当前根的路径
 	 */
-	evidence(path: string): IEvidenceRefV2;
+	evidence(path: string): IEvidenceRef;
 
 	/** 当前根内单文件会话的构造工具 */
-	session: ISessionHelpersV2;
+	session: ISessionHelpers;
 
 	/** 活动构造工具 */
-	events: IEventHelpersV2;
+	events: IEventHelpers;
 }
 
-/** API 2 来源任务共享默认根和可选的其他授权根 */
-export interface IPluginContextV2 extends IPluginRoot {
+/** 来源任务共享默认根和可选的其他授权根 */
+export interface IPluginContext extends IPluginRoot {
 	/** 请求宿主提前暂存解码中的长字段，正式提交仍须通过完整校验 */
-	stage?: IPluginContext["stage"];
+	stage?: IDecoderContext["stage"];
 
 	/** 宿主本次任务的取消信号 */
 	signal: AbortSignal;
@@ -1284,20 +1284,20 @@ export interface IPluginContextV2 extends IPluginRoot {
 	root(id: string): IPluginRoot | undefined;
 }
 
-/** API 2 来源的发现和还原接口 */
-export interface ISourceProviderV2 {
+/** 来源的发现和还原接口 */
+export interface ISourceProvider {
 	/**
 	 * 枚举轻量会话目录
 	 * @param ctx 发现任务的读取上下文
 	 */
-	discover(ctx: IPluginContextV2): AsyncIterable<ISessionDescriptorV2>;
+	discover(ctx: IPluginContext): AsyncIterable<ISessionDescriptor>;
 
 	/**
 	 * 分批发出入口的追踪材料
 	 * @param ctx 当前还原任务的读取上下文
 	 * @param entry 用户选中的入口
 	 */
-	open(ctx: IPluginContextV2, entry: IEntryPointV2): AsyncIterable<ITraceBatchV2>;
+	open(ctx: IPluginContext, entry: IEntryPoint): AsyncIterable<ITraceBatch>;
 }
 
 /** 引擎确定的结果，可能因多份证据冲突而无法唯一判定 */
@@ -1408,7 +1408,7 @@ export interface ISnapshotTables {
 	actors: IActor;
 
 	/** 证据载体 */
-	entities: IEntityV2;
+	entities: IEntity;
 
 	/** 展平后的操作事实，证据下标仍指向所属实体 */
 	facts: TFact & {
@@ -1438,13 +1438,13 @@ export interface ISnapshotTables {
 	artifacts: IArtifact;
 
 	/** 修订 */
-	revisions: IRevisionV2;
+	revisions: IRevision;
 
 	/** 计量读数 */
-	measurements: IMeasurementV2;
+	measurements: IMeasurement;
 
 	/** 来源诊断 */
-	diagnostics: IDiagnosticV2;
+	diagnostics: IDiagnostic;
 
 	/** 引擎按规范事实生成的操作，含独立的控制请求与执行尝试 */
 	operations: IOperation;
@@ -1470,8 +1470,8 @@ type TContribution<T> = Omit<T, "title" | "titleMessage"> & {
 	label: IMessageRef;
 };
 
-/** API 2 声明式展示能力，不允许插件提供 UI 代码 */
-export interface IContributionsV2 {
+/** 声明式展示能力，不允许插件提供 UI 代码 */
+export interface IContributions {
 	/** 扩展字段 */
 	fields?: TContribution<IField>[];
 
@@ -1500,8 +1500,8 @@ export interface IRootDeclaration {
 	purpose: IMessageRef;
 }
 
-/** 插件 API 2 声明及实现，至少提供一种来源或分析能力 */
-export interface IPluginV2 {
+/** 插件声明及实现，至少提供一种来源或分析能力 */
+export interface IPlugin {
 	/** 插件唯一标识 */
 	id: string;
 
@@ -1518,7 +1518,7 @@ export interface IPluginV2 {
 	roots?: IRootDeclaration[];
 
 	/** 原生日志发现和还原能力 */
-	source?: ISourceProviderV2;
+	source?: ISourceProvider;
 
 	/**
 	 * 分批追加独立分析读数和诊断
@@ -1534,7 +1534,7 @@ export interface IPluginV2 {
 	consumes?: string[];
 
 	/** 声明式视图扩展 */
-	contributes?: IContributionsV2;
+	contributes?: IContributions;
 
 	/** 以插件内局部键注册的模板目录 */
 	messages?: Record<string, IMessageDefinition>;
@@ -1633,7 +1633,7 @@ function text(value: unknown): value is string {
 }
 
 /**
- * 限制可序列化声明中的键，阻止混用旧接口或未知渲染属性
+ * 限制可序列化声明中的键，阻止混用未知字段或渲染属性
  * @param value 插件提供的对象
  * @param allowed 对象所属类型的字段名集合
  */
@@ -1661,7 +1661,7 @@ function validateTemplate(template: unknown, args: IMessageDefinition["args"]) {
  * 校验插件局部目录的声明、参数、语言与复数分支，不依赖当前显示语言
  * @param messages 由插件注册的消息目录
  */
-export function validateMessages(messages: IPluginV2["messages"]) {
+export function validateMessages(messages: IPlugin["messages"]) {
 	if (messages === undefined) return;
 	requireContract(isRecord(messages), "message.catalog");
 	for (const [key, definition] of Object.entries(messages)) {
@@ -1707,7 +1707,7 @@ export function validateMessages(messages: IPluginV2["messages"]) {
  * @param plugin 已完成目录注册的插件
  * @param ref 来源提交的消息引用
  */
-export function validateMessageRef(plugin: IPluginV2, ref: unknown): asserts ref is IMessageRef {
+export function validateMessageRef(plugin: IPlugin, ref: unknown): asserts ref is IMessageRef {
 	validateSerializable(ref);
 
 	/**
@@ -1749,7 +1749,7 @@ function declarations<T extends {
 
 	/** 该声明对应的标题 */
 	label: IMessageRef;
-}>(plugin: IPluginV2, entries: T[] | undefined, fields: string[], verify: (item: T) => boolean) {
+}>(plugin: IPlugin, entries: T[] | undefined, fields: string[], verify: (item: T) => boolean) {
 	const ids = new Set<string>();
 	if (entries === undefined) return ids;
 	requireContract(Array.isArray(entries), "plugin.contributions");
@@ -1769,7 +1769,7 @@ function declarations<T extends {
  * 校验声明式扩展的类型、计量方式和交叉引用
  * @param plugin 已完成消息目录校验的插件
  */
-function validateContributions(plugin: IPluginV2) {
+function validateContributions(plugin: IPlugin) {
 	const c = plugin.contributes;
 	if (c === undefined) return;
 	requireContract(isRecord(c as unknown) && onlyKeys(c, ["fields", "metrics", "tracks", "columns", "inspectors"]), "plugin.contributions");
@@ -1807,10 +1807,10 @@ function validVersion(version: unknown): boolean {
 }
 
 /**
- * 在插件作者侧和宿主内共同校验 API 2，注册失败不进入目录发现
+ * 在插件作者侧和宿主内共同校验插件契约，注册失败不进入目录发现
  * @param value 从插件模块读取的默认导出
  */
-export function validatePluginV2(value: unknown): asserts value is IPluginV2 {
+export function validatePlugin(value: unknown): asserts value is IPlugin {
 	requireContract(isRecord(value), "plugin.apiVersion");
 
 	// 分离函数与公开元数据前先检查外层属性，防止解构执行访问器或漏掉隐藏声明
@@ -1842,7 +1842,7 @@ export function validatePluginV2(value: unknown): asserts value is IPluginV2 {
 	}
 
 	// 先核对目录，后续的授权用途和展示项只引用已注册消息
-	const plugin = value as unknown as IPluginV2;
+	const plugin = value as unknown as IPlugin;
 	validateMessages(plugin.messages);
 	if (plugin.roots !== undefined) {
 		requireContract(Array.isArray(plugin.roots), "plugin.roots");
@@ -1858,10 +1858,10 @@ export function validatePluginV2(value: unknown): asserts value is IPluginV2 {
 }
 
 /**
- * 声明符合 API 2 契约的数据源或独立分析器
+ * 声明符合插件契约的数据源或独立分析器
  * @param plugin 插件清单与实现
  */
-export function definePlugin(plugin: IPluginV2): IPluginV2 {
-	validatePluginV2(plugin);
+export function definePlugin(plugin: IPlugin): IPlugin {
+	validatePlugin(plugin);
 	return plugin;
 }

@@ -70,18 +70,18 @@ test("公开数据仅包含合成会话，换目录后仍可复用教学链接",
 			const db = new DatabaseSync(path, { readOnly: true });
 			try {
 				const names = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row => row.name);
-				assert.deepEqual(names, ["activity", "compact", "edges", "endpoints_v2", "file_state", "overview", "points", "reading",
-					"records_v2", "related", "revision", "search_v2", "snapshot_v2", "timeline_points",
+				assert.deepEqual(names, ["activity", "compact", "edges", "endpoints", "file_state", "overview", "points", "reading",
+					"records", "related", "revision", "search", "snapshot", "timeline_points",
 					"token_compactions", "token_contexts", "token_ranges", "token_usage", "usage"]);
 				assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, snapshotSchema);
-				assert.equal(db.prepare("SELECT id FROM snapshot_v2 WHERE schema=?").get(snapshotSchema)?.id, snapshot.id);
+				assert.equal(db.prepare("SELECT id FROM snapshot WHERE schema=?").get(snapshotSchema)?.id, snapshot.id);
 
 				// 保留经证明的身份等价类和历史类型，排除构建机查找键、原始引用和私有身份
-				const privateKeys = db.prepare(`SELECT count(*) AS n FROM search_v2, json_each(search_v2.body, '$.rows') AS item
+				const privateKeys = db.prepare(`SELECT count(*) AS n FROM search, json_each(search.body, '$.rows') AS item
 					WHERE json_type(item.value, '$.fact.identity') IS NOT NULL OR json_type(item.value, '$.entity.scope.origin') IS NOT NULL
 					OR json_type(item.value, '$.entity.scope.history') IS NULL`);
 				assert.equal(privateKeys.get()!.n, 0);
-				const privateRows = db.prepare(`SELECT count(*) AS n FROM records_v2
+				const privateRows = db.prepare(`SELECT count(*) AS n FROM records
 					WHERE collection IN ('references','entities','relations') OR json_type(body,'$.identity') IS NOT NULL
 					OR json_type(body,'$.scope.origin') IS NOT NULL OR json_type(body,'$.keys') IS NOT NULL
 					OR (collection='unresolved' AND json_type(body,'$.key') IS NOT NULL)

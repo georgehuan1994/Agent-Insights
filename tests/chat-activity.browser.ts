@@ -2,15 +2,14 @@ import { strict as assert } from "node:assert";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { launchBrowser } from "./browser.js";
+import { openPage } from "./browser.js";
 import { createActivitySession } from "./fixtures/activity.js";
 import { managedServer } from "./managed-server.js";
 
 test("对话合并逆序回执，按原始 ID 跳转并按需展开辅助记录和命令", { timeout: 45_000 }, async t => {
 	const { url, root } = await managedServer(t);
 	const { reference, example, command } = createActivitySession(root);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1840, height: 1280 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1840, height: 1280 } });
 	page.setDefaultTimeout(6000);
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
@@ -132,8 +131,7 @@ test("Codex 命令和脚本分别显示用途，正文预览两行，选中时�
 	];
 	mkdirSync(folder, { recursive: true });
 	writeFileSync(join(folder, "rollout-2026-01-02T03-04-05-" + thread + ".jsonl"), rows.map((row, ordinal) => JSON.stringify({ ordinal, ...row })).join("\n") + "\n");
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1060, height: 1100 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1060, height: 1100 } });
 	page.setDefaultTimeout(8000);
 	await page.request.get(url + "api/catalog?refresh=1", { headers: { "x-agent-insights": "1" } });
 	await page.goto(url);
@@ -243,8 +241,7 @@ test("正文和命令只遮盖凭据值，展开、复制、证据和搜索保�
 			message: { content: [{ type: "tool_result", tool_use_id: "check", content: output }] } }
 	];
 	writeFileSync(join(project, sessionId + ".jsonl"), rows.map(row => JSON.stringify({ sessionId, ...row })).join("\n") + "\n");
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1720, height: 1100 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1720, height: 1100 } });
 	page.setDefaultTimeout(8000);
 	await page.request.get(url + "api/catalog?refresh=1", { headers: { "x-agent-insights": "1" } });
 	await page.goto(url);

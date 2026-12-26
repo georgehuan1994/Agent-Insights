@@ -43,9 +43,6 @@ Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe 
 
 测试失败后、首次修改前，橙色斜虚线连接自动压缩前后的上下文读数。[查看压缩摘要和保留的两条消息](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=zh-CN)，核对助手的诊断和用户授权的修改范围。示例中的 Token 数和耗时均为模拟数据。
 
-<a name="try-locally"></a>
-<a name="在本机试用-npm-正式版"></a>
-<a name="查看自己的会话"></a>
 <a name="本地安装"></a>
 
 ### 本地安装
@@ -61,7 +58,7 @@ ainsights
 
 端口被占用时，运行 `ainsights --port 0` 自动选择可用端口。加上 `--no-open` 可避免自动打开浏览器。
 
-**从 0.1.x 升级时请注意**，CLI 从 0.2.0 起只加载支持 API 2 的插件。请先将第三方插件更新到兼容版本，并在启用前[重新确认授权](docs/plugins.md)。
+第三方插件使用启动服务的账户权限运行。启用插件或确认更新前，请先[核对来源和授权范围](docs/plugins.md)。
 
 <a name="本地开发"></a>
 
@@ -139,7 +136,7 @@ node dist/cli.mjs language check market/ja.json
 node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-agent/archive --port 0
 ```
 
-- [V3 架构设计](docs/architecture/design-v3.md) · [发布流程](docs/release.md)
+- [架构设计](docs/architecture/README.md) · [发布流程](docs/release.md)
 - [插件开发指南](docs/architecture/plugin-development.md) · [插件 SDK](packages/sdk/README.md) · [测试工具](packages/testing/README.md) · [本地化](docs/localization.md)
 
 <a name="许可证"></a>

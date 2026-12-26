@@ -1,25 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { IPluginV2 } from "@agent-insights/sdk";
+import { valid } from "semver";
+import type { IPlugin } from "@agent-insights/sdk";
 import type { IInstallation } from "../../packages/engine/process.js";
 import { tr } from "../../packages/i18n/index.js";
-import { apiUpgrade, official } from "./market.js";
+import { official, packageName, unsupportedPluginApi } from "./market.js";
 import { checkId, digest } from "./plugin-package.js";
 import { claim } from "./releases.js";
 
-/** 待授权的插件版本，摘要绑定实际运行代码及安装包身份 */
+/** 插件版本及其授权绑定的代码摘要 */
 export interface IPluginVersion {
 	/** 发布版本，如 `1.2.0` */
 	version: string;
 
 	/** 待执行模块的 SHA-256 十六进制摘要 */
 	digest: string;
-
-	/** 是否仅保留安装偏好，因缺少受支持的协议声明而暂停加载 */
-	incompatible?: boolean;
 }
 
 /** 网页和 CLI 共用的安装状态，不向网页暴露宿主管理的模块路径 */
@@ -27,7 +25,7 @@ export interface IPluginInfo extends IPluginVersion {
 	/** 稳定插件标识，如 `claude` */
 	id: string;
 
-	/** 完整发布包名称或旧版清单中的插件标识 */
+	/** 完整发布包名称，如 `@demo/reader` */
 	name: string;
 
 	/** 经预装清单核对的官方产品名称 */
@@ -54,8 +52,8 @@ export interface IPluginInfo extends IPluginVersion {
 
 /** 经过静态核验的插件副本，版本、来源和摘要共同确定授权对象 */
 export interface IBuild extends IPluginVersion {
-	/** 持久化清单中的原始协议版本，缺失或不匹配时保留授权选择但禁止执行 */
-	apiVersion?: number;
+	/** 与安装包和运行声明一致的插件协议版本 */
+	apiVersion: 2;
 
 	/** 固定安装标识 */
 	id: string;
@@ -79,7 +77,7 @@ export interface IRecordEntry extends IBuild {
 	enabled: boolean;
 
 	/** 已授权版本的纯数据消息声明，待确认的构建不继承此目录 */
-	messages?: IPluginV2["messages"];
+	messages?: IPlugin["messages"];
 
 	/** 数据根的显式覆盖位置，官方默认路径按每次启动环境解析 */
 	root?: string;
@@ -123,7 +121,7 @@ export function modulePath(home: string, id: string, hash: string) {
 }
 
 /**
- * 重新定位随当前应用发布的离线版本，保留旧版的启用及卸载选择
+ * 根据应用随附的市场清单定位预装插件
  * @param id 官方插件标识
  */
 export function bundled(id: string): IRecordEntry {
@@ -152,82 +150,45 @@ export function verified(home: string, item: IBuild) {
 }
 
 /**
- * 恢复历史外部插件清单，拒绝损坏的记录以免误恢复已卸载的预装插件
+ * 核验当前和待确认的安装记录，清单不完整时拒绝整次操作，避免误恢复已卸载的预装插件
  * @param home 用户配置根
  */
-function registry(home: string) {
+function registry(home: string): IRecordEntry[] {
 	const file = join(home, "plugins.json");
-	const bytes = existsSync(file) ? readFileSync(file) : undefined;
-	const records: IRecordEntry[] = bytes ? JSON.parse(bytes.toString("utf8")) : [];
-	let legacy = false;
-	const invalid = tr("cli.plugin.registry", "插件清单已损坏，请修复 plugins.json", "Repair the damaged plugins.json file.");
+	if (!existsSync(file)) return [];
+	const invalid = tr("cli.plugin.registry", "插件清单无效，请修复或移开 plugins.json 后重新安装插件",
+		"Invalid plugin list. Repair or move plugins.json aside and reinstall the plugins.");
+	let entries: IRecordEntry[];
+	try {
+		entries = JSON.parse(readFileSync(file, "utf8"));
+	} catch (error) {
+		if (error instanceof SyntaxError) throw new Error(invalid);
+		throw error;
+	}
+
+	// 主记录决定授权和安装来源，同一插件只能出现一次
 	const seen = new Set<string>();
-	if (!Array.isArray(records)) throw new Error(invalid);
-	for (const item of records) {
-		if (!item || seen.has(item.id) || typeof item.module !== "string" || typeof item.enabled !== "boolean"
-			|| item.root !== undefined && !isAbsolute(item.root)
-			|| item.apiVersion !== undefined && !Number.isSafeInteger(item.apiVersion)
+	if (!Array.isArray(entries)) throw new Error(invalid);
+	for (const item of entries) {
+		if (!item || seen.has(item.id) || typeof item.enabled !== "boolean"
+			|| item.root !== undefined && (typeof item.root !== "string" || !isAbsolute(item.root))
 			|| item.roots !== undefined && (!item.roots || typeof item.roots !== "object" || Array.isArray(item.roots)
-				|| Object.values(item.roots).some(value => typeof value !== "string" || !isAbsolute(value)))) throw new Error(invalid);
+				|| Object.values(item.roots).some(value => typeof value !== "string" || !isAbsolute(value)))
+			|| !["official", "market", "npm", "local"].includes(item.source)
+			|| (item.source === "official") !== official.has(item.id)
+			|| item.source === "official" && item.name !== official.get(item.id)?.package
+			|| item.removed !== undefined && (typeof item.removed !== "boolean" || item.source !== "official")) throw new Error(invalid);
 		checkId(item.id, true);
 		seen.add(item.id);
 
-		// 旧版仅记录编译副本和数据根，无法推定 npm 来源，等待用户重新导入
-		if (!item.source || !item.version || !item.name) legacy = true;
-		item.source ??= "local";
-		item.version ??= "0.0.0";
-		item.name ??= item.id;
-		if (!["official", "market", "npm", "local"].includes(item.source)
-			|| (item.source === "official") !== official.has(item.id)
-			|| item.source === "official" && item.name !== official.get(item.id)?.package
-			|| item.pending && (item.pending.id !== item.id || item.pending.source !== item.source || item.pending.name !== item.name)
-			|| item.bundled && !official.has(item.id)) throw new Error(invalid);
-
-		// 首次隔离旧制品时备份原文，避免待升级期间每次管理操作都留下新备份和无关模块
-		// 此标记只用于迁移，能否执行始终以实际协议号和制品校验为准
-		for (const copy of [item, item.pending]) {
-			if (!copy || copy.apiVersion === 2 || copy.incompatible === true) continue;
-			legacy = true;
-			copy.incompatible = true;
+		// 待确认的制品必须与当前记录同源，缺少声明时禁止推断身份或继承授权
+		for (const copy of item.pending === undefined ? [item] : [item, item.pending]) {
+			if (!copy || copy.apiVersion !== 2 || copy.id !== item.id || copy.source !== item.source || copy.name !== item.name
+				|| !packageName(copy.name) || !valid(copy.version) || typeof copy.module !== "string" || typeof copy.digest !== "string"
+				|| copy.bundled !== undefined && (typeof copy.bundled !== "boolean" || copy.source !== "official")) throw new Error(invalid);
 		}
 	}
-	return { entries: records, original: legacy ? bytes : undefined };
-}
-
-/**
- * 在持有清单写锁时按字节备份旧格式，恢复旧版后再次迁移也不覆盖已有备份
- * @param home 用户配置根
- * @param original 尚未补齐新字段的清单原文
- */
-function backup(home: string, original: Buffer) {
-	const file = join(home, "plugins.json.bak");
-	if (!existsSync(file)) return publish(file, original);
-	if (readFileSync(file).equals(original)) return;
-
-	// 用户可能回退到旧版并改变安装记录，按内容另存这一轮迁移前的清单
-	const alternate = join(home, "plugins.json." + digest(original) + ".bak");
-	if (!existsSync(alternate)) publish(alternate, original);
-	else if (!readFileSync(alternate).equals(original)) {
-		throw new Error(tr("cli.plugin.backup", "无法安全备份旧版插件清单", "Could not safely back up the legacy plugin list."));
-	}
-}
-
-/**
- * 检查清单备份是否仍引用旧模块，备份无法解析时保留副本以便人工恢复
- * @param home 用户配置根
- * @param module 即将回收的受管模块路径
- */
-function retained(home: string, module: string) {
-	try {
-		for (const name of readdirSync(home)) {
-			if (!/^plugins\.json(?:\.[a-f0-9]{64})?\.bak$/.test(name)) continue;
-			const entries: IRecordEntry[] = JSON.parse(readFileSync(join(home, name), "utf8"));
-			if (entries.some(item => item.module === module || item.pending?.module === module)) return true;
-		}
-		return false;
-	} catch {
-		return true;
-	}
+	return entries;
 }
 
 /**
@@ -249,7 +210,7 @@ function merge(records: IRecordEntry[]) {
  * @param home 用户配置根
  */
 export function records(home: string) {
-	return merge(registry(home).entries);
+	return merge(registry(home));
 }
 
 /**
@@ -265,23 +226,20 @@ export function commit(home: string, before?: IRecordEntry, after?: IRecordEntry
 	const release = claim(home, "plugins");
 	if (!release) throw new Error(conflict);
 	try {
-		const { entries, original } = registry(home);
+		const entries = registry(home);
 		const current = merge(entries).find(item => item.id === id);
 		if (JSON.stringify(current) !== JSON.stringify(before)) throw new Error(conflict);
 		const next = entries.filter(item => item.id !== id);
 		if (after) next.push(after);
 
-		// 首次真正提交时才做备份，列举、启动或校验失败均不会修改旧配置
-		if (original) backup(home, original);
-
-		// 只在发布新模块后切换清单，取消或失败时旧版仍可使用
+		// 先发布新模块再切换清单，写入失败时当前模块仍可用
 		if (code) publish(modulePath(home, id, digest(code)), code);
 		publish(join(home, "plugins.json"), JSON.stringify(next, null, 2) + "\n");
 
 		// 只回收受管目录内已不再使用的副本，不删除用户原插件、样本或数据
 		for (const old of [before, before?.pending]) {
 			if (!old || old.bundled || old.module === after?.module || old.module === after?.pending?.module) continue;
-			if (!retained(home, old.module) && verified(home, old)) rmSync(old.module, { force: true });
+			if (verified(home, old)) rmSync(old.module, { force: true });
 		}
 	} finally {
 		release();
@@ -318,7 +276,7 @@ function locations(home: string, item: IBuild, root?: string) {
  * @param grants 用户逐一绑定的命名根，空对象表示已撤销所有附加授权
  */
 export function installation(home: string, item: IBuild, root?: string, grants?: Record<string, string>): IInstallation {
-	if (item.apiVersion !== 2) throw new Error(apiUpgrade());
+	if (item.apiVersion !== 2) throw new Error(unsupportedPluginApi());
 	const defaults = locations(home, item, root);
 	const roots = grants === undefined ? defaults.roots : Object.keys(grants).length ? grants : undefined;
 	return {
@@ -332,7 +290,7 @@ export function installation(home: string, item: IBuild, root?: string, grants?:
  * @param home 用户配置根
  */
 export function installed(home: string): IInstallation[] {
-	return records(home).filter(item => item.enabled && item.apiVersion === 2 && verified(home, item))
+	return records(home).filter(item => item.enabled && verified(home, item))
 		.map(item => installation(home, item, item.root, item.roots));
 }
 
@@ -346,8 +304,8 @@ export function plugins(home: string): IPluginInfo[] {
 		return {
 			id: item.id, name: item.name, product: official.get(item.id)?.name,
 			source: item.source, version: item.version, digest: item.digest,
-			enabled: item.enabled, incompatible: item.apiVersion !== 2, broken: !verified(home, item), root,
-			pending: item.pending ? { version: item.pending.version, digest: item.pending.digest, incompatible: item.pending.apiVersion !== 2 } : undefined
+			enabled: item.enabled, broken: !verified(home, item), root,
+			pending: item.pending ? { version: item.pending.version, digest: item.pending.digest } : undefined
 		};
 	});
 }

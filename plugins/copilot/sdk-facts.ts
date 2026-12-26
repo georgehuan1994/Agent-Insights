@@ -1,4 +1,4 @@
-import type { IEntity, IEntityV2 } from "@agent-insights/sdk";
+import type { IDecodedEntity, IEntity } from "@agent-insights/sdk";
 import { action } from "./actions.js";
 import type { TTrace } from "./conversation.js";
 import { attach, connect, identity, instant, result, type TBatch } from "./facts.js";
@@ -25,7 +25,7 @@ interface ICall {
  * @param call 原生工具及其参数
  * @param execution 执行事实的本地键
  */
-function confirmRead(batch: TBatch, artifacts: Set<string>, row: IEntityV2, call: ReturnType<typeof action>, execution: string) {
+function confirmRead(batch: TBatch, artifacts: Set<string>, row: IEntity, call: ReturnType<typeof action>, execution: string) {
 	if (toolName(call.nativeName) !== "readfile" || call.targets?.length !== 1 || !row.text) return;
 	const target = call.targets[0]!;
 	if (target.kind !== "file" || target.basis !== "argument") return;
@@ -49,7 +49,7 @@ function confirmRead(batch: TBatch, artifacts: Set<string>, row: IEntityV2, call
  * @param row 与该记录同序的标准化实体
  * @param group 同一原生调用键下的关联候选
  */
-function executionFacts(batch: TBatch, artifacts: Set<string>, item: IEntity, row: IEntityV2, group?: ICall) {
+function executionFacts(batch: TBatch, artifacts: Set<string>, item: IDecodedEntity, row: IEntity, group?: ICall) {
 	const attrs = item.attributes!;
 	const started = attrs.sourceType === "tool.execution_start";
 	const completed = !started || attrs.endSourceType === "tool.execution_complete";
@@ -88,7 +88,7 @@ function executionFacts(batch: TBatch, artifacts: Set<string>, item: IEntity, ro
  * @param row 保留原始请求和决定证据的实体
  * @param group 可供关联的完整工具调用键分组
  */
-function permissionFacts(batch: TBatch, item: IEntity, row: IEntityV2, group?: ICall) {
+function permissionFacts(batch: TBatch, item: IDecodedEntity, row: IEntity, group?: ICall) {
 	const attrs = item.attributes!;
 	const requested = attrs.sourceType === "permission.requested";
 	if (requested && attrs.endSourceType !== "permission.completed") return;
@@ -131,7 +131,7 @@ export function sdkFacts(source: TTrace, batch: TBatch) {
 	 * @param row 拥有该标识的实体
 	 * @param value 来自工具、模型或权限协议的调用标识
 	 */
-	function group(row: IEntityV2, value: unknown) {
+	function group(row: IEntity, value: unknown) {
 		const key = identity(row, "copilot.sdk.call", value);
 		if (!key) return;
 		const token = JSON.stringify(key);

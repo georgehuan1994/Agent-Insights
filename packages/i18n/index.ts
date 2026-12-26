@@ -3,7 +3,7 @@ import { canonical, comparePacks, isProtected, marker, matches, parsePack, type 
 export { canonical, comparePacks, componentOf, isProtected, matches, packConflicts, protectedKeys, validTemplate,
 	type ILanguagePack, type IPackConflict } from "./packs.js";
 
-/** 旧版纯文本接口接收未插值的原文或数值 */
+/** 纯文本接口接收未插值的原文或数值 */
 export type TArguments = Readonly<Record<string, string | number>>;
 
 /** 组件自带的地区模板，复数语法属于模板语言 */
@@ -247,7 +247,7 @@ function fill(source: string, args?: TArguments) {
  * @param pluralBy 复数选择参数，缺省使用 count
  */
 export function message(key: string, original: string, translations: TDictionary, args?: TArguments, pluralBy = "count") {
-	// 旧版标量调用同样不可输出未替换的参数或无效数值
+	// 标量调用同样不可输出未替换的参数或无效数值
 	if (original.includes("{")) {
 		for (const match of original.matchAll(marker)) {
 			const value = args && Object.hasOwn(args, match[1]!) ? args[match[1]!] : undefined;

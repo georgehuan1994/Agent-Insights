@@ -43,9 +43,6 @@ The TAA ghosting demo opens on the last two turns of a longer investigation. In 
 
 Between the failed test and the first edit, an orange dashed line connects the context readings before and after automatic compaction. [Read the compaction summary and the two retained messages](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction&lang=en) to check the diagnosis and the scope of the user’s approval. The token counts and timings are simulated.
 
-<a name="try-locally"></a>
-<a name="在本机试用-npm-正式版"></a>
-<a name="查看自己的会话"></a>
 <a name="本地安装"></a>
 
 ### Local installation
@@ -61,7 +58,7 @@ ainsights
 
 If the port is busy, run `ainsights --port 0` to pick a free one. Add `--no-open` to keep the browser from opening automatically.
 
-**Upgrading from 0.1.x?** Starting with CLI 0.2.0, Agent Insights loads only API 2 plugins. Update third-party plugins to compatible builds and [review their permissions](docs/plugins.md) before enabling them.
+Third-party plugins run with your account’s permissions. [Review the source and permissions](docs/plugins.md) before enabling a plugin or confirming an update.
 
 <a name="本地开发"></a>
 
@@ -139,7 +136,7 @@ node dist/cli.mjs language check market/ja.json
 node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-agent/archive --port 0
 ```
 
-- [V3 architecture](docs/architecture/design-v3.md) · [Release process](docs/release.md)
+- [Architecture](docs/architecture/README.md) · [Release process](docs/release.md)
 - [Plugin development guide](docs/architecture/plugin-development.md) · [Plugin SDK](packages/sdk/README.md) · [Testing tools](packages/testing/README.md) · [Localization](docs/localization.md)
 
 <a name="许可证"></a>

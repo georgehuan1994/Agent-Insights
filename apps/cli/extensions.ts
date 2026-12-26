@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { build, context } from "esbuild";
 import { run, type IInstallation } from "../../packages/engine/process.js";
 import { tr } from "../../packages/i18n/index.js";
-import { apiUpgrade, market } from "./market.js";
+import { market } from "./market.js";
 import sdk from "../../packages/sdk/package.json" with { type: "json" };
 import { checkPlugins, pluginAction, type IPluginRequest } from "./plugin-actions.js";
 import { checkId, inspect, localArchive, options, type IPackageInfo } from "./plugin-package.js";
@@ -126,11 +126,10 @@ async function dev(pkg: IPackageInfo, launch: (config: IInstallation) => Promise
 function list(entries: IPluginInfo[]) {
 	if (!entries.length) console.log(tr("cli.plugin.empty", "尚未安装插件", "No plugins installed."));
 	for (const item of entries) {
-		const status = item.incompatible ? apiUpgrade() : item.broken ? tr("cli.plugin.tampered", "文件已变化", "Modified")
+		const status = item.broken ? tr("cli.plugin.tampered", "文件已变化", "Modified")
 			: item.enabled ? tr("cli.plugin.enabled", "已启用", "Enabled") : tr("cli.plugin.disabled", "已禁用", "Disabled");
 		console.log(item.id, status, item.name, item.version, item.source, item.root, item.digest);
-		if (item.pending) console.log("  " + tr("cli.plugin.pending", "待确认", "Awaiting confirmation"), item.pending.version, item.pending.digest,
-			item.pending.incompatible ? apiUpgrade() : "");
+		if (item.pending) console.log("  " + tr("cli.plugin.pending", "待确认", "Awaiting confirmation"), item.pending.version, item.pending.digest);
 		if (item.update) console.log("  " + tr("cli.plugin.available", "可更新", "Update available"), item.update);
 	}
 }

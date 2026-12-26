@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, translations } from "./translations.js";
-import { defineProduct, type ISourceDecoder, localizePreview, redactSecrets, redactValues, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
+import { defineProduct, type ISourceDecoder, localizePreview, redactSecrets, redactValues, type IDecodedEntity, type IDecodedEntryPoint, type IDecodedEvidenceRef, type IDecoderContext, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, HistoryError, string, type IHistoryLine, type ISegment } from "./catalog.js";
 import { prepare, register, semantics } from "./semantics.js";
 import { messageParts, settingsContext, toolContext, type IContext } from "./context.js";
@@ -11,10 +11,10 @@ import { WorldState } from "./world.js";
 import { checkpoint, resolveCompactions, type IRetained } from "./compaction.js";
 
 /** 单个线程已完成本地核验、尚未交付的追踪 */
-type TTrace = Required<ITraceBatch>;
+type TTrace = Required<IDecodedTraceBatch>;
 
 /** 单线程关联索引，每个键保留所有候选 */
-type TCandidates = Map<string, IEntity[]>;
+type TCandidates = Map<string, IDecodedEntity[]>;
 
 /**
  * 将一个对象加入关联候选集合
@@ -22,7 +22,7 @@ type TCandidates = Map<string, IEntity[]>;
  * @param key 原生关联键
  * @param entity 具有该键的活动
  */
-function add(index: TCandidates, key: string, entity: IEntity) {
+function add(index: TCandidates, key: string, entity: IDecodedEntity) {
 	const values = index.get(key) ?? [];
 	values.push(entity);
 	index.set(key, values);
@@ -33,7 +33,7 @@ function add(index: TCandidates, key: string, entity: IEntity) {
  * @param ref 原始行
  * @param projection 可公开的结构字段
  */
-function project(ref: IEvidenceRef, projection: unknown): IEvidenceRef {
+function project(ref: IDecodedEvidenceRef, projection: unknown): IDecodedEvidenceRef {
 	return { ...ref, raw: JSON.stringify(projection), projected: true };
 }
 
@@ -61,7 +61,7 @@ function readable(value: any): any {
  * @param ref 记录的物理位置
  * @param value 原始记录或对应的单个条目
  */
-function sourceEvidence(ref: IEvidenceRef, value: unknown): IEvidenceRef {
+function sourceEvidence(ref: IDecodedEvidenceRef, value: unknown): IDecodedEvidenceRef {
 	const evidence = project(ref, redactValues(readable(value)));
 	if (evidence.raw?.includes("〔内容已遮盖〕")) evidence.masked = true;
 	return evidence;
@@ -78,7 +78,7 @@ function number(value: unknown) {
 /** 两类用户消息的相邻双写候选，遇到任意其他记录即失效 */
 interface INearbyMessage {
 	/** 已写入的用户消息 */
-	entity: IEntity;
+	entity: IDecodedEntity;
 
 	/** 是否来自已完成的条目 */
 	item: boolean;
@@ -277,7 +277,7 @@ function args(input: unknown) {
  * 解析执行条目的结果及原生计时，起点未知时不以日志写入时间补齐
  * @param payload 条目完成通知
  */
-function execution(payload: any): Partial<IEntity> {
+function execution(payload: any): Partial<IDecodedEntity> {
 	const item = payload.item;
 	const start = number(payload.started_at_ms);
 	const end = number(payload.completed_at_ms);
@@ -298,7 +298,7 @@ function execution(payload: any): Partial<IEntity> {
  * @param changes 按路径组织的变更映射
  * @param artifacts 已登记文件路径
  */
-function revisions(trace: TTrace, entity: IEntity, changes: any, artifacts: Set<string>) {
+function revisions(trace: TTrace, entity: IDecodedEntity, changes: any, artifacts: Set<string>) {
 	if (!changes || typeof changes !== "object") return;
 	for (const [path, change] of Object.entries<any>(changes)) {
 		if (!path || !["add", "update", "delete"].includes(change?.type)) continue;
@@ -329,8 +329,8 @@ function revisions(trace: TTrace, entity: IEntity, changes: any, artifacts: Set<
  * @param parent 已核实的直属父代理活动
  * @param superseded 是否为当前逻辑线程已回退的物理尾段
  */
-async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment: ISegment,
-	data: Pick<Awaited<ReturnType<typeof history>>, "rows" | "header">, artifacts: Set<string>, parent?: IEntity, superseded = false) {
+async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment: ISegment,
+	data: Pick<Awaited<ReturnType<typeof history>>, "rows" | "header">, artifacts: Set<string>, parent?: IDecodedEntity, superseded = false) {
 	const { rows, header } = data;
 	const thread = segment.thread;
 	const branch = superseded ? "superseded/" + segment.physical : thread;
@@ -350,7 +350,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		fork: meta.forked_from_id, history: meta.history_base, inheritedUntil: meta.subagent_history_start_ordinal,
 		workspace: meta.cwd, version: meta.cli_version, originator: meta.originator, agent: actor
 	};
-	const root: IEntity = {
+	const root: IDecodedEntity = {
 		id: thread, actor: thread, type: "event", kind: parent ? "agent" : "session",
 		title: actor + " · " + count + " 条记录", sequence: first,
 		titleMessage: { key: "recordSummary",
@@ -370,24 +370,24 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 
 	const calls: TCandidates = new Map();
 	const results: TCandidates = new Map();
-	const explicitOnly = new Set<IEntity>();
-	const pending = new Map<IEntity, Set<string>>();
+	const explicitOnly = new Set<IDecodedEntity>();
+	const pending = new Map<IDecodedEntity, Set<string>>();
 	const children: TCandidates = new Map();
 	const turns: TCandidates = new Map();
 	const open = new Map<string, Set<string>>();
 	const actors = new Set([thread]);
-	const roots = new Map<IEntity, Set<string>>();
-	const models = new Map<string, IEntity>();
-	const messages = new Map<string, IEntity>();
-	const originals = new WeakMap<IEntity, string>();
-	const pictured = new WeakSet<IEntity>();
-	const owners = new Map<IEntity, IEntity>();
-	const usage = new Map<string, IEntity>();
-	const lastModel = new Map<string, IEntity>();
+	const roots = new Map<IDecodedEntity, Set<string>>();
+	const models = new Map<string, IDecodedEntity>();
+	const messages = new Map<string, IDecodedEntity>();
+	const originals = new WeakMap<IDecodedEntity, string>();
+	const pictured = new WeakSet<IDecodedEntity>();
+	const owners = new Map<IDecodedEntity, IDecodedEntity>();
+	const usage = new Map<string, IDecodedEntity>();
+	const lastModel = new Map<string, IDecodedEntity>();
 	const unverified = new Map<string, number>();
-	const retained = new Map<IEntity, IRetained[]>();
-	const compactions: IEntity[] = [];
-	const excludedEstimates = new Set<IEntity>();
+	const retained = new Map<IDecodedEntity, IRetained[]>();
+	const compactions: IDecodedEntity[] = [];
+	const excludedEstimates = new Set<IDecodedEntity>();
 
 	// 第二遍按原始位置还原实体，同一行被重新解码后不能再用对象引用判断是否为入口首行
 	let previous: INearbyMessage | undefined;
@@ -439,8 +439,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
 		 * @param extra 来源提供的可见内容、关联键与证据
 		 * @param owner 已确认的上级，缺省使用当前轮次或线程
 		 */
-		function emit(kind: string, title: string | Pick<IEntity, "title" | "titleMessage">, extra: Partial<IEntity> = {}, owner = turn ?? root): IEntity {
-			const entity: IEntity = { id, sequence: first + trace.entities.length, actor: stream, type: "event", kind, ...(typeof title === "string" ? { title } : title), start: time, evidence: [ref], ...extra };
+		function emit(kind: string, title: string | Pick<IDecodedEntity, "title" | "titleMessage">, extra: Partial<IDecodedEntity> = {}, owner = turn ?? root): IDecodedEntity {
+			const entity: IDecodedEntity = { id, sequence: first + trace.entities.length, actor: stream, type: "event", kind, ...(typeof title === "string" ? { title } : title), start: time, evidence: [ref], ...extra };
 			register(entity, { stream, segment: row.segment.physical, turn: turnId,
 				history: superseded ? "superseded" : stream === thread ? "current" : stream.startsWith("unknown/") ? "unknown" : "inherited" }, time, !!parent && stream === thread);
 			ctx.stage?.(entity);
@@ -884,7 +884,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, first: number, segment:
  * @param trace 已完成本线程消歧的追踪
  * @param signal 交付间隙可响应的取消信号
  */
-async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<ITraceBatch> {
+async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<IDecodedTraceBatch> {
 	const size = 512;
 	const keys = Object.keys(trace) as (keyof TTrace)[];
 	const count = Math.max(...keys.map(key => trace[key].length));
@@ -892,7 +892,7 @@ async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<ITra
 		// 向父进程让出事件循环，避免只在异步生成器的微任务之间切换
 		if (start && start % 8192 === 0) await new Promise<void>(resolve => setImmediate(resolve));
 		signal.throwIfAborted();
-		const batch: ITraceBatch = {};
+		const batch: IDecodedTraceBatch = {};
 		for (const key of keys) {
 			const rows = trace[key];
 			if (start < rows.length) Object.assign(batch, { [key]: rows.slice(start, start + size) });
@@ -909,13 +909,13 @@ async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<ITra
  * @param ctx 插件资源服务
  * @param entry 用户选择的物理日志
  */
-async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
+async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGenerator<IDecodedTraceBatch> {
 	const index = await catalog(ctx, false);
 	const segment = index.files.get(entry.id);
 	if (!segment || segment.key !== entry.resource) throw new Error("入口已失效或存在多个物理候选");
 	const artifacts = new Set<string>();
 	const actors = new Set<string>();
-	const visited = new Map<string, IEntity>();
+	const visited = new Map<string, IDecodedEntity>();
 	const top: TCandidates = new Map();
 	const tails: Awaited<ReturnType<typeof history>>["tails"] = [];
 	let sequence = 0;
@@ -926,7 +926,7 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 	 * @param parent 上级线程的执行主体
 	 * @param activity 上级线程中的派发活动
 	 */
-	async function* visit(file: ISegment, parent?: IEntity, activity?: IEntity): AsyncGenerator<ITraceBatch> {
+	async function* visit(file: ISegment, parent?: IDecodedEntity, activity?: IDecodedEntity): AsyncGenerator<IDecodedTraceBatch> {
 		ctx.signal.throwIfAborted();
 
 		// 一个子线程的无效历史不得在入口中留下半份活动或占用文件身份

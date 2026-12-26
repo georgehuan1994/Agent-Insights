@@ -68,7 +68,10 @@ test("首页用量默认显示输入与主助手估算，切换柱图不改变�
 	const selected = page.locator('button[data-tool][aria-pressed="true"]');
 	const context = page.locator(".context>span small");
 	const bars = page.locator(".reading");
-	const after = models.find((model: { start: number }) => model.start >= compaction.end);
+	const after = models.find((model: {
+		/** 模型用量采样点相对会话起点的时间，单位为毫秒 */
+		start: number;
+	}) => model.start >= compaction.end);
 	assert.equal(await metric.inputValue(), "input");
 	assert.match(await page.locator(".trace-head").innerText(), /模拟会话节选/);
 	assert.equal(await bars.first().innerText(), formatTokens(models[0].input));
@@ -225,7 +228,10 @@ test("主页时间轴可切换工具并直达真实活动，站内目录和指�
 		if (scene === "taa-read") {
 			// 首页与工作台都从回执提取行号，不能用请求上限 80 行替代
 			assert.equal(await detail.locator(".result").innerText(), "第 1–12 行");
-			const read = trace.tools.find((step: { scene?: string }) => step.scene === scene);
+			const read = trace.tools.find((step: {
+				/** 演示场景标识，未指定时通过活动位置跳转 */
+				scene?: string;
+			}) => step.scene === scene);
 			assert.ok((await tool.getAttribute("aria-label"))?.includes("返回于 " + read.end / 1000 + " s"));
 		}
 		const href = await target.getAttribute("href");
@@ -321,7 +327,7 @@ async function switchGuideLanguage(page: Page, anchor: string) {
 	await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
 
-test("中文浏览器首次访问默认英文，切换语言保留工具选择、章节链接和旧书签", async t => {
+test("中文浏览器首次访问默认英文，切换语言保留工具选择和章节链接", async t => {
 	const { page } = await visit(t);
 	await page.goto(root);
 	assert.equal(await page.locator("html").getAttribute("lang"), "en");
@@ -341,8 +347,8 @@ test("中文浏览器首次访问默认英文，切换语言保留工具选择�
 	await page.locator("article h1").waitFor();
 	assert.match(await page.title(), /使用指南/);
 
-	// 旧书签没有语言参数，从偏好恢复中文，切回英文时使用跨语言共用的章节标识
-	await page.goto(root + "docs/#分析一段执行时间");
+	// 链接没有语言参数，从偏好恢复中文，切回英文时使用跨语言共用的章节标识
+	await page.goto(root + "docs/#timing");
 	await page.locator('aside a[href="#timing"][aria-current="location"]').waitFor();
 	assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
 	await switchGuideLanguage(page, "#timing");
@@ -357,18 +363,16 @@ const quickStartCommands = [
 	"git clone https://github.com/georgehuan1994/Agent-Insights.git\ncd Agent-Insights\npnpm install --frozen-lockfile"
 ];
 
-test("快速开始从各自的 README 展示单语正文和相同命令，旧书签仍定位到安装说明", async t => {
+test("快速开始从各自的 README 展示单语正文和相同命令，安装说明和开发步骤可直接定位", async t => {
 	const { page } = await visit(t);
 	for (const lang of ["zh-CN", "en"]) {
-		// 原本地演示和会话说明的链接都应定位安装步骤，开发命令使用独立书签
+		// 两种语言共用安装与开发章节标识
 		const url = root + "docs/?lang=" + lang + "#";
 		const quick = page.locator("#quick-start");
-		for (const name of ["try-locally", "在本机试用-npm-正式版", "查看自己的会话", "本地安装"]) {
-			await page.goto(url + name);
-			assert.equal(await quick.locator("#local-sessions .alias:target").count(), 1);
+		for (const id of ["local-sessions", "local-development"]) {
+			await page.goto(url + id);
+			assert.equal(await quick.locator("#" + id + ":target").count(), 1);
 		}
-		await page.goto(url + "本地开发");
-		assert.equal(await quick.locator("#local-development .alias:target").count(), 1);
 		assert.equal(await quick.locator("h2").innerText(), lang === "en" ? "Quick start" : "快速开始");
 		assert.deepEqual(await quick.locator("h3").allInnerTexts(), lang === "en"
 			? ["Live demo", "Local installation", "Local development"]
@@ -379,7 +383,7 @@ test("快速开始从各自的 README 展示单语正文和相同命令，旧书
 		assert.equal(await development.getByText("F5", { exact: true }).count(), 1);
 		assert.equal(await development.getByText("pnpm dev", { exact: true }).count(), 1);
 
-		// 站点不显示 README 的双语标题、另一种语言的正文或语言切换链接
+		// 快速开始只展示当前语言的内容
 		assert.doesNotMatch(await quick.innerText(), lang === "en" ? /\p{Script=Han}/u : /Open the live demo|Local installation|Local development/);
 
 		// 演示首页与压缩详情各有独立入口，两个链接都应沿用正在阅读的语言
@@ -539,7 +543,7 @@ test("静态工作台按需打开 12 段会话，支持关联往返、刷新、�
 	await sessions.filter({ hasText: "粗糙度贴图导入后偏暗" }).click();
 	await detail.locator(".inspector-code").filter({ hasText: "0.21586" }).first().waitFor();
 	await page.getByRole("tab", { name: "文件", exact: true }).click();
-	// 明确选择写入后的版本，区分 V3 首个基线与后续实际修改
+	// 明确选择写入后的版本，区分 首个基线与后续实际修改
 	const versions = page.locator("#events .file-content");
 	await versions.getByText("v1", { exact: true }).waitFor();
 	await versions.getByText("v2", { exact: true }).click();

@@ -1,4 +1,4 @@
-import type { IEntityV2, IOperation, TFact } from "@agent-insights/sdk";
+import type { IEntity, IOperation, TFact } from "@agent-insights/sdk";
 import { groups, matchGroups, type IEndpoint } from "./operation-query.js";
 import type { IProjection } from "./projection.js";
 import type { IQueryDatabase } from "./snapshot-reader.js";
@@ -9,7 +9,7 @@ import type { ISearchTerm } from "./search.js";
  * @param attributes 当前载体的扩展属性
  * @param fields 插件声明可检索的字段 ID
  */
-export function indexedFields(attributes: IEntityV2["attributes"], fields: readonly string[]) {
+export function indexedFields(attributes: IEntity["attributes"], fields: readonly string[]) {
 	if (!attributes || !fields.length) return;
 	const values = fields.flatMap(id => {
 		const value = attributes[id];
@@ -36,7 +36,7 @@ interface IDocument {
 		fact: TFact;
 
 		/** 检索所需的载体信息 */
-		entity: IEntityV2;
+		entity: IEntity;
 	}[];
 }
 
@@ -75,13 +75,13 @@ export function searchDocument(projection: IProjection, operation: IOperation, p
 export async function searchDocuments(db: IQueryDatabase, terms: ISearchTerm[], pause: () => Promise<void>, signal?: AbortSignal,
 	history = "current", actor?: string, executions?: Set<string>) {
 	const files = new Map<string, string>();
-	for (const row of db.prepare("SELECT body FROM records_v2 WHERE collection='artifacts'").iterate()) {
+	for (const row of db.prepare("SELECT body FROM records WHERE collection='artifacts'").iterate()) {
 		const item = JSON.parse(String(row.body));
 		files.set(item.id, item.path);
 	}
 	const hits = new Map<number, IEndpoint[]>();
-	const last = Number(db.prepare("SELECT max(n) AS n FROM search_v2").get()?.n ?? -1);
-	const segment = db.prepare("SELECT body FROM search_v2 WHERE n>=? AND n<? ORDER BY n");
+	const last = Number(db.prepare("SELECT max(n) AS n FROM search").get()?.n ?? -1);
+	const segment = db.prepare("SELECT body FROM search WHERE n>=? AND n<? ORDER BY n");
 	for (let start = 0; start <= last; start += 128) {
 		if (start) await pause();
 		signal?.throwIfAborted();

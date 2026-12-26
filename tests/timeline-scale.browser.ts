@@ -3,9 +3,179 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { Locator } from "playwright-core";
 import type { IOverview, IPage, ITimelinePage } from "../packages/engine/protocol.js";
-import { launchBrowser } from "./browser.js";
+import { openPage } from "./browser.js";
 import { startCliServer } from "./cli-server.js";
+
+/**
+ * 在分页和混合轨道下核对滚轮输入连续改变视窗，长时间帧率采样由独立压测负责
+ * @param canvas 当前工作台的时间轴画布
+ */
+async function checkViewport(canvas: Locator) {
+	await canvas.evaluate(async el => {
+		const bar = el.ownerDocument.querySelector("#scrollbar")!;
+		const thumb = bar.querySelector("span")!;
+		const rect = el.getBoundingClientRect();
+		const wheel = { bubbles: true, cancelable: true, clientX: rect.left + rect.width / 2 };
+
+		// 锚定画布中心连续放大，给向右平移留出足够空间
+		for (const pan of [false, true]) {
+			let previous = pan ? Number(bar.getAttribute("aria-valuenow")) : parseFloat(thumb.style.width);
+			for (let i = 0; i < 3; i++) {
+				el.dispatchEvent(new WheelEvent("wheel", {
+					...wheel, ctrlKey: !pan, deltaX: pan ? 20 : 0, deltaY: pan ? 0 : -80,
+				}));
+				await new Promise(requestAnimationFrame);
+				const current = pan ? Number(bar.getAttribute("aria-valuenow")) : parseFloat(thumb.style.width);
+				if (!(pan ? current > previous : current < previous)) throw new Error(pan ? "视窗未平移" : "视窗未缩放");
+				previous = current;
+			}
+		}
+	});
+}
+
+test("超过分页阈值的活动支持虚拟列表吸顶、时间轴交互与末页跳转", { timeout: 90_000 }, async t => {
+	const root = mkdtempSync(join(tmpdir(), "insights-browser-"));
+	writeFileSync(join(root, "package.json"), JSON.stringify({ name: "scale-test", version: "1.0.0",
+		agentInsights: { id: "scale-test", apiVersion: 2, entry: "index.ts" } }));
+
+	// 用 2001 项触发超过 2000 项的分页路径，首屏 200 项保留两级分支和跨屏子树
+	writeFileSync(join(root, "index.ts"), `export default {
+		id:"scale-test",name:"大规模样本",apiVersion: 2,version:"1.0.0",source:{
+			async *discover(){yield {id:"scale",label:{raw:"多页合成记录"},entries:[{id:"large"}]};},
+			async *open() {
+				const scope = { stream: "batch", segment: "current", history: "current" };
+				for (let offset = 0; offset < 2001; offset += 1000) {
+					const entities=[];
+					for (let i = offset; i < Math.min(offset + 1000, 2001); i++) {
+						entities.push({id:"e"+i,type:"span",kind:"command",label:{raw:"检查 "+i},scope,
+							sequence:i,start:1000000+i*8,end:1000043+i*8,duration:43,status:i===1?"denied":i%10===0?"failed":"success",evidence:[]});
+					}
+					const relations=offset===0?entities.slice(1,160).map((e,i)=>({
+						from:{type:"entity",id:i>=32&&i<63?"e32":i>=64&&i<95?"e64":i>=128?"e128":"e0"},to:{type:"entity",id:e.id},basis:"nativeReference",kind:"contains",confidence:"confirmed"
+					})):[];
+					yield {entities,relations};
+				}
+			}
+		}
+	}`);
+	const url = await startCliServer(t, ["plugin", "dev", root, "--root", root], root);
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1366, height: 768 } });
+	const errors: string[] = [];
+	page.on("pageerror", error => errors.push(error.message));
+	const pages: URL[] = [];
+	page.on("response", res => {if (res.url().includes("/api/events?")) pages.push(new URL(res.url()));});
+	await page.goto(url);
+	await page.locator("#detail h2").filter({ hasText: /^检查 0$/ }).waitFor();
+	assert.equal(pages.length, 1);
+	assert.equal(pages[0]!.searchParams.get("limit"), "200");
+	assert.equal(await page.getByRole("spinbutton", { name: "跳转页码" }).getAttribute("max"), "11");
+	await page.getByRole("button", { name: "操作清单", pressed: true }).waitFor();
+	const mounted = await page.getByRole("treeitem").count();
+	assert.ok(mounted > 0 && mounted < 80);
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
+	assert.ok(await page.getByRole("treeitem").count() < 80);
+
+	// 指针停在同一位置，滚动后应从根分支切到子分支，移出后恢复选中根项的参考线
+	const list = page.locator("#events");
+	const line = list.locator(".tree-guide");
+	const first = list.locator('[data-entity="e0"]');
+	const sticky = list.locator('[role="treeitem"].sticky');
+	const height = (await first.boundingBox())!.height;
+	assert.equal(await sticky.count(), 0);
+	await list.locator('[data-entity="e2"]').hover();
+	const rootLine = (await line.boundingBox())!;
+	await list.evaluate((el, h) => {el.scrollTop = 32 * h;}, height);
+	await first.and(sticky).waitFor();
+	await list.locator('[data-entity="e34"]').waitFor();
+	const nestedLine = (await line.boundingBox())!;
+	assert.equal(nestedLine.x - rootLine.x, 24);
+	assert.equal(nestedLine.height, 31 * height - 9);
+	await page.mouse.move(0, 0);
+	assert.equal((await line.boundingBox())!.height, rootLine.height);
+
+	// 滚到各分支中段，祖父和父项应依次占据前两行，原实体不能额外渲染副本
+	const top = (await list.boundingBox())!.y;
+	for (const parent of [32, 64]) {
+		await list.evaluate((el, y) => {el.scrollTop = y;}, (parent + 16) * height);
+		await list.locator('[data-entity="e' + (parent + 20) + '"]').waitFor();
+		for (const [level, index] of [0, parent].entries()) {
+			const row = list.locator('[data-entity="e' + index + '"]');
+			await row.and(sticky).waitFor();
+			assert.equal(await row.count(), 1);
+			assert.equal((await row.boundingBox())!.y, top + level * height);
+		}
+		assert.equal(await sticky.count(), 2);
+	}
+
+	// 点击吸顶父项仍可查看对应详情，后退还原滚动位置和之前的选中项
+	await list.locator('.sticky[data-entity="e64"]').click();
+	await page.locator("#detail h2").filter({ hasText: /^检查 64$/ }).waitFor();
+	await page.goBack();
+	await page.locator("#detail h2").filter({ hasText: /^检查 0$/ }).waitFor();
+	await page.waitForFunction(y => document.getElementById("events")!.scrollTop === y, 80 * height);
+	await first.and(sticky).waitFor();
+	assert.equal(await first.getAttribute("aria-selected"), "true");
+
+	// 键盘上移到吸顶区域内原本被遮住的子项时，目标应完整露在父项下方
+	await list.locator('[data-entity="e82"]').click();
+	await list.press("ArrowUp");
+	const previous = list.locator('[data-entity="e81"][aria-selected="true"]');
+	await previous.waitFor();
+	assert.equal((await previous.boundingBox())!.y, top + 2 * height);
+
+	// 从吸顶行收起当前分支后，选择留在原父项，仍可在同一位置展开
+	const branch = list.locator('[data-entity="e64"]');
+	await branch.getByRole("button", { name: "折叠" }).click();
+	await branch.getByRole("button", { name: "展开" }).waitFor();
+	assert.equal(await branch.getAttribute("aria-selected"), "true");
+	assert.equal((await branch.boundingBox())!.y, top + height);
+	await branch.getByRole("button", { name: "展开" }).click();
+
+	// 父项与祖父项同时到达子树末尾，父项应先被下一棵树推走，祖父项最后离开
+	await list.evaluate((el, y) => {el.scrollTop = y;}, 158.5 * height);
+	const lastParent = list.locator('.sticky[data-entity="e128"]');
+	await lastParent.waitFor();
+	assert.equal((await lastParent.boundingBox())!.y, top + height / 2);
+	await list.evaluate((el, y) => {el.scrollTop = y;}, 159 * height);
+	await lastParent.waitFor({ state: "detached" });
+	assert.equal(await sticky.count(), 1);
+	assert.equal(await sticky.getAttribute("data-entity"), "e0");
+	await list.evaluate((el, y) => {el.scrollTop = y;}, 160 * height);
+	await sticky.waitFor({ state: "detached" });
+
+	// 逐条时序不固定祖先，先选中首条再切回层级，避免跟随离屏的第 64 项
+	await page.getByRole("button", { name: "切换到逐条时序" }).click();
+	await list.evaluate((el, h) => {el.scrollTop = 80 * h;}, height);
+	await list.locator('[data-entity="e84"]').waitFor();
+	assert.equal(await sticky.count(), 0);
+	await list.press("Home");
+	await first.and(page.locator('[aria-selected="true"]')).waitFor();
+	await page.getByRole("button", { name: "切换到层级视图" }).click();
+	await first.getByRole("button", { name: "折叠" }).waitFor();
+	assert.equal(await sticky.count(), 0);
+
+	// 在末页跳转前确认轨道仍能响应手势，首屏不同活动可逐次切换详情
+	await checkViewport(page.frameLocator('iframe[title="执行轨道"]').locator("canvas").first());
+	for (const index of [1, 6]) {
+		await list.locator('[data-entity="e' + index + '"]').click();
+		await page.locator("#detail h2").filter({ hasText: new RegExp("^检查 " + index + "$") }).waitFor({ timeout: 5000 });
+	}
+
+	// 末页只有一项，End 必须定位全局末项并请求正确的页起点
+	await page.locator("#events").press("End");
+	await page.locator("#detail h2").filter({ hasText: /^检查 2000$/ }).waitFor();
+	assert.equal(pages.at(-1)?.searchParams.get("offset"), "2000");
+
+	// 每十项一次失败，另含一项拒绝，筛选后的 202 项仍需跨页导航
+	await page.getByRole("button", { name: "仅看异常" }).click();
+	await page.locator('.page-nav[aria-busy="false"] input[max="2"]').waitFor({ timeout: 5000 });
+	await page.locator("#events").press("Home");
+	await page.getByRole("button", { name: "下一项异常" }).click();
+	await page.locator("#detail h2").filter({ hasText: /^检查 1$/ }).waitFor();
+	assert.deepEqual(errors, []);
+});
 
 test("十万条混合活动的时间轴点击、连续缩放和平移", { timeout: 90_000 }, async t => {
 	const root = mkdtempSync(join(tmpdir(), "insights-timeline-"));
@@ -61,8 +231,7 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 	}`);
 
 	const url = await startCliServer(t, ["plugin", "dev", root, "--root", root], root);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 900 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1440, height: 900 } });
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
 
@@ -112,61 +281,11 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 	const box = (await canvas.boundingBox())!;
 	const line = (await row.boundingBox())!;
 
-	// 用浏览器原生指针点击条带，起点取按下事件，到检查器真正加载目标活动的首帧为止
-	const samples: number[] = [];
-	for (let i = 0; i < 24; i++) {
-		const index = 1 + i % 6;
-		const pending = await canvas.evaluateHandle((el, title) => ({
-			delay: new Promise<number>((resolve, reject) => {
-				const timeout = setTimeout(() => reject(new Error("画布未命中 " + title + "，当前为 " +
-					parent.document.querySelector("#detail h2")?.textContent)), 5000);
-				el.addEventListener("pointerdown", async event => {
-					if (!event.isTrusted) return;
-					const start = event.timeStamp;
-					while (performance.now() - start < 5000) {
-						await new Promise(requestAnimationFrame);
-						if (parent.document.querySelector("#detail h2")?.textContent === title) {
-							clearTimeout(timeout);
-							resolve(performance.now() - start);
-							return;
-						}
-					}
-				}, { capture: true, once: true });
-			})
-		}), "活动 " + index);
+	// 连续点击六条不同命令的真实坐标，详情必须逐次切换到对应活动
+	for (let index = 1; index <= 6; index++) {
 		await page.mouse.click(box.x + box.width * (index * 20 + 5) / 1000, line.y + line.height / 2);
-		samples.push(await pending.evaluate(result => result.delay));
-		await pending.dispose();
+		await page.locator("#detail h2").filter({ hasText: new RegExp("^活动 " + index + "$") }).waitFor({ timeout: 5000 });
 	}
-	const p95 = samples.sort((a, b) => a - b)[Math.ceil(samples.length * .95) - 1]!;
-
-	// 每帧送入一个手势，以滚动条确认视窗确实持续变化，排除空转得到的帧率
-	const fps = await canvas.evaluate(async el => {
-		const bar = document.querySelector<HTMLElement>("#scrollbar")!;
-		const thumb = bar.querySelector("span")!;
-		const bounds = el.getBoundingClientRect();
-		const center = { clientX: bounds.x + bounds.width / 2, clientY: bounds.y + 40, bubbles: true, cancelable: true };
-		const result = { zoom: 0, pan: 0 };
-		for (const pan of [false, true]) {
-			if (pan) el.dispatchEvent(new WheelEvent("wheel", { ...center, ctrlKey: true, deltaY: -240 }));
-			const frames = 120;
-			let changes = 0, previous = NaN;
-			const start = await new Promise<number>(resolve => requestAnimationFrame(resolve));
-			let end = start;
-			for (let i = 0; i < frames; i++) {
-				const sign = i % 10 < 5 ? -1 : 1;
-				el.dispatchEvent(new WheelEvent("wheel", { ...center, ctrlKey: !pan,
-					deltaX: pan ? -sign * 20 : 0, deltaY: pan ? 0 : sign * 80 }));
-				end = await new Promise<number>(resolve => requestAnimationFrame(resolve));
-				const value = pan ? Number(bar.getAttribute("aria-valuenow")) : parseFloat(thumb.style.width);
-				if (Number.isFinite(previous) && value !== previous) changes++;
-				previous = value;
-			}
-			if (changes < frames / 2) throw new Error((pan ? "平移" : "缩放") + "仅变化 " + changes + " 帧");
-			result[pan ? "pan" : "zoom"] = frames * 1000 / (end - start);
-		}
-		return result;
-	});
-	t.diagnostic("混合轨道点击至详情 P95 " + p95.toFixed(1) + " ms，缩放 " + fps.zoom.toFixed(1) + " FPS，平移 " + fps.pan.toFixed(1) + " FPS");
+	await checkViewport(canvas);
 	assert.deepEqual(errors, []);
 });

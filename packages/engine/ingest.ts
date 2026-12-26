@@ -1,17 +1,17 @@
 import { createHash } from "node:crypto";
-import { ContractError, validatePluginV2, validateSerializable, type IAnalysisBatch, type IEntryPointV2, type IEvidenceRefV2, type IPluginV2,
-	type IReadonlySnapshot, type ISessionDescriptorV2, type ITraceBatchV2 } from "@agent-insights/sdk";
-import { createContextV2 } from "./roots.js";
+import { ContractError, validatePlugin, validateSerializable, type IAnalysisBatch, type IEntryPoint, type IEvidenceRef, type IPlugin,
+	type IReadonlySnapshot, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { createPluginContext } from "./roots.js";
 import type { TStamps } from "./resources.js";
-import { TraceStage, validateAnalysis, validateEntryV2, validateSessionsV2 } from "./staging.js";
+import { TraceStage, validateAnalysis, validateEntry, validateSessions } from "./staging.js";
 
 /** 宿主绑定的本次只读资源与任务生命周期 */
 export interface IIngestOptions {
 	/** 产品解码期间可用的可选长字段暂存服务 */
-	stage?: import("@agent-insights/sdk").IPluginContextV2["stage"];
+	stage?: import("@agent-insights/sdk").IPluginContext["stage"];
 
 	/** 将校验后的私有批次交给宿主暂存 */
-	retain?: (batch: ITraceBatchV2) => void;
+	retain?: (batch: ITraceBatch) => void;
 
 	/** 在批次之间检查取消并从控制通道接收新请求 */
 	checkpoint?: (stage: "read" | "parse" | "validate") => Promise<void>;
@@ -47,12 +47,12 @@ function stream<T>(values: AsyncIterable<T>, capability: "discover" | "open" | "
  * @param plugin 已获信任的插件
  * @param options 任务的只读范围
  */
-export async function discoverV2(plugin: IPluginV2, options: IIngestOptions) {
-	validatePluginV2(plugin);
+export async function discoverSessions(plugin: IPlugin, options: IIngestOptions) {
+	validatePlugin(plugin);
 	options.signal.throwIfAborted();
-	const sessions: ISessionDescriptorV2[] = [];
+	const sessions: ISessionDescriptor[] = [];
 	if (!plugin.source) return { sessions, missing: [] };
-	const context = createContextV2(plugin, options.root, options.roots ?? {}, options.signal, options.stamps, options.fallbackRoot);
+	const context = createPluginContext(plugin, options.root, options.roots ?? {}, options.signal, options.stamps, options.fallbackRoot);
 	try {
 		for await (const row of stream(plugin.source.discover(context.ctx), "discover")) {
 			options.signal.throwIfAborted();
@@ -60,7 +60,7 @@ export async function discoverV2(plugin: IPluginV2, options: IIngestOptions) {
 			sessions.push(structuredClone(row));
 		}
 		options.signal.throwIfAborted();
-		validateSessionsV2(plugin, sessions);
+		validateSessions(plugin, sessions);
 		return { sessions, missing: context.missing };
 	} finally {
 		context.close();
@@ -73,10 +73,10 @@ export async function discoverV2(plugin: IPluginV2, options: IIngestOptions) {
  * @param entry 发现阶段交付的私有入口
  * @param options 任务的只读范围
  */
-export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options: IIngestOptions) {
-	validatePluginV2(plugin);
+export async function ingest(plugin: IPlugin, entry: IEntryPoint, options: IIngestOptions) {
+	validatePlugin(plugin);
 	if (!plugin.source) throw new ContractError("source.missing");
-	validateEntryV2(plugin, entry);
+	validateEntry(plugin, entry);
 	const { root, roots, signal, stamps } = options;
 
 	// 每次重试重新建立读取边界及暂存区，不复用前一个版本的实体或候选键
@@ -84,7 +84,7 @@ export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options:
 		await options.checkpoint?.("read");
 		signal.throwIfAborted();
 		stamps?.clear();
-		const context = createContextV2(plugin, root, roots ?? {}, signal, stamps, options.fallbackRoot);
+		const context = createPluginContext(plugin, root, roots ?? {}, signal, stamps, options.fallbackRoot);
 		const stage = new TraceStage(plugin, signal, context.validateEvidence);
 		try {
 			if (options.stage) context.ctx.stage = options.stage;
@@ -121,7 +121,7 @@ export async function ingestV2(plugin: IPluginV2, entry: IEntryPointV2, options:
  * 用已发布的版本和原文摘要核对分析器引用，避免在进程内再保留一份原文
  * @param ref 已脱敏的实体证据或分析器交回的证据
  */
-function evidenceKey(ref: IEvidenceRefV2) {
+function evidenceKey(ref: IEvidenceRef) {
 	const { root, path, resourceVersion, line, offset, block, pointer, logicalPointer, raw, masked, projected, label } = ref;
 	return createHash("sha256").update(JSON.stringify([root, path, resourceVersion, line, offset, block, pointer, logicalPointer, raw, masked, projected, label])).digest("hex");
 }
@@ -132,8 +132,8 @@ function evidenceKey(ref: IEvidenceRefV2) {
  * @param view 仅可分页读取的脱敏快照
  * @param signal 分析任务的取消信号
  */
-export async function analyzeV2(plugin: IPluginV2, view: IReadonlySnapshot, signal: AbortSignal) {
-	validatePluginV2(plugin);
+export async function analyzeSnapshot(plugin: IPlugin, view: IReadonlySnapshot, signal: AbortSignal) {
+	validatePlugin(plugin);
 	signal.throwIfAborted();
 	if (!plugin.analyze) throw new ContractError("analysis.missing");
 	const output: Required<IAnalysisBatch> = { measurements: [], diagnostics: [] };
@@ -150,7 +150,7 @@ export async function analyzeV2(plugin: IPluginV2, view: IReadonlySnapshot, sign
 		}
 		if (entities.length < 500) break;
 	}
-	const verify = (ref: IEvidenceRefV2) => {
+	const verify = (ref: IEvidenceRef) => {
 		if (!evidence.has(evidenceKey(ref))) throw new ContractError("analysis.evidence");
 	};
 	for await (const batch of stream(plugin.analyze(view, signal), "analyze")) {

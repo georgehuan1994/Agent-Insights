@@ -21,7 +21,7 @@ function connect(sqlite: Sqlite3Static, bytes: Uint8Array): IQueryDatabase {
 
 		// 清单和文件可能分别命中旧缓存，拒绝按新协议解码旧索引
 		if (db.selectValue("PRAGMA user_version") !== snapshotSchema ||
-			db.selectValue("SELECT schema FROM snapshot_v2") !== snapshotSchema) throw new Error("demoUpdated");
+			db.selectValue("SELECT schema FROM snapshot") !== snapshotSchema) throw new Error("demoUpdated");
 	} catch (error) {
 		db.close();
 		wasm.dealloc(pointer);

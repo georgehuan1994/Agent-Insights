@@ -1,4 +1,4 @@
-import { points } from "./fixtures/m0/endpoints.js";
+import { points } from "./fixtures/endpoints.js";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";

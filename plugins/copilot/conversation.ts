@@ -1,7 +1,7 @@
 import { extendExplanation, indexed, localized, localizePreview, phrase, translations } from "./translations.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { IEntity, IPluginContext, ITraceBatch } from "@agent-insights/sdk";
+import type { IDecodedEntity, IDecoderContext, IDecodedTraceBatch } from "@agent-insights/sdk";
 import { resource } from "./edits.js";
 import { connectFragments } from "./fragments.js";
 import { imageAttachment, localImages, privateImage, publishImages, type TLocalImages } from "./images.js";
@@ -14,10 +14,10 @@ import { count, list, projected, record, type IQueueChange, type TRecordData, ty
 import { argumentsOf as protectToolData, visible } from "./sdk-display.js";
 
 /** 选定工作台快照的实体与关联 */
-export type TTrace = Required<ITraceBatch>;
+export type TTrace = Required<IDecodedTraceBatch>;
 
 /** 区分重复标识的候选索引 */
-type TCandidates = Map<string, IEntity[]>;
+type TCandidates = Map<string, IDecodedEntity[]>;
 
 /**
  * 保留同名对象，禁止后写入者悄悄覆盖已有候选
@@ -25,7 +25,7 @@ type TCandidates = Map<string, IEntity[]>;
  * @param value 工作台标识
  * @param entity 对应活动
  */
-function index(map: TCandidates, value: unknown, entity: IEntity): void {
+function index(map: TCandidates, value: unknown, entity: IDecodedEntity): void {
 	if (typeof value !== "string" || !value) return;
 	const candidates = map.get(value) ?? [];
 	candidates.push(entity);
@@ -99,7 +99,7 @@ function timestamp(value: unknown): number | undefined {
  * @param entity 卡片对应的展示观察
  * @param part 最终响应片段
  */
-function card(entity: IEntity, part: TRecordData): void {
+function card(entity: IDecodedEntity, part: TRecordData): void {
 	const data = record(part.toolSpecificData);
 	const details = record(part.resultDetails);
 	const confirmed = part.isConfirmed?.type;
@@ -218,9 +218,9 @@ function contextFields(item: TRecordData, attachment: boolean) {
  * @param images 可见的响应图片，保留到卡片与模型回执配对结束
  * @returns 按工具调用标识归组的卡片，重复标识保留所有候选
  */
-function response(trace: TTrace, log: Replay, request: TRecordData, row: number, turn: IEntity, images?: TLocalImages): TCandidates {
+function response(trace: TTrace, log: Replay, request: TRecordData, row: number, turn: IDecodedEntity, images?: TLocalImages): TCandidates {
 	const calls: TCandidates = new Map();
-	const parts: IEntity[] = [];
+	const parts: IDecodedEntity[] = [];
 	for (const [position, raw] of list(request.response).entries()) {
 		// 工作台可将 Markdown 直接保存为带 value 的对象，省略外层 kind
 		const part = record(raw);
@@ -228,7 +228,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 		const id = turn.id + "/response/" + position + "/" + fingerprint([category, part.toolCallId ?? part.id ?? markdown(raw)]);
 		const attrs: TRecordData = { requestId: request.requestId, responseIndex: position, responseKind: category,
 			sourceType: category, subAgentInvocationId: part.subAgentInvocationId };
-		const entity: IEntity = {
+		const entity: IDecodedEntity = {
 			id, type: "observation", kind: "copilot." + category, title: String(category), actor: turn.actor,
 			sequence: trace.entities.length, evidence: [],
 			attributes: attrs,
@@ -453,7 +453,7 @@ function duplicateSummary(legacy: unknown, current: unknown): boolean {
  * @param images 可见的模型回执图片，按完整调用标识登记
  * @returns 当前请求的模型提议，按工作台调用标识分组
  */
-function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, turn: IEntity, rounds: TCandidates, hidden: boolean, images?: TLocalImages): TCandidates {
+function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, turn: IDecodedEntity, rounds: TCandidates, hidden: boolean, images?: TLocalImages): TCandidates {
 	const root = ["requests", row, "result", "metadata"];
 	const results = record(metadata.toolCallResults);
 	const issued: TCandidates = new Map();
@@ -477,7 +477,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		const attrs = { roundId: round.id, model, output: markdown(round.response), roundTimestamp,
 			sourceType: "toolCallRounds", ...localized("explanation", "modelResponsesAndToolProposalsIn"),
 			preview: [model, toolCount === undefined ? undefined : toolCount + " 项工具提议"].filter(Boolean).join(" · ") };
-		const entity: IEntity = { id, type: "span", kind: "model", title: "模型轮次 " + (position + 1), actor: turn.actor,
+		const entity: IDecodedEntity = { id, type: "span", kind: "model", title: "模型轮次 " + (position + 1), actor: turn.actor,
 			titleMessage: { key: "numberedModelTurn", args: { index: position + 1 } },
 			start: roundTimestamp, sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, projected(attrs)) };
 		if (toolCount !== undefined) localizePreview(entity, model, phrase("toolProposalCount", { count: toolCount }));
@@ -504,7 +504,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 				...localized("explanation", "toolProposedByTheModelResults") };
 			const previewMessages = describeTool(info, true);
 			const name = markdown(call.name);
-			const proposal: IEntity = { id: id + "/call/" + i + "/" + fingerprint([full, call.name]), type: "event",
+			const proposal: IDecodedEntity = { id: id + "/call/" + i + "/" + fingerprint([full, call.name]), type: "event",
 				kind: "copilot.toolCall", ...(name === undefined ? localized("title", "modelToolCall") : { title: name }),
 				attributes: info, actor: turn.actor, previewMessages,
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
@@ -541,7 +541,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 	if (legacy && !summaries.some(item => duplicateSummary(legacy, item))) {
 		entries.push([-1, legacy]);
 	}
-	const previous = new Map<string, IEntity[]>();
+	const previous = new Map<string, IDecodedEntity[]>();
 	for (const [i, summary] of entries) {
 		if (!summary || typeof summary !== "string" && summary !== record(summary)) continue;
 		const { toolCallRoundId, source, outcome, summarizationMode, numRounds, numRoundsSinceLastSummarization, usage } = summary;
@@ -575,7 +575,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		const brief = !duplicate && !origin && summaryCount === undefined && !status ? text : undefined;
 		if (brief) attrs.preview = brief;
 		const result = status ?? (outcome === "cancelled" || outcome === "canceled" ? "cancelled" : undefined);
-		const entity: IEntity = { id, ...localized("title", "contextSummary"), type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
+		const entity: IDecodedEntity = { id, ...localized("title", "contextSummary"), type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
 			sequence: trace.entities.length, duration, outcome: result, text, evidence: log.evidence(ref, { ...fields, durationMs: duration, text }) };
 		localizePreview(entity, brief, duplicate && phrase("possibleDuplicate"), origin && phrase(origin),
 			summaryCount !== undefined ? phrase("summaryRounds", { count: summaryCount }) : undefined, status && phrase(status),
@@ -600,7 +600,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
  * @param row 从 0 开始的请求下标
  * @param turn 所属交互
  */
-function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, turn: IEntity): void {
+function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, turn: IDecodedEntity): void {
 	const totals = list(request.modelTotals);
 
 	// 最终请求汇总已包括子代理，只有在两项分量覆盖全部模型时才能给出请求总量
@@ -640,7 +640,7 @@ function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, tu
  * @param change 经过回放验证的变化
  * @param turn 发生响应状态变化的原请求，队列变化省略
  */
-function observation(change: IQueueChange, turn?: IEntity): IEntity {
+function observation(change: IQueueChange, turn?: IDecodedEntity): IDecodedEntity {
 	const { previousValue, currentValue, ref } = change;
 	const sourceType = turn ? "modelState" : "pendingRequests";
 	const title = turn ? currentValue === 4 ? "waitingForInput" : currentValue === 0 ? "resumeExecution" : "waitEnded" : "pendingRequests";
@@ -651,7 +651,7 @@ function observation(change: IQueueChange, turn?: IEntity): IEntity {
 		: (change.delivery === "steering" ? "补充输入 · " : "") + previousValue + " → " + currentValue;
 	const displayName = turn ? undefined : currentValue > previousValue ? "requestQueued" : "fewerPendingRequests";
 	const data = { previousValue, currentValue, requestId: turn?.attributes?.requestId, delivery: change.delivery };
-	const event: IEntity = {
+	const event: IDecodedEntity = {
 		id: (turn ? turn.id + "/" : "") + sourceType + "/" + ref.line,
 		kind: "copilot." + sourceType, ...localized("title", title), type: "observation", actor: turn?.actor,
 		// 合并前暂存所属请求和输入消息之后的最早插入位置，避免请求被整体重写后状态先于请求
@@ -671,10 +671,10 @@ function observation(change: IQueueChange, turn?: IEntity): IEntity {
  * @param trace 最终快照中的活动和关系
  * @param history 已核实归属的请求变化及独立的队列变化
  */
-function mergeHistory(trace: TTrace, history: IEntity[]): void {
+function mergeHistory(trace: TTrace, history: IDecodedEntity[]): void {
 	if (!history.length) return;
 	const items = trace.entities;
-	const changes = new Map<number, IEntity[]>();
+	const changes = new Map<number, IDecodedEntity[]>();
 	history.sort((a, b) => a.evidence[0]!.line! - b.evidence[0]!.line!);
 
 	// 会话事件按当时已出现的请求定位，旧请求迟来的重写不能把队列变化提前到其他轮次
@@ -707,8 +707,8 @@ function mergeHistory(trace: TTrace, history: IEntity[]): void {
 	}
 
 	// 请求状态始终跟随原请求，晚写入的等待也必须留在该请求与下一次发言之间
-	const ordered: IEntity[] = [];
-	let pending: IEntity[] = [], next = 0;
+	const ordered: IDecodedEntity[] = [];
+	let pending: IDecodedEntity[] = [], next = 0;
 	for (let i = 0; i <= items.length; i++) {
 		if (changes.has(i)) {
 			pending = changes.get(i)!;
@@ -728,7 +728,7 @@ function mergeHistory(trace: TTrace, history: IEntity[]): void {
  * @param log 唯一工作台快照
  * @param image 宿主提供的可选图片登记服务
  */
-export function conversation(trace: TTrace, log: Replay, image?: IPluginContext["image"]): void {
+export function conversation(trace: TTrace, log: Replay, image?: IDecoderContext["image"]): void {
 	const pending: TLocalImages | undefined = image ? new Map() : undefined;
 	const rounds: TCandidates = new Map();
 	const requests = new Map<number, IRequestTools>();
@@ -766,7 +766,7 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 		const input = markdown(request.message) ?? visible(list(request.message?.parts).map(markdown).join("")) ?? "";
 
 		// 超长输入只在消息中发布，避免在宿主遮盖前将凭据截成未受保护的标题片段
-		const turn: IEntity = { id, type: "span", kind: "turn", actor, title: input && input.length <= 100 ? input : "请求 " + (row + 1),
+		const turn: IDecodedEntity = { id, type: "span", kind: "turn", actor, title: input && input.length <= 100 ? input : "请求 " + (row + 1),
 			titleMessage: input && input.length <= 100 ? undefined : { key: "numberedRequest", args: { index: row + 1 } },
 			start: timestamp(request.timestamp), end: timestamp(modelState?.completedAt), duration: count(request.elapsedMs),
 			sequence: trace.entities.length, outcome: statuses[modelState?.value as number] ?? "unknown", attributes: attrs,
@@ -803,7 +803,7 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 					localImages(images, log, user, [...root, ...keys, i], record(item), "attachment");
 				}
 				const data = contextFields(record(item), field === "variables");
-				const entity: IEntity = { id: child, type: "event", kind: "context", title: data.name ?? data.displayName, attributes: data,
+				const entity: IDecodedEntity = { id: child, type: "event", kind: "context", title: data.name ?? data.displayName, attributes: data,
 					sequence: trace.entities.length, evidence: log.evidence([...root, ...keys, i], projected(data)) };
 				if ("availabilityKey" in data && data.availabilityKey) localizePreview(entity, data.previewOriginal, phrase(data.availabilityKey));
 				trace.entities.push(entity);

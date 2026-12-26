@@ -1,10 +1,10 @@
-import type { IEvidenceRef, IPluginContext, ITraceBatch } from "@agent-insights/sdk";
+import type { IDecodedEvidenceRef, IDecoderContext, IDecodedTraceBatch } from "@agent-insights/sdk";
 import { list, record, type Replay, type TRecordData } from "./replay.js";
 
 /** 原始图片字段及其所在记录，图片数据只在本次解码期间使用 */
 interface IImage {
 	/** 物理来源，包含最终写入该字段的日志行 */
-	ref: IEvidenceRef;
+	ref: IDecodedEvidenceRef;
 
 	/** 原始图片字段，缺省表示记录只保留了图片标记 */
 	value?: string;
@@ -194,7 +194,7 @@ function additionalImages(first: IImage[], second: IImage[]): IImage[] {
  * @param trace 已完成卡片和模型提议配对的快照
  * @param image 宿主提供的图片登记服务
  */
-export function publishImages(images: TLocalImages, trace: ITraceBatch, image: NonNullable<IPluginContext["image"]>): void {
+export function publishImages(images: TLocalImages, trace: IDecodedTraceBatch, image: NonNullable<IDecoderContext["image"]>): void {
 	// 卡片和模型回执可能只重叠一部分，不能按工具名称或全局内容去重
 	for (const edge of trace.relations ?? []) {
 		if (edge.kind !== "observes") continue;
@@ -228,7 +228,7 @@ export interface ISdkImages {
  * @param data `session.binary_asset` 的原始事件字段
  * @param ref 资产记录在事件流中的物理位置
  */
-export function rememberAsset(assets: ISdkImages["assets"], data: TRecordData, ref: IEvidenceRef): void {
+export function rememberAsset(assets: ISdkImages["assets"], data: TRecordData, ref: IDecodedEvidenceRef): void {
 	const key = data.assetId;
 	if (typeof key !== "string" || !key || data.type !== "image" || privateImage(data)) return;
 	const value = embedded(data.data);
@@ -247,7 +247,7 @@ export function rememberAsset(assets: ISdkImages["assets"], data: TRecordData, r
  * @param tool 是否处理工具结果的多种序列化形式
  * @returns 是否存在可展示的图片或占位
  */
-export function sdkImages(image: IPluginContext["image"], images: ISdkImages, id: string, ref: IEvidenceRef,
+export function sdkImages(image: IDecoderContext["image"], images: ISdkImages, id: string, ref: IDecodedEvidenceRef,
 	data: TRecordData, tool = false): boolean {
 	if (!image || privateImage(data)) return false;
 	const contents = tool ? list(data.contents) : list(data.attachments);

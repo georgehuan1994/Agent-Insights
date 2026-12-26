@@ -38,7 +38,7 @@ function fixture(t: TestContext) {
 	 * @param marker 加载当前版本时写入的标记文件
 	 * @param id 插件标识，用于验证保留标识不能被上传包占用
 	 * @param name 完整发布包名称
-	 * @param apiVersion 安装包声明的协议，用于模拟旧制品
+	 * @param apiVersion 安装包声明的协议，用于验证不匹配的制品会被拒绝
 	 */
 	function pack(version: string, marker: string, id = "reader", name = "@demo/reader", apiVersion = 2) {
 		const from = join(root, "package");
@@ -67,9 +67,9 @@ function fixture(t: TestContext) {
 	return { root, home, catalog, pack, cli };
 }
 
-test("上传和列举不执行插件，同版本内容变化也必须重新授权，确认前保留旧版", async t => {
+test("上传和列举不执行插件，同版本内容变化也必须重新授权，确认前保留当前版本", async t => {
 	const { root, home, pack, cli } = fixture(t);
-	const first = pack("1.0.0", "first");
+	const first = pack("0.0.0", "first");
 	await managePlugin(home, { action: "install", target: "", archive: first });
 	const current = plugins(home).find(item => item.id === "reader")!;
 	assert.equal(current.enabled, false);
@@ -85,8 +85,9 @@ test("上传和列举不执行插件，同版本内容变化也必须重新授�
 	assert.equal(existsSync(join(root, "first")), true);
 	await assert.rejects(managePlugin(home, { action: "install", target: "", archive: first }));
 
-	// 新上传的内容即使未变更版本号，也不能继承当前摘要对应的授权
-	await managePlugin(home, { action: "install", target: "", archive: pack("1.0.0", "second") });
+	// 即使使用 0.0.0 也不能更换包名，同版本的不同内容仍要重新授权
+	await assert.rejects(managePlugin(home, { action: "install", target: "", archive: pack("0.0.0", "other", "reader", "another") }));
+	await managePlugin(home, { action: "install", target: "", archive: pack("0.0.0", "second") });
 	const next = plugins(home).find(item => item.id === "reader")!;
 	assert.notEqual(next.pending?.digest, current.digest);
 	assert.equal(next.digest, current.digest);
@@ -124,51 +125,35 @@ test("预装插件的卸载与禁用跨进程生效，恢复时保留双来源�
 	assert.notEqual(config.root, config.roots.vscode);
 });
 
-test("旧版安装清单迁移时保留用户数据根，不能根据同名标识推测 npm 来源", async t => {
-	const { root, home, pack } = fixture(t);
-	await managePlugin(home, { action: "install", target: "", archive: pack("1.0.0", "old") });
+test("安装清单损坏、身份缺失或协议不匹配时拒绝执行与改写", async t => {
+	const { root, home, pack, cli } = fixture(t);
+	await managePlugin(home, { action: "install", target: "", archive: pack("1.0.0", "loaded") });
 	const file = join(home, "plugins.json");
-	const backup = join(home, "plugins.json.bak");
 	const item = records(home).find(row => row.id === "reader")!;
 
-	// 保留旧格式的缩进和换行，确认仅列举时不写文件，首次提交前按字节备份
-	const data = join(root, "existing-data");
-	const legacy = [{ id: item.id, enabled: true, digest: item.digest, module: item.module, root: data }];
-	const original = JSON.stringify(legacy, null, 4) + "\r\n";
-	writeFileSync(file, original);
-	assert.equal(installed(home).some(row => row.id === "reader"), false);
-	assert.equal(plugins(home).find(row => row.id === "reader")?.incompatible, true);
-	assert.equal(records(home).find(row => row.id === "reader")?.root, data);
-	assert.equal(existsSync(backup), false);
-	await managePlugin(home, { action: "disable", target: "reader" });
-	assert.equal(readFileSync(backup, "utf8"), original);
-	const migrated = records(home).find(row => row.id === "reader")!;
-	assert.equal(migrated.source, "local");
-	assert.equal(migrated.root, data);
-	assert.equal(migrated.enabled, false);
-	await assert.rejects(managePlugin(home, { action: "update", target: "reader" }));
+	// 使用摘要正确的真实模块，确保拒绝执行来自清单校验而非文件损坏
+	const current = { ...item, enabled: true };
+	const invalid = [
+		{ ...current, source: undefined }, { ...current, version: undefined }, { ...current, name: undefined },
+		{ ...current, apiVersion: undefined }, { ...current, apiVersion: 1 },
+		{ ...current, pending: { ...item, name: "another" } },
+	];
+	for (const original of ["[", "[{}]", ...invalid.map(row => JSON.stringify([row]))]) {
+		writeFileSync(file, original);
+		assert.throws(() => installed(home), /plugins\.json/);
+		await assert.rejects(managePlugin(home, { action: "remove", target: "reader" }), /plugins\.json/);
+		assert.equal(readFileSync(file, "utf8"), original);
+	}
 
-	// 卸载后恢复备份清单只找回原始安装记录和数据根，不允许旧协议代码重新执行
-	await managePlugin(home, { action: "remove", target: "reader" });
-	assert.equal(records(home).some(row => row.id === "reader"), false);
+	// 即使显式信任，错误的候选也不能绕过校验或覆盖用户配置
+	const before = JSON.stringify([{ ...current, pending: { ...item, apiVersion: 1 } }]);
+	writeFileSync(file, before);
+	const result = cli("confirm", "reader", "--trust", "--digest", item.digest);
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /plugins\.json.*reinstall/);
+	assert.equal(readFileSync(file, "utf8"), before);
+	assert.equal(existsSync(join(root, "loaded")), false);
 	assert.equal(digest(readFileSync(item.module)), item.digest);
-	writeFileSync(file, readFileSync(backup));
-	assert.equal(installed(home).some(row => row.id === "reader"), false);
-	assert.equal(plugins(home).find(row => row.id === "reader")?.incompatible, true);
-	assert.equal(records(home).find(row => row.id === "reader")?.root, data);
-
-	// 旧版再次修改配置后，下一次迁移另存备份，不覆盖第一次的恢复点
-	const changed = Buffer.from(JSON.stringify([{ ...legacy[0], enabled: false }]));
-	writeFileSync(file, changed);
-	await managePlugin(home, { action: "remove", target: "reader" });
-	assert.equal(readFileSync(backup, "utf8"), original);
-	assert.deepEqual(readFileSync(join(home, "plugins.json." + digest(changed) + ".bak")), changed);
-	assert.equal(existsSync(item.module), true);
-
-	// 清单损坏时拒绝写入，避免按首次启动覆盖已移除的预装项
-	writeFileSync(file, "[{}]");
-	await assert.rejects(managePlugin(home, { action: "remove", target: "codex" }));
-	assert.equal(readFileSync(file, "utf8"), "[{}]");
 });
 
 test("手动 npm 安装固定实际版本并忽略生命周期脚本，更新仅提示候选", { timeout: 40_000 }, async t => {
@@ -252,28 +237,28 @@ test("市场收录的第三方包不自动替换，官方条目校验完整性�
 	await assert.rejects(market());
 });
 
-test("M7 市场与安装入口共同核对 API 2，旧归档和缺失声明不能进入执行流程", async t => {
+test("市场与安装入口共同核对协议，拒绝不匹配的归档和缺失的声明", async t => {
 	const { home, root, catalog, pack, cli } = fixture(t);
-	const legacy = pack("1.0.0", "obsolete", "reader", "@demo/reader", 1);
+	const incompatible = pack("1.0.0", "obsolete", "reader", "@demo/reader", 1);
 	const item = { id: "reader", version: "1.0.0", package: "@demo/reader", name: "Reader",
-		kind: "plugin", description: "Demo", url: "obsolete.tgz", sha256: digest(legacy) };
+		kind: "plugin", description: "Demo", url: "obsolete.tgz", sha256: digest(incompatible) };
 
-	// 未接入新协议的自定义目录必须报告升级提示，不能按默认版本解释
+	// 自定义目录必须声明受支持的协议，不能按默认值解释
 	for (const apiVersion of [undefined, 1, "2", 3]) {
 		writeFileSync(catalog, JSON.stringify([{ ...item, apiVersion }]));
 		await assert.rejects(market(), /plugin\.apiVersion/);
-		assert.match(cli("search", "reader").stderr, /Upgrade to plugin API 2/);
+		assert.match(cli("search", "reader").stderr, /Unsupported plugin API/);
 	}
 
 	// 市场声明正确与归档摘要匹配也不足以替代包本身的协议声明
 	writeFileSync(catalog, JSON.stringify([{ ...item, apiVersion: 2 }]));
 	await assert.rejects(managePlugin(home, { action: "install", target: "market:reader" }), /plugin\.apiVersion/);
-	await assert.rejects(managePlugin(home, { action: "install", target: "", archive: legacy }), /plugin\.apiVersion/);
+	await assert.rejects(managePlugin(home, { action: "install", target: "", archive: incompatible }), /plugin\.apiVersion/);
 	assert.equal(existsSync(join(root, "obsolete")), false);
 	assert.equal(existsSync(join(home, "plugins.json")), false);
 });
 
-test("M7 预装附加根的显式覆盖及撤销跨进程保留，恢复不会撤销用户的限制", t => {
+test("预装附加根的显式覆盖及撤销跨进程保留，恢复不会撤销用户的限制", t => {
 	const { root, home, cli } = fixture(t);
 	const config = () => records(home).find(item => item.id === "copilot")!;
 	const binding = join(root, "custom");

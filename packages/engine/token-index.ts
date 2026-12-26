@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { IMeasurementV2, ITime } from "@agent-insights/sdk";
+import type { IMeasurement, ITime } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
 import type { IRow } from "./protocol.js";
 import type { ITimeMark } from "./timeline.js";
@@ -170,7 +170,7 @@ function context(owner: TOwner, targets: IRange[], value: number, at?: ITime, ba
  * @param rows 当前历史的全部原始用量
  * @param sample 资源采样及取消检查
  */
-function normalize(actors: TActors, owners: Map<string, TOwner>, rows: IMeasurementV2[], sample?: () => void) {
+function normalize(actors: TActors, owners: Map<string, TOwner>, rows: IMeasurement[], sample?: () => void) {
 	const responses = new Map<string, IResponse>();
 	const subjects = new Set<string>(), multiple = new Set<string>();
 	const direct = new Set<string>();
@@ -281,7 +281,7 @@ function normalize(actors: TActors, owners: Map<string, TOwner>, rows: IMeasurem
  * @param raw 发布前的原始读数，包括所有历史分支
  * @param sample 发布过程资源采样及取消检查
  */
-export function tokenIndex(db: DatabaseSync, trace: TTrace, raw: IMeasurementV2[], sample?: () => void) {
+export function tokenIndex(db: DatabaseSync, trace: TTrace, raw: IMeasurement[], sample?: () => void) {
 	db.exec(`CREATE TABLE token_ranges(history TEXT,actor TEXT,clock TEXT,start REAL,end REAL,body TEXT);
 		CREATE TABLE token_usage(history TEXT,actor TEXT,clock TEXT,at REAL,n INTEGER,total REAL,input REAL,output REAL,
 			cached REAL,created REAL,main REAL,child REAL,childInput REAL,childOutput REAL,restart INTEGER,prefix TEXT);

@@ -4,9 +4,9 @@
 
 ## 模块边界
 
-[V3 设计](docs/architecture/design-v3.md)定义一次操作、事实关联、统计口径和本地化。V3 使用插件 API 2，具体协议号与包版本分别维护。
+[架构说明](docs/architecture/README.md)用两次交错的工具请求说明如何还原操作、关联证据、查询和统计。插件协议号、包版本和快照格式分别维护。
 
-- [`packages/sdk`](packages/sdk/README.md) 声明插件接口。外部插件只依赖公开接口，用 [`@agent-insights/testing`](packages/testing/README.md) 的 `readPluginV2` 验证来源、`readAnalysisV2` 验证分析器。
+- [`packages/sdk`](packages/sdk/README.md) 声明插件接口。外部插件只依赖公开接口，用 [`@agent-insights/testing`](packages/testing/README.md) 的 `readPlugin` 验证来源、`readAnalysis` 验证分析器。
 - `packages/engine` 管理资源版本、契约校验、快照、关联和 SQLite 查询。插件只提交本地标识，浏览器按入口、快照和对象组合定位。
 - `plugins` 存放四个可单独发行的预装插件。新增格式时先用最小样本描述原生事实，再给出可复验的归属、计量及证据位置。
 - `apps/cli` 负责启动器、本机和个人服务器、管理接口和 CLI 命令。`apps/workbench` 统一解释展示声明，禁止插件注入脚本或外部资源。
@@ -30,11 +30,11 @@ node dist/cli.mjs language check market/ja.json --preview
 node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-agent/archive --port 0
 ```
 
-预览包允许缺译，`complete: true` 的独立翻译包必须覆盖所有目标组件必需键。验证第三方词典时按[独立日语包示例](docs/localization.md#验证独立日语包)使用隔离配置和普通工作台。协议升级时核对[插件授权与恢复](docs/plugins.md)及 [V3 第 13.3 节](docs/architecture/design-v3.md#133-第三方与破坏性升级验收)。`tests/m1-cli.test.ts` 和 `tests/m7-upgrade.browser.ts` 覆盖旧制品拒载、授权以及置顶保留。
+预览包允许缺译，`complete: true` 的独立翻译包必须覆盖所有目标组件必需键。验证第三方词典时按[独立日语包示例](docs/localization.md#验证独立日语包)使用隔离配置和普通工作台。修改插件加载流程时，验证[授权与版本切换](docs/plugins.md#审阅和切换版本)，确保协议不匹配或未经授权的插件无法运行。
 
 ## TypeScript 约定
 
-接口、类型别名和枚举分别以 `I`、`T` 和 `E` 开头，后接 PascalCase 名称，例如 `IEntityV2`、`TFact` 和 `EStatus`。相邻接口声明之间留一行空行，JSDoc 紧贴对应声明。
+接口、类型别名和枚举分别以 `I`、`T` 和 `E` 开头，后接 PascalCase 名称，例如 `IEntity`、`TFact` 和 `EStatus`。同一概念在不同处理阶段有不同结构时，用职责区分，例如解码器的 `IDecodedEntity` 和公开契约的 `IEntity`。相邻接口声明之间留一行空行，JSDoc 紧贴对应声明。
 
 同一行内，逗号、分号和字段冒号后留空格，例如 `new Map<string, IGroup>()`。二元运算符和箭头两侧留空格，例如 `s => s.plugin !== host` 和 `Date.now() - period * 86400000`。
 
@@ -42,11 +42,12 @@ node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-ag
 
 ## 工作台组件
 
-优先使用[工作台已有的组件和交互库](docs/architecture/design-v2.md#52-技术选型)。新增视图复用 `apps/workbench/display.tsx` 的按钮、页签、弹层和状态展示。调整事件行高时同步核对虚拟列表和窄屏布局。
+工作台使用 React 和 Zustand。新增视图优先复用 [display.tsx](apps/workbench/display.tsx) 的按钮、页签、弹层和状态展示。
 
-按[图标用途与样式](docs/architecture/design-v2.md#视觉与图标)复用 `apps/workbench/icons.ts` 中的图标。新增图标在该模块按需引入 Phosphor 组件，继承主题颜色。纯图标按钮提供操作名称和提示。保留品牌标识。
-
-时间轴在同源子页面中使用 Canvas 2D 绘制。调整轨道、交互或构建时，按[时间轴维护说明](apps/workbench/flame/README.md)核对活动定位、密集数据表现及离线升级兼容性。
+- 交互控件使用 Radix UI，命令面板使用 cmdk，面板尺寸交给 react-resizable-panels 管理。事件表格使用 TanStack Table 和 TanStack Virtual。调整行高时同步核对虚拟列表和窄屏布局。
+- 颜色复用 [style.css](apps/workbench/style.css) 的深浅主题变量。焦点和选中用强调色，失败与拒绝用红色，等待和提醒用琥珀色。状态保留文字，路径和代码使用等宽字体。
+- 图标通过 [icons.ts](apps/workbench/icons.ts) 按需引入 Phosphor 组件，随应用打包。常规按钮使用 16 px 线条图标，活动类别、已置顶和已加书签的状态用实心图标。纯图标按钮提供操作名称和提示。保留原有品牌标识。
+- 时间轴在同源子页面中使用 Canvas 2D 绘制。调整轨道、交互或构建时，按[时间轴维护说明](apps/workbench/flame/README.md)核对活动定位、密集数据表现和离线资源。
 
 ## 产品主页、指南和在线演示
 
@@ -54,7 +55,7 @@ node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-ag
 
 - 主页在 `apps/site/home.html`。构建时，`apps/site/trace.mjs` 从公开的 TAA 数据库中提取工具、模型响应和用户指令，`apps/site/timeline.mjs` 按实际时间生成轨道。调整合成案例时同步检查调用摘录和工作台链接。逐项回放按调用发起顺序切换，每项展示 2.5 秒，时间轴上的位置和耗时保持原始记录。
 - 主页和指南首次访问默认使用英文，切换后浏览器会记住选择。可以通过 `?lang=en` 或 `?lang=zh-CN` 指定语言。嵌入示例和完整演示沿用链接中的界面语言，原始会话记录保持不变。
-- 英文指南从 [README.md](README.md) 提取「快速开始」，中文指南从 [README.zh-CN.md](README.zh-CN.md) 提取对应章节。节标题沿用「中文 · English」，正文各用一种语言，段落可独立组织。保留标题前的 `<a name="…"></a>` 书签。修改命令时同步更新两份文档，构建时会核对命令块和书签是否一致。
+- 英文指南从 [README.md](README.md) 提取「快速开始」，中文指南从 [README.zh-CN.md](README.zh-CN.md) 提取对应章节。标题和正文各用一种语言，段落可独立组织。保留标记章节范围的“快速开始”和“复盘一次任务”书签。修改命令时同步更新两份文档，构建时会核对命令块和标题层级。
 - 其余章节在[中文指南](docs/workbench.md)和[英文指南](apps/site/guide.en.md)中同步维护。两种语言按相同顺序共用 `apps/site/build.mjs` 的章节锚点，构建时检查标题数量和层级。命令块复用工作台的语法高亮。独占一段的场景链接在 Markdown 中打开完整演示，构建时替换为可操作的工作台组件。保留文字说明，方便离线阅读。
 - 新增教学场景时，在 `scripts/export-demo.ts` 中按活动内容定位唯一目标。要在指南中嵌入它，还需在 `apps/site/build.mjs` 注册标题，并在 `apps/workbench/host.ts` 和 `example.tsx` 中指定组件及初始状态。用 `demo/?scene=taa-search` 核对完整演示，用 `demo/?embed=taa-search` 单独调试搜索示例。
 - 站点只发布 `apps/site/dist`。生成器在独立临时目录中写入原生合成会话，正式插件解析后导出公开字段。浏览器按需下载单个 SQLite 文件，在独立线程中查询。不要向网站目录放入本机日志或工作区缓存。
@@ -73,9 +74,16 @@ pnpm test:web
 pnpm test:pages
 ```
 
+连续验证时，CI 在 `pnpm test` 后依次运行 `pnpm run test:web:built` 和 `pnpm run test:pages:built`，共用本次构建的 CLI、工作台和插件。源码未变时，本地也可以这样运行。
+
 更新 README 截图时，将环境变量 `INSIGHTS_SCREENSHOT` 设为 `screenshots/screenshot-001.png`，再运行 `pnpm test:web`。演示测试会用简体中文界面和两倍像素密度截取工作台。日常测试请移除该变量，避免覆盖截图。
 
-`tests/performance.test.ts` 对十万条合成活动测量索引构建时间、文件大小和本机查询 P95。`tests/web.browser.ts` 在真实插件、HTTP 和浏览器链路中单独测量事件选择到详情显示的延迟，以及连续缩放时的动画帧回调频率。后者受无头模式和调度影响，不能代替显卡实际呈现帧率。报告性能变化时附上系统、Node.js 版本、数据规模和测量范围。
+浏览器测试与性能测量按用途分开运行。
+
+- `pnpm test:web` 检查工作台交互，包括在十万条混合活动上用指针选择、缩放和平移。最多并行运行 4 个测试文件，同一文件复用 Chromium，独立的浏览器上下文隔离各用例。纯数据转换、查询和边界条件优先用 `pnpm test` 验证。其中 `tests/performance.test.ts` 测量十万条合成活动的索引构建时间、文件大小和本机查询 P95。
+- 构建后单独执行 `node --import tsx --test tests/stress.ts`，默认运行三轮。每轮测量冷启动、键盘选择事件到检查器显示详情的 P95 延迟，以及时间轴连续缩放和平移的帧率。调试时可设置环境变量 `STRESS_TRIALS=1` 只运行一轮。
+
+浏览器帧率反映动画帧回调期间的视窗变化，受无头模式和调度影响。报告性能变化时附上系统、Node.js 版本、数据规模和测量范围。
 
 新增功能应带有覆盖失败和边界行为的测试。只使用合成日志、标识和路径。不要上传用户会话、私有工具参数、缓存数据库或真实工作台截图。发现敏感字段泄漏时，用虚构值说明受影响的输入、展示位置和检索方式。
 
@@ -97,7 +105,7 @@ $cli = Get-Item ./.local/packages/agent-insights-cli-*.tgz
 npm install --ignore-scripts --no-fund --no-audit --prefix ../ainsights-test $cli.FullName
 node scripts/verify-install.mjs ../ainsights-test
 $env:AGENT_INSIGHTS_PACK_DIR = (Resolve-Path ./.local/packages).Path
-node --import tsx --test tests/installation/m7-install.test.ts
+node --import tsx --test tests/installation/install.test.ts
 ```
 
 最后一项测试在独立临时目录安装本次打包的 CLI、SDK 和测试工具，装入脚手架插件与日语包并在浏览器中检查实际回放。它依赖上一步构建的归档，需在 `pnpm test` 之外单独执行。上述本地命令不发布任何包。

@@ -1,4 +1,4 @@
-import { redactSecrets, redactValues, type IEntity, type IField, type IInspector } from "@agent-insights/sdk";
+import { redactSecrets, redactValues, type IDecodedEntity, type IField, type IInspector } from "@agent-insights/sdk";
 import { localized, type translations, phrase, phrases, tally } from "./translations.js";
 
 /**
@@ -146,7 +146,7 @@ function taskStatus(attachment: any) {
 }
 
 /** 附件可展示的简短说明与独立写入证据的事实 */
-interface IAttachmentActivity extends Pick<IEntity, "previewMessages"> {
+interface IAttachmentActivity extends Pick<IDecodedEntity, "previewMessages"> {
 	/** 附件的展示用途 */
 	displayName: string;
 
@@ -366,7 +366,7 @@ function taskActivity(name: string, input: any) {
  * @param name 工具原名，如 `Read` 或 `Agent`
  * @param input 当前调用的参数
  */
-export function toolActivity(name: string, input: any): Record<string, unknown> & Pick<IEntity, "previewMessages"> {
+export function toolActivity(name: string, input: any): Record<string, unknown> & Pick<IDecodedEntity, "previewMessages"> {
 	const path = string(input?.file_path);
 	switch (name) {
 		case "Read": {

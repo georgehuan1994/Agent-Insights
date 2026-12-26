@@ -15,4 +15,4 @@ pnpm dev plugin dev ./examples/my-agent --bind archive=./examples/my-agent/archi
 
 每条日志是一行 JSON，包含一组 `tasks`。同一行中不同任务用 JSON 指针区分。仅首行包含目录标题。第二根没有授权时，默认根仍可独立工作。远端 URI 只用于检索，全程无需访问远端资源。
 
-如需在独立目录中接入，使用配套 CLI 创建项目。生成器会根据所选 ID 替换动作名及[日语补译包](ja.json)的组件名。参阅[插件开发教材](../../docs/architecture/plugin-development.md)和[独立安装测试](../../tests/installation/m7-install.test.ts)。
+如需在独立目录中接入，使用配套 CLI 创建项目。生成器会根据所选 ID 替换动作名及[日语补译包](ja.json)的组件名。参阅[插件开发教材](../../docs/architecture/plugin-development.md)和[独立安装测试](../../tests/installation/install.test.ts)。

@@ -18,9 +18,9 @@ import { Browser } from "./events.tsx";
 import { Commands, Library, Plugins, useDirectory } from "./library.tsx";
 import { ManagementDialog } from "./management.tsx";
 import { SettingsMenu, Workspace } from "./workspace.tsx";
-import type { IContributions } from "@agent-insights/sdk";
+import type { IDecodedContributions } from "@agent-insights/sdk";
 
-const standard = { version: 2, left: 0, right: 0, height: 0, inspect: true, light: false, collapsed: false };
+const standard = { left: 0, right: 0, height: 0, inspect: true, light: false, collapsed: false };
 /** 按像素保存手动调整的尺寸，宽度或高度为零时使用对应面板的默认比例 */
 type TLayout = typeof standard;
 /** 会话目录和插件管理共用一个可调宽度的左侧面板 */
@@ -126,7 +126,7 @@ function Analysis({ data, layout, patch, expanded, setExpanded, extensions, shor
 	setExpanded: (value: boolean) => void;
 
 	/** 插件提供的列和轨道 */
-	extensions?: IContributions;
+	extensions?: IDecodedContributions;
 
 	/** 转交独立时间轴中触发的全局快捷键 */
 	shortcut: (key: string) => void;
@@ -205,16 +205,11 @@ function App() {
 	const language = useLanguageVersion();
 	const state = useApp();
 	const { at, catalog, busy, error, data, drawer, large, modal, management, settings, notice, checkError, summaryError } = state;
+
+	// 只恢复工作台认可的布局字段，尺寸缺省时按面板比例计算
 	const [layout, setLayout] = useState(() => {
-		// 旧版会自动写入两栏的默认像素值，只在首次迁移时将它们换成随窗口变化的比例
-		const previous = pref("layout", standard);
-		const saved = { ...standard, ...previous };
-		if (!previous.version) {
-			if (saved.left === 240) saved.left = standard.left;
-			if (saved.right === 360) saved.right = standard.right;
-		}
-		if("pinned" in saved) delete saved.pinned;
-		return saved;
+		const { left, right, height, inspect, light, collapsed } = { ...standard, ...pref("layout", standard) };
+		return { left, right, height, inspect, light, collapsed };
 	});
 
 	// 桌面初次显示会话目录，窄屏抽屉的切换不覆盖本页的桌面选择

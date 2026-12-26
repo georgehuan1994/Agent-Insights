@@ -1,5 +1,5 @@
 import { message, pluginMessage, tr, number, protectedText } from "../../packages/i18n/index.ts";
-import type { IContributions, ILocalizedMessage } from "@agent-insights/sdk";
+import type { IDecodedContributions, ILocalizedMessage } from "@agent-insights/sdk";
 import type { IPluginInfo, ISessionRow } from "../../packages/engine/protocol.ts";
 import { catalog } from "./catalog.ts";
 
@@ -48,7 +48,7 @@ export function sourceError(code: string, args?: Record<string, string | number>
 		case "contract.relationTarget":
 			return tr("web.missingRelationTarget", "关联的活动或文件不存在", "The related activity or file does not exist.");
 		case "plugin.apiVersion":
-			return tr("web.unsupportedPluginApi", "请使用新版 SDK 重新构建并安装 API 2 插件", "Rebuild with the current SDK and reinstall the API 2 plugin.");
+			return tr("web.unsupportedPluginApi", "插件协议不受支持，请使用当前 SDK 重新构建并安装插件", "Unsupported plugin API. Rebuild with the current SDK and reinstall the plugin.");
 		case "message.duplicatePrimary":
 			return tr("web.duplicatePrimary", "同一活动包含多个主结果", "An activity has multiple primary results.");
 	}
@@ -128,7 +128,7 @@ export function sessionNotice(row: ISessionRow, plugins: IPluginInfo[]) {
  * @param plugin 当前插件的公开元数据
  * @returns 仅替换展示标题的声明副本，不覆盖目录中的原始字段
  */
-export function localizedContributions(plugin?: IPluginInfo): IContributions | undefined {
+export function localizedContributions(plugin?: IPluginInfo): IDecodedContributions | undefined {
 	if (!plugin?.contributes) return;
 	const { contributes } = plugin;
 

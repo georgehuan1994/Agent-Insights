@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { validatePluginV2, type IEntity, type IMeasurement } from "@agent-insights/sdk";
-import { emptyTrace, merge, validateSessions, validateTrace } from "./contract.js";
+import { validatePlugin, type IDecodedEntity, type IDecodedMeasurement } from "@agent-insights/sdk";
+import { emptyTrace, merge, validateDecodedSessions, validateTrace } from "./contract.js";
 import { identity, IndexStore, publish, readings, safe } from "./index-store.js";
 import { visibleRecord } from "./redact.js";
 import { changed, context, editorLocation, ReadBoundary, type TStamps } from "./resources.js";
@@ -24,12 +24,12 @@ function directory(t: TestContext) {
  * 生成无真实会话内容的合成活动
  * @param sequence 零基活动序号
  */
-function event(sequence: number): IEntity {
+function event(sequence: number): IDecodedEntity {
 	return { id: "id" + sequence, type: "event", kind: "message.user", title: "用户", sequence, evidence: [] };
 }
 
 test("目录入口摘要偶然匹配凭据格式时仍按原值定位，与普通入口使用相同编码", () => {
-	// 第 357 个合成目录的 Base64URL 摘要中部恰好包含凭据前缀，旧版会将整个键替换为遮盖提示
+	// 第 357 个合成目录的 Base64URL 摘要中部恰好包含凭据前缀，核对键值不会被整体遮盖
 	const special = entryKey("claude", "/workspace/fixtures/357", "demo", "primary");
 	assert.match(special, /^[\w-]{43}$/);
 	assert.equal(safe(special), special);
@@ -66,10 +66,10 @@ test("允许跨批次前向引用，发布前拒绝重复键、断开的边以�
 	assert.throws(() => validateTrace(t), /位置/);
 	merge(t, { entities: [event(2)] });
 	assert.throws(() => validateTrace(t), /重复/);
-	assert.throws(() => validateSessions([{ id: "root", title: "测试", entries: [], preferred: "missing" }]), /目录/);
+	assert.throws(() => validateDecodedSessions([{ id: "root", title: "测试", entries: [], preferred: "missing" }]), /目录/);
 
-	// 运行时和 SDK 入口均拒绝旧协议，贡献项的约束由 API 2 契约测试覆盖
-	assert.throws(() => validatePluginV2({ apiVersion: 1 }), { code: "plugin.apiVersion" });
+	// 运行时和 SDK 入口均拒绝旧协议，贡献项的约束由插件契约测试覆盖
+	assert.throws(() => validatePlugin({ apiVersion: 1 }), { code: "plugin.apiVersion" });
 });
 
 test("活跃日志允许完整前缀之后的追加，覆盖前文或替换文件时拒绝发布", async t => {
@@ -120,7 +120,7 @@ test("资源边界、缺失文件、字节偏移和取消信号", async t => {
 });
 
 test("计量按口径、作用域和去重键隔离，展示先后使用最后一次更新时间", () => {
-	const m: IMeasurement = { metric: "output", subject: "id1", value: 23, mode: "delta", unit: "token", scope: "parent", deduplicationKey: "same" };
+	const m: IDecodedMeasurement = { metric: "output", subject: "id1", value: 23, mode: "delta", unit: "token", scope: "parent", deduplicationKey: "same" };
 	const values = readings([m, { ...m, scope: "child", value: 11 }, { ...m, value: 36 }, { ...m, mode: "gauge", value: 110 }]);
 	assert.deepEqual(values.map(v => v.value), [11, 36, 110]);
 	const key = { namespace: "demo.item", scope: "a/b", value: "c" };
@@ -333,7 +333,7 @@ test("相同对象重建索引可恢复定位，投影升级或来源替换会�
 	 * 在不同快照中使用相同 ID 和序号，模拟定位链接跨快照恢复
 	 * @param name 独立的测试数据库文件名
 	 * @param body 当前可见的历史内容
-	 * @param explanation 可选的解析说明，旧版投影省略
+	 * @param explanation 可选的解析说明，没有说明时省略
 	 */
 	async function anchor(name: string, body: string, explanation?: string) {
 		const file = join(root, name);

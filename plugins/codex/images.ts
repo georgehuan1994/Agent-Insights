@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { IEvidenceRef, IPluginContext } from "@agent-insights/sdk";
+import type { IDecodedEvidenceRef, IDecoderContext } from "@agent-insights/sdk";
 import { string } from "./catalog.js";
 
 /**
@@ -46,7 +46,7 @@ function embedded(block: any) {
  * @param ref 实际保存该块的物理行
  * @param block 原始内容块，缺省表示只有图片标记
  */
-export function registerImage(ctx: IPluginContext, id: string, ref: IEvidenceRef, block: any) {
+export function registerImage(ctx: IDecoderContext, id: string, ref: IDecodedEvidenceRef, block: any) {
 	if (!ctx.image || !visibleSource(block)) return;
 
 	// 优先使用内嵌原图，仅专用附件路径和生成结果的保存位置允许作为本机来源
@@ -59,7 +59,7 @@ export function registerImage(ctx: IPluginContext, id: string, ref: IEvidenceRef
 }
 
 /** 只在相邻两条消息配对期间保留的原始行定位及按展示顺序排列的图片块 */
-export type TMessageImages = [ref: IEvidenceRef, blocks: any[]];
+export type TMessageImages = [ref: IDecodedEvidenceRef, blocks: any[]];
 
 /**
  * 核验过的双写逐张优先选择模型内嵌图，其次使用客户端的结构化附件路径
@@ -68,7 +68,7 @@ export type TMessageImages = [ref: IEvidenceRef, blocks: any[]];
  * @param model 模型侧内容及其证据
  * @param client 配对成功时的客户端内容及其证据
  */
-export function registerMessageImages(ctx: IPluginContext, id: string, model: TMessageImages, client?: TMessageImages) {
+export function registerMessageImages(ctx: IDecoderContext, id: string, model: TMessageImages, client?: TMessageImages) {
 	for (const [index, block] of model[1].entries()) {
 		if (client && !embedded(block)) registerImage(ctx, id, client[0], client[1][index]);
 		else registerImage(ctx, id, model[0], block);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { redactSecrets, type IEntity, type ITraceBatch } from "@agent-insights/sdk";
+import { redactSecrets, type IDecodedEntity, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import { string } from "./catalog.js";
 import { messageParts } from "./context.js";
 import { visibleSource } from "./images.js";
@@ -10,7 +10,7 @@ const redactionMarker = "〔内容已遮盖〕";
 /** 当前物理历史内的一组压缩记录，通知按原生条目标识归组 */
 interface IGroup {
 	/** 当前执行流内的检查点、开始和完成记录 */
-	rows: IEntity[];
+	rows: IDecodedEntity[];
 
 	/** 能核实的轮次标识，缺少时仅使用明确的原生键关联 */
 	turn?: string;
@@ -49,7 +49,7 @@ export interface IRetained {
  * @param payload 原生 compacted 载荷
  * @returns 需要进一步核对原活动的候选，缺省表示没有保留清单
  */
-export function checkpoint(entity: IEntity, payload: any): IRetained[] | undefined {
+export function checkpoint(entity: IDecodedEntity, payload: any): IRetained[] | undefined {
 	const attrs = entity.attributes!;
 	const history = payload.replacement_history;
 	const raw = string(payload.message);
@@ -93,9 +93,9 @@ export function checkpoint(entity: IEntity, payload: any): IRetained[] | undefin
  * @param retained 检查点对应的保留项，按替代历史原序排列
  * @param originals 原活动遮盖前的临时指纹
  */
-function linkMessages(trace: Required<ITraceBatch>, retained: Map<IEntity, IRetained[]>, originals: WeakMap<IEntity, string>) {
+function linkMessages(trace: Required<IDecodedTraceBatch>, retained: Map<IDecodedEntity, IRetained[]>, originals: WeakMap<IDecodedEntity, string>) {
 	if (!retained.size) return;
-	const messages = new Map<string, IEntity | null>();
+	const messages = new Map<string, IDecodedEntity | null>();
 	for (const row of trace.entities) {
 		const items = retained.get(row);
 		if (!items) {
@@ -133,7 +133,7 @@ function linkMessages(trace: Required<ITraceBatch>, retained: Map<IEntity, IReta
  * @param trace 当前执行流的完整活动及关系
  * @param group 已通过原生键或明确检查点序列核实的同一次压缩
  */
-function merge(trace: Required<ITraceBatch>, group: IGroup) {
+function merge(trace: Required<IDecodedTraceBatch>, group: IGroup) {
 	const rows = group.rows;
 	const checkpoint = rows.find(row => row.attributes?.compactionStage === "checkpoint");
 	const begun = rows.find(row => row.attributes?.compactionStage === "started");
@@ -180,7 +180,7 @@ function merge(trace: Required<ITraceBatch>, group: IGroup) {
  * @param group 按原生标识找到的候选组
  * @param row 当前通知或检查点
  */
-function compatible(group: IGroup, row: IEntity) {
+function compatible(group: IGroup, row: IDecodedEntity) {
 	const attrs = row.attributes!;
 	return group.rows.every(entry => {
 		const prior = entry.attributes!;
@@ -196,13 +196,13 @@ function compatible(group: IGroup, row: IEntity) {
  * @param originals 原活动遮盖前的临时指纹，核实后随本次解析释放
  * @param excludedEstimates 已确认或无法排除是压缩调用的模型活动
  */
-export function resolveCompactions(trace: Required<ITraceBatch>, retained: Map<IEntity, IRetained[]>, originals: WeakMap<IEntity, string>,
-	excludedEstimates: Set<IEntity>) {
+export function resolveCompactions(trace: Required<IDecodedTraceBatch>, retained: Map<IDecodedEntity, IRetained[]>, originals: WeakMap<IDecodedEntity, string>,
+	excludedEstimates: Set<IDecodedEntity>) {
 	linkMessages(trace, retained, originals);
 	const groups = new Set<IGroup>();
 	const byItem = new Map<string, IGroup>();
 	const byResponse = new Map<string, IGroup>();
-	const latest = new Map<string, IEntity>();
+	const latest = new Map<string, IDecodedEntity>();
 	const pending = new Map<string, IGroup>();
 	const open = new Map<string, Set<IGroup>>();
 	for (const row of trace.entities) {

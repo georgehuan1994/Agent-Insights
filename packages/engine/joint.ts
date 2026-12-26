@@ -1,5 +1,5 @@
 import { ContractError, type IKeyReference, type ILink, type TFact, type TRef } from "@agent-insights/sdk";
-import { linkGraph, nativeIdentity, type IIdentityGraph } from "./identity-v3.js";
+import { linkGraph, nativeIdentity, type IIdentityGraph } from "./identity.js";
 import { project, type IProjection } from "./projection.js";
 import type { TStagedTrace } from "./staging.js";
 

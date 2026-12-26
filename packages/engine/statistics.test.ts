@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { IEntityV2, ILink, IMeasurementV2, ITime, TFact, TFactOf, TRef } from "@agent-insights/sdk";
+import type { IEntity, ILink, IMeasurement, ITime, TFact, TFactOf, TRef } from "@agent-insights/sdk";
 import { project } from "./projection.js";
 import type { TStagedTrace } from "./staging.js";
 import { factTime, statistics } from "./statistics.js";
@@ -10,7 +10,7 @@ import { factTime, statistics } from "./statistics.js";
  * @param entities 原始活动，不预置任何规范身份或归属
  * @param relations 已核对端点的关系
  */
-function trace(entities: IEntityV2[], relations: ILink[] = []): TStagedTrace {
+function trace(entities: IEntity[], relations: ILink[] = []): TStagedTrace {
 	return {
 		actors: [...new Set(entities.flatMap(row => row.actor ?? []))].map(id => ({ id, name: id })),
 		entities: entities.map((row, sequence) => ({ ...row, sequence })), relations,
@@ -23,7 +23,7 @@ function trace(entities: IEntityV2[], relations: ILink[] = []): TStagedTrace {
  * @param id 局部实体 ID
  * @param facts 该记录同时提供的各类事实
  */
-function entity(id: string, ...facts: TFact[]): IEntityV2 {
+function entity(id: string, ...facts: TFact[]): IEntity {
 	return {
 		id, facts, actor: "main", kind: "event", type: "event", sequence: 0,
 		scope: { stream: "main", segment: "segment", history: "current" },
@@ -84,7 +84,7 @@ function run(id: string, start: number, end: number): TFactOf<"execution"> {
 		result: { outcome: "success" }, evidence: [0] };
 }
 
-test("M2 G06 · 启动和轮询共用操作，进程失败与最后一次查询成功分别计数", () => {
+test("启动和轮询共用操作，进程失败与最后一次查询成功分别计数", () => {
 	const job = { ...run("job", 2, 23), result: { outcome: "failed" as const } };
 	const sample = trace([entity("execution", job)], [link("executes", "job", "i0"), link("reports", "r3", "job")]);
 	for (let i = 0; i < 4; i++) {
@@ -114,7 +114,7 @@ test("M2 G06 · 启动和轮询共用操作，进程失败与最后一次查询�
 	assert.deepEqual([more.operations.total, more.facts.invocation, more.facts.execution], [2, 5, 1]);
 });
 
-test("M2 G07 · 重试按已确认后继身份计数，异种尝试不共用成功率分母", () => {
+test("重试按已确认后继身份计数，异种尝试不共用成功率分母", () => {
 	const first = { ...run("first", 1, 2), result: { outcome: "failed" as const } };
 	const sample = trace([
 		entity("parent", request("submit"), first, run("second", 3, 4)),
@@ -134,7 +134,7 @@ test("M2 G07 · 重试按已确认后继身份计数，异种尝试不共用成�
 	assert.deepEqual([one.facts.invocation, one.facts.execution, one.retries.execution], [1, 2, 1]);
 });
 
-test("M2 G08、G10 · 模型回执和宿主观察不提供执行数，联合后各来源仍可单选", () => {
+test("模型回执和宿主观察不提供执行数，联合后各来源仍可单选", () => {
 	const sample = trace([
 		entity("plan", { role: "proposal", id: "p", modelResponse: "observable", evidence: [0] }),
 		entity("model", { ...receipt("r"), channel: "model" }),
@@ -160,7 +160,7 @@ test("M2 G08、G10 · 模型回执和宿主观察不提供执行数，联合后�
 	assert.deepEqual(statistics(projection, { sources: ["host"] }).facts, local.facts);
 });
 
-test("M2 G09 · 过滤不重新确认冲突身份，也不把两条候选计入成功率", () => {
+test("过滤不重新确认冲突身份，也不把两条候选计入成功率", () => {
 	const identity = { namespace: "demo.job", scope: "task", value: "native" };
 	const sample = trace([entity("a", { ...run("one", 0, 2), identity }), entity("b", { ...run("two", 3, 5), identity })]);
 	const result = statistics(project(sample), { window: { clock: "unix", start: 0, end: 3 } });
@@ -170,7 +170,7 @@ test("M2 G09 · 过滤不重新确认冲突身份，也不把两条候选计入�
 	assert.equal(result.metrics.find(row => row.unit === "execution")!.coverage, "conflict");
 });
 
-test("M2 G11 · 有效前缀、子代理、回退和继承按原始归属筛选，再按可证实身份去重", () => {
+test("有效前缀、子代理、回退和继承按原始归属筛选，再按可证实身份去重", () => {
 	const sample = trace([], [link("delegates", "new", { type: "actor", id: "child" })]);
 	sample.artifacts.push({ id: "file", path: "demo.txt" });
 	for (const [id, history, origin] of [
@@ -203,7 +203,7 @@ test("M2 G11 · 有效前缀、子代理、回退和继承按原始归属筛选�
 	assert.deepEqual([union.facts.invocation, union.measurements[0]?.sum], [4, 4]);
 });
 
-test("M2 G12 · 发言按协议归并，实体与相同文本保持独立", () => {
+test("发言按协议归并，实体与相同文本保持独立", () => {
 	const rows = ["first", "mirror", "again", "other"].map(id => ({
 		...entity(id), message: { speaker: "user", stage: "unknown" } as const, text: "same",
 	}));
@@ -213,7 +213,7 @@ test("M2 G12 · 发言按协议归并，实体与相同文本保持独立", () =
 	assert.equal(result.operations.total, 0);
 });
 
-test("M2 G11 · 仅选继承副本时不把另一段的目标和上报值混入选中记录", () => {
+test("仅选继承副本时不把另一段的目标和上报值混入选中记录", () => {
 	const original = request("original");
 	original.action = { kind: "file.read", targets: [{ kind: "file", value: "original.txt", basis: "argument" }] };
 	original.reported = [{ unit: "ms", ms: 10, value: 10, source: "runtime" }];
@@ -229,7 +229,7 @@ test("M2 G11 · 仅选继承副本时不把另一段的目标和上报值混入�
 	assert.deepEqual([union.facts.invocation, union.files.targets.length, union.durations.length], [1, 1, 1]);
 });
 
-test("M2 G11 · 子树保留已派发的独立发言、读数和物化修订，排除未确证的委派", () => {
+test("子树保留已派发的独立发言、读数和物化修订，排除未确证的委派", () => {
 	const child = { ...entity("child"), actor: "delegate", message: { speaker: "assistant", stage: "unknown" } as const };
 	const other = { ...child, id: "sibling", actor: "other" };
 	const sample = trace([
@@ -250,7 +250,7 @@ test("M2 G11 · 子树保留已派发的独立发言、读数和物化修订，�
 	assert.equal(stats.files.revisions[0]?.id, "rev");
 });
 
-test("M2 G13 · 三种耗时保留各自主体和原始精度，执行工时与并集独立裁剪", () => {
+test("三种耗时保留各自主体和原始精度，执行工时与并集独立裁剪", () => {
 	const sample = trace([
 		entity("a", { ...request("call"), reported: [
 			{ value: 11.107, unit: "s", source: "tool", ms: 11_107 },
@@ -282,7 +282,7 @@ test("M2 G13 · 三种耗时保留各自主体和原始精度，执行工时与�
 	assert.throws(() => statistics(projection, { window: { start: 10, end: 0, clock: "unix" } }), { code: "statistics.window" });
 });
 
-test("M2 G14、G15 · 目标、拒绝、实际访问与修订各自保存范围及依据", () => {
+test("目标、拒绝、实际访问与修订各自保存范围及依据", () => {
 	const patch = request("patch");
 	patch.action = { kind: "file.edit", targets: ["one", "two", "three"].map(value => ({ kind: "file", value, basis: "argument" })) };
 	const sample = trace([
@@ -316,7 +316,7 @@ test("M2 G14、G15 · 目标、拒绝、实际访问与修订各自保存范围�
 	assert.deepEqual(files.revisions.filter(row => row.active === false).flatMap(row => row.operations), [projection.owners.get("patch")]);
 });
 
-test("M2 G17 · 按提交点计算终回执覆盖率，窗外结果与完整响应时间仍有效", () => {
+test("按提交点计算终回执覆盖率，窗外结果与完整响应时间仍有效", () => {
 	const sample = trace([
 		entity("a", request("first", 0), receipt("outside", 10)),
 		entity("b", request("second", 1), { ...receipt("inside", 9), finalForRequest: false, stage: "progress" }),
@@ -337,7 +337,7 @@ test("M2 G17 · 按提交点计算终回执覆盖率，窗外结果与完整响�
 	assert.equal(statistics(projection).requestCoverage.value, 0.5);
 });
 
-test("M2 G03、G04 · 终态冲突、启动前拒绝与取消均排除在成功率之外", () => {
+test("终态冲突、启动前拒绝与取消均排除在成功率之外", () => {
 	const sample = trace([
 		entity("conflict", request("i"), receipt("a"), { ...receipt("b"), result: { outcome: "failed" } }),
 		entity("other", { ...request("no"), decision: "denied" }, { ...request("cancel"), decision: "cancelled" }),
@@ -367,12 +367,12 @@ test("M2 G03、G04 · 终态冲突、启动前拒绝与取消均排除在成功�
  * @param value 合成数值
  * @param sourceOrder 可靠的原生顺序，省略时不得参与末值判定
  */
-function reading(id: string, mode: IMeasurementV2["mode"], value: number, sourceOrder?: number): IMeasurementV2 {
+function reading(id: string, mode: IMeasurement["mode"], value: number, sourceOrder?: number): IMeasurement {
 	return { id, subject: "usage", metric: "tokens", scope: "run", unit: "token", mode, value,
 		...(sourceOrder !== undefined && { sourceOrder }) };
 }
 
-test("M2 G18 · 先按来源更正，再按原始顺序拆分重置段，打乱批次和重放不影响结果", () => {
+test("先按来源更正，再按原始顺序拆分重置段，打乱批次和重放不影响结果", () => {
 	const sample = trace([entity("usage"), entity("other")]);
 	sample.measurements = [
 		{ ...reading("first", "delta", 5, 1), deduplicationKey: "reading" },
@@ -400,7 +400,7 @@ test("M2 G18 · 先按来源更正，再按原始顺序拆分重置段，打乱�
 	assert.equal(groups.find(row => row.mode === "estimate")?.sum, undefined);
 });
 
-test("M2 G18 · 同键无序冲突单列，时间窗不得使旧更正复活", () => {
+test("同键无序冲突单列，时间窗不得使旧更正复活", () => {
 	const sample = trace([entity("usage")]);
 	sample.measurements = [
 		{ ...reading("a", "delta", 3), deduplicationKey: "same" },

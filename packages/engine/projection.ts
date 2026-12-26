@@ -1,7 +1,7 @@
-import { ContractError, type IEntityV2, type IOperation, type IRequestResolution,
+import { ContractError, type IEntity, type IOperation, type IRequestResolution,
 	type ITime, type TFact, type TRef, type TResolution } from "@agent-insights/sdk";
 import type { TStagedTrace } from "./staging.js";
-import { resolveIdentity, type IIdentityGraph } from "./identity-v3.js";
+import { resolveIdentity, type IIdentityGraph } from "./identity.js";
 
 export type { IRequestResolution } from "@agent-insights/sdk";
 
@@ -20,7 +20,7 @@ export interface IProjection {
 	owners: Map<string, string>;
 
 	/** 每个原始事实 ID 对应的证据实体 */
-	entities: Map<string, IEntityV2>;
+	entities: Map<string, IEntity>;
 
 	/** 规范请求或提议 ID 对应的独立响应 */
 	requests: Map<string, IRequestResolution>;
@@ -187,7 +187,7 @@ function membership(graph: IIdentityGraph) {
  * @param a 第一个规范事实 ID
  * @param b 第二个规范事实 ID
  */
-function order(entities: Map<string, IEntityV2>, a: string, b: string) {
+function order(entities: Map<string, IEntity>, a: string, b: string) {
 	return entities.get(a)!.sequence - entities.get(b)!.sequence || (a < b ? -1 : a > b ? 1 : 0);
 }
 
@@ -253,7 +253,7 @@ function hierarchy(projection: IProjection, byId: Map<string, IOperation>) {
  */
 export function project(trace: TStagedTrace, sources = new Map<string, string>(), graph = resolveIdentity(trace)): IProjection {
 	const { anchors, candidates, replies } = membership(graph);
-	const entities = new Map<string, IEntityV2>();
+	const entities = new Map<string, IEntity>();
 	for (const row of trace.entities) for (const fact of row.facts ?? []) entities.set(fact.id, row);
 	const owners = new Map<string, string>();
 	const requests = new Map<string, IRequestResolution>();

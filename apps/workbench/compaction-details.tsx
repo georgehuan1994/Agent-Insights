@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { IEntity } from "@agent-insights/sdk";
+import type { IDecodedEntity } from "@agent-insights/sdk";
 import type { ICompactionInfo, IRetainedMessage, IRetainedPage } from "../../packages/engine/compaction.ts";
 import { number, tr } from "./i18n.ts";
 import { w, type TKey } from "./messages.ts";
@@ -28,7 +28,7 @@ const roles = new Map<string, TKey>([
  * 只把明确的生命周期事件标为起止时间，检查点和单独的耗时不反推起点
  * @param entity 当前压缩活动
  */
-function compactionTiming(entity: IEntity) {
+function compactionTiming(entity: IDecodedEntity) {
 	const stage = entity.attributes?.compactionStage;
 	const { start, end, clock } = entity;
 	const interval = stage === "interval" && start !== undefined && end !== undefined && end >= start;
@@ -128,7 +128,7 @@ export function CompactionDetails({ snapshot, entity, info, actor }: {
 	snapshot: string;
 
 	/** 含已遮盖摘要的压缩活动 */
-	entity: IEntity;
+	entity: IDecodedEntity;
 
 	/** 摘要可见性和保留条数 */
 	info: ICompactionInfo;

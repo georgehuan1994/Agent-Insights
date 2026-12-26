@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { IEntityV2, IMeasurementV2 } from "@agent-insights/sdk";
+import type { IEntity, IMeasurement } from "@agent-insights/sdk";
 import { IndexStore } from "../packages/engine/index-store.js";
-import { publishV2 } from "../packages/engine/snapshot-v2.js";
+import { publishSnapshot } from "../packages/engine/snapshot.js";
 import { TraceStage } from "../packages/engine/staging.js";
 import { workbenchQuery } from "../packages/engine/workbench-query.js";
-import { inline } from "./fixtures/m1/plugins.js";
+import { inline } from "./fixtures/plugins.js";
 
 /**
  * 发布与正式会话相同的只读索引，所有测试共用一对主助手和子代理
@@ -16,7 +16,7 @@ import { inline } from "./fixtures/m1/plugins.js";
  * @param entities 已分配顺序位置的活动
  * @param measurements 带原始计量身份的报告
  */
-function publish(t: TestContext, entities: IEntityV2[], measurements: IMeasurementV2[]) {
+function publish(t: TestContext, entities: IEntity[], measurements: IMeasurement[]) {
 	const stage = new TraceStage(inline, t.signal);
 	stage.append({ actors: [{ id: "main", name: "main" }, { id: "child", name: "child", role: "subagent" }], entities, measurements });
 	const dir = mkdtempSync(join(tmpdir(), "ainsights-usage-"));
@@ -26,7 +26,7 @@ function publish(t: TestContext, entities: IEntityV2[], measurements: IMeasureme
 		store?.close();
 		rmSync(dir, { recursive: true, force: true });
 	});
-	publishV2(path, "version", inline, stage.finish(), []);
+	publishSnapshot(path, "version", inline, stage.finish(), []);
 	store = new IndexStore(path);
 	return store;
 }
@@ -37,7 +37,7 @@ function publish(t: TestContext, entities: IEntityV2[], measurements: IMeasureme
  * @param attrs 脱敏后可见的计量依据
  * @param actor 原始参与者
  */
-function model(sequence: number, attrs: Record<string, unknown> = {}, actor = "main"): IEntityV2 {
+function model(sequence: number, attrs: Record<string, unknown> = {}, actor = "main"): IEntity {
 	return { id: "e" + sequence, type: "event", kind: "model", label: { raw: "model" }, sequence, start: sequence,
 		scope: { stream: actor, segment: "log", history: "current" }, actor, attributes: attrs, evidence: [] };
 }
@@ -49,7 +49,7 @@ function model(sequence: number, attrs: Record<string, unknown> = {}, actor = "m
  * @param ms 来源测量时点，省略表示没有可靠时间
  * @param metric 指标标识
  */
-function reading(n: number, value: number, ms?: number, metric = "tokens.total"): IMeasurementV2 {
+function reading(n: number, value: number, ms?: number, metric = "tokens.total"): IMeasurement {
 	return { id: n + "/" + metric, subject: "e" + n, unit: "token", metric, scope: "log", value,
 		...(ms !== undefined && { at: { clock: "unix", ms } }),
 		mode: metric === "context.tokens" ? "gauge" : metric.startsWith("copilot.turn.") ? "cumulative" : "delta" };

@@ -65,7 +65,7 @@ test("语言包更新拒绝脚本和控制字符，失败后保留旧版，敏�
 });
 
 test("语言包可分别限制应用和插件版本，拒绝未知组件、空词典和畸形范围", () => {
-	const targets = { app: "^0.1.0", "plugin.my-agent": ">=2.0.0 <3", "plugin.example.v2": "*", "plugin.example": "*" };
+	const targets = { app: "^0.1.0", "plugin.my-agent": ">=2.0.0 <3", "plugin.example.reader": "*", "plugin.example": "*" };
 	assert.throws(() => validateLanguagePack({ ...french, targets: { app: "*" } }));
 	assert.deepEqual(validateLanguagePack({ ...french, targets }).targets, targets);
 	assert.throws(() => validateLanguagePack({ ...french, messages: {} }));

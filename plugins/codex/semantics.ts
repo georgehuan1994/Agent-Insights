@@ -1,4 +1,4 @@
-import type { IAction, ICorrelationKey, IEntity, IEntryPointV2, ILink, IResourceTarget, IScope, ITraceBatch, TFact, TFactOf, TSemanticMapper } from "@agent-insights/sdk";
+import type { IAction, ICorrelationKey, IDecodedEntity, IEntryPoint, ILink, IResourceTarget, IScope, IDecodedTraceBatch, TFact, TFactOf, TSemanticMapper } from "@agent-insights/sdk";
 import { string } from "./catalog.js";
 
 /** 在整段完成消歧后随其原始载体交付的产品语义 */
@@ -20,7 +20,7 @@ interface IRecord {
 }
 
 // 父段分批交付后即可释放，不跨入口共享调用键或进程句柄
-const records = new WeakMap<IEntity, IRecord>();
+const records = new WeakMap<IDecodedEntity, IRecord>();
 
 /**
  * 记录来源范围并保留执行条目自身的原始写入时间
@@ -29,7 +29,7 @@ const records = new WeakMap<IEntity, IRecord>();
  * @param time 记录时间，Unix 毫秒
  * @param delegated 是否位于已核验的子代理当前段
  */
-export function register(entity: IEntity, scope: IScope, time?: number, delegated = false) {
+export function register(entity: IDecodedEntity, scope: IScope, time?: number, delegated = false) {
 	records.set(entity, { scope, time, delegated, facts: [], links: [] });
 }
 
@@ -76,7 +76,7 @@ function patchTargets(input: string): IResourceTarget[] {
  * 保留结构化命令、脚本、授权理由和静态请求目标，通用命令语法由共享分析器处理
  * @param entity 原始调用实体
  */
-function invocation(entity: IEntity): TFactOf<"invocation"> {
+function invocation(entity: IDecodedEntity): TFactOf<"invocation"> {
 	const fields = entity.attributes!;
 	const input = fields.input as any;
 	const name = string(fields.nativeName);
@@ -134,7 +134,7 @@ function envelope(name: string | undefined, output: unknown) {
  * 生成可跨副本识别的原始物理行身份，原生调用或执行键可覆盖单行身份
  * @param entity 来源实体
  */
-function base(entity: IEntity) {
+function base(entity: IDecodedEntity) {
 	const { scope, time } = records.get(entity)!;
 	const identity: ICorrelationKey = { namespace: "codex.record", scope: scope.segment, value: String(entity.evidence[0]!.line) };
 	return { id: entity.id, identity, evidence: [0], at: clock(time) };
@@ -145,7 +145,7 @@ function base(entity: IEntity) {
  * @param entity 结果记录
  * @param request 本轮同协议唯一的请求，未匹配时拒绝套用特定退出封套
  */
-function receipt(entity: IEntity, request?: TFactOf<"invocation">) {
+function receipt(entity: IDecodedEntity, request?: TFactOf<"invocation">) {
 	const output = entity.attributes!.output;
 	const header = envelope(request?.action?.nativeName, output);
 	const exitCode = header?.code;
@@ -166,7 +166,7 @@ function receipt(entity: IEntity, request?: TFactOf<"invocation">) {
  * 仅根据执行通道的信息构造尝试，独立保留原始参数和上报耗时
  * @param entity 命令或外部工具的执行阶段
  */
-function execution(entity: IEntity): TFactOf<"execution"> {
+function execution(entity: IDecodedEntity): TFactOf<"execution"> {
 	const fields = entity.attributes!;
 	const command = entity.kind === "command";
 	const action: IAction = { kind: command ? "command.run" : fields.nativeName === "CollabAgentToolCall" ? "agent.delegate" : "tool.call",
@@ -211,7 +211,7 @@ function link(from: string, to: string, kind: string, basis: string): ILink {
  * @param record 写入事实与关联的本地容器
  * @param request 由直接调用键确认的提交
  */
-function effects(entity: IEntity, record: IRecord, request?: string) {
+function effects(entity: IDecodedEntity, record: IRecord, request?: string) {
 	if (entity.outcome !== "success" || entity.attributes?.lifecycle !== "item_completed") return;
 	for (const [path, change] of Object.entries<any>(entity.attributes.changes ?? {})) {
 		if (!path || !["add", "delete", "update"].includes(change?.type)) continue;
@@ -237,7 +237,7 @@ function effects(entity: IEntity, record: IRecord, request?: string) {
 }
 
 /** 同一作用域和原生键对应的全部声明，存在两个独立记录时不能选取第一个 */
-type TIndex = Map<string, IEntity | null>;
+type TIndex = Map<string, IDecodedEntity | null>;
 
 /**
  * 收齐候选并保留冲突，重复执行阶段允许使用同一执行 ID
@@ -245,7 +245,7 @@ type TIndex = Map<string, IEntity | null>;
  * @param key 作用域内的关联键
  * @param entity 原始记录
  */
-function unique(index: TIndex, key: string, entity: IEntity) {
+function unique(index: TIndex, key: string, entity: IDecodedEntity) {
 	const prior = index.get(key);
 	if (prior === undefined) index.set(key, entity);
 	else if (prior?.kind !== "command" || !prior.keys?.[0] || prior.keys[0].value !== entity.keys?.[0]?.value) index.set(key, null);
@@ -265,15 +265,15 @@ function handle(value: unknown) {
  * @param owners 通过同协议、同轮且唯一的调用键确认的结果归属
  * @param signal 入口的取消信号
  */
-export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEntity>, signal: AbortSignal) {
+export function prepare(trace: Required<IDecodedTraceBatch>, owners: Map<IDecodedEntity, IDecodedEntity>, signal: AbortSignal) {
 	const calls: TIndex = new Map();
 	const native: TIndex = new Map();
 	const itemTurns = new Map<string, string | null>();
 	const launches: TIndex = new Map();
 	const runs: TIndex = new Map();
 	const byCall: TIndex = new Map();
-	const requests = new Map<IEntity, TFactOf<"invocation">>();
-	const responses = new Map<IEntity, IEntity[]>();
+	const requests = new Map<IDecodedEntity, TFactOf<"invocation">>();
+	const responses = new Map<IDecodedEntity, IDecodedEntity[]>();
 
 	// 调用键按原始线程与轮次核验，命令项的独立 ID 永不替代调用键
 	for (const row of trace.entities) {
@@ -321,8 +321,8 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 	}
 
 	// 一个句柄在完整流内只能对应一个启动和至多一个进程身份，已关闭或重复的句柄不再归组
-	const active = new Map<string, IEntity>();
-	const pending = new Map<IEntity, string>();
+	const active = new Map<string, IDecodedEntity>();
+	const pending = new Map<IDecodedEntity, string>();
 	for (const row of trace.entities) {
 		signal.throwIfAborted();
 		const record = records.get(row)!;
@@ -398,7 +398,7 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
  * 按真实原始流交付结构化事实，消息与辅助记录保持独立的语义类别
  * @param _entry 所选物理日志入口，记录归属已在核验各物理段时确定
  */
-export function semantics(_entry: IEntryPointV2): TSemanticMapper {
+export function semantics(_entry: IEntryPoint): TSemanticMapper {
 	return (source, batch) => {
 		for (const [i, entity] of source.entities.entries()) {
 			const row = batch.entities[i]!;

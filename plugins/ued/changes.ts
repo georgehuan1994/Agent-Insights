@@ -1,6 +1,6 @@
 import { localized } from "./translations.js";
 import { createHash } from "node:crypto";
-import { redactSecrets, type IEntity, type IPluginContext, type IResource, type ITraceBatch } from "@agent-insights/sdk";
+import { redactSecrets, type IDecodedEntity, type IDecoderContext, type IResource, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import { fields, identifier, protectLine, type TFields } from "./payload.js";
 
 /**
@@ -15,7 +15,7 @@ function digest(key: string): string {
  * 列举可验证身份的会话变更索引，同一工作区以分片版本优先
  * @param ctx 只读资源服务
  */
-export async function indexes(ctx: IPluginContext): Promise<Map<string, IResource[]>> {
+export async function indexes(ctx: IDecoderContext): Promise<Map<string, IResource[]>> {
 	const paths = new Map<string, IResource>();
 	for (const suffix of ["*.json", "*/index.json"]) {
 		for await (const file of ctx.files.glob("session-changes/*/sessions/" + suffix)) {
@@ -79,7 +79,7 @@ export function patch(hunks: unknown): string | undefined {
  * @param path 索引路径
  * @param session 外层会话 ID
  */
-export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext, path: string, session: string): Promise<void> {
+export async function changes(trace: Required<IDecodedTraceBatch>, ctx: IDecoderContext, path: string, session: string): Promise<void> {
 	if (path.endsWith("/manifest.json")) {
 		trace.diagnostics.push({ ...localized("message", "fileManifestReferencesAMissingIndex"), evidence: [{ path, pointer: "/manifest/sessions" }] });
 		return;
@@ -91,7 +91,7 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 	}
 
 	// 按原始调用 ID 收集实时展示，历史重放不能作为文件修改的发起方
-	const tools = new Map<string, IEntity[]>();
+	const tools = new Map<string, IDecodedEntity[]>();
 	for (const entity of trace.entities) {
 		const key = identifier(entity.attributes?.toolCallId);
 		if (entity.kind === "tool" && entity.phase === "live" && key) tools.set(key, [...tools.get(key) ?? [], entity]);
@@ -111,7 +111,7 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 		// 旧版索引直接保存基线正文，只在文件证据中保留一次，避免复制到每个变更批次
 		const baselineText = !sharded && typeof file.baseline === "string" ? file.baseline : undefined;
 		const ref = { path, pointer: "/data/files/" + index, projected: true, ...protectLine(JSON.stringify({ ...attrs, baselineText })) };
-		const entity: IEntity = { id, type: "observation", kind: "file", title: attrs.path, sequence: trace.entities.length,
+		const entity: IDecodedEntity = { id, type: "observation", kind: "file", title: attrs.path, sequence: trace.entities.length,
 			attributes: attrs, evidence: [ref] };
 		trace.entities.push(entity);
 		trace.artifacts.push({ id, path: attrs.path });
@@ -146,7 +146,7 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 			const diff = original === undefined ? undefined : redactSecrets(original);
 			const evidence = [{ path: source, pointer: (sharded ? "/data" : ref.pointer) + "/batches/" + batchIndex,
 				projected: true, raw: JSON.stringify({ toolCallId: tool, patch: diff }), masked: original !== diff }];
-			const item: IEntity = { id: child, type: "observation", kind: "file", title: attrs.path + " · " + (batchIndex + 1),
+			const item: IDecodedEntity = { id: child, type: "observation", kind: "file", title: attrs.path + " · " + (batchIndex + 1),
 				sequence: trace.entities.length, attributes: { ...attrs, toolCallId: tool }, evidence };
 			trace.entities.push(item);
 			trace.relations.push({ from: id, to: child, kind: "contains", confidence: "confirmed" });

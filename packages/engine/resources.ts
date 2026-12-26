@@ -5,7 +5,7 @@ import { basename, isAbsolute, join, matchesGlob, relative, resolve, sep } from 
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { createZstdDecompress } from "node:zlib";
-import { ContractError, type IPluginContext, type IResource } from "@agent-insights/sdk";
+import { ContractError, type IDecoderContext, type IResource } from "@agent-insights/sdk";
 
 const maxSize = 256 * 1024 * 1024;
 const chunkSize = 128 * 1024;
@@ -341,7 +341,7 @@ async function* segments(file: string, version: string, signal: AbortSignal, bou
  * @param observer 按数据根登记插件实际读取的文本及未写完的日志
  */
 export function context(directory: string, versions: TStamps = new Map(), signal = new AbortController().signal,
-	boundary?: ReadBoundary, observer?: IReadObserver): IPluginContext {
+	boundary?: ReadBoundary, observer?: IReadObserver): IDecoderContext {
 	const root = realpathSync(directory);
 	let sequence = 0;
 

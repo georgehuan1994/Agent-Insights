@@ -1,6 +1,6 @@
 import { localized, localizePreview, phrase, translations } from "./translations.js";
 import { fileURLToPath } from "node:url";
-import type { IEntryPoint, IPluginContext, IResource, ISessionDescriptor, ITraceBatch } from "@agent-insights/sdk";
+import type { IDecodedEntryPoint, IDecoderContext, IResource, IDecodedSessionDescriptor, IDecodedTraceBatch } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { conversation, responseStatus, type TTrace } from "./conversation.js";
 import { edits, resource } from "./edits.js";
@@ -21,7 +21,7 @@ interface IWorkspace {
  * @param ctx VS Code 用户目录的只读服务
  * @param scope 窗口的相对存储路径，如 `workspaceStorage/demo`
  */
-async function workspaceName(ctx: IPluginContext, scope: string): Promise<string> {
+async function workspaceName(ctx: IDecoderContext, scope: string): Promise<string> {
 	if (scope === "globalStorage") return "空窗口";
 	try {
 		const data = await ctx.json(scope + "/workspace.json");
@@ -40,7 +40,7 @@ async function workspaceName(ctx: IPluginContext, scope: string): Promise<string
  * @param path 当前窗口的数据库，如 `workspaceStorage/demo/state.vscdb`
  * @returns 按会话标识索引的元数据，缺失或损坏时由文件预览补充
  */
-async function readIndex(ctx: IPluginContext, path: string): Promise<TRecordData> {
+async function readIndex(ctx: IDecoderContext, path: string): Promise<TRecordData> {
 	try {
 		const [row] = await ctx.sqlite.openReadonly(path, "SELECT value FROM ItemTable WHERE key = ?", ["chat.ChatSessionStore.index"]);
 		if (!row) return {};
@@ -57,7 +57,7 @@ async function readIndex(ctx: IPluginContext, path: string): Promise<TRecordData
  * 从会话正文枚举 VS Code 本地聊天，排除空白草稿和其他提供方的索引占位
  * @param ctx 当前数据根的只读服务
  */
-export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
+export async function* discoverLocal(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDescriptor> {
 	const spaces = new Map<string, IWorkspace>();
 	for (const root of ["workspaceStorage/*", "globalStorage"]) {
 		const folder = root === "globalStorage" ? "emptyWindowChatSessions" : "chatSessions";
@@ -127,7 +127,7 @@ export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessi
  * @param ctx 会话所在的 VS Code 用户目录服务
  * @param entry 目录发现时登记的工作台入口
  */
-export async function* openLocal(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
+export async function* openLocal(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGenerator<IDecodedTraceBatch> {
 	const path = await ctx.files.resolve(entry);
 	const { session, database, edit } = record(entry.data);
 	const log = new Replay(path, await ctx.files.text(path));

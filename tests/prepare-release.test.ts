@@ -23,7 +23,11 @@ test("包范围遵循运行依赖、随包资源和构建来源，忽略纯测�
 	assert.deepEqual(changed("packages/sdk/index.ts"), slugs);
 	assert.deepEqual(changed("packages/sdk/README.md"), ["sdk", "cli"]);
 	assert.deepEqual(changed("packages/engine/contract.ts"), ["testing", "cli"]);
-	assert.deepEqual(changed("packages/engine/identity-v3.ts"), ["testing", "cli"]);
+	assert.deepEqual(changed("packages/engine/identity.ts"), ["testing", "cli"]);
+
+	// 授权根读取依赖证据定位和图片解析，发布测试工具时需要同步包含这两处改动
+	assert.deepEqual(changed("packages/engine/evidence-pointer.ts"), ["testing", "cli"]);
+	assert.deepEqual(changed("packages/engine/images.ts"), ["testing", "cli"]);
 	assert.deepEqual(changed("packages/engine/projection.ts"), ["testing", "cli"]);
 	assert.deepEqual(changed("packages/testing/index.ts"), ["testing", "cli"]);
 	assert.deepEqual(changed("plugins/claude-code/index.ts"), ["plugin-claude-code", "cli"]);
@@ -37,7 +41,7 @@ test("包范围遵循运行依赖、随包资源和构建来源，忽略纯测�
 	assert.deepEqual(changed("README.md"), ["cli"]);
 	assert.deepEqual(changed("README.zh-CN.md"), ["cli"]);
 	assert.deepEqual(changed("market/ja.json"), ["cli"]);
-	for (const path of ["scripts/release.mjs", ".github/workflows/release.yml", "tests/web.browser.ts", "packages/sdk/index.test.ts"]) {
+	for (const path of ["scripts/release.mjs", ".github/workflows/release.yml", "tests/demo.browser.ts", "packages/sdk/plugin.test.ts"]) {
 		assert.deepEqual(changed(path), []);
 	}
 });

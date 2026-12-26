@@ -1,4 +1,4 @@
-import type { IEntity } from "@agent-insights/sdk";
+import type { IDecodedEntity } from "@agent-insights/sdk";
 import { number, tr } from "../../packages/i18n/index.ts";
 import { w } from "./messages.ts";
 
@@ -18,7 +18,7 @@ function reading(value: unknown, quality: unknown) {
  * 生成列表与检查器共用的压缩读数，只有可比的实测值才给出释放量和百分比
  * @param entity 所选压缩活动，可使用尚未加载正文的摘要行
  */
-export function compactionReadings(entity: Pick<IEntity, "attributes">) {
+export function compactionReadings(entity: Pick<IDecodedEntity, "attributes">) {
 	const { contextBefore: a, contextAfter: b, contextBeforeQuality: left, contextAfterQuality: right } = entity.attributes ?? {};
 	const before = reading(a, left), after = reading(b, right);
 	// 最近响应与占用分行解释，避免箭头暗示这是可以直接相减的两个窗口读数

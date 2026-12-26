@@ -1,4 +1,4 @@
-import type { IContributions, IMeasurement } from "@agent-insights/sdk";
+import type { IDecodedContributions, IDecodedMeasurement } from "@agent-insights/sdk";
 import type { IRow, IRowEndpoint, ITimelinePage } from "../../packages/engine/protocol.ts";
 import { timeMarks } from "../../packages/engine/timeline.ts";
 import { tr } from "./i18n.ts";
@@ -227,7 +227,7 @@ function promptEnds(data: TTimeline, axis: IAxis) {
  * @param m 按范围和口径去重后的读数
  * @param direction 模型调用的计量方向
  */
-function tokenCounter(m: IMeasurement, direction: TTokenMetric) {
+function tokenCounter(m: IDecodedMeasurement, direction: TTokenMetric) {
 	const key = "metric." + m.metric + "." + m.mode + "." + m.unit;
 	const input = direction === "input";
 	if (m.unit !== "token") return { key, title: w(direction) + " (" + m.unit + ")" };
@@ -249,7 +249,7 @@ function tokenCounter(m: IMeasurement, direction: TTokenMetric) {
  * @param axis 可比较的时间或顺序
  * @param extensions 会话来源声明的轨道
  */
-export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions) {
+export function tracks(data: TTimeline, axis: IAxis, extensions?: IDecodedContributions) {
 	const result = new Map<string, IFlameTrack>();
 	const sequence = axis.name === "sequence";
 	const ownerOf = dispatchOwners(data);
@@ -286,7 +286,7 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 	}
 
 	// 将扩展规则索引到类型，避免为每个事件遍历所有插件声明
-	const byKind = new Map<string, Array<NonNullable<IContributions["tracks"]>[number]>>();
+	const byKind = new Map<string, Array<NonNullable<IDecodedContributions["tracks"]>[number]>>();
 	const titles = new Map<string, string>();
 	for (const t of extensions?.tracks ?? []) {
 		if (t.type === "counter") {
@@ -395,7 +395,7 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IContributions
 	// 先对整个快照去重，再按时钟取可定位的增量，明确上报的零值同样可用
 	const samples = { input: new Map<string, IFlameEntry>(), output: new Map<string, IFlameEntry>() };
 	const inputScopes = new Map<string, string>();
-	const cache: IMeasurement[] = [];
+	const cache: IDecodedMeasurement[] = [];
 	for (const { item, values, title, rule } of summarize(data.info.measurements, extensions)) {
 		const direction = item.metric === "tokens.input" ? "input" : item.metric === "tokens.output" ? "output" : undefined;
 		const additive = item.mode === "delta" && item.unit === "token" && rule === "sum";

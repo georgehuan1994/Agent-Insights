@@ -3,28 +3,28 @@ import { existsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { setImmediate } from "node:timers/promises";
-import { ContractError, validatePluginV2, type IPluginV2 } from "@agent-insights/sdk";
+import { ContractError, validatePlugin, type IPlugin } from "@agent-insights/sdk";
 import type { IInstallation, IJob, IReport, IResult } from "../../packages/engine/process.js";
 import { withReadMetrics } from "../../packages/engine/resources.js";
 import { BuildBudget } from "../../packages/engine/budget.js";
 import { project } from "../../packages/engine/projection.js";
 import { safe } from "../../packages/engine/index-store.js";
 import { visibleRecord } from "../../packages/engine/redact.js";
-import { analyzeV2, discoverV2, ingestV2 } from "../../packages/engine/ingest.js";
-import { analysisV2, manifestV2, openSnapshotV2, publishV2, sessionV2 } from "../../packages/engine/snapshot-v2.js";
+import { analyzeSnapshot, discoverSessions, ingest } from "../../packages/engine/ingest.js";
+import { renderAnalysis, pluginManifest, openSnapshot, publishSnapshot, renderSession } from "../../packages/engine/snapshot.js";
 import { TraceStage, type TStagedTrace } from "../../packages/engine/staging.js";
 
 /**
  * 仅加载宿主指定的模块，重新核对安装身份
  * @param config 启用时记录的插件信息
  */
-async function load(config: IInstallation): Promise<IPluginV2> {
-	const plugin: IPluginV2 = (await import(pathToFileURL(config.module).href)).default;
+async function load(config: IInstallation): Promise<IPlugin> {
+	const plugin: IPlugin = (await import(pathToFileURL(config.module).href)).default;
 	const api = plugin && Object.getOwnPropertyDescriptor(plugin, "apiVersion")?.value;
 	if (api !== 2 || config.apiVersion !== undefined && api !== config.apiVersion) {
 		throw new ContractError("plugin.apiVersion");
 	}
-	validatePluginV2(plugin);
+	validatePlugin(plugin);
 	if (config.id && config.id !== plugin.id) throw new ContractError("plugin.identity");
 	if (config.packageVersion !== undefined && config.packageVersion !== plugin.version) {
 		throw new ContractError("plugin.packageVersion");
@@ -38,8 +38,8 @@ async function load(config: IInstallation): Promise<IPluginV2> {
  * @param plugin 解码器声明，缓存不能跨插件版本或投影规则复用
  * @param budget 当前构建的资源观测
  */
-function contentVersion(trace: TStagedTrace, plugin: IPluginV2, budget: BuildBudget): string {
-	const hash = createHash("sha256").update(JSON.stringify([plugin.id, plugin.version, plugin.apiVersion, snapshotSchema, "projection-3"]));
+function contentVersion(trace: TStagedTrace, plugin: IPlugin, budget: BuildBudget): string {
+	const hash = createHash("sha256").update(JSON.stringify([plugin.id, plugin.version, plugin.apiVersion, snapshotSchema]));
 	for (const [key, rows] of Object.entries(trace)) {
 		// 集合名和记录各占一行，JSON 字符串中的换行会被转义
 		hash.update(key).update("\n");
@@ -56,24 +56,26 @@ function contentVersion(trace: TStagedTrace, plugin: IPluginV2, budget: BuildBud
 
 /**
  * 隔离来源与分析器的读写能力，只有完成收尾的来源才可写入候选快照
- * @param plugin 已核对安装包身份的插件
  * @param job 本次任务的授权范围和私有入口
  * @param signal 来自父进程的取消请求
  * @param budget 当前任务的资源预算和暂存文件
  */
-async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budget: BuildBudget): Promise<IReport> {
+async function execute(job: IJob, signal: AbortSignal, budget: BuildBudget): Promise<IReport> {
+	const plugin = await load(job);
+	signal.throwIfAborted();
+
 	// 命名根可被宿主单独授权，默认根缺失时仍需交给上下文核验
 	const fallback = job.fallbackRoot && job.roots?.[job.fallbackRoot];
 	const report: IReport = {
-		meta: manifestV2(plugin), sessions: [], stamps: new Map(), count: 0,
+		meta: pluginManifest(plugin), sessions: [], stamps: new Map(), count: 0,
 		missing: !!plugin.source && !job.input && !existsSync(job.root) && !(fallback && existsSync(fallback)),
 	};
 	if (job.metadataOnly || report.missing) return report;
 	if (job.input) {
 		// 分析器读取已发布的指定版本，不得拿到来源的资源上下文
-		const reader = openSnapshotV2(job.input, job.snapshotId, signal);
+		const reader = openSnapshot(job.input, job.snapshotId, signal);
 		try {
-			report.analysis = visibleRecord(analysisV2(plugin, await analyzeV2(plugin, reader.view, signal)));
+			report.analysis = visibleRecord(renderAnalysis(plugin, await analyzeSnapshot(plugin, reader.view, signal)));
 			return report;
 		} finally {
 			reader.close();
@@ -98,8 +100,8 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 		},
 	};
 	if (!job.entry) {
-		const { sessions, missing } = await discoverV2(plugin, options);
-		report.sessions = sessions.map(session => sessionV2(plugin, session));
+		const { sessions, missing } = await discoverSessions(plugin, options);
+		report.sessions = sessions.map(session => renderSession(plugin, session));
 		report.unavailable = missing;
 		return report;
 	}
@@ -107,7 +109,7 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 	// 传回插件自己的入口，排除宿主目录使用的展示字段
 	const { title: _title, titleMessage: _message, ...entry } = job.entry;
 	const { trace, missing, partial, images } = plugin.source
-		? await ingestV2(plugin, entry, options)
+		? await ingest(plugin, entry, options)
 		: { trace: new TraceStage(plugin, signal).finish(), missing: [], partial: [], images: undefined };
 	report.unavailable = missing;
 
@@ -122,7 +124,7 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 	await budget.enter("associate");
 	const projection = project(trace);
 	await budget.enter("publish");
-	publishV2(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial, projection, () => budget.sample(), images);
+	publishSnapshot(job.file, job.snapshotId ?? randomUUID(), plugin, trace, partial, projection, () => budget.sample(), images);
 	report.count = trace.entities.length;
 	report.hasMessages = trace.entities.some(row => row.type !== "observation" && row.message?.stage !== "delegatedInput" &&
 		(row.message ? ["user", "assistant"].includes(row.message.speaker) : ["message.user", "message.assistant"].includes(row.kind)));
@@ -134,18 +136,6 @@ async function executeV2(plugin: IPluginV2, job: IJob, signal: AbortSignal, budg
 	}
 	report.digest = digest.update("]").digest("hex");
 	return report;
-}
-
-/**
- * 按需执行目录发现、入口内容核对或构建快照，校验完成后才通知主进程
- * @param job 由本地宿主发起的工作
- * @param signal 来自父进程的取消请求
- * @param budget 当前任务的资源采样器和暂存文件
- */
-async function execute(job: IJob, signal: AbortSignal, budget: BuildBudget): Promise<IReport> {
-	const plugin = await load(job);
-	signal.throwIfAborted();
-	return executeV2(plugin, job, signal, budget);
 }
 
 /**

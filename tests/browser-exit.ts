@@ -15,7 +15,7 @@ export function watchBrowserExit(graceMs = 5_000) {
 			const resources: Record<string, number> = {};
 			for (const type of process.getActiveResourcesInfo()) resources[type] = (resources[type] ?? 0) + 1;
 
-			// 同步写出诊断后让当前文件以失败结束，避免串行执行时后续文件一直等待
+			// 同步写出诊断后让当前文件以失败结束，避免长期占用测试进程
 			writeSync(2, `浏览器测试进程未按时退出 ${file} PID ${process.pid} 活跃资源 ${JSON.stringify(resources)}\n`);
 			process.exit(1);
 		}, graceMs).unref();

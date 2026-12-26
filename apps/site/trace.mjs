@@ -87,7 +87,7 @@ export function readTrace(directory) {
 	let events, facts, tokens;
 	try {
 		events = db.prepare("SELECT full FROM activity ORDER BY start, n").all().map(row => JSON.parse(row.full));
-		facts = new Map(db.prepare("SELECT body FROM records_v2 WHERE collection='facts' ORDER BY n").all()
+		facts = new Map(db.prepare("SELECT body FROM records WHERE collection='facts' ORDER BY n").all()
 			.map(row => JSON.parse(row.body)).map(fact => [fact.id, fact]));
 		// 首页复用工作台的计量时刻和主助手窗口，模型活动的开始时刻可能早于用量上报
 		tokens = tokenWindow(db, { clock: "unix", tokenView: "series", start: from, end: to }, 1000).tokens;

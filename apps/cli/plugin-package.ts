@@ -9,7 +9,7 @@ import { build, type BuildOptions } from "esbuild";
 import { Header, Pax } from "tar";
 import { valid } from "semver";
 import { tr } from "../../packages/i18n/index.js";
-import { apiUpgrade, official, packageName, type IMarketItem } from "./market.js";
+import { unsupportedPluginApi, official, packageName, type IMarketItem } from "./market.js";
 
 const sdk = fileURLToPath(new URL("./sdk.mjs", import.meta.url));
 const maximum = 16 * 1024 * 1024;
@@ -150,7 +150,7 @@ export function inspect(dir: string, root?: string, listing?: IMarketItem): IPac
 
 	// 包、市场和后续运行声明均须明确给出同一协议，检查阶段不执行入口代码
 	const { id, apiVersion, entry: declared } = pkg?.agentInsights ?? {};
-	if (apiVersion !== 2 || listing && listing.apiVersion !== apiVersion) throw new Error(apiUpgrade());
+	if (apiVersion !== 2 || listing && listing.apiVersion !== apiVersion) throw new Error(unsupportedPluginApi());
 	checkId(id, listing?.kind === "official");
 	const { name, version } = pkg;
 	if (!version) throw new Error("plugin.packageVersion");

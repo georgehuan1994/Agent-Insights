@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
-import { readDecoder, readPluginV2 } from "@agent-insights/testing";
+import type { IDecodedEntryPoint, IDecoderContext } from "@agent-insights/sdk";
+import { readDecoder, readPlugin } from "@agent-insights/testing";
 import source, { decoder as plugin } from "./index.js";
 
 const thread = "019b6000-1111-7000-8000-000000000001";
@@ -128,7 +128,7 @@ test("同轮压缩只产生一个区间，区分响应量、压缩估值、累�
 		{ ...event("token_count", { info: { last_token_usage: { input_tokens: 0, output_tokens: 0, total_tokens: 45063 },
 			total_token_usage: { total_tokens: 2887125 } } }), timestamp: "2026-01-01T00:00:03Z" },
 		finish, finish, event("task_complete")]);
-	const { trace } = await readPluginV2(source, root);
+	const { trace } = await readPlugin(source, root);
 	assert.ok(trace);
 	const marks = trace.entities.filter(row => row.kind === "compaction");
 	assert.equal(marks.length, 1);
@@ -216,7 +216,7 @@ test("压缩之外的可靠输入可以估算窗口，显式总量及重置单�
 	const bad = { type: "token_usage_record", payload: { response_id: "bad", usage: { total_tokens: 30 } } };
 	write(thread, [header, event("task_started", { model_context_window: 5000 }), first, first, reset, bad,
 		{ ...bad, payload: { ...bad.payload, usage: { total_tokens: 32 } } }, event("task_complete")]);
-	const { trace } = await readPluginV2(source, root);
+	const { trace } = await readPlugin(source, root);
 	assert.ok(trace);
 	const [ordinary, next, conflict] = trace.entities.filter(row => row.kind === "model").map(row => row.attributes!);
 	assert.deepEqual([ordinary?.contextInputEstimate, ordinary?.contextLimit, ordinary?.tokenBase], [true, 5000, 84]);
@@ -616,10 +616,10 @@ test("附件不一致、标记残缺或来源不明时不按相同正文合并�
  */
 function observed(hooks: {
 	/** 单个活动交付给宿主的时点 */
-	stage?: IPluginContext["stage"];
+	stage?: IDecoderContext["stage"];
 
 	/** 打开入口时登记的图片及其原始证据 */
-	image?: IPluginContext["image"];
+	image?: IDecoderContext["image"];
 
 	/** 每次实际打开物理日志时收到相对路径 */
 	read: (path: string) => void;
@@ -637,7 +637,7 @@ function observed(hooks: {
 		 * @param ctx 合成数据根的只读服务
 		 * @param entry 合成主线程入口
 		 */
-		async *open(ctx: IPluginContext, entry: IEntryPoint) {
+		async *open(ctx: IDecoderContext, entry: IDecodedEntryPoint) {
 			for await (const batch of plugin.source!.open({
 				...ctx, stage: hooks.stage, image: hooks.image, signal: hooks.signal ?? ctx.signal,
 				/**
@@ -832,7 +832,7 @@ test("模型侧缺图时只回退到已配对的本机附件，内部来源和�
 	assert.doesNotMatch(JSON.stringify(trace), /hidden-|data:image/);
 });
 
-test("M3 跨批次核对迟到的重复键，父级交付后读取子代理并保留长输出及原始定位", async t => {
+test("跨批次核对迟到的重复键，父级交付后读取子代理并保留长输出及原始定位", async t => {
 	const { root, write } = fixture(t);
 	const call = { type: "response_item", payload: { type: "function_call", name: "exec_command", arguments: "{}", call_id: "call" } };
 	const result = { type: "response_item", payload: { type: "function_call_output", call_id: "call", output: "库存\n".repeat(8192) + "done" } };
@@ -865,7 +865,7 @@ test("M3 跨批次核对迟到的重复键，父级交付后读取子代理并�
 	assert.equal(trace.diagnostics.find(issue => issue.entity === thread + "/4")?.candidates?.length, 2);
 });
 
-test("M3 取消批次交付后不再打开已派发的子线程", async t => {
+test("取消批次交付后不再打开已派发的子线程", async t => {
 	const { root, write } = fixture(t);
 	const child = event("item_completed", { item: { type: "SubAgentActivity", id: "spawn", kind: "started", agent_thread_id: subagent } });
 	write(thread, [header, child, ...Array.from({ length: 900 }, () => event("progress"))]);
@@ -883,7 +883,7 @@ test("M3 取消批次交付后不再打开已派发的子线程", async t => {
 	assert.equal(opened, false);
 });
 
-test("M3 可选子线程的序号缺口只产生派发诊断，解码或暂存故障终止构建", async t => {
+test("可选子线程的序号缺口只产生派发诊断，解码或暂存故障终止构建", async t => {
 	const { root, write } = fixture(t);
 	const child = event("item_completed", { item: { type: "SubAgentActivity", id: "spawn", kind: "started", agent_thread_id: subagent } });
 	const meta = { type: "session_meta", payload: { id: subagent, parent_thread_id: thread } };

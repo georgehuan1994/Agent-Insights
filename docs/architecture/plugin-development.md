@@ -1,6 +1,6 @@
 # Agent Insights 插件开发教材
 
-本教程使用 **Plugin API 2**。V3 是整体设计名称，包版本、插件版本、插件 API 和快照格式分别管理。示例里的 `0.1.0` 是演示插件自己的发行版本。请使用同批构建的 CLI、[SDK](../../packages/sdk/index.ts) 和[测试工具](../../packages/testing/index.ts)。本文没有假定公共 npm 仓库已发布这些版本。
+请使用配套的 CLI、[SDK](../../packages/sdk/index.ts) 和[测试工具](../../packages/testing/index.ts)。示例里的 `apiVersion: 2` 指插件协议，`version: "0.1.0"` 是示例插件自己的发行版本。
 
 完成本教程后，可以让只保留任务快照的产品在工作台中显示活动、查询交错请求、核对工具结果、查看执行轨道和证据，并通过独立 JSON 补充日语。业务解码只在插件中实现。宿主负责根目录、版本证据和发布，引擎负责关联、计量和查询，工作台负责阅读与选择。
 
@@ -68,7 +68,7 @@ ainsights plugin dev ./map-agent --bind archive=./map-agent/archive
 }
 ```
 
-默认导出调用 `definePlugin`，符合 `IPluginV2`。声明中的 `id`、`version` 和 `apiVersion` 与包及市场信息一致。入口路径在插件包内。ID 以小写字母开头，可使用数字、连字符和分段点号。不要复用内置插件 ID。角色至少提供 `source` 或 `analyze` 中的一项。除生命周期函数外，清单和交付批次只放可序列化的普通数据。可选值不存在时省略字段。
+默认导出调用 `definePlugin`，符合 `IPlugin`。声明中的 `id`、`version` 和 `apiVersion` 与包及市场信息一致。入口路径在插件包内。ID 以小写字母开头，可使用数字、连字符和分段点号。不要复用内置插件 ID。角色至少提供 `source` 或 `analyze` 中的一项。除生命周期函数外，清单和交付批次只放可序列化的普通数据。可选值不存在时省略字段。
 
 ### 最小数据源
 
@@ -96,7 +96,7 @@ export default definePlugin({
 })
 ```
 
-完整的[批次快照插件](../../examples/my-agent/index.ts)按记录类型组织事实。发现阶段只读首批标题并返回 `ISessionDescriptorV2`。同一会话可包含多个 `IEntryPointV2`，用 `preferred` 标明首选入口。用户标题用 `label: { raw: ... }`，生成名称用 `label: { message: { key: ... } }`。目录身份应取稳定来源标识，避免使用枚举位置、译文或列表排序。
+完整的[批次快照插件](../../examples/my-agent/index.ts)按记录类型组织事实。发现阶段只读首批标题并返回 `ISessionDescriptor`。同一会话可包含多个 `IEntryPoint`，用 `preferred` 标明首选入口。用户标题用 `label: { raw: ... }`，生成名称用 `label: { message: { key: ... } }`。目录身份应取稳定来源标识，避免使用枚举位置、译文或列表排序。
 
 ### 读取服务
 
@@ -115,7 +115,7 @@ export default definePlugin({
 
 ### 证据定位
 
-每个 `IEntityV2` 持有 `IEvidenceRefV2[]`。从 `jsonl` 得到的证据包含根、资源版本、路径、行号、偏移和原始行。可以在保留原字段的前提下附加真实 JSON Pointer，例如 `{ ...ref, pointer: "/tasks/1" }`。物理行从 1 起，数组下标与解压后的字节偏移从 0 起。重放得到的逻辑路径用 `logicalPointer` 表达，不能借此访问文件。
+每个 `IEntity` 持有 `IEvidenceRef[]`。从 `jsonl` 得到的证据包含根、资源版本、路径、行号、偏移和原始行。可以在保留原字段的前提下附加真实 JSON Pointer，例如 `{ ...ref, pointer: "/tasks/1" }`。物理行从 1 起，数组下标与解压后的字节偏移从 0 起。重放得到的逻辑路径用 `logicalPointer` 表达，不能借此访问文件。
 
 事实 `evidence: [0]` 表示使用该载体的第一份证据。B 的三个事实共享同一份证据，各自仍有独立 ID。换语言不会改变这些 ID。
 
@@ -133,7 +133,7 @@ export default definePlugin({
 
 ### 对象和顺序
 
-`source.open` 是异步生成器，每次 `yield` 一个 `ITraceBatchV2`。批次可交付参与者、实体、文件、修订、关系、原生引用、测量和诊断。局部标识在同一入口和集合内唯一，事实 ID 在入口所有实体间唯一。批次之间允许引用晚到的对象。宿主收齐并通过校验后才原子发布。异常或取消时，上一份完整快照仍可读取。
+`source.open` 是异步生成器，每次 `yield` 一个 `ITraceBatch`。批次可交付参与者、实体、文件、修订、关系、原生引用、测量和诊断。局部标识在同一入口和集合内唯一，事实 ID 在入口所有实体间唯一。批次之间允许引用晚到的对象。宿主收齐并通过校验后才原子发布。异常或取消时，上一份完整快照仍可读取。
 
 - `scope.stream` 确定来源流，`segment` 标识物理段，`history` 可选 `current`、`inherited`、`superseded`、`unknown`。默认查询只含当前历史。复制前缀的原始归属有明确依据时保留 `origin`。
 - `sequence` 是来源顺序，不能代替因果关系。真实时点使用 `{ clock: "unix", ms: ... }` 等时钟坐标。没有时点的记录仍可使用顺序轴。
@@ -184,7 +184,7 @@ const relation = {
 
 计量声明主体、范围、值、单位、模式和证据。示例的 `tokens.output` 是 `delta`，可求和。`cumulative` 取末值或同一范围的有效差值，`gauge` 取末值或极值，`estimate` 单独显示。更正需要来源保证的 `deduplicationKey` 和 `sourceOrder`。
 
-分析器实现 `async *analyze(view, signal)`。通过 `await view.page("entities", 0, 50)` 等方式分页读取同一版本，输出只允许自身命名空间内的诊断和计量。每次交付都要引用已有实体并沿用真实证据。分析器不能重写事实、身份或关系。独立分析测试使用 `readAnalysisV2`。
+分析器实现 `async *analyze(view, signal)`。通过 `await view.page("entities", 0, 50)` 等方式分页读取同一版本，输出只允许自身命名空间内的诊断和计量。每次交付都要引用已有实体并沿用真实证据。分析器不能重写事实、身份或关系。独立分析测试使用 `readAnalysis`。
 
 ## 第四章　工作台与独立补译
 
@@ -212,10 +212,10 @@ const track = { id: "tests", type: "span", kind: "command", label: { key: "tests
 
 ```js
 import assert from "node:assert/strict"
-import { readPluginV2 } from "@agent-insights/testing"
+import { readPlugin } from "@agent-insights/testing"
 import plugin from "./map-agent/index.ts"
 
-const sample = await readPluginV2(plugin, "./map-agent/fixtures", {
+const sample = await readPlugin(plugin, "./map-agent/fixtures", {
   roots: { archive: "./map-agent/archive" }, entryId: "archive:batch.log",
 })
 assert.equal(sample.sessions.length, 2)
@@ -240,29 +240,17 @@ ainsights
 
 先核对来源、代码和摘要，再执行 `enable`。需要绑定特定制品时附带 `--digest` 及已核对的值。安装新版本后，另行确认新制品。新加的命名根必须显式授权。只读服务约束资源读取，外部插件仍是以本机账户权限运行的代码。参见[插件安装与信任](../plugins.md)。
 
-### 独立安装验收
+维护者可按[本地打包说明](../../CONTRIBUTING.md#本地打包)验证仓库外安装。[安装测试](../../tests/installation/install.test.ts)在独立目录安装 CLI、SDK 和测试工具，检查脚手架、TypeScript 编译、两个数据根的回放、查询、统计、独立语言包和浏览器中的证据定位。
 
-维护者可在仓库根目录用新建的空目录保存候选 tarball。以下命令不会发布包。安装测试需要 npm、工作台浏览器测试所用的 Chromium 和可解析的第三方运行依赖。
-
-```sh
-pnpm build
-node scripts/pack-release.mjs ../m7-candidates
-AGENT_INSIGHTS_PACK_DIR=../m7-candidates node --import tsx --test tests/installation/m7-install.test.ts
-```
-
-PowerShell 下先执行 `$env:AGENT_INSIGHTS_PACK_DIR = "../m7-candidates"`，再单独执行上面的 `node --import tsx --test` 命令。若要再次打包，请另外指定空目录。
-
-[验收脚本](../../tests/installation/m7-install.test.ts)在仓库外新建目录，分别从 tarball 安装 CLI、SDK 和测试工具，运行脚手架和严格 TypeScript 编译。然后通过已安装的启动器验证发现、两根回放、扩展动作、远端 URI、命中端点、统计、独立语言包与浏览器证据定位。
-
-### 升级排障
+### 常见问题
 
 | 现象 | 检查项 |
 | --- | --- |
-| API 或版本不匹配 | 同步更新包的 `agentInsights`、默认导出、SDK 和市场清单。旧 API 需要迁移生命周期与批次数据，仅改版本字段不足以完成升级 |
+| API 或版本不匹配 | 核对包的 `agentInsights`、默认导出和市场清单，使用匹配的 SDK 构建插件 |
 | 归档没有出现 | 先在 `plugin check` 显式绑定 `archive`，核对本机环境和安装后授权是否一致 |
 | 关系在收尾阶段失败 | 检查本地 ID、端点类型、方向和直接响应通道。没有确切本地目标时使用带作用域的原生键 |
 | 证据无效 | 使用实际读取服务给出的 `ref`，核对资源版本、物理行和指针。不要用回放生成的虚拟行号冒充物理证据 |
 | 有输出但没有执行耗时 | 核对是否存在真实运行实例与可比较的起止时点。单独的结果或上报耗时不足以构造执行条 |
 | 补译没有生效 | 确认插件已受信任且启用，检查组件名、目标版本、占位符和 `language check --installed` 报告 |
 
-升级时保留用户原始记录和配置，让宿主重建派生索引。无需尝试读取旧快照的私有表结构。完整设计与证据规则见 [V3 设计](design-v3.md)。
+插件只通过公开接口读取快照，派生索引由宿主管理。参阅[架构说明](README.md)了解操作归属、查询范围和统计口径。

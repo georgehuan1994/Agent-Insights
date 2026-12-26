@@ -1,15 +1,15 @@
 import {
-	ContractError, validateMessageRef, validatePluginV2, validateSerializable,
-	type IAction, type IAnalysisBatch, type ICorrelationKey, type IEntityV2, type IEntryPointV2, type IEvidenceRefV2,
-	type IKeyReference, type ILink, type IPluginV2, type IResult, type ISessionDescriptorV2, type ITime,
-	type ITraceBatchV2, type TDisplayText, type TFact, type TRef,
+	ContractError, validateMessageRef, validatePlugin, validateSerializable,
+	type IAction, type IAnalysisBatch, type ICorrelationKey, type IEntity, type IEntryPoint, type IEvidenceRef,
+	type IKeyReference, type ILink, type IPlugin, type IResult, type ISessionDescriptor, type ITime,
+	type ITraceBatch, type TDisplayText, type TFact, type TRef,
 } from "@agent-insights/sdk";
 
 /** 仅在入口收尾校验全部通过后才能交给发布器的完整追踪 */
-export type TStagedTrace = Required<ITraceBatchV2>;
+export type TStagedTrace = Required<ITraceBatch>;
 
 /** 宿主根据实际打开的根、资源版本及读取边界再次核验证据 */
-type TVerifyEvidence = (ref: IEvidenceRefV2) => void;
+type TVerifyEvidence = (ref: IEvidenceRef) => void;
 
 const collections = ["actors", "entities", "relations", "references", "artifacts", "revisions", "measurements", "diagnostics"] as const;
 const analysisCollections = ["measurements", "diagnostics"] as const;
@@ -103,7 +103,7 @@ function register(ids: Set<string>, id: string) {
  * @param batch 来自数据源或分析器的原始批次
  * @param allowed 当前阶段允许提交的集合
  */
-function envelope(batch: ITraceBatchV2, allowed: readonly string[]) {
+function envelope(batch: ITraceBatch, allowed: readonly string[]) {
 	check(record(batch), "invalidBatch");
 	validateSerializable(batch);
 	for (const [key, rows] of Object.entries(batch)) {
@@ -117,7 +117,7 @@ function envelope(batch: ITraceBatchV2, allowed: readonly string[]) {
  * @param key 原生四元组
  * @param own 是否用作本插件事实的身份
  */
-function nativeKey(plugin: IPluginV2, key: ICorrelationKey, own = false) {
+function nativeKey(plugin: IPlugin, key: ICorrelationKey, own = false) {
 	check(record(key) && identifier(key.namespace) && typeof key.scope === "string" && identifier(key.value)
 		&& (key.version === undefined || position(key.version, 1)), "invalidKey");
 	check(plugin.provides?.includes(key.namespace) || !own && plugin.consumes?.includes(key.namespace), "undeclaredNamespace");
@@ -128,7 +128,7 @@ function nativeKey(plugin: IPluginV2, key: ICorrelationKey, own = false) {
  * @param plugin 当前插件的清单
  * @param label 待展示的原文或消息引用
  */
-function display(plugin: IPluginV2, label: TDisplayText) {
+function display(plugin: IPlugin, label: TDisplayText) {
 	check(record(label) && Object.keys(label).length === 1, "invalidLabel");
 	if ("raw" in label) check(typeof label.raw === "string", "invalidLabel");
 	else validateMessageRef(plugin, label.message);
@@ -147,7 +147,7 @@ function relativePath(path: string) {
  * @param plugin 当前插件的清单
  * @param root 逻辑根别名，单根来源为 `default`
  */
-function knownRoot(plugin: IPluginV2, root: string) {
+function knownRoot(plugin: IPlugin, root: string) {
 	return root === "default" || plugin.roots?.some(item => item.id === root);
 }
 
@@ -158,7 +158,7 @@ function knownRoot(plugin: IPluginV2, root: string) {
  * @param verify 宿主提供的只读边界检查
  * @param published 是否只允许引用已发布快照中的证据，根别名由原始来源声明
  */
-function evidence(plugin: IPluginV2, refs: IEvidenceRefV2[] | undefined, verify?: TVerifyEvidence, published = false) {
+function evidence(plugin: IPlugin, refs: IEvidenceRef[] | undefined, verify?: TVerifyEvidence, published = false) {
 	if (refs === undefined) return;
 	check(Array.isArray(refs), "invalidEvidence");
 	const fromSnapshot = published && verify !== undefined;
@@ -184,7 +184,7 @@ function evidence(plugin: IPluginV2, refs: IEvidenceRefV2[] | undefined, verify?
  * @param plugin 当前来源的清单
  * @param entry 插件交付或宿主从目录取出的入口
  */
-export function validateEntryV2(plugin: IPluginV2, entry: IEntryPointV2) {
+export function validateEntry(plugin: IPlugin, entry: IEntryPoint) {
 	validateSerializable(entry);
 	check(record(entry) && Object.keys(entry).every(key => entryFields.includes(key)) && identifier(entry.id)
 		&& (entry.root === undefined || knownRoot(plugin, entry.root))
@@ -198,7 +198,7 @@ export function validateEntryV2(plugin: IPluginV2, entry: IEntryPointV2) {
  * @param plugin 当前插件的清单
  * @param sessions 一次发现操作返回的完整目录
  */
-export function validateSessionsV2(plugin: IPluginV2, sessions: ISessionDescriptorV2[]) {
+export function validateSessions(plugin: IPlugin, sessions: ISessionDescriptor[]) {
 	check(Array.isArray(sessions), "invalidSession");
 	validateSerializable(sessions);
 	const ids = new Set<string>();
@@ -220,7 +220,7 @@ export function validateSessionsV2(plugin: IPluginV2, sessions: ISessionDescript
 		// 入口标识只要求在本会话唯一，目录诊断可以没有可打开入口
 		const entries = new Set<string>();
 		inspect("entries", session.entries, entry => {
-			validateEntryV2(plugin, entry);
+			validateEntry(plugin, entry);
 			register(entries, entry.id);
 		});
 		check(session.preferred === undefined || entries.has(session.preferred), "invalidEntry");
@@ -241,7 +241,7 @@ function time(point?: ITime) {
  * @param plugin 当前插件
  * @param name 声明的扩展 ID，如 `plugin.demo.lookup`
  */
-function extension(plugin: IPluginV2, name: string) {
+function extension(plugin: IPlugin, name: string) {
 	const prefix = "plugin." + plugin.id + ".";
 	return identifier(name) && name.startsWith(prefix) && identifier(name.slice(prefix.length));
 }
@@ -251,7 +251,7 @@ function extension(plugin: IPluginV2, name: string) {
  * @param plugin 当前插件
  * @param action 该事实自己拥有的动作
  */
-function validateAction(plugin: IPluginV2, action: IAction) {
+function validateAction(plugin: IPlugin, action: IAction) {
 	check(record(action) && (actions.includes(action.kind) || extension(plugin, action.kind))
 		&& strings(action.nativeName, action.pattern, action.glob, action.input), "invalidAction");
 	const { command, script, targets, purposes } = action;
@@ -307,7 +307,7 @@ function validateAction(plugin: IPluginV2, action: IAction) {
  * @param plugin 当前插件
  * @param result 尝试、观察或回执自己的结果
  */
-function validateResult(plugin: IPluginV2, result: IResult) {
+function validateResult(plugin: IPlugin, result: IResult) {
 	check(record(result) && ["success", "failed", "cancelled", "denied", "unknown"].includes(result.outcome)
 		&& (result.exitCode === undefined || Number.isSafeInteger(result.exitCode))
 		&& strings(result.output, result.reasonCode, result.meaning), "invalidResult");
@@ -339,7 +339,7 @@ const roleFields: Record<TFact["role"], string[]> = {
  * @param fact 尚未关联的单个事实
  * @param size 所属实体的证据数量
  */
-function validateFact(plugin: IPluginV2, fact: TFact, size: number) {
+function validateFact(plugin: IPlugin, fact: TFact, size: number) {
 	check(record(fact) && identifier(fact.id) && roles.includes(fact.role)
 		&& Object.keys(fact).every(key => factFields.includes(key) || roleFields[fact.role].includes(key)), "invalidFact");
 	check(Array.isArray(fact.evidence) && fact.evidence.length > 0 && fact.evidence.every(i => position(i) && i < size), "invalidEvidence");
@@ -388,7 +388,7 @@ function validateFact(plugin: IPluginV2, fact: TFact, size: number) {
  * @param row 一条来源活动
  * @param verify 宿主提供的证据核验
  */
-function validateEntity(plugin: IPluginV2, row: IEntityV2, verify?: TVerifyEvidence) {
+function validateEntity(plugin: IPlugin, row: IEntity, verify?: TVerifyEvidence) {
 	const { scope, message } = row;
 	check(["event", "span", "observation"].includes(row.type) && identifier(row.kind)
 		&& Number.isSafeInteger(row.sequence) && Array.isArray(row.evidence)
@@ -427,7 +427,7 @@ function validateEntity(plugin: IPluginV2, row: IEntityV2, verify?: TVerifyEvide
  * @param analyzer 是否为分析器的附加输出
  * @param verify 宿主提供的证据核验
  */
-function validateReadings(plugin: IPluginV2, data: IAnalysisBatch, entityIds: ReadonlySet<string>, analyzer: boolean, verify?: TVerifyEvidence) {
+function validateReadings(plugin: IPlugin, data: IAnalysisBatch, entityIds: ReadonlySet<string>, analyzer: boolean, verify?: TVerifyEvidence) {
 	const ids = new Set<string>();
 	inspect("measurements", data.measurements, reading => {
 		// 分析结果可能独立保存，连同单条读数中的非契约字段一起拒绝
@@ -462,7 +462,7 @@ function validateReadings(plugin: IPluginV2, data: IAnalysisBatch, entityIds: Re
  * @param entityIds 目标快照的实体集合
  * @param verify 宿主对分析证据的额外约束
  */
-export function validateAnalysis(plugin: IPluginV2, batch: IAnalysisBatch, entityIds: ReadonlySet<string>, verify?: TVerifyEvidence) {
+export function validateAnalysis(plugin: IPlugin, batch: IAnalysisBatch, entityIds: ReadonlySet<string>, verify?: TVerifyEvidence) {
 	envelope(batch, analysisCollections);
 	validateReadings(plugin, batch, entityIds, true, verify);
 }
@@ -478,7 +478,7 @@ type TEndpoint = Exclude<TRef["type"], "fact"> | TFact["role"];
  * @param target 终点类型或事实角色
  * @param fact 起点对应的事实，用于核对响应通道与控制请求
  */
-function allowed(plugin: IPluginV2, kind: string, source: TEndpoint, target: TEndpoint, fact?: TFact) {
+function allowed(plugin: IPlugin, kind: string, source: TEndpoint, target: TEndpoint, fact?: TFact) {
 	switch (kind) {
 		case "submittedAs": return source === "proposal" && target === "invocation";
 		case "executes": return source === "execution" && target === "invocation";
@@ -549,7 +549,7 @@ export function validateRelationCycles(relations: ILink[]) {
  * @param ids 各类型独立的身份集合
  * @param facts 事实 ID 到角色声明的索引
  */
-function validateLinks(plugin: IPluginV2, trace: TStagedTrace, ids: Record<TRef["type"], Set<string>>, facts: Map<string, TFact>) {
+function validateLinks(plugin: IPlugin, trace: TStagedTrace, ids: Record<TRef["type"], Set<string>>, facts: Map<string, TFact>) {
 	const messages = new Set(trace.entities.filter(row => row.message).map(row => row.id));
 
 	/**
@@ -594,7 +594,7 @@ function validateLinks(plugin: IPluginV2, trace: TStagedTrace, ids: Record<TRef[
 /** 一个入口的一次性内存暂存区，返回前不向查询端暴露任何集合 */
 export class TraceStage {
 	/** 通过契约校验的来源插件 */
-	private readonly plugin: IPluginV2;
+	private readonly plugin: IPlugin;
 
 	/** 当前还原任务的取消信号 */
 	private readonly signal: AbortSignal;
@@ -621,8 +621,8 @@ export class TraceStage {
 	 * @param signal 当前任务取消信号
 	 * @param verify 基于实际授权与资源版本核验证据的回调
 	 */
-	constructor(plugin: IPluginV2, signal: AbortSignal, verify?: TVerifyEvidence) {
-		validatePluginV2(plugin);
+	constructor(plugin: IPlugin, signal: AbortSignal, verify?: TVerifyEvidence) {
+		validatePlugin(plugin);
 		this.plugin = plugin;
 		this.signal = signal;
 		this.verify = verify;
@@ -633,7 +633,7 @@ export class TraceStage {
 	 * @param batch 插件本次交出的追踪数据，返回后允许插件复用输入对象
 	 * @param retain 仅由宿主在校验后迁出副本中的长字段，不改动插件的对象
 	 */
-	append(batch: ITraceBatchV2, retain?: (batch: ITraceBatchV2) => void) {
+	append(batch: ITraceBatch, retain?: (batch: ITraceBatch) => void) {
 		try {
 			this.signal.throwIfAborted();
 			check(this.trace, "closed");

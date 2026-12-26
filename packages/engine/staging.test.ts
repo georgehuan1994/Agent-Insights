@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	ContractError, definePlugin,
-	type IEntityV2, type IEvidenceRefV2, type ILink, type IMeasurementV2, type ITraceBatchV2, type TFact, type TRef,
+	type IEntity, type IEvidenceRef, type ILink, type IMeasurement, type ITraceBatch, type TFact, type TRef,
 } from "@agent-insights/sdk";
-import { TraceStage, validateAnalysis, validateEntryV2, validateSessionsV2 } from "./staging.js";
+import { TraceStage, validateAnalysis, validateEntry, validateSessions } from "./staging.js";
 
 // 只使用当前 SDK 的合成数据，不把应用或产品的内建 ID 作为通过校验的条件
 const plugin = definePlugin({
@@ -18,9 +18,9 @@ const plugin = definePlugin({
 	analyze: async function* () {},
 });
 
-const evidence: IEvidenceRefV2 = { root: "logs", path: "session/run.jsonl", resourceVersion: "v1", line: 1, offset: 0, block: 0, pointer: "/items/0" };
+const evidence: IEvidenceRef = { root: "logs", path: "session/run.jsonl", resourceVersion: "v1", line: 1, offset: 0, block: 0, pointer: "/items/0" };
 const key = { namespace: "sample.request", scope: "job-1", value: "source-1" };
-const measurement: IMeasurementV2 = {
+const measurement: IMeasurement = {
 	id: "r1", metric: "plugin.sample.count", unit: "token", value: 0, mode: "delta", subject: "row", scope: "job-1", sourceOrder: 0,
 };
 
@@ -28,7 +28,7 @@ const measurement: IMeasurementV2 = {
  * 为多个事实复用同一原生证据位置，允许同一记录拥有不同角色
  * @param facts 按声明顺序附加的事实
  */
-function entity(...facts: TFact[]): IEntityV2 {
+function entity(...facts: TFact[]): IEntity {
 	return {
 		id: "row", sequence: 0, type: "event", kind: "sample", scope: { stream: "main", segment: "part-1", history: "current" },
 		evidence: [{ ...evidence }], facts,
@@ -76,7 +76,7 @@ function link(kind: string, from: TRef, to: TRef): ILink {
  * @param data 有意违约的合成批次
  * @param code 预期宿主规则码
  */
-function reject(data: ITraceBatchV2, code: string) {
+function reject(data: ITraceBatch, code: string) {
 	const stage = new TraceStage(plugin, new AbortController().signal);
 	stage.append({ entities: [{ ...entity(), id: "accepted" }] });
 	assert.throws(() => {
@@ -86,8 +86,8 @@ function reject(data: ITraceBatchV2, code: string) {
 	assert.throws(() => stage.finish(), { code: "stage.closed" });
 }
 
-test("M1 暂存允许跨批次前向引用、同名异类 ID，保留未决原生引用与各自证据", () => {
-	const inspected: IEvidenceRefV2[] = [];
+test("暂存允许跨批次前向引用、同名异类 ID，保留未决原生引用与各自证据", () => {
+	const inspected: IEvidenceRef[] = [];
 	const stage = new TraceStage(plugin, new AbortController().signal, item => { inspected.push(item); });
 	stage.append({
 		relations: [
@@ -134,7 +134,7 @@ test("M1 暂存允许跨批次前向引用、同名异类 ID，保留未决原�
 	stage.close();
 });
 
-test("M1 迟到同名本地对象使整个尝试失效，原生键碰撞保留给后续关联", () => {
+test("迟到同名本地对象使整个尝试失效，原生键碰撞保留给后续关联", () => {
 	const trace = new TraceStage(plugin, new AbortController().signal);
 	trace.append({ entities: [entity(request(), request("copy"))] });
 	assert.equal(trace.finish().entities[0]?.facts?.length, 2);
@@ -148,7 +148,7 @@ test("M1 迟到同名本地对象使整个尝试失效，原生键碰撞保留�
 	reject({ entities: [entity({ id: "write", role: "effect", change: "modify", artifact: "missing", evidence: [0] })] }, "stage.danglingRef");
 });
 
-test("M1 暂存检测真实边界和证据下标，拒绝未声明的根、过期版本与非法路径", () => {
+test("暂存检测真实边界和证据下标，拒绝未声明的根、过期版本与非法路径", () => {
 	for (const invalid of [{ path: "../source" }, { path: "D:/demo" }, { root: "unbound" }, { line: 0 },
 		{ offset: -1 }, { block: -1 }, { pointer: "/a~b" }, { resourceVersion: "" }, { unknown: "extra" }]) {
 		reject({ entities: [{ ...entity(), evidence: [{ ...evidence, ...invalid }] }] }, "stage.invalidEvidence");
@@ -163,7 +163,7 @@ test("M1 暂存检测真实边界和证据下标，拒绝未声明的根、过�
 	assert.throws(() => stage.finish(), { code: "stage.closed" });
 });
 
-test("M1 已确认关系校验方向和无环归属，直接目标的唯一性留待身份归并", () => {
+test("已确认关系校验方向和无环归属，直接目标的唯一性留待身份归并", () => {
 	const entities = [entity(request("a"), request("b"), receipt("r"))];
 	const response = link("respondsTo", ref("r"), ref("a"));
 	const alternative = link("respondsTo", ref("r"), ref("b"));
@@ -187,14 +187,14 @@ test("M1 已确认关系校验方向和无环归属，直接目标的唯一性�
 	assert.equal(stage.finish().relations.length, 4);
 });
 
-test("M1 插件批次严格保留纯数据、角色边界、动作路径范围与唯一主结果", () => {
+test("插件批次严格保留纯数据、角色边界、动作路径范围与唯一主结果", () => {
 	const cycle: Record<string, unknown> = {};
 	cycle.parent = cycle;
 	reject({ entities: [{ ...entity(), attributes: cycle }] }, "serialization.cycle");
 	for (const value of [new Date(0), () => 1, Infinity, undefined]) {
 		reject({ entities: [{ ...entity(), attributes: { value } }] }, "serialization.value");
 	}
-	reject({ hidden: [] } as ITraceBatchV2, "stage.invalidBatch");
+	reject({ hidden: [] } as ITraceBatch, "stage.invalidBatch");
 	reject({ entities: [entity({ ...request(), role: "proposal" } as TFact)] }, "stage.invalidFact");
 	reject({ entities: [entity({ ...request(), action: { kind: "plugin.other.action" } })] }, "stage.invalidAction");
 	reject({ entities: [entity({ ...request(), action: { kind: "file.read", targets: [
@@ -207,22 +207,22 @@ test("M1 插件批次严格保留纯数据、角色边界、动作路径范围�
 	})] }, "stage.duplicatePrimary");
 });
 
-test("M1 目录先核对入口作用域和可译参数，拒绝选择未知根或不存在的入口", () => {
+test("目录先核对入口作用域和可译参数，拒绝选择未知根或不存在的入口", () => {
 	const row = {
 		id: "s", label: { raw: "demo" }, preferred: "entry", entries: [{ id: "entry", resource: "run.jsonl", root: "logs" }],
 		notice: { message: { key: "count", args: { count: 0 } } },
 	};
-	validateSessionsV2(plugin, [row, { ...row, id: "two" }]);
-	validateEntryV2(plugin, row.entries[0]!);
-	assert.throws(() => validateEntryV2(plugin, { id: "entry", resource: "../log.jsonl" }), { code: "stage.invalidEntry" });
-	assert.throws(() => validateEntryV2(plugin, { id: "entry", data: { hidden: () => null } }), { code: "serialization.value" });
-	assert.throws(() => validateSessionsV2(plugin, [row, row]), { code: "stage.duplicateId" });
-	assert.throws(() => validateSessionsV2(plugin, [{ ...row, preferred: "elsewhere" }]), { code: "stage.invalidEntry" });
-	assert.throws(() => validateSessionsV2(plugin, [{ ...row, entries: [{ id: "entry", root: "unknown" }] }]), { code: "stage.invalidEntry" });
-	assert.throws(() => validateSessionsV2(plugin, [{ ...row, label: { message: { key: "count" } } }]), { code: "message.arguments" });
+	validateSessions(plugin, [row, { ...row, id: "two" }]);
+	validateEntry(plugin, row.entries[0]!);
+	assert.throws(() => validateEntry(plugin, { id: "entry", resource: "../log.jsonl" }), { code: "stage.invalidEntry" });
+	assert.throws(() => validateEntry(plugin, { id: "entry", data: { hidden: () => null } }), { code: "serialization.value" });
+	assert.throws(() => validateSessions(plugin, [row, row]), { code: "stage.duplicateId" });
+	assert.throws(() => validateSessions(plugin, [{ ...row, preferred: "elsewhere" }]), { code: "stage.invalidEntry" });
+	assert.throws(() => validateSessions(plugin, [{ ...row, entries: [{ id: "entry", root: "unknown" }] }]), { code: "stage.invalidEntry" });
+	assert.throws(() => validateSessions(plugin, [{ ...row, label: { message: { key: "count" } } }]), { code: "message.arguments" });
 });
 
-test("M1 独立分析器不能修改核心追踪、借用命名空间、重复读数或引用其他入口", () => {
+test("独立分析器不能修改核心追踪、借用命名空间、重复读数或引用其他入口", () => {
 	const subjects = new Set(["row"]);
 	const issue = { code: "plugin.sample.notice", message: { key: "source" }, entity: "row" };
 	validateAnalysis(plugin, { measurements: [measurement], diagnostics: [issue] }, subjects);
@@ -231,12 +231,12 @@ test("M1 独立分析器不能修改核心追踪、借用命名空间、重复�
 	const external = { ...evidence, root: "external", label: { message: { key: "external" } } };
 	const attached = { diagnostics: [{ ...issue, evidence: [external] }] };
 	assert.throws(() => validateAnalysis(plugin, attached, subjects), { code: "stage.invalidEvidence" });
-	const verified: IEvidenceRefV2[] = [];
+	const verified: IEvidenceRef[] = [];
 	validateAnalysis(plugin, attached, subjects, ref => { verified.push(ref); });
 	assert.deepEqual(verified, [external]);
 
 	// 附加读数或诊断不允许夹带新的来源对象和未声明的扩展字段
-	const invalid: ITraceBatchV2 = { entities: [entity()], measurements: [measurement] };
+	const invalid: ITraceBatch = { entities: [entity()], measurements: [measurement] };
 	assert.throws(() => validateAnalysis(plugin, invalid, subjects), { code: "stage.invalidBatch" });
 	const injected = { ...measurement, entities: [entity()] };
 	const undeclared = { ...issue, messageRef: "unregistered" };
@@ -248,7 +248,7 @@ test("M1 独立分析器不能修改核心追踪、借用命名空间、重复�
 	assert.throws(() => validateAnalysis(plugin, { measurements: [{ ...measurement, metric: "core.count" }] }, subjects), { code: "stage.analysisScope" });
 });
 
-test("M1 取消、提前关闭和收尾时的错误都不能返回已暂存的部分记录", () => {
+test("取消、提前关闭和收尾时的错误都不能返回已暂存的部分记录", () => {
 	for (const cancel of ["before", "during", "finish"]) {
 		const controller = new AbortController();
 		const stage = new TraceStage(plugin, controller.signal, () => {
@@ -267,9 +267,9 @@ test("M1 取消、提前关闭和收尾时的错误都不能返回已暂存的�
 	assert.throws(() => stage.finish(), { code: "stage.closed" });
 });
 
-test("M1 拒绝夹带公开目录和实体协议以外的字段", () => {
+test("拒绝夹带公开目录和实体协议以外的字段", () => {
 	const withOperations = { ...entity(), operations: [] };
 	reject({ entities: [withOperations] }, "stage.invalidEntity");
 	const extra = { id: "s", label: { raw: "demo" }, entries: [], path: "private" };
-	assert.throws(() => validateSessionsV2(plugin, [extra]), { code: "stage.invalidSession" });
+	assert.throws(() => validateSessions(plugin, [extra]), { code: "stage.invalidSession" });
 });

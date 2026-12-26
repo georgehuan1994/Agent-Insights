@@ -1,6 +1,6 @@
 import { snapshotSchema } from "./protocol.js";
-import { ContractError, type IEntityV2, type ISnapshotTables, type TFact } from "@agent-insights/sdk";
-import type { IIdentityGraph } from "./identity-v3.js";
+import { ContractError, type IEntity, type ISnapshotTables, type TFact } from "@agent-insights/sdk";
+import type { IIdentityGraph } from "./identity.js";
 import type { IProjection } from "./projection.js";
 import type { IQueryDatabase } from "./snapshot-reader.js";
 
@@ -10,11 +10,11 @@ import type { IQueryDatabase } from "./snapshot-reader.js";
  * @returns 单独测试的行索引没有操作图，正式快照的协议必须匹配
  */
 export function readProjection(db: IQueryDatabase): IProjection | undefined {
-	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_v2'").get()) return;
-	const header = db.prepare("SELECT source FROM snapshot_v2 WHERE schema=?").get(snapshotSchema);
+	if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot'").get()) return;
+	const header = db.prepare("SELECT source FROM snapshot WHERE schema=?").get(snapshotSchema);
 	if (!header) throw new ContractError("snapshot.version");
-	const query = db.prepare("SELECT body FROM records_v2 WHERE collection=? ORDER BY n");
-	const detail = db.prepare("SELECT body FROM records_v2 WHERE collection='facts' AND n=?");
+	const query = db.prepare("SELECT body FROM records WHERE collection=? ORDER BY n");
+	const detail = db.prepare("SELECT body FROM records WHERE collection='facts' AND n=?");
 
 	/**
 	 * 按发布顺序恢复一个集合，保留事实规范组内的代表次序
@@ -31,7 +31,7 @@ export function readProjection(db: IQueryDatabase): IProjection | undefined {
 		measurements: rows("measurements"), diagnostics: rows("diagnostics"), references: rows("references"), relations: rows("relations") };
 	const graph: IIdentityGraph = { facts: new Map(), canonical: new Map(), messages: new Map(), relations: rows("links"),
 		unresolved: rows("unresolved"), diagnostics: rows("issues") };
-	const entities = new Map<string, IEntityV2>();
+	const entities = new Map<string, IEntity>();
 	const local = new Map<string, TFact>();
 	const owners = new Map<string, string>();
 
