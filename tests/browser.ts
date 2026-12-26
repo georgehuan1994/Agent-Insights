@@ -1,15 +1,15 @@
 import { strict as assert } from "node:assert";
-import { after, type TestContext } from "node:test";
+import type { TestContext } from "node:test";
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions } from "playwright-core";
 import { watchBrowserExit } from "./browser-exit.js";
 import { executablePath } from "./chromium.js";
 import { onCleanup } from "./cli-server.js";
 
-// Node 为每个测试文件启动独立进程，先登记退出诊断，防止浏览器关闭失败时进程挂起
+// Playwright 最多等待 30 秒让浏览器正常退出，再留出终止进程与清理管道的时间
+const browserCloseMs = 35_000;
 let shared: Promise<Browser> | undefined;
-watchBrowserExit();
-after(async () => {
-	if (shared) await close(shared);
+watchBrowserExit(async () => {
+	if (shared) await close(shared, browserCloseMs);
 });
 
 /** 使用本机或 CI 指定的 Chromium 创建无头浏览器进程 */
@@ -21,13 +21,14 @@ function launch() {
 /**
  * 限时释放浏览器或上下文，即使创建过程中测试超时也继续清理服务和临时目录
  * @param pending 已登记清理但可能尚未创建完成的资源
+ * @param timeoutMs 等待资源关闭的上限，单位为毫秒
  */
-async function close(pending: Promise<Browser | BrowserContext>) {
+async function close(pending: Promise<Browser | BrowserContext>, timeoutMs: number) {
 	// 创建失败由调用处报告，清理阶段只报告关闭失败
 	const release = pending.then(resource => resource.close(), () => undefined);
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error("Chromium 关闭超时")), 10_000);
+		timer = setTimeout(() => reject(new Error("Chromium 关闭超时")), timeoutMs);
 	});
 	try {
 		await Promise.race([release, timeout]);
@@ -55,7 +56,7 @@ export async function openPage(t: TestContext, options: BrowserContextOptions) {
 
 	// 在等待创建前登记清理，确保页面、弹窗和网络连接先于各自的 CLI 服务关闭
 	const pending = shared.then(browser => browser.newContext(options));
-	onCleanup(t, () => close(pending));
+	onCleanup(t, () => close(pending, 10_000));
 	const context = await pending;
 	t.signal.throwIfAborted();
 	return context.newPage();
@@ -68,7 +69,7 @@ export async function openPage(t: TestContext, options: BrowserContextOptions) {
 export async function launchBrowser(t: TestContext) {
 	t.signal.throwIfAborted();
 	const pending = launch();
-	onCleanup(t, () => close(pending));
+	onCleanup(t, () => close(pending, browserCloseMs));
 	const browser = await pending;
 	t.signal.throwIfAborted();
 	return browser;

@@ -74,7 +74,7 @@ pnpm test:web
 pnpm test:pages
 ```
 
-连续验证时，CI 在 `pnpm test` 后依次运行 `pnpm run test:web:built` 和 `pnpm run test:pages:built`，共用本次构建的 CLI、工作台和插件。源码未变时，本地也可以这样运行。
+连续验证时，CI 在 `pnpm test` 后依次运行 `pnpm run test:web:built` 和 `pnpm run test:pages:built`，共用本次构建的 CLI、工作台和插件。`test:web:built` 最多并行运行 2 个文件，减少共享运行器上多个浏览器与索引进程争用 CPU 的情况。源码未变时，本地也可以这样运行。
 
 更新 README 截图时，将环境变量 `INSIGHTS_SCREENSHOT` 设为 `screenshots/screenshot-001.png`，再运行 `pnpm test:web`。演示测试会用简体中文界面和两倍像素密度截取工作台。日常测试请移除该变量，避免覆盖截图。
 

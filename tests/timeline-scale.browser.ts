@@ -235,13 +235,16 @@ test("十万条混合活动的时间轴点击、连续缩放和平移", { timeou
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
 
-	// 首屏仅加载一页与有界的轨道坐标，单独核对完整索引，防止把采样量当作指标总数
+	// 导航前同步监听首屏的三个请求，等待上限包含十万项冷索引，不改变后续交互的时限
+	const initial = { timeout: 65_000 };
 	const [first, summary, timeline] = await Promise.all([
-		page.waitForResponse(response => response.url().includes("/api/events?")),
-		page.waitForResponse(response => response.url().includes("/api/summary?")),
-		page.waitForResponse(response => response.url().includes("/api/timeline?")),
+		page.waitForResponse(response => response.url().includes("/api/events?"), initial),
+		page.waitForResponse(response => response.url().includes("/api/summary?"), initial),
+		page.waitForResponse(response => response.url().includes("/api/timeline?"), initial),
 		page.goto(url),
 	]);
+
+	// 首屏仅加载一页与有界的轨道坐标，单独核对完整索引，防止把采样量当作指标总数
 	const batch: IPage = await first.json();
 	const layer: ITimelinePage = await timeline.json();
 	const bytes = await Promise.all([first, summary, timeline].map(async response => (await response.body()).byteLength));
