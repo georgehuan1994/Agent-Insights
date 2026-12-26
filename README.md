@@ -29,7 +29,7 @@ Agent Insights turns local session logs from **Codex, Claude Code, GitHub Copilo
 
 <p align="center">
   <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&amp;lang=en"><strong>Explore this timeline</strong></a> ·
-  <a href="screenshots/screenshot-001.png">Full workbench screenshot</a>
+  <a href="#复盘一次任务">Full workbench screenshot</a>
 </p>
 
 <a name="快速开始"></a>
@@ -86,6 +86,12 @@ pnpm install --frozen-lockfile
 <a name="复盘一次任务"></a>
 
 ## Review a task
+
+Did the agent change only the coordinate conversion? Compare the user’s request below the timeline with the [first edit after compaction](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-edit&lang=en) on the right.
+
+[![Agent Insights showing the TAA session on the left, the timeline and conversation in the center, and the edit from ViewSize to PrevViewSize in TAAHistory.hlsli on the right.](screenshots/screenshot-001.en.png)](screenshots/screenshot-001.en.png)
+
+*The sample messages are translated for this screenshot. The live demo shows the original Chinese text.*
 
 | What to check | Where to look |
 | --- | --- |

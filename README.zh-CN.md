@@ -29,7 +29,7 @@ Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe 
 
 <p align="center">
   <a href="https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read&amp;lang=zh-CN"><strong>打开这段时间轴</strong></a> ·
-  <a href="screenshots/screenshot-001.png">查看完整工作台截图</a>
+  <a href="#复盘一次任务">查看完整工作台截图</a>
 </p>
 
 <a name="快速开始"></a>
@@ -86,6 +86,10 @@ pnpm install --frozen-lockfile
 <a name="复盘一次任务"></a>
 
 ## 复盘一次任务
+
+Agent 是否只改了坐标换算？选中[压缩后的首次编辑](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-edit&lang=zh-CN)，对照时间轴下方的用户要求和右侧的代码改动。
+
+[![Agent Insights 工作台左侧选中 TAA 拖影排查会话，中间显示时间轴和对话，右侧展示对 TAAHistory.hlsli 的编辑详情。](screenshots/screenshot-001.png)](screenshots/screenshot-001.png)
 
 | 复盘问题 | 查看方法 |
 | --- | --- |
