@@ -8,7 +8,7 @@
 pnpm release
 ```
 
-命令默认提升受影响包的补丁版本，自动生成 [CHANGELOG.md](../CHANGELOG.md)，并将发版提交和一个新标签一起推到 `origin`。如果本地有尚未推送的主线提交，它们也会随本次推送上线。命令返回后，[Release 工作流](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml) 继续执行。以工作流成功为发版完成的标志。
+命令默认提升受影响包的补丁版本，更新 [CHANGELOG.md](../CHANGELOG.md)，只推送 `main` 分支。本地尚未推送的主线提交也会一起上线。请在 [Release 工作流](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release.yml) 查看进度。工作流成功后，发版才算完成。
 
 ## 选择版本与范围
 
@@ -31,20 +31,20 @@ pnpm release
 ## 从命令到上线
 
 1. 命令获取远端主线和标签，必要时快进本地 `main`。若分支分叉、工作区不干净、版本已手工更改或上次 npm 发行尚未完成，先解决提示的问题。请使用有完整历史和标签的仓库。
-2. 命令在临时工作树中更新各包的 `package.json` 和日志，原子推送主线与标签。整套标签如 `v0.1.2`，单包标签如 `plugin-codex-v1.0.2`。无需手动改版本、写市场摘要或打标签。
-3. 只有新建的发行标签触发正式流水线。预检验证主线归属、目标包升版、对应日志和 npm 版本。随后在 Windows、macOS、Linux 上构建、测试、打包并验证仓库外安装。普通推送、PR 和合并均不触发。需要时可手动运行 [Validate release packages](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release-check.yml)。
-4. 工作流用 npm Trusted Publishing 发布验证过的 Linux 归档。它按依赖顺序上传新版本，回读 npm 核对 SHA-512 和 SHA-256，最后只向 `main` 的 [市场清单](../market.json) 写入核实过的官方插件更新。
-5. 市场任务成功后，工作流用同一份日志正文创建 [GitHub Release](https://github.com/georgehuan1994/Agent-Insights/releases)。只有主程序发行会更新 GitHub 的 Latest 标记。已存在的发行说明和草稿会保留。
+2. 命令在临时工作树中更新各包的 `package.json` 和日志，生成 `chore(release): <tag>` 提交。推送到 `main` 后自动触发 Release。普通 PR 和合并不会发布。
+3. 工作流核对目标版本、日志与 npm 记录，在 Windows、macOS 和 Linux 上构建、测试、打包并验证仓库外安装。手动运行 [Validate release packages](https://github.com/georgehuan1994/Agent-Insights/actions/workflows/release-check.yml) 只做验证。
+4. 三个平台全部通过后，工作流通过 npm Trusted Publishing 按依赖顺序发布 Linux 归档，再从 npm 下载归档，核对 SHA-512 和 SHA-256。
+5. 核对通过后，机器人将正式标签指向本次通过验证的提交 `GITHUB_SHA`，整套发行如 `v0.1.2`，单包发行如 `plugin-codex-v1.0.2`。工作流同步主分支的[市场清单](../market.json)，再用对应日志创建 [GitHub Release](https://github.com/georgehuan1994/Agent-Insights/releases)。只有主程序发行会更新 Latest 标记。
 
 ## 权限与恢复
 
-日常发版需要推送 `main` 和标签的权限。七个 npm 包已授权 `georgehuan1994/Agent-Insights` 的 `release.yml` 和 `npm` 环境。工作流使用短期 OIDC 身份和 GitHub 自带的令牌。重新配置时由包维护者参照 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust/) 和 [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 逐包核对。
+发版人需要推送 `main` 的权限。工作流使用 GitHub 令牌创建标签、更新市场和创建发行说明。七个 npm 包通过 OIDC 信任 `georgehuan1994/Agent-Insights` 的 `release.yml` 和 `npm` 环境。重新配置时请确认环境允许从 `main` 部署，并参照 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust/) 和 [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 逐包核对。
 
 ```sh
 npm trust list @agent-insights/cli
 npm trust github @agent-insights/cli --repo georgehuan1994/Agent-Insights --file release.yml --environment npm --allow-publish
 ```
 
-- 推送被拒绝时，Git 服务端不会只接受分支或标签中的一个。若网络中断，先检查远端标签和 Actions，确认结果后再操作。
-- 推送成功后遇到网络、权限或市场写入故障，修复原因并在原 Actions 记录中重跑失败任务。已发布的 npm 版本会跳过上传。GitHub Release 创建失败可单独重跑该任务。
-- 需要修复代码时，保留原标签及日志，在修复提交上手动推送如 `v0.1.2-retry.1` 的重试标签。重试沿用原版本的发布说明，GitHub Release 绑定实际通过验证的标签。已发布制品内容不可替换，需进一步修改时应另发新版本。
+- **推送中断**　先检查远端 `main` 和 Actions，确认发版提交是否已送达。
+- **临时故障或部分包已上传**　排除故障后，在原 Actions 记录中选择 **Re-run failed jobs**。若归档已过期且尚未创建标签，可在原记录中选择 **Re-run all jobs** 重新构建。已上传的包须通过摘要比对才会跳过，不能替换已发布内容。
+- **验证失败且尚未上传任何包**　若需修改代码，先将修复合并到 `main`，再到 **Actions → Release → Run workflow** 选择 `main`，直接运行即可恢复同一版本。无需填写参数、再次升版或手动打标签。

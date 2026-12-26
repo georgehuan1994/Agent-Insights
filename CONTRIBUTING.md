@@ -110,4 +110,4 @@ node --import tsx --test tests/installation/install.test.ts
 
 最后一项测试在独立临时目录安装本次打包的 CLI、SDK 和测试工具，装入脚手架插件与日语包并在浏览器中检查实际回放。它依赖上一步构建的归档，需在 `pnpm test` 之外单独执行。上述本地命令不发布任何包。
 
-普通提交、PR 和合并均不会触发发版工作流。可在 GitHub Actions 手动运行 `Validate release packages` 验证 Windows、macOS 和 Linux。维护者在干净的 `main` 上运行 `pnpm release --dry-run` 查看版本和更新日志，再用 `pnpm release` 发版。范围选择、npm 授权和市场同步见[发布指南](docs/release.md)。
+普通提交和 PR 不会发布。可在 GitHub Actions 手动运行 `Validate release packages`，仅验证 Windows、macOS 和 Linux。维护者在干净的 `main` 上用 `pnpm release --dry-run` 预览版本和日志，再用 `pnpm release` 推送升版提交。Release 工作流发布并核验 npm 归档后创建正式标签。范围选择、权限和失败恢复见[发布指南](docs/release.md)。

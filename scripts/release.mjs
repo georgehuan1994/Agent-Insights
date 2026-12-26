@@ -24,15 +24,14 @@ export function stable(version) {
 }
 
 /**
- * 按标签选择所有发行包或单个独立包，重试编号不参与 npm 版本比较
+ * 按精确的稳定标签选择所有发行包或单个独立包
  * @param tag Git 标签，如 v0.1.1 或 plugin-codex-v1.0.1
  * @param packages 已按依赖顺序排列的包
  */
 export function selectPackages(tag, packages) {
-	const base = tag.replace(/-retry\.[1-9]\d*$/, "");
 	const target = packages.find(pkg => {
 		const slug = pkg.name.slice(scope.length);
-		return (slug === "cli" ? "v" : slug + "-v") + pkg.version === base;
+		return (slug === "cli" ? "v" : slug + "-v") + pkg.version === tag;
 	});
 	assert.ok(target, "标签与待发布版本不符 " + tag);
 	const selected = target.name === scope + "cli" ? packages : [target];
@@ -96,23 +95,6 @@ export function releasePackages() {
 }
 
 /**
- * 核对首次发布的标签指向升版提交，重试须引用已合并的原始发行
- * @param tag 本次推送的完整 Git 标签
- */
-export function checkTag(tag) {
-	const target = selectPackages(tag, releasePackages()).at(-1);
-	const base = tag.replace(/-retry\.[1-9]\d*$/, "");
-	const ref = "refs/tags/" + base + "^{commit}";
-	execFileSync("git", ["merge-base", "--is-ancestor", ref, "HEAD"]);
-	const at = rev => JSON.parse(execFileSync("git", ["show", rev + ":" + target.path], { encoding: "utf8" }));
-	const before = at(ref + "^");
-	assert.equal(at(ref).version, target.version, "标签与发行提交的版本不符");
-	assert.equal(before.name, target.name);
-	const previous = stable(before.version);
-	assert.ok(stable(target.version).map((n, i) => n - previous[i]).find(diff => diff !== 0) > 0, "标签必须指向升版提交 " + tag);
-}
-
-/**
  * 仅查询包的版本列表，避免提前请求尚未发布的归档导致缓存 404
  * @param pkg 待核验的公开包
  */
@@ -122,10 +104,10 @@ export async function metadata(pkg) {
 
 /**
  * 在发布前检查所有候选版本，防止到中途才发现后续包的版本冲突
- * @param tag 本次 Git 标签
+ * @param tag 本次拟创建的正式标签
  * @param directory 已验收归档所在的目录，纯预检时可省略
  */
-async function plan(tag, directory) {
+export async function plan(tag, directory) {
 	const packages = releasePackages();
 	const selected = selectPackages(tag, packages);
 	const sdk = packages[0];
@@ -143,7 +125,7 @@ async function plan(tag, directory) {
 		if (plugin) assert.ok(entry, "未在市场登记 " + name);
 		const file = directory && resolve(directory, "agent-insights-" + slug + "-" + version + ".tgz");
 		const sha256 = file && digest(readFileSync(file));
-		return { name, slug, version, upload, file, sha256, entry, target: selected.length === 1 || slug === "cli" };
+		return { name, slug, version, upload, file, sha256, entry };
 	}));
 	for (const job of jobs) console.log(job.upload ? "待发布" : "已发布", job.name + "@" + job.version);
 	return jobs;
@@ -154,7 +136,7 @@ async function plan(tag, directory) {
  * @param job 已完成发布或正在恢复市场更新的任务
  */
 async function verify(job) {
-	const { name, slug, version, sha256, upload, entry, target } = job;
+	const { name, slug, version, sha256, upload, entry } = job;
 	const endpoint = registry + name.replace("/", "%2f") + "/latest";
 	const pkg = JSON.parse(await download(endpoint, bytes => JSON.parse(bytes).version === version, 60));
 	const url = registry + name + "/-/" + slug + "-" + version + ".tgz";
@@ -170,7 +152,7 @@ async function verify(job) {
 
 	// 已同步的插件沿用线上摘要，尚未写入市场的版本必须能匹配本次构建
 	const actual = digest(archive);
-	if (upload || target || entry) {
+	if (upload || entry) {
 		const expected = !upload && entry?.version === version ? entry.sha256 : sha256;
 		assert.equal(actual, expected, "npm 归档与待发布制品不一致 " + name);
 	}
@@ -179,39 +161,53 @@ async function verify(job) {
 }
 
 /**
- * 仅在正式仓库的标签推送中用 OIDC 发布已测试归档，完整核验后输出市场回执
- * @param tag 推送到仓库的 Git 标签
+ * 在上传新包前校验发布范围，返回本轮无需重复上传的归档回执
+ * @param jobs 重新读取 npm 后得到的任务
+ * @param upgraded 预检确认升版的包名，不含组织前缀
+ */
+export async function checkUploads(jobs, upgraded) {
+	assert.ok(upgraded.includes(jobs.at(-1).slug), "预检缺少目标包");
+	for (const job of jobs) assert.ok(!job.upload || upgraded.includes(job.slug), "不能上传未升版的包 " + job.name);
+
+	// 部分上传后重跑时，所有已上线的本轮制品都要与测试过的归档逐字节一致
+	return Promise.all(jobs.filter(job => !job.upload).map(async job => {
+		const archive = await verify(job);
+		if (upgraded.includes(job.slug)) assert.equal(archive.sha256, job.sha256, "已发布归档与本轮制品不符 " + job.name);
+		return archive;
+	}));
+}
+
+/**
+ * 仅在正式仓库的主线发布任务中用 OIDC 发布已测试归档，完整核验后输出市场回执
+ * @param tag 预检确认的正式标签
  * @param directory 测试任务交付的七个归档所在的目录
  * @param output 交给市场写入任务的回执文件
  */
 async function publish(tag, directory, output) {
 	const env = process.env;
-	assert.ok(env.GITHUB_ACTIONS === "true" && env.GITHUB_REPOSITORY === repository && env.GITHUB_EVENT_NAME === "push" &&
-		env.GITHUB_REF === "refs/tags/" + tag && env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN &&
-		!env.NPM_TOKEN && !env.NODE_AUTH_TOKEN, "仅允许正式仓库的 GitHub Actions 标签任务通过 OIDC 发布");
+	assert.ok(env.GITHUB_ACTIONS === "true" && env.GITHUB_REPOSITORY === repository && ["push", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME) &&
+		env.GITHUB_REF === "refs/heads/main" && env.RELEASE_TAG === tag && env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN &&
+		!env.NPM_TOKEN && !env.NODE_AUTH_TOKEN, "仅允许正式仓库的 GitHub Actions 主线任务通过 OIDC 发布");
 	const jobs = await plan(tag, directory);
-	for (const job of jobs) {
-		if (job.upload) {
-			execFileSync("npm", [
-				"publish", job.file, "--registry=" + registry, "--access=public", "--tag=latest", "--provenance", "--ignore-scripts", "--loglevel=warn",
-			], { stdio: "inherit" });
-		}
+	const receipts = await checkUploads(jobs, env.RELEASE_PACKAGES.split(","));
+	const uploads = jobs.filter(job => job.upload);
+	for (const job of uploads) {
+		execFileSync("npm", [
+			"publish", job.file, "--registry=" + registry, "--access=public", "--tag=latest", "--provenance", "--ignore-scripts", "--loglevel=warn",
+		], { stdio: "inherit" });
 
 		// 下游依赖会固定到 SDK 的精确版本，必须等到它已可下载再继续
 		if (job.slug === "sdk") await verify(job);
 	}
 
-	// 中断后重跑时仍检查已上线的插件，允许没有新包的任务补交市场更新
-	const receipts = await Promise.all(jobs.filter(job => job.slug !== "sdk").map(verify));
+	// 合并已核验的线上包与本次新上传的插件，只向市场传递插件回执
+	receipts.push(...await Promise.all(uploads.filter(job => job.slug !== "sdk").map(verify)));
 	writeFileSync(output, JSON.stringify(receipts.filter(receipt => receipt.name.startsWith(scope + "plugin-"))), { flag: "wx" });
 }
 
 if (import.meta.main) {
 	const [mode, tag = "v" + read("package.json").version, directory, output] = process.argv.slice(2);
-	if (mode === "--check-tag") {
-		checkTag(tag);
-		await plan(tag);
-	} else if (mode === "--check") await plan(tag, directory);
+	if (mode === "--check") await plan(tag, directory);
 	else if (mode === "--publish" && tag && directory && output) await publish(tag, directory, output);
 	else throw new Error("用法 node scripts/release.mjs --check [标签] [归档目录]");
 }
