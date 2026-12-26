@@ -89,7 +89,9 @@ test("首页用量默认显示输入与主助手估算，切换柱图不改变�
 	const tooltip = await bars.nth(2).getAttribute("title");
 	assert.ok(tooltip?.includes(models[2].start / 1000 + " s") && tooltip.includes("输入 " + models[2].input) &&
 		tooltip.includes("输出 " + models[2].output));
-	await metric.press("ArrowDown");
+
+	// 原生下拉框的方向键在不同系统上可能仅展开候选，明确选择输出后核对柱图与回放位置
+	await metric.selectOption("output");
 	assert.equal(await metric.inputValue(), "output");
 	assert.equal(await bars.first().innerText(), formatTokens(models[0].output));
 	assert.equal(await context.innerText(), "约 " + formatTokens(after.input));
