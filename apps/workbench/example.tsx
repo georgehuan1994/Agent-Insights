@@ -54,11 +54,11 @@ export function Example() {
 	return <Tooltip.Provider delayDuration={450} disableHoverableContent>
 		<div className="shell example" data-embed={embedded} style={{ "--row-height": ROW_HEIGHT + "px" } as CSSProperties}>
 			<div className="bar example-actions">
-				{search ? <button onClick={showDetail} disabled={!selected}><Sidebar/>{tr("web.demo.details", "查看详情", "View details")}</button> :
+				{search ? <button onClick={showDetail} disabled={!selected}><Sidebar/>{tr("web.demo.details")}</button> :
 					session && <small className="truncate" title={session.title}>{session.agent} · {session.title}</small>}
-				<button disabled={busy} onClick={() => void startDemo()}><Refresh/>{error ? tr("web.demo.retry", "重试", "Retry") :
-					tr("web.demo.reset", "恢复示例", "Reset example")}</button>
-				<a href={demoLink(selected)} target="_blank" rel="noopener">{tr("web.demo.open", "打开完整演示", "Open full demo")}<ExternalLink/></a>
+				<button disabled={busy} onClick={() => void startDemo()}><Refresh/>{error ? tr("web.demo.retry") :
+					tr("web.demo.reset")}</button>
+				<a href={demoLink(selected)} target="_blank" rel="noopener">{tr("web.demo.open")}<ExternalLink/></a>
 			</div>
 			{!data ? <div className="empty" role="status">{error?.() || w("loading")}</div> :
 				axis ? <Browser data={data} axis={axis} extensions={extensions} selectEvent={select} onTarget={setTarget}/> : inspector}

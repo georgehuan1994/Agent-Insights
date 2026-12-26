@@ -62,7 +62,7 @@ test("对话合并逆序回执，按原始 ID 跳转并按需展开辅助记录�
 	await marker.waitFor({ state: "detached" });
 
 	// 长脚本通过独立按钮获取完整原文，过程中保留原始选择和链接
-	const script = chat.locator(".operation").filter({ hasText: "Agent 说明 · 核对回顾任务的配置引用" });
+	const script = chat.locator(".operation").filter({ hasText: "代理说明 · 核对回顾任务的配置引用" });
 	const toggle = script.locator(".expand-command");
 	await toggle.waitFor();
 	const link = page.url();

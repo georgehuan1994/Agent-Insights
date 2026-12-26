@@ -209,13 +209,14 @@ test("工作区设置复用会话旁的标签页，分类滚动、搜索和快�
 	await page.locator(".drawer").waitFor({ state: "detached" });
 	await search.and(page.locator(":focus")).waitFor();
 
-	// 翻译换行会改变前面分类的高度，语言分类仍应高亮并停在列表顶部
+	// 逐一验证手机宽度与布局断点两侧，四语文案换行后语言分类仍应高亮并停在列表顶部
 	const language = page.locator("#settings-display-language");
 	for (const width of [390, 946, 947]) {
 		await page.setViewportSize({ width, height: 844 });
 		await page.locator(".settings-nav [data-category=language]").click();
-		for (const locale of ["en", "zh-CN"]) {
+		for (const [locale, label] of [["en", "Display language"], ["ja", "表示言語"], ["ko", "표시 언어"], ["zh-CN", "显示语言"]] as const) {
 			await language.selectOption(locale);
+			await language.and(page.getByRole("combobox", { name: label, exact: true })).waitFor();
 			await page.locator('.settings-nav [data-category="language"][aria-current="true"]').waitFor();
 			await page.waitForFunction(() => Math.abs(document.querySelector("#settings-language")!.getBoundingClientRect().top
 				- document.querySelector(".settings-scroll")!.getBoundingClientRect().top) <= 1);

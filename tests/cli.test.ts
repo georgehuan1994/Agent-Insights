@@ -143,9 +143,9 @@ test("CLI 清单只加载声明，检查命令回放多根日志并校验附带�
 	fail('root.required {"root":"logs"}', ...check, "--bind", "logs=./missing");
 	fail("root.undeclared", ...check, "--bind", "other=./logs");
 	assert.equal(existsSync(discovery), false);
-	assert.match(pass(...check, "--bind", "logs=./logs", "--bind=archive=./missing"), /Passed reader · 1 entries · 2 events/);
+	assert.match(pass(...check, "--bind", "logs=./logs", "--bind=archive=./missing"), /Passed reader · Entries: 1 · Events: 2/);
 	assert.equal(readFileSync(analyzed, "utf8"), "2");
-	assert.match(pass(...check, "--bind=logs=./logs", "--bind", "archive=./archive"), /Passed reader · 1 entries · 3 events/);
+	assert.match(pass(...check, "--bind=logs=./logs", "--bind", "archive=./archive"), /Passed reader · Entries: 1 · Events: 3/);
 	assert.equal(readFileSync(analyzed, "utf8"), "3");
 });
 

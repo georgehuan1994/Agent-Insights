@@ -21,7 +21,7 @@ interface IPointProps extends IReadingOperation {
 
 /** 说明此端点用于核对完整操作，不计入当前时间窗内的同角色数量 */
 export function WindowContext() {
-	return <small className="window-context">{tr("web.windowContext", "窗外上下文", "Outside time window")}</small>;
+	return <small className="window-context">{tr("web.windowContext")}</small>;
 }
 
 /**
@@ -33,7 +33,7 @@ function pointDescription(entry: IReadingPoint, chat: IConversation) {
 	const { row, point } = entry;
 	const { preview, protection } = activityParts(row, chat);
 	const code = row.attributes?.exitCode;
-	const exit = typeof code === "number" ? tr("web.commandExit", "退出码 {code}", "Exit {code}", { code }) : undefined;
+	const exit = typeof code === "number" ? tr("web.commandExit", { code }) : undefined;
 	const title = point?.role === "receipt" || !point && row.kind === "tool.result"
 		? [preview || protection, exit].filter(Boolean).join(" · ") : undefined;
 	const outcome = point?.outcome;
@@ -52,8 +52,8 @@ export function InferredNotice({ row, members }: IReadingOperation) {
 	return <button className="inferred-notice" type="button" onDoubleClick={event => event.stopPropagation()} onClick={event => {
 		event.stopPropagation();
 		move({ inferred: false }, true);
-	}} title={tr("web.explainProposalLink", "宿主观察与提议的候选关系仅用于归组，无法确认执行", "The observation and proposal are grouped by inference. This does not confirm execution.")}>
-		{tr("web.splitInferred", "推断关联 · 拆开", "Inferred link · Separate")}
+	}} title={tr("web.explainProposalLink")}>
+		{tr("web.splitInferred")}
 	</button>;
 }
 

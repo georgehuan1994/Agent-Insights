@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gt, valid } from "semver";
-import { tr } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { run, type IManifest } from "../../packages/engine/process.js";
 import { rootDirectory } from "../../packages/engine/roots.js";
 import { market, marketBytes, official, type IMarketItem } from "./market.js";
@@ -33,7 +33,7 @@ export interface IPluginRequest {
  */
 async function lookup(id: string) {
 	const item = (await market()).find(item => item.id === id && item.kind !== "language");
-	if (!item) throw new Error(tr("cli.plugin.notFound", "市场未收录此插件或版本不兼容", "Plugin unavailable or incompatible."));
+	if (!item) throw new Error(tr("cli.plugin.notFound"));
 	return item;
 }
 
@@ -51,12 +51,12 @@ async function install(home: string, request: IPluginRequest, directory?: string
 	const prior = updating ? all.find(item => item.id === request.target) : undefined;
 	let spec = request.target;
 	let archive = request.archive;
-	const mismatch = tr("cli.plugin.mismatch", "插件来源或身份不一致，请检查安装包", "Plugin origin or identity mismatch. Check the package.");
-	if (updating && !prior) throw new Error(tr("cli.plugin.missing", "插件尚未安装", "Plugin is not installed."));
+	const mismatch = tr("cli.plugin.mismatch");
+	if (updating && !prior) throw new Error(tr("cli.plugin.missing"));
 
 	// 按原始来源查找更新，本地导入永远不按同名 npm 包替换
 	if (prior) {
-		if (prior.source === "local" && !archive && !directory) throw new Error(tr("cli.plugin.reimport", "请重新提供本地插件包或目录", "Supply an updated local package or directory."));
+		if (prior.source === "local" && !archive && !directory) throw new Error(tr("cli.plugin.reimport"));
 		if (prior.source !== "local" && (archive || directory)) throw new Error(mismatch);
 		if (prior.source === "market" || prior.source === "official") listing ??= await lookup(prior.id);
 		if (prior.source === "npm") spec = prior.name;
@@ -65,7 +65,7 @@ async function install(home: string, request: IPluginRequest, directory?: string
 	}
 	if (listing) {
 		if (listing.kind === "official" && !listing.url && listing.version === official.get(listing.id)?.version) {
-			if (prior || all.some(item => item.id === listing!.id)) throw new Error(tr("cli.plugin.latest", "插件已安装，当前没有新版", "Plugin is installed and up to date."));
+			if (prior || all.some(item => item.id === listing!.id)) throw new Error(tr("cli.plugin.latest"));
 			commit(home, undefined, bundled(listing.id));
 			return;
 		}
@@ -85,7 +85,7 @@ async function install(home: string, request: IPluginRequest, directory?: string
 		const current = prior ?? all.find(item => item.id === pkg.id);
 		if (source === "npm" && spec !== pkg.name && !spec.startsWith(pkg.name + "@")) throw new Error(mismatch);
 		if (current && (pkg.id !== current.id || current.source !== source || current.name !== pkg.name)) throw new Error(mismatch);
-		if (current && source === "official" && !gt(pkg.version, current.version)) throw new Error(tr("cli.plugin.latest", "插件已安装，当前没有新版", "Plugin is installed and up to date."));
+		if (current && source === "official" && !gt(pkg.version, current.version)) throw new Error(tr("cli.plugin.latest"));
 
 		const code = await compile(pkg, directory ? undefined : temp, archive && digest(archive));
 		const hash = digest(code);
@@ -93,7 +93,7 @@ async function install(home: string, request: IPluginRequest, directory?: string
 			id: pkg.id, version: pkg.version, apiVersion: pkg.apiVersion, name: pkg.name, source,
 			module: modulePath(home, pkg.id, hash), digest: hash
 		};
-		if (current && current.digest === hash && verified(home, current)) throw new Error(tr("cli.plugin.duplicate", "此版本和内容已安装", "Identical package already installed."));
+		if (current && current.digest === hash && verified(home, current)) throw new Error(tr("cli.plugin.duplicate"));
 		if (current && source !== "official" && current.digest !== hash) {
 			commit(home, current, { ...current, pending: copy }, code);
 			return;
@@ -149,7 +149,7 @@ function grantsFor(meta: IManifest, previous?: Record<string, string>, requested
 export async function pluginAction(home: string, request: IPluginRequest, cli: boolean, directory?: string, root?: string, roots?: Record<string, string>) {
 	const { action, target, trust } = request;
 	if (roots && (!cli || action !== "enable" && action !== "confirm")) throw new Error("root.authorization");
-	if (typeof target !== "string" || request.archive !== undefined && !(request.archive instanceof Uint8Array)) throw new Error("Invalid plugin request");
+	if (typeof target !== "string" || request.archive !== undefined && !(request.archive instanceof Uint8Array)) throw new Error(tr("cli.manage.invalid"));
 	if (action === "install" || action === "update") return install(home, request, directory, root);
 	checkId(target, true);
 	const current = records(home).find(item => item.id === target);
@@ -164,23 +164,23 @@ export async function pluginAction(home: string, request: IPluginRequest, cli: b
 		}
 		return commit(home, current, base);
 	}
-	if (!current) throw new Error(tr("cli.plugin.missing", "插件尚未安装", "Plugin is not installed."));
+	if (!current) throw new Error(tr("cli.plugin.missing"));
 	if (action === "remove") return commit(home, current, current.source === "official" ? { ...bundled(target), enabled: false, removed: true } : undefined);
 	if (action === "disable") return commit(home, current, { ...current, enabled: false });
 	if (action === "cancel") return commit(home, current, { ...current, pending: undefined });
-	if (action !== "enable" && action !== "confirm") throw new Error("Invalid plugin action");
+	if (action !== "enable" && action !== "confirm") throw new Error(tr("cli.manage.invalid"));
 
 	// 确认版本只切换指定副本，不能因旧页面上的确认而运行新上传的代码
 	const candidate = action === "confirm" ? current.pending : current;
-	if (!candidate) throw new Error(tr("cli.plugin.notPending", "没有待确认的版本", "No pending version."));
+	if (!candidate) throw new Error(tr("cli.plugin.notPending"));
 	if (candidate.source !== "official" && (trust !== true || (!cli || request.digest !== undefined) && request.digest !== candidate.digest)) {
-		throw new Error(tr("cli.plugin.trust", "插件可使用本机账户权限运行代码，请确认来源并传入 --trust 和对应摘要", "The plugin runs with your account privileges. Review the source and confirm with --trust and its digest."));
+		throw new Error(tr("cli.plugin.trust"));
 	}
-	if (!verified(home, candidate)) throw new Error(tr("cli.plugin.changed", "插件文件已变化，请重新安装", "Plugin files changed. Reinstall the plugin."));
+	if (!verified(home, candidate)) throw new Error(tr("cli.plugin.changed"));
 	const data = root ? resolve(root) : current.root;
 	const result = await run({ ...installation(home, candidate, data), metadataOnly: true });
 	if (candidate.source === "official" && result.meta.version !== candidate.version) {
-		throw new Error(tr("cli.plugin.version", "插件声明与发布版本不匹配", "Plugin version mismatch."));
+		throw new Error(tr("cli.plugin.version"));
 	}
 
 	// 只随授权版本提交 Worker 核验过的纯数据目录，新版未声明消息时必须清除旧目录

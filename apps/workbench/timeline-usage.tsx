@@ -134,7 +134,7 @@ export function CompactionPicker({ marks, params, start, streams, onPick, onClos
 	}, [marks, params, limit, count, rows, failed]);
 
 	const sequence = params.clock === "sequence";
-	return <Dialog title={tr("web.tokenPickCompaction", "选择压缩活动 · {n}", "Select compaction · {n}", { n: count })} onClose={onClose}>
+	return <Dialog title={tr("web.tokenPickCompaction", { n: count })} onClose={onClose}>
 		<div className="scroll">
 			{rows.map(item => <button className="stretch" key={item.entity} onClick={() => onPick(item)}>
 				<small>{formatTime(sequence ? item.start : item.start - start, sequence)}</small>

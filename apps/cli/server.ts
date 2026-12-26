@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { ContractError } from "@agent-insights/sdk";
 import { type ManagementService, message } from "./management.js";
 import { languageLimit } from "./settings.js";
-import { localeContext, setLocaleProvider, tr } from "../../packages/i18n/index.js";
+import { localeContext, setLocaleProvider } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { Workspace } from "../../packages/engine/workspace.js";
 import { ImageError } from "../../packages/engine/images.js";
 import { BuildError } from "../../packages/engine/process.js";
@@ -64,7 +65,7 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse, v
 	const cached = workspace.get(params.get("snapshot") ?? "");
 	if (!cached) {
 		response.statusCode = 410;
-		return { error: tr("cli.server.stale", "快照已失效", "Snapshot expired.") };
+		return { error: tr("cli.server.stale") };
 	}
 	const { store } = cached;
 	const compact = params.get("compact") === "1";
@@ -131,13 +132,13 @@ interface IServerOptions {
 async function body(req: IncomingMessage, route: string): Promise<unknown> {
 	const upload = route === "upload" || route === "language-upload";
 	const type = req.headers["content-type"]?.split(";")[0]?.trim();
-	if (type !== (upload ? "application/octet-stream" : "application/json")) throw new Error(tr("cli.server.type", "不支持此请求格式", "Unsupported content type."));
+	if (type !== (upload ? "application/octet-stream" : "application/json")) throw new Error(tr("cli.server.type"));
 	const limit = route === "language-upload" ? languageLimit : upload || route === "positions" ? 16 * 1024 * 1024 : 16 * 1024;
 	const chunks: Buffer[] = [];
 	let size = 0;
 	for await (const chunk of req.iterator({ destroyOnReturn: false })) {
 		size += chunk.length;
-		if (size > limit) throw new Error(tr("cli.server.limit", "请求超过大小限制", "Request too large."));
+		if (size > limit) throw new Error(tr("cli.server.limit"));
 		chunks.push(chunk);
 	}
 	const bytes = Buffer.concat(chunks);
@@ -257,7 +258,7 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 				data = await query(workspace, url, res);
 			}
 			if (data === undefined) res.statusCode = 404;
-			res.end(JSON.stringify(data ?? { error: tr("cli.server.unknown", "未知对象", "Unknown object.") }));
+			res.end(JSON.stringify(data ?? { error: tr("cli.server.unknown") }));
 		} catch (error) {
 			if (res.destroyed) return;
 			const diagnostic = error instanceof BuildError ? error.status : error instanceof ContractError ? { code: error.code, args: error.args } : undefined;
@@ -267,7 +268,7 @@ export function server(workspace: Workspace, options: IServerOptions = {}) {
 				: code === "worker.cancelled" ? 499 : 400;
 			if (!res.headersSent) res.writeHead(status);
 			res.end(JSON.stringify({ ...diagnostic,
-				error: write ? message(error) : tr("cli.server.read", "无法完成读取，请检查入口或刷新目录", "Read failed. Check the entry or refresh the catalog.") }));
+				error: write ? message(error) : tr("cli.server.read") }));
 		}
 	}
 	app.once("close", () => service?.close());

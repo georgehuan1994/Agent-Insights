@@ -8,7 +8,7 @@ import { gunzipSync } from "node:zlib";
 import { build, type BuildOptions } from "esbuild";
 import { Header, Pax } from "tar";
 import { valid } from "semver";
-import { tr } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { unsupportedPluginApi, official, packageName, type IMarketItem } from "./market.js";
 
 const sdk = fileURLToPath(new URL("./sdk.mjs", import.meta.url));
@@ -42,7 +42,7 @@ export interface IPackageInfo {
  */
 export function checkId(id: string, trusted = false) {
 	if (typeof id !== "string" || !/^[a-z][a-z0-9.-]{0,99}$/.test(id) || id.endsWith(".") || id.includes("..") || (!trusted && official.has(id))) {
-		throw new Error(tr("cli.plugin.id", "插件标识无效或已由官方插件保留", "Invalid or reserved plugin ID."));
+		throw new Error(tr("cli.plugin.id"));
 	}
 }
 
@@ -60,7 +60,7 @@ export function digest(data: Uint8Array) {
  */
 export function localArchive(path: string) {
 	if (!path.endsWith(".tgz") || statSync(path).size > maximum) {
-		throw new Error(tr("cli.plugin.tgz", "请选择不超过 16 MiB 的 .tgz 插件包", "Choose a .tgz plugin package of at most 16 MiB."));
+		throw new Error(tr("cli.plugin.tgz"));
 	}
 	return readFileSync(path);
 }
@@ -71,7 +71,7 @@ export function localArchive(path: string) {
  * @param dir 本次安装独占的空暂存目录
  */
 export function unpack(archive: Uint8Array, dir: string): string {
-	const invalid = tr("cli.plugin.archive", "安装包格式、文件路径或解压大小无效", "Invalid package format, path, or extracted size.");
+	const invalid = tr("cli.plugin.archive");
 	if (!archive.byteLength || archive.byteLength > maximum) throw new Error(invalid);
 	const data = gunzipSync(archive, { maxOutputLength: 64 * 1024 * 1024 });
 	const destination = join(dir, "package");
@@ -117,7 +117,7 @@ export function unpack(archive: Uint8Array, dir: string): string {
  */
 export async function npmPlugin(spec: string, dir?: string): Promise<string> {
 	const name = /^((?:@[^@/]+\/)?[^@/]+)(?:@[a-zA-Z0-9._+-]+)?$/.exec(spec)?.[1];
-	if (!packageName(name)) throw new Error(tr("cli.plugin.package", "请指定有效的 npm 包名和版本", "Specify a valid npm name and version."));
+	if (!packageName(name)) throw new Error(tr("cli.plugin.package"));
 	const args = dir ? ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-save", "--no-bin-links", "--legacy-peer-deps", spec]
 		: ["view", name + "@latest", "version", "--json"];
 	if (dir) writeFileSync(join(dir, "package.json"), '{"private":true}');
@@ -127,14 +127,14 @@ export async function npmPlugin(spec: string, dir?: string): Promise<string> {
 	if (process.platform === "win32") {
 		const cli = [dirname(process.execPath), ...(process.env.PATH ?? "").split(delimiter)]
 			.map(base => join(base, "node_modules", "npm", "bin", "npm-cli.js")).find(file => existsSync(file));
-		if (!cli) throw new Error(tr("cli.plugin.noNpm", "找不到 npm，请使用本地插件包", "npm not found. Use a local plugin package."));
+		if (!cli) throw new Error(tr("cli.plugin.noNpm"));
 		executable = process.execPath;
 		args.unshift(cli);
 	}
 
 	// 异步等待，避免影响同一服务正在进行的会话阅读
 	const result = await promisify(execFile)(executable, args, { cwd: dir, windowsHide: true, timeout: 60_000 })
-		.catch(() => { throw new Error(tr("cli.plugin.npm", "无法从 npm 获取插件", "Could not retrieve the plugin from npm.")); });
+		.catch(() => { throw new Error(tr("cli.plugin.npm")); });
 	return dir ? join(dir, "node_modules", name) : JSON.parse(result.stdout);
 }
 
@@ -158,12 +158,12 @@ export function inspect(dir: string, root?: string, listing?: IMarketItem): IPac
 	if (!packageName(name) || !valid(version)
 		|| listing?.kind !== "official" && [...official.values()].some(item => item.package === name)
 		|| listing && (listing.id !== id || listing.version !== version || listing.package && listing.package !== name)) {
-		throw new Error(tr("cli.plugin.identity", "插件身份、版本或协议不匹配", "Plugin identity, version or API mismatch."));
+		throw new Error(tr("cli.plugin.identity"));
 	}
 	const entry = realpathSync(resolve(directory, declared));
 	const rel = relative(directory, entry);
 	if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel) || !statSync(entry).isFile()) {
-		throw new Error(tr("cli.plugin.entry", "插件入口必须位于包内", "The plugin entry point must be inside its package."));
+		throw new Error(tr("cli.plugin.entry"));
 	}
 	return { id, name, version, apiVersion, entry, root: root ? resolve(root) : join(directory, "fixtures") };
 }
@@ -213,7 +213,7 @@ export async function compile(pkg: IPackageInfo, dir?: string, archiveDigest?: s
 	// 将包身份和原始归档摘要绑定到产物，防止版本或归档变化后继承旧授权
 	config.banner = { js: "// API " + pkg.apiVersion + " " + pkg.id + " " + pkg.name + "@" + pkg.version + " " + (archiveDigest ?? "") };
 	const result = await build(config).catch(() => {
-		throw new Error(tr("cli.plugin.build", "插件编译失败，请核对入口和依赖是否已打包", "Cannot build the plugin. Check its entry point and bundled dependencies."));
+		throw new Error(tr("cli.plugin.build"));
 	});
 	return result.outputFiles![0]!.contents;
 }

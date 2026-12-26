@@ -1,0 +1,5 @@
+{
+	"cli.language.invalidResource": "语言包格式无效",
+	"cli.language.protected": "语言包不能覆盖受保护的确认文案",
+	"core.message.unavailable": "无法显示此消息"
+}

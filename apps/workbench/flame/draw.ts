@@ -1,4 +1,5 @@
-import { number, tr } from "../../../packages/i18n/index.ts";
+import { number } from "../../../packages/i18n/index.ts";
+import { tr } from "../catalog.ts";
 import { quantity, tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameEntry, type IFlameTrack, type TFlameInterval } from "./contract.ts";
 import { buckets, failed, firstVisible, step, type IRowLayout, type ISpan } from "./layout.ts";
@@ -552,7 +553,7 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 				const title = e.label ?? e.title;
 				const check = kind === "command" && e.outcome === "success" && space - inset >= measure(title + " ✓") + 5;
 				const name = title + (error ? " ×" : check ? " ✓" : "");
-				const label = agent ? name + " · " + tr("web.timelineCalls", "{n} 次调用", "{n} calls", { n: e.children!.length }) +
+				const label = agent ? name + " · " + tr("web.timelineCalls", { n: e.children!.length }) +
 					(sequence || point ? "" : " · " + formatTime(e.end - e.start, false)) : name;
 				const inside = !agent && space - inset >= measure(name) + 5;
 				const after = b + inset;

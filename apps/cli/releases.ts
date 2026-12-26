@@ -7,7 +7,7 @@ import { basename, delimiter, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { rcompare, satisfies, valid } from "semver";
-import { tr } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 
 declare const __APP_VERSION__: string;
 
@@ -118,10 +118,10 @@ export function claim(home: string, kind: "launcher" | "update" | "plugins" | "s
  */
 function verify(pkg: IRelease, expected?: string): IRelease {
 	if (!pkg || pkg.name !== product || !stableVersion(pkg.version) || expected && pkg.version !== expected) {
-		throw new Error(tr("cli.update.invalid", "应用包名或版本无效", "Invalid application package or version"));
+		throw new Error(tr("cli.update.invalid"));
 	}
 	if (pkg.engines?.node && !satisfies(process.versions.node, pkg.engines.node)) {
-		throw new Error(tr("cli.update.engine", "新版需要 Node.js {range}", "This release requires Node.js {range}", { range: pkg.engines.node }));
+		throw new Error(tr("cli.update.engine", { range: pkg.engines.node }));
 	}
 	return pkg;
 }
@@ -140,7 +140,7 @@ function manifest(path: string, version: string) {
  * @param version 指定的稳定版本，省略时读取最新稳定版
  */
 export async function resolveRelease(version?: string): Promise<IRelease> {
-	if (version !== undefined && !stableVersion(version)) throw new Error(tr("cli.update.version", "请指定稳定版号，如 1.2.3", "Specify a stable version such as 1.2.3"));
+	if (version !== undefined && !stableVersion(version)) throw new Error(tr("cli.update.version"));
 	const source = process.env.AGENT_INSIGHTS_RELEASES;
 	if (source) {
 		const selected = version ?? readdirSync(source).filter(stableVersion).sort(rcompare)[0];
@@ -149,7 +149,7 @@ export async function resolveRelease(version?: string): Promise<IRelease> {
 		const res = await fetch(registry + "@agent-insights%2fcli/" + (version ?? "latest"), { signal: AbortSignal.timeout(12000), redirect: "error" });
 		if (res.ok) return verify(await res.json() as IRelease, version);
 	}
-	throw new Error(tr("cli.update.unavailable", "找不到可用的应用发布版本", "No application release is available"));
+	throw new Error(tr("cli.update.unavailable"));
 }
 
 /**
@@ -160,13 +160,13 @@ export async function resolveRelease(version?: string): Promise<IRelease> {
 async function download(dir: string, pkg: IRelease) {
 	const dist = pkg.dist;
 	if (!dist || !dist.tarball.startsWith(registry) || !dist.integrity.startsWith("sha512-")) {
-		throw new Error(tr("cli.update.source", "发行包来源或摘要无效", "Invalid release source or integrity metadata"));
+		throw new Error(tr("cli.update.source"));
 	}
 	const response = await fetch(dist.tarball, { signal: AbortSignal.timeout(60_000), redirect: "error" });
-	if (!response.ok) throw new Error(tr("cli.update.download", "应用包下载失败", "Failed to download the application package"));
+	if (!response.ok) throw new Error(tr("cli.update.download"));
 	const data = Buffer.from(await response.arrayBuffer());
 	if ("sha512-" + createHash("sha512").update(data).digest("base64") !== dist.integrity) {
-		throw new Error(tr("cli.update.integrity", "应用包完整性校验失败", "Application package integrity check failed"));
+		throw new Error(tr("cli.update.integrity"));
 	}
 	await writeFile(join(dir, "release.tgz"), data);
 	await writeFile(join(dir, "package.json"), '{"private":true}');
@@ -178,14 +178,14 @@ async function download(dir: string, pkg: IRelease) {
 	if (process.platform === "win32") {
 		const cli = [dirname(process.execPath), ...(process.env.PATH ?? "").split(delimiter)]
 			.map(folder => join(folder, "node_modules", "npm", "bin", "npm-cli.js")).find(path => existsSync(path));
-		if (!cli) throw new Error(tr("cli.update.npm", "应用升级需要 npm", "npm is required to upgrade the application"));
+		if (!cli) throw new Error(tr("cli.update.npm"));
 		exe = process.execPath;
 		args.unshift(cli);
 	}
 	try {
 		await promisify(execFile)(exe, args, { cwd: dir, windowsHide: true, timeout: 120_000 });
 	} catch {
-		throw new Error(tr("cli.update.dependencies", "安装应用依赖失败，请检查 npm 和磁盘空间", "Failed to install dependencies. Check npm and free disk space"));
+		throw new Error(tr("cli.update.dependencies"));
 	}
 	await rm(join(dir, "release.tgz"));
 }
@@ -196,7 +196,7 @@ async function download(dir: string, pkg: IRelease) {
  * @param version 规范稳定版号
  */
 export function versionRoot(home: string, version: string) {
-	if (!stableVersion(version)) throw new Error(tr("cli.update.invalid", "应用包名或版本无效", "Invalid application package or version"));
+	if (!stableVersion(version)) throw new Error(tr("cli.update.invalid"));
 	return join(home, "versions", version, "node_modules", product);
 }
 
@@ -212,7 +212,7 @@ function validateFiles(root: string, version: string) {
 		"plugins/codex.mjs", "plugins/claude-code.mjs", "plugins/copilot.mjs", "plugins/ued.mjs"
 	]) {
 		if (!statSync(join(root, "dist", file), { throwIfNoEntry: false })?.isFile()) {
-			throw new Error(tr("cli.update.incomplete", "应用发行包缺少运行文件", "The application release is missing required files"));
+			throw new Error(tr("cli.update.incomplete"));
 		}
 	}
 }
@@ -243,7 +243,7 @@ export async function copyBundled(target: string) {
 	async function dependencies(file: string, dest: string, chain: string[]) {
 		const pkg = JSON.parse(readFileSync(file, "utf8"));
 		const require = createRequire(file);
-		const invalid = tr("cli.update.snapshot", "无法保留旧版运行依赖，请检查 npm 安装", "Cannot preserve runtime dependencies. Check the npm installation");
+		const invalid = tr("cli.update.snapshot");
 		for (const name of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) {
 			if (!/^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/.test(name)) throw new Error(invalid);
 			let source;

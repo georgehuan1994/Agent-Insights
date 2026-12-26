@@ -4,6 +4,8 @@ import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } fro
 import { dirname, resolve, relative, sep } from "node:path";
 import ts from "typescript";
 import { isBuiltin } from "node:module";
+import { buildCatalog } from "./language-catalog.mjs";
+import { readBundles } from "./check-locales.mjs";
 
 const options = {
 	platform: "node", format: "esm", target: "node22", bundle: true, legalComments: "inline",
@@ -45,6 +47,9 @@ function verifyImports(directory) {
 
 for (const directory of ["plugins/codex", "plugins/claude-code", "plugins/copilot", "plugins/ued", "examples/my-agent"]) verifyImports(directory);
 
+// 在清理旧产物前定位缺译、重复键和无效模板
+const bundles = readBundles();
+
 // 增量构建不得把旧版声明、模板和插件入口带入发行包
 for (const directory of ["packages/sdk/dist", "packages/testing/dist", "dist/plugins", "dist/example"]) {
 	rmSync(directory, { recursive: true, force: true });
@@ -67,7 +72,7 @@ await Promise.all([
 ]);
 
 // 使用与本次发行完全相同的插件声明生成离线翻译目录
-await import("./language-catalog.mjs");
+await buildCatalog(bundles);
 
 chmodSync("dist/cli.mjs", 0o755);
 chmodSync("dist/launcher.mjs", 0o755);

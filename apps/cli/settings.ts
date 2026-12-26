@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gt, satisfies } from "semver";
-import { comparePacks, componentOf, tr, validateLanguagePack, type ILanguagePack } from "../../packages/i18n/index.js";
+import { builtinLanguages, builtinLocale, comparePacks, componentOf, validateLanguagePack, type ILanguagePack } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { assertComplete, compatibleMessages, installedCatalog } from "./language-catalog.js";
 import { market, marketBytes, type IMarketItem } from "./market.js";
 import { records } from "./plugin-registry.js";
@@ -36,7 +37,7 @@ const defaults: ISettings = { check: true, app: false, plugins: false, languages
  */
 function edit<T>(home: string, kind: "settings" | "languages", commit: () => T): T {
 	const release = claim(home, kind);
-	if (!release) throw new Error(tr("cli.settings.busy", "其他终端正在保存设置，请稍后重试", "Settings are being saved. Retry shortly."));
+	if (!release) throw new Error(tr("cli.settings.busy"));
 	try {
 		return commit();
 	} finally {
@@ -66,12 +67,18 @@ function write(home: string, name: string, value: unknown) {
  * @param raw 配置文件或管理请求中的变更
  */
 function validate(raw: unknown): Partial<ISettings> {
-	const invalid = tr("cli.settings.invalid", "设置无效，请检查选项名称和值", "Invalid setting name or value.");
+	const invalid = tr("cli.settings.invalid");
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(invalid);
 	for (const [key, value] of Object.entries(raw)) {
 		if (!Object.hasOwn(defaults, key)) throw new Error(invalid);
 		if (key === "locale") {
-			if (typeof value !== "string" || value.length > 64 || value !== "auto" && !Intl.getCanonicalLocales(value).length) throw new Error(invalid);
+			if (typeof value !== "string" || value.length > 64) throw new Error(invalid);
+			try {
+				if (value !== "auto") Intl.getCanonicalLocales(value);
+			} catch {
+				// 地区标签无效时沿用本地化提示，不直接回显运行时异常
+				throw new Error(invalid);
+			}
 		} else if (typeof value !== "boolean") throw new Error(invalid);
 	}
 	return raw;
@@ -116,7 +123,7 @@ export const languageLimit = 2 * 1024 * 1024;
 
 /** 配置或安装包错误只显示固定说明，避免将解析器回显的原文、目录或命令传给界面 */
 function invalidLanguage() {
-	return new Error(tr("cli.language.manifest", "语言包或安装清单无效", "Invalid language pack or installation list."));
+	return new Error(tr("cli.language.manifest"));
 }
 
 /**
@@ -153,8 +160,7 @@ export function languages(home: string): IInstalledLanguage[] {
 		}).sort(comparePacks);
 	} catch {
 		// 不回显解析器携带的词典原文，也不能以空清单覆盖用户配置
-		throw new Error(tr("cli.language.registry", "语言清单无效，请修复或移开 languages.json 后重新安装语言包",
-			"Invalid language list. Repair or move languages.json aside and reinstall the language packs."));
+		throw new Error(tr("cli.language.registry"));
 	}
 }
 
@@ -235,12 +241,12 @@ export function installLanguage(home: string, data: Uint8Array, item?: IMarketIt
 	const pack = installationPack(raw);
 	const { id, version } = pack;
 	if (item && (item.kind !== "language" || pack.locale !== item.locale || id !== item.id || version !== item.version)) {
-		throw new Error(tr("cli.language.conflict", "语言包标识、地区或版本与市场记录不一致", "Language pack ID, locale or version does not match the marketplace."));
+		throw new Error(tr("cli.language.conflict"));
 	}
 
 	// 版本不兼容只影响当前组件，完整包需额外通过可用组件的全部必需项检查
 	const available = languageProjection(home, [pack], true)[0]?.active;
-	if (!available) throw new Error(tr("cli.language.incompatible", "语言包与当前应用和插件版本不兼容", "No compatible language resources for this app or its plugins."));
+	if (!available) throw new Error(tr("cli.language.incompatible"));
 
 	edit(home, "languages", () => {
 		const current = languages(home);
@@ -248,7 +254,7 @@ export function installLanguage(home: string, data: Uint8Array, item?: IMarketIt
 		if (auto && !old?.fromMarket) return;
 		if (old && gt(old.version, version)) {
 			if (auto) return;
-			throw new Error(tr("cli.language.downgrade", "已安装的语言包版本更新", "A newer language pack is already installed."));
+			throw new Error(tr("cli.language.downgrade"));
 		}
 
 		// 同版本可导入修订后的本地译文，启停和优先级始终由用户控制
@@ -288,8 +294,8 @@ function selectPack<T extends Pick<IMarketItem, "id" | "locale">>(entries: T[], 
 		throw invalidLanguage();
 	}
 	const matches = entries.filter(entry => entry.locale === locale && (!id || entry.id === id));
-	if (matches.length > 1) throw new Error(tr("cli.language.ambiguous", "同一地区有多个语言包，请指定 地区:包标识", "Multiple language packs match. Specify locale:id."));
-	if (!matches[0]) throw new Error(tr("cli.language.notFound", "请检查语言包名称和市场目录", "Check the language tag and marketplace catalog."));
+	if (matches.length > 1) throw new Error(tr("cli.language.ambiguous"));
+	if (!matches[0]) throw new Error(tr("cli.language.notFound"));
 	return matches[0];
 }
 
@@ -319,7 +325,9 @@ export async function manageLanguage(home: string, action: string, target: strin
 		write(home, "languages.json", packs);
 		if (action === "remove" && !packs.some(pack => pack.locale === selected.locale)) return selected.locale;
 	});
-	if (removed && settings(home).locale === removed) settings(home, { locale: "auto" });
+
+	// 卸载最后一个外部包时，内置语言仍然可用
+	if (removed && !builtinLocale(removed) && settings(home).locale === removed) settings(home, { locale: "auto" });
 }
 
 /**
@@ -340,9 +348,9 @@ export async function preferenceCommand(home: string, args: string[]) {
 	if (name === "market") {
 		for (const item of await market()) if (item.kind === "language") console.log(item.locale + ":" + item.id, item.version, item.name);
 	} else if (!name || name === "list") {
-		console.log("en English\nzh-CN 简体中文");
+		for (const [id, name] of builtinLanguages) console.log(id, name);
 		for (const pack of languages(home)) console.log(pack.locale + ":" + pack.id, pack.version, pack.name,
-			pack.enabled ? tr("cli.language.enabled", "已启用", "Enabled") : tr("cli.language.disabled", "已禁用", "Disabled"), pack.priority);
+			pack.enabled ? tr("cli.language.enabled") : tr("cli.language.disabled"), pack.priority);
 	} else if (name === "priority" && value && args.length === 4 && /^-?\d+$/.test(args[3]!)) {
 		await manageLanguage(home, name, value, Number(args[3]));
 		console.log(value, args[3]);

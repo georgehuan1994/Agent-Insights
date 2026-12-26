@@ -498,7 +498,7 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 				{(error || !source.tracks.length) && <div className="empty">{error ? w("timelineUnavailableYouCanStillBrowseActivities") : all.length ? w("showTracksInManageTracks") : w("noActivitiesOnThisClock")}</div>}
 			</div>}>
 			{rangeLabel && <div className="range-slot">
-				<button className="range" aria-label={w("clearSelection")} title={tr("web.clearSelectedRange", "清除分析区间 · {range}", "Clear selection · {range}", { range: rangeLabel })} onClick={() => move({ range: undefined })}>
+				<button className="range" aria-label={w("clearSelection")} title={tr("web.clearSelectedRange", { range: rangeLabel })} onClick={() => move({ range: undefined })}>
 					<span className="mono truncate">{rangeLabel}</span><X/>
 				</button>
 			</div>}
@@ -518,8 +518,8 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 									<Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
 								<span className="truncate">{t.title}</span><i/><small>{t.entries.length.toLocaleString(getLocale())}</small>
 							</label>}
-							<IconButton label={tr("web.moveTrackUp", "上移{name}", "Move up {name}", { name: t.title })} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
-							<IconButton label={tr("web.moveTrackDown", "下移{name}", "Move down {name}", { name: t.title })} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
+							<IconButton label={tr("web.moveTrackUp", { name: t.title })} icon={ArrowUp} disabled={!i} onClick={() => reorder(i, i - 1)}/>
+							<IconButton label={tr("web.moveTrackDown", { name: t.title })} icon={ArrowDown} disabled={i === all.length - 1} onClick={() => reorder(i, i + 1)}/>
 						</div>
 						{t === tokenTrack && !onlyCumulative && cumulativeToggle && <div className="track-option">{cumulativeToggle}</div>}
 					</div>)}
@@ -558,7 +558,7 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 		</div>
 		{compactions.length > 0 && <CompactionPicker marks={compactions} params={usage.params} streams={curves?.streams ?? []}
 			start={axis.full[0]} onPick={mark => openCompactions([mark])} onClose={() => setCompactions([])}/>}
-		{cluster.length > 0 && <Dialog title={tr("web.activityPicker", "选择活动 · {items}", "Select activity · {items}", { items: quantity("items", cluster.length) })} onClose={() => setCluster([])}>
+		{cluster.length > 0 && <Dialog title={tr("web.activityPicker", { items: quantity("items", cluster.length) })} onClose={() => setCluster([])}>
 			<div className="scroll">{cluster.slice(0, limit).map(({ id, value, child, cached, created }) => {
 				const target = axis.targets.get(id);
 				const row = target?.row;

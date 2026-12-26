@@ -1,5 +1,5 @@
 import { redactionMarker } from "../../packages/engine/redact.ts";
-import { message, number, tr } from "./i18n.ts";
+import { number, tr } from "./i18n.ts";
 import { pluginText, quantity, sourceError, w } from "./messages.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -102,15 +102,15 @@ function visitName(visit: TVisit) {
 	if ("change" in visit) {
 		switch (visit.change) {
 			case "read": return w("fileReadConfirmed");
-			case "create": return tr("web.statCreate", "创建", "Created");
-			case "modify": return tr("web.statModify", "修改", "Modified");
+			case "create": return tr("web.statCreate");
+			case "modify": return tr("web.statModify");
 			case "delete": return w("deleted");
 			case "move": return w("moved");
 		}
 	}
-	const basis = visit.basis === "hint" ? tr("web.statHint", "资源提示", "Resource hint") :
-		visit.basis === "static" ? tr("web.statStatic", "静态目标", "Static target") :
-			visit.basis === "observed" ? tr("web.statReported", "上报目标", "Reported target") : tr("web.statArgument", "参数目标", "Argument target");
+	const basis = visit.basis === "hint" ? tr("web.statHint") :
+		visit.basis === "static" ? tr("web.statStatic") :
+			visit.basis === "observed" ? tr("web.statReported") : tr("web.statArgument");
 	return [roleName(visit.role), basis, visit.outcome === "denied" && w("denied2"), visit.outcome === "failed" && w("failed")].filter(Boolean).join(" · ");
 }
 
@@ -242,8 +242,7 @@ function FileHistory({ data, projection }: IView & {
 					{points.map((item, index) => <button className="stretch" key={index} aria-pressed={selectedVisit(item)}
 						onClick={() => select(item.ref.entity, true, { fact: item.ref.fact, record: item.ref.record, panel: "details", view: "events" })}>
 						<small className="mono">#{number(item.ref.sequence)}</small><span className="stat-target">{visitName(item)}</span>
-						{item.range && <small>{tr("web.statFileRange", "第 {first} 行起 · {count} 行", "From line {first} · {count} lines",
-							{ first: item.range.firstLine, count: item.range.lineCount ?? w("unknown") })}</small>}
+						{item.range && <small>{tr("web.statFileRange", { first: item.range.firstLine, count: item.range.lineCount ?? w("unknown") })}</small>}
 						<i/><ArrowRight/>
 					</button>)}
 				</div>}
@@ -255,14 +254,10 @@ function FileHistory({ data, projection }: IView & {
 						return <button key={index} className="stretch" aria-pressed={id === at.selected}
 							onClick={() => select(id, true, { panel: "details", fact: point.ref.fact, record: point.ref.record })}>
 							<small className="mono">#{sequence}</small>{w("readFile")}
-							{point.read?.context && <span>{tr("web.statReadContext", "关联依据", "Context evidence")}</span>}
-							{typeof start === "number" && <span>{tr("web.fileStartLine", "起始行 {line}", "Start line {line}", { line: start })}</span>}
-							{typeof count === "number" && <span>{message("web.readLines", "Reads {count} lines", {
-								zh: "读取 {count} 行", en: { one: "Reads {count} line", other: "Reads {count} lines" }
-							}, { count }, "count")}</span>}
-							{typeof a?.totalLines === "number" && <span>{message("web.totalLines", "Total {count} lines", {
-								zh: "文件共 {count} 行", en: { one: "Total {count} line", other: "Total {count} lines" }
-							}, { count: a.totalLines }, "count")}</span>}
+							{point.read?.context && <span>{tr("web.statReadContext")}</span>}
+							{typeof start === "number" && <span>{tr("web.fileStartLine", { line: start })}</span>}
+							{typeof count === "number" && <span>{tr("web.readLines", { count })}</span>}
+							{typeof a?.totalLines === "number" && <span>{tr("web.totalLines", { count: a.totalLines })}</span>}
 							<i/><small className="mono">{row && time(row)}</small>
 						</button>;
 					})}
@@ -275,10 +270,10 @@ function FileHistory({ data, projection }: IView & {
 							version: v.id, fact: source?.ref?.fact, record: source?.ref?.record ?? 0,
 						})}>
 							<small className="mono">v{i + 1}</small>
-							{source && <span>{source.kind === "baseline" ? tr("web.statBaseline", "基线", "Baseline") :
-								source.kind === "snapshot" ? tr("web.statSnapshot", "快照", "Snapshot") : tr("web.statChange", "变更", "Change")}</span>}
+							{source && <span>{source.kind === "baseline" ? tr("web.statBaseline") :
+								source.kind === "snapshot" ? tr("web.statSnapshot") : tr("web.statChange")}</span>}
 							<span className="truncate">{row && activityTitle(row)}{row?.actor && " · " + row.actor}</span><i/>
-							{v.checkpoint !== undefined && <span className="tag truncate">{tr("web.fileCheckpoint", "检查点 {id}", "Checkpoint {id}", { id: v.checkpoint })}</span>}
+							{v.checkpoint !== undefined && <span className="tag truncate">{tr("web.fileCheckpoint", { id: v.checkpoint })}</span>}
 							{v.active === false && <small>{w("inactive2")}</small>}
 							<small className="mono">{row && time(row)}</small>
 						</button>;
@@ -292,16 +287,16 @@ function FileHistory({ data, projection }: IView & {
 						</ToggleGroup.Root>
 						<i/>
 						{mode === "diff" && <select aria-label={w("compareFileVersions")} value={compare?.id ?? ""} onChange={e => setBaseline(e.target.value)}>
-							<option value="">{w("thisEdit")}</option>{peers.map((v, i) => <option key={v.id} value={v.id}>{tr("web.compareVersion", "对比 v{index}", "Compare with v{index}", { index: i + 1 })}</option>)}
+							<option value="">{w("thisEdit")}</option>{peers.map((v, i) => <option key={v.id} value={v.id}>{tr("web.compareVersion", { index: i + 1 })}</option>)}
 						</select>}
-						{text !== undefined && <CopyButton text={text} label={tr("web.copyFileMode", "复制文件{mode}", "Copy file {mode}", { mode: w(mode) })}/>}
+						{text !== undefined && <CopyButton text={text} label={tr("web.copyFileMode", { mode: w(mode) })}/>}
 					</div>
 					{typeof rev === "string" ? <p className="note">{rev}</p> : !target || compare && !base && mode === "diff" ? <p className="note">{w("loadingVersion")}</p> :
 						masked ? <p className="note">{mode === "diff" ? w("fileContentRedactedSeeFileEvidenceFor") : w("thisVersionIsRedacted")}</p> :
 						text !== undefined ? mode === "diff" ? <Patch text={text}/> : <pre>{text || w("emptyFile")}</pre> :
 						<p className="note">{compare && typeof base === "string" ? base : before !== undefined && after !== undefined ?
 							w("diffTooLargeViewEachVersionSeparately") : w("completeVersionsUnavailableSeeEditDetailsAnd")}</p>}
-					{target?.evidence?.map((ref, i) => <details key={i}><Summary>{tr("web.fileEvidenceNumber", "文件证据 {index}", "File evidence {index}", { index: i + 1 })}</Summary><Evidence refData={ref}/></details>)}
+					{target?.evidence?.map((ref, i) => <details key={i}><Summary>{tr("web.fileEvidenceNumber", { index: i + 1 })}</Summary><Evidence refData={ref}/></details>)}
 					<button className="stretch locate-version" onClick={() => select(active.entity, true, { view: "events", panel: "details",
 						fact: projected.refs.get(active.id)?.ref?.fact, record: projected.refs.get(active.id)?.ref?.record ?? 0,
 					})}>{w("goToActivity")}<i/><ArrowRight/></button>
@@ -382,7 +377,7 @@ function Diagnostics({ data, subjects }: {
 	function diagnostic(d: IOverview["diagnostics"][number], index: number) {
 		const row = d.entity ? data.byId.get(d.entity) : undefined;
 		const label = d.severity === "info" && row ? "#" + row.sequence + " · " + activityTitle(row) :
-			d.analysisFailure ? tr("web.analysisFailed", "{id} 分析失败", "{id} analysis failed", { id: d.analysisFailure }) :
+			d.analysisFailure ? tr("web.analysisFailed", { id: d.analysisFailure }) :
 				d.code && !d.messageRef ? sourceError(d.code, d.args) : pluginText(d.message, d.messageRef);
 		return <section key={index}>
 			<button className="stretch" disabled={!d.entity} onClick={() => d.entity && select(d.entity, true, { view: "events" })}>
@@ -390,23 +385,21 @@ function Diagnostics({ data, subjects }: {
 			</button>
 			{d.analysisFailure && d.code && <p className="note">{sourceError(d.code, d.args)}</p>}
 			{d.candidates?.map(c => <button key={c} disabled={!data.byId.has(c)} onClick={() => select(c, true, { view: "events" })}>
-				{tr("web.candidateName", "候选 · {name}", "Candidate · {name}", { name: data.byId.has(c) ? activityTitle(data.byId.get(c)!) : c })}
+				{tr("web.candidateName", { name: data.byId.has(c) ? activityTitle(data.byId.get(c)!) : c })}
 			</button>)}
 			{d.evidence?.map((ref, j) => <details key={j}><Summary>{w("diagnosticEvidence")}</Summary><Evidence refData={ref}/></details>)}
 		</section>;
 	}
 
 	return <>
-		<h3>{tr("web.diagnosticCount", "诊断 · {count}", "Diagnostics · {count}", { count: diagnostics.length })}</h3>
+		<h3>{tr("web.diagnosticCount", { count: diagnostics.length })}</h3>
 		{diagnostics.slice(0, limit).map(diagnostic)}
-		{diagnostics.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreDiagnosticsTotalCount", "更多诊断 · 共 {count} 项", "More diagnostics · Total {count} items", { count: diagnostics.length })}</button>}
+		{diagnostics.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreDiagnosticsTotalCount", { count: diagnostics.length })}</button>}
 		{notices.size > 0 && <h3>{w("notes2")}</h3>}
 		{[...notices].map(([description, items]) => <details key={description}>
-			<Summary><span className="truncate" title={pluginText(items[0]!.message, items[0]!.messageRef)}>{pluginText(items[0]!.message, items[0]!.messageRef)}</span><i/><small>{message("web.noteCount", "{count} notes", {
-				zh: "{count} 条", en: { one: "{count} note", other: "{count} notes" }
-			}, { count: items.length }, "count")}</small></Summary>
+			<Summary><span className="truncate" title={pluginText(items[0]!.message, items[0]!.messageRef)}>{pluginText(items[0]!.message, items[0]!.messageRef)}</span><i/><small>{tr("web.noteCount", { count: items.length })}</small></Summary>
 			{items.slice(0, limit).map(diagnostic)}
-			{items.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreNotesTotalCount", "更多提示 · 共 {count} 条", "More notes · Total {count} notes", { count: items.length })}</button>}
+			{items.length > limit && <button onClick={() => setLimit(limit + 100)}>{tr("web.moreNotesTotalCount", { count: items.length })}</button>}
 		</details>)}
 	</>;
 }

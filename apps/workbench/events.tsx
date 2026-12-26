@@ -731,9 +731,9 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 					const sort = column.getIsSorted();
 					const label = String(column.columnDef.header);
 					return <button key={column.id} data-column={column.id} onClick={column.getToggleSortingHandler()}
-						title={tr("web.sortFlatList", "按{field}排序，排序后平铺显示", "Sort by {field} in a flat list", { field: label })}
-						aria-label={!sort ? label : sort === "asc" ? tr("web.sortAscending", "{field}，升序", "{field}, ascending", { field: label }) :
-							tr("web.sortDescending", "{field}，降序", "{field}, descending", { field: label })}>
+						title={tr("web.sortFlatList", { field: label })}
+						aria-label={!sort ? label : sort === "asc" ? tr("web.sortAscending", { field: label }) :
+							tr("web.sortDescending", { field: label })}>
 						<span className="truncate">{label}</span>{sort && (sort === "asc" ? <CaretUp/> : <CaretDown/>)}
 					</button>;
 				})}
@@ -767,7 +767,7 @@ function Grid({ data, rows, hits, table, selectEvent, searching, search, onTarge
 							<button className="auxiliary-toggle" aria-expanded={!closed} aria-disabled={locked}
 								onClick={() => { if (!locked) toggleOperation(item); }}>
 								{closed ? <CaretRight/> : <CaretDown/>}
-								{tr("web.auxiliaryCount", "辅助记录 {count} 条", "{count} auxiliary records", { count: auxiliary.length })}
+								{tr("web.auxiliaryCount", { count: auxiliary.length })}
 							</button>
 						</div>;
 					}
@@ -934,27 +934,27 @@ function ScopePicker({ data }: Pick<IView, "data">) {
 	const [open, setOpen] = useState(false);
 	const at = useApp(s => s.at);
 	const history = at.history ?? "current";
-	return <Popup label={tr("web.readingScope", "分析范围与归组", "Scope and grouping")} icon={Filter} open={open} onOpenChange={setOpen}>
+	return <Popup label={tr("web.readingScope")} icon={Filter} open={open} onOpenChange={setOpen}>
 		<div className="reading-options">
-			<label>{tr("web.historyScope", "历史范围", "History")}
+			<label>{tr("web.historyScope")}
 				<select value={history} onChange={e => move({ history: e.target.value as typeof history, reveal: false })}>
-					<option value="current">{tr("web.currentHistory", "当前分支", "Current branch")}</option>
-					<option value="inherited">{tr("web.inheritedHistory", "继承历史", "Inherited")}</option>
-					<option value="superseded">{tr("web.supersededHistory", "已替换记录", "Superseded")}</option>
-					<option value="unknown">{tr("web.unknownHistory", "归属未知", "Unattributed")}</option>
-					<option value="all">{tr("web.allHistory", "全部历史", "All history")}</option>
+					<option value="current">{tr("web.currentHistory")}</option>
+					<option value="inherited">{tr("web.inheritedHistory")}</option>
+					<option value="superseded">{tr("web.supersededHistory")}</option>
+					<option value="unknown">{tr("web.unknownHistory")}</option>
+					<option value="all">{tr("web.allHistory")}</option>
 				</select>
 			</label>
-			<label>{tr("web.actorScope", "参与者范围", "Participant")}
+			<label>{tr("web.actorScope")}
 				<select value={at.actor ?? ""} onChange={e => move({ actor: e.target.value || undefined, reveal: false })}>
-					<option value="">{tr("web.allParticipants", "全部参与者", "All participants")}</option>
+					<option value="">{tr("web.allParticipants")}</option>
 					{data.info.actors.map(actor => <option key={actor.id} value={actor.id}>{pluginText(actor.name, actor.nameMessage)}</option>)}
 				</select>
 			</label>
 			<label><input type="checkbox" checked={at.inferred !== false} onChange={e => move({ inferred: e.target.checked })}/>
-				{tr("web.groupInferred", "收拢推断关联", "Group inferred links")}</label>
+				{tr("web.groupInferred")}</label>
 			<button onClick={() => { changeQuery("visible:"); setOpen(false); requestAnimationFrame(() => document.getElementById("query")?.focus()); }}>
-				{tr("web.findTranslated", "查找当前语言摘要", "Find localized summaries")}
+				{tr("web.findTranslated")}
 			</button>
 		</div>
 	</Popup>;
@@ -1161,14 +1161,13 @@ export function Browser(props: IView & {
 				</small>
 				{at.search && (at.view === "conversation" || at.view === "events") && <div className="match-nav">
 					{unit !== "execution" && total === 1 && navigation.length > 1 && currentMatch >= 0 &&
-						<small className="match-endpoint mono">{tr("web.endpointPosition", "端点 {current} / {total}",
-							"Endpoint {current} / {total}", { current: currentMatch + 1, total: navigation.length })}</small>}
+						<small className="match-endpoint mono">{tr("web.endpointPosition", { current: currentMatch + 1, total: navigation.length })}</small>}
 					<IconButton label={w("previousMatch")} icon={CaretUp} disabled={searching || !navigation.length} onClick={() => setJump(-1)}/>
 					<IconButton label={w("nextMatch")} icon={CaretDown} disabled={searching || !navigation.length} onClick={() => setJump(1)}/>
 				</div>}
-				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={tr("web.issuesFilter", "仅看异常（失败或拒绝） · {issues}", "Issues only (failed or denied) · {issues}", { issues: issueLabel })}
+				<button className="exceptions" aria-label={w("issuesOnly")} aria-pressed={at.exceptions} title={tr("web.issuesFilter", { issues: issueLabel })}
 					onClick={() => move({ exceptions: !at.exceptions, reveal: false })}>
-					<Alert className={issueCount && !searching ? "failed" : ""}/>{tr("web.issueCount", "异常 {total}", "Issues {total}", { total: searching ? "…" : issueCount.toLocaleString(getLocale()) })}
+					<Alert className={issueCount && !searching ? "failed" : ""}/>{tr("web.issueCount", { total: searching ? "…" : issueCount.toLocaleString(getLocale()) })}
 				</button>
 				<IconButton label={w("previousIssue")} icon={CaretUp} disabled={!issueCount || searching} onClick={() => exception(true)}/>
 				<IconButton label={w("nextIssue")} icon={CaretDown} disabled={!issueCount || searching} onClick={() => exception(false)}/>
@@ -1188,7 +1187,7 @@ export function Browser(props: IView & {
 				<button aria-pressed={at.eventMode === "operations"} onClick={() => changeMode("operations")}>{w("operationList")}</button>
 				<button aria-pressed={at.eventMode === "sequence"} onClick={() => changeMode("sequence")}>{w("eventSequence")}</button>
 				<button aria-pressed={at.eventMode === "execution"} onClick={() => changeMode("execution")}>
-					{tr("web.flatAttempts", "平铺执行", "Executions")}</button>
+					{tr("web.flatAttempts")}</button>
 				<IconButton label={tree ? w("switchToSequence") : w("switchToTreeView")} icon={tree ? FlatList : Hierarchy} active={tree}
 					onClick={() => changeMode(tree ? "sequence" : "tree")}/>
 				{at.eventMode !== "operations" && <ColumnPicker table={table}/>}

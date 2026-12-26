@@ -104,10 +104,10 @@ function CommandPreview({ row, match, expanded, onToggle }: IBodyProps) {
 	}, [preview, missing]);
 
 	const label = script ?
-		expanded ? tr("web.collapseScript", "收起脚本", "Collapse script") : tr("web.expandScript", "展开脚本", "Expand script") :
-		expanded ? tr("web.collapseCommand", "收起命令", "Collapse command") : tr("web.expandCommand", "展开命令", "Expand command");
+		expanded ? tr("web.collapseScript") : tr("web.expandScript") :
+		expanded ? tr("web.collapseCommand") : tr("web.expandCommand");
 	return <div className="activity-body command-body" data-expanded={expanded}>
-		{command?.incomplete && <span className="command-warning">{tr("web.commandIncomplete", "命令不完整", "Incomplete command")}</span>}
+		{command?.incomplete && <span className="command-warning">{tr("web.commandIncomplete")}</span>}
 		<code className="activity-preview" ref={code} dir="ltr">
 			{matchParts(original ?? preview, match?.terms).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}
 			{load && !original && <span className="command-warning"> {error || (detail ? w("unavailable") : w("loading"))}</span>}

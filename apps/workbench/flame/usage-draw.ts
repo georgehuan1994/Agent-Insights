@@ -1,4 +1,4 @@
-import { tr } from "../../../packages/i18n/index.ts";
+import { tr } from "../catalog.ts";
 import { compactionGeometry, COMPACTION_STYLE as style } from "../compaction-geometry.ts";
 import { w } from "../messages.ts";
 import type { IContextLane, IFlameEntry, IUsageTrack } from "./contract.ts";
@@ -334,7 +334,7 @@ export function drawUsage(ctx: CanvasRenderingContext2D, strip: IStrip, top: num
 				ctx.setLineDash([]);
 			}
 			if (limit && pad > 5 && start >= limitEdge && (start === 0 || limit !== samples[begin - 1]?.limit)) {
-				const amount = tr("web.tokenLimit", "上限 {n}", "Limit {n}", { n: formatTokens(limit) });
+				const amount = tr("web.tokenLimit", { n: formatTokens(limit) });
 				const edge = start + 4 + ctx.measureText(amount).width;
 				if (edge < width && !endpoints.some(point => point.left <= edge && point.right >= start)) {
 					ctx.fillStyle = colors.dim;

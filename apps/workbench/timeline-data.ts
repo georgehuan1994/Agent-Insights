@@ -376,7 +376,7 @@ export function tracks(data: TTimeline, axis: IAxis, extensions?: IDecodedContri
 			const key = matches?.[0]?.id ?? visual ?? "tool";
 			const base = matches?.[0]?.title ?? (visual && names[visual]);
 			const name = w(roleLabels[endpoint.role]);
-			const title = base ? tr("web.timelineRoleTrack", "{track} · {role}", "{track} · {role}", { track: base, role: name }) : name;
+			const title = base ? tr("web.timelineRoleTrack", { track: base, role: name }) : name;
 			append(role + "." + key, title, entry, visual);
 		} else if (matches) {
 			for (const t of matches) append("ext." + t.id, t.title, entry, visual === row.kind ? visual : undefined);

@@ -1,4 +1,5 @@
-import { number, tr } from "../../../packages/i18n/index.ts";
+import { number } from "../../../packages/i18n/index.ts";
+import { tr } from "../catalog.ts";
 import type { ICompactionMark, IContextPoint, ITokenSeries, ITokenTotal } from "../../../packages/engine/token-protocol.ts";
 import { quantity, w } from "../messages.ts";
 import { compactionGeometry } from "../compaction-geometry.ts";
@@ -60,7 +61,7 @@ export function usageAt(usage: IUsageTrack, at: number) {
  */
 export function contextValue(value: number, estimate: boolean, compact = true) {
 	const label = compact ? formatTokens(value) : number(value);
-	return estimate ? tr("web.tokenApproximate", "约 {n}", "≈ {n}", { n: label }) : label;
+	return estimate ? tr("web.tokenApproximate", { n: label }) : label;
 }
 
 /**
@@ -164,5 +165,5 @@ export function compactionLabel(mark: ICompactionMark, compact: boolean) {
  * @param count 实际包含的压缩活动数量
  */
 export function compactionCount(count: number) {
-	return tr("web.tokenCompactionCount", "{n} 条压缩记录", "{n} compactions", { n: count });
+	return tr("web.tokenCompactionCount", { n: count });
 }

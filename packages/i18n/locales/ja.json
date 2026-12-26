@@ -1,0 +1,5 @@
+{
+	"cli.language.invalidResource": "言語パックの形式が無効です。",
+	"cli.language.protected": "言語パックで保護された確認メッセージを上書きすることはできません。",
+	"core.message.unavailable": "このメッセージを表示できません"
+}

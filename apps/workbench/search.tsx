@@ -28,7 +28,7 @@ export interface ISearchContext {
  */
 function matchLabel(field?: string) {
 	switch (field) {
-		case "visible": return tr("web.visibleHit", "显示摘要", "Displayed summary");
+		case "visible": return tr("web.visibleHit");
 		case "command": case "input": case "output": case "text": case "title": case "arguments":
 		case "error": case "evidence": case "toolName": case "preview": case "track": return w(field);
 		case "stdout": return w("standardOutput");
@@ -91,7 +91,7 @@ export function GapButton({ count, open, onToggle }: {
 	/** 切换此段的可见性 */
 	onToggle: () => void;
 }) {
-	const label = tr("web.searchGap", "{action}其余 {activities}", "{action} {activities} in context", {
+	const label = tr("web.searchGap", {
 		action: open ? w("collapse2") : w("expand"), activities: quantity("activities", count)
 	});
 	return <button className="search-gap" aria-expanded={open} onClick={onToggle}>

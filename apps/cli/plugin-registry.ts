@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { valid } from "semver";
 import type { IPlugin } from "@agent-insights/sdk";
 import type { IInstallation } from "../../packages/engine/process.js";
-import { tr } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { official, packageName, unsupportedPluginApi } from "./market.js";
 import { checkId, digest } from "./plugin-package.js";
 import { claim } from "./releases.js";
@@ -116,7 +116,7 @@ export function publish(path: string, data: Uint8Array | string) {
  */
 export function modulePath(home: string, id: string, hash: string) {
 	checkId(id, true);
-	if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error(tr("cli.plugin.hash", "插件摘要无效", "Invalid plugin digest."));
+	if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error(tr("cli.plugin.hash"));
 	return resolve(home, "plugins", id + "-" + hash + ".mjs");
 }
 
@@ -126,7 +126,7 @@ export function modulePath(home: string, id: string, hash: string) {
  */
 export function bundled(id: string): IRecordEntry {
 	const item = official.get(id);
-	if (!item) throw new Error(tr("cli.plugin.official", "该插件不是预装插件", "Not a preinstalled plugin."));
+	if (!item) throw new Error(tr("cli.plugin.official"));
 	const name = id === "claude" ? "claude-code" : id;
 	return {
 		id, source: "official", name: item.package!, version: item.version, apiVersion: 2,
@@ -156,8 +156,7 @@ export function verified(home: string, item: IBuild) {
 function registry(home: string): IRecordEntry[] {
 	const file = join(home, "plugins.json");
 	if (!existsSync(file)) return [];
-	const invalid = tr("cli.plugin.registry", "插件清单无效，请修复或移开 plugins.json 后重新安装插件",
-		"Invalid plugin list. Repair or move plugins.json aside and reinstall the plugins.");
+	const invalid = tr("cli.plugin.registry");
 	let entries: IRecordEntry[];
 	try {
 		entries = JSON.parse(readFileSync(file, "utf8"));
@@ -222,7 +221,7 @@ export function records(home: string) {
  */
 export function commit(home: string, before?: IRecordEntry, after?: IRecordEntry, code?: Uint8Array) {
 	const id = (before ?? after)!.id;
-	const conflict = tr("cli.plugin.conflict", "插件状态已变化或正在写入，请刷新后重试", "The plugin state changed or is being saved. Refresh and retry.");
+	const conflict = tr("cli.plugin.conflict");
 	const release = claim(home, "plugins");
 	if (!release) throw new Error(conflict);
 	try {

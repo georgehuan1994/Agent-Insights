@@ -1,0 +1,5 @@
+{
+	"cli.language.invalidResource": "언어 팩 형식이 올바르지 않습니다.",
+	"cli.language.protected": "언어 팩으로 보호된 확인 메시지를 덮어쓸 수 없습니다.",
+	"core.message.unavailable": "이 메시지를 표시할 수 없습니다"
+}

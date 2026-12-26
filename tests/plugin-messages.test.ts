@@ -17,6 +17,7 @@ import codex from "../plugins/codex/index.ts";
 import { WorldState } from "../plugins/codex/world.ts";
 import { describe } from "../plugins/copilot/sdk-display.ts";
 import copilot from "../plugins/copilot/index.ts";
+import ued from "../plugins/ued/index.ts";
 import { inline } from "./fixtures/plugins.ts";
 
 test("目录、声明、证据、诊断和结果共享带点插件的消息目录，切换语言复用同一快照", async t => {
@@ -103,23 +104,49 @@ test("插件名称和用户文本即使与翻译或角色标签相同也按原�
 	assert.equal(activityTitle({ ...row, attributes: { displayName: "读取文件" } }), "读取文件");
 });
 
-test("官方插件的状态变化、用量及动态用途均按消息键切换，原始工具名保留", t => {
+test("四款官方插件离线切换四语时保留命令编号、模型原文、嵌套消息和会话标识", t => {
 	const previous = getLocale();
 	t.after(() => {
 		selectPlugin();
 		setLocale(previous);
 	});
-	setLocale("en");
-	selectPlugin(codex);
+
+	// 只解码一次，避免按目标语言重复生成数据掩盖切换后仍显示旧译文的问题
 	const world = new WorldState();
 	world.read({ full: true, state: { command_sessions: { sessions: { 101: { status: "Running", in_use: false } } } } });
 	const change = world.read({ full: false, state: { command_sessions: { sessions: { 101: { in_use: true } } } } });
-	assert.equal(receiptText(change), "Command session #101 Idle → Busy");
-	selectPlugin(copilot);
 	const usage = { id: "row", title: "demo", kind: "model", type: "event" as const, sequence: 0, evidence: [],
 		attributes: { sourceType: "assistant.usage", model: "读取文件", inputTokens: 12, outputTokens: 0 } };
 	describe(usage);
-	assert.equal(receiptText(usage), "读取文件 · Input: 12 · Output: 0");
-	selectPlugin(claude);
-	assert.equal(pluginText("", { key: "queueMatched", args: { kind: { key: "userFollowUp" } } }), "Matched by command ID and delivery batch to User follow-up.");
+	const followUp = { key: "queueMatched", args: { kind: { key: "userFollowUp" } } };
+
+	// 目录中的 UED 会话与当前打开的 Claude 会话共存，标题必须按目录来源选词典
+	const manifest = pluginManifest(ued);
+	const info = { ...manifest, messages: manifest.declaration!.messages, status: "ready" as const };
+	const tracking = { message: { key: "trackedSession", args: { session: "demo-42" } } };
+	const session = { ...renderSession(ued, { id: "demo-42", label: tracking, entries: [{ id: "trace", resource: "trace.jsonl" }] }),
+		agent: info.name, plugin: info.id };
+	const original = structuredClone({ change, usage, followUp, session });
+
+	// 使用独立的预期文本，防止测试与实现同时读到英语回退值
+	for (const [locale, status, tokens, match, title] of [
+		["zh-CN", "命令会话 #101 未占用 → 占用中", "读取文件 · 输入 12 · 输出 0",
+			"通过命令标识和交付批次确认此操作对应一条人工补充", "文件追踪 · demo-42"],
+		["en", "Command session #101 Idle → Busy", "读取文件 · Input: 12 · Output: 0",
+			"Matched by command ID and delivery batch to User follow-up.", "File tracking · demo-42"],
+		["ja-JP", "コマンドセッション #101 未使用 → 使用中", "读取文件 · 入力 12 · 出力 0",
+			"コマンド ID と配信バッチを照合し、対応する入力を特定しました（ユーザーの追加入力）。", "ファイル追跡 · demo-42"],
+		["ko-KR", "명령 세션 #101 사용 중 아님 → 사용 중", "读取文件 · 입력 12 · 출력 0",
+			"명령 ID와 전달 배치를 대조하여 일치하는 입력을 확인했습니다(사용자 추가 입력).", "파일 추적 · demo-42"],
+	] as const) {
+		setLocale(locale);
+		selectPlugin(codex);
+		assert.equal(receiptText(change), status);
+		selectPlugin(copilot);
+		assert.equal(receiptText(usage), tokens);
+		selectPlugin(claude);
+		assert.equal(pluginText("", followUp), match);
+		assert.equal(sessionTitle(session, [info]), title);
+		assert.deepEqual({ change, usage, followUp, session }, original);
+	}
 });

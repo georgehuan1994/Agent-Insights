@@ -17,6 +17,25 @@ export interface IPreviewMessage extends ILocalizedMessage {
 /** 按消息键、语言标签依次索引的纯文本模板，如 `{ readFile: { en: "Read file", zh: "读取文件" } }` */
 export type TTranslations = Record<string, Record<string, string>>;
 
+/**
+ * 将插件独立维护的语言文件按消息键合并，供索引和展示共用
+ * @param en 定义可用键和默认模板的英语词典
+ * @param locales 其他语言的完整译文，如 `{ zh, ja, ko }`
+ */
+export function pluginTranslations<K extends string, L extends string>(en: Record<K, string>,
+	locales: Record<L, Record<NoInfer<K>, string>>) {
+	// 将语言文件转置一次，避免解析每条活动时重建同一份消息目录
+	const tags = Object.keys(locales) as L[];
+	const result = Object.create(null) as Record<K, Record<L | "en", string>>;
+	for (const key of Object.keys(en) as K[]) {
+		const entry = Object.create(null) as Record<L | "en", string>;
+		for (const tag of tags) entry[tag] = locales[tag][key];
+		entry.en = en[key];
+		result[key] = entry;
+	}
+	return result;
+}
+
 /** 产品解码时使用的固定索引字符串与显示时使用的局部消息标识，属性摘要仅保留标量 */
 type TLabel<F extends string> = Record<F, string> & (F extends "message"
 	? Record<"messageRef", ILocalizedMessage>

@@ -68,7 +68,7 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 
 	// 仅显式信任合成插件时绑定第二根，语言包通过公开命令独立导入
 	const bind = "archive=./map-agent/archive";
-	assert.match(cli("plugin", "check", plugin, "--bind", bind), /2 entries · 20 events/);
+	assert.match(cli("plugin", "check", plugin, "--bind", bind), /Entries: 2 · Events: 20/);
 	cli("plugin", "install", plugin, "--root", "./map-agent/fixtures");
 	cli("plugin", "enable", "map-agent", "--trust", "--bind", bind);
 	const language = "./map-agent/ja.json";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { IMessageDefinition, IMessageRef } from "@agent-insights/sdk";
 import { direction, getLocaleRevision, languageIssues, matchLocale, message, number, pluginMessage, renderMessage,
-	setLanguagePacks, setLocale, tr, type ILanguagePack } from "./index.js";
+	setLanguagePacks, setLocale, type ILanguagePack } from "./index.js";
 
 /**
  * 生成同一来源在不同地区发行的合成词典
@@ -15,20 +15,20 @@ function pack(locale: string, messages: Record<string, string>): ILanguagePack {
 
 test("语言偏好与逐项回退共用地区、文字和基础语言链，资源更新独立使版本失效", () => {
 	setLanguagePacks([pack("sr-Latn", { "web.open": "Otvori" }), pack("sr", { "web.save": "Сачувај" })]);
-	setLocale(matchLocale(["ja", "sr-Latn-RS", "en"]));
-	assert.equal(tr("web.open", "打开", "Open"), "Otvori");
-	assert.equal(tr("web.save", "保存", "Save"), "Сачувај");
+	setLocale(matchLocale(["de", "sr-Latn-RS", "en"]));
+	assert.equal(message("web.open", "Open", { zh: "打开", en: "Open" }), "Otvori");
+	assert.equal(message("web.save", "Save", { zh: "保存", en: "Save" }), "Сачувај");
 	const revision = getLocaleRevision();
 	setLanguagePacks([pack("sr-Latn-RS", { "web.open": "Otvori datoteku" })]);
 	assert.ok(getLocaleRevision() > revision);
-	assert.equal(tr("web.open", "打开", "Open"), "Otvori datoteku");
-	assert.equal(tr("web.save", "保存", "Save"), "Save");
+	assert.equal(message("web.open", "Open", { zh: "打开", en: "Open" }), "Otvori datoteku");
+	assert.equal(message("web.save", "Save", { zh: "保存", en: "Save" }), "Save");
 
 	// 普通内置键允许同地区补译，受保护提示及其复数后缀均拒绝
 	setLocale("zh-CN");
 	setLanguagePacks([pack("zh-CN", { "web.open": "开启" })]);
 	assert.throws(() => setLanguagePacks([pack("zh-CN", { "web.manage.reviewTrust.other": "开启" })]));
-	assert.equal(tr("web.open", "打开", "Open"), "开启");
+	assert.equal(message("web.open", "Open", { zh: "打开", en: "Open" }), "开启");
 });
 
 test("英语回退重新选择语法，同时保留显示地区的分组数字、零值和多复数", () => {
@@ -53,10 +53,10 @@ test("同层坏模板只回退单键，RTL 隔离原始路径并且不重复插�
 	setLanguagePacks([low, high]);
 	setLocale("ar-EG");
 	assert.equal(direction(), "rtl");
-	assert.equal(tr("web.path", "文件 {path}", "File {path}", { path: "src/{wrong}.ts" }), "ملف \u2068src/{wrong}.ts\u2069");
-	assert.equal(tr("web.long", "长文", "Long"), long);
+	assert.equal(message("web.path", "File {path}", { zh: "文件 {path}", en: "File {path}" }, { path: "src/{wrong}.ts" }), "ملف \u2068src/{wrong}.ts\u2069");
+	assert.equal(message("web.long", "Long", { zh: "长文", en: "Long" }), long);
 	assert.deepEqual(languageIssues(), [{ code: "parameters", key: "web.path", source: "demo" }]);
-	assert.equal(tr("web.path", "文件 {path}", "File {path}"), "Message unavailable");
+	assert.equal(message("web.path", "File {path}", { zh: "文件 {path}", en: "File {path}" }), "Message unavailable");
 	assert.equal(direction("az-Latn"), "ltr");
 });
 
@@ -79,7 +79,7 @@ test("带点插件按类型格式化列表、字节、毫秒、指定时区和�
 	const cyclic: IMessageRef = { key: "nest" };
 	cyclic.args = { value: cyclic };
 	for (const ref of [cyclic, { key: "none" }, { key: "report", args: { ...args, n: "private-value" } }]) {
-		assert.equal(pluginMessage("demo.reader", ref, definitions), "Message unavailable");
+		assert.equal(pluginMessage("demo.reader", ref, definitions), "このメッセージを表示できません");
 	}
 	assert.ok(languageIssues().some(issue => issue.code === "cycle"));
 	assert.ok(!JSON.stringify(languageIssues()).includes("private-value"));

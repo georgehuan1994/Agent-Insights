@@ -2,7 +2,8 @@ import { readFileSync, statSync, writeFileSync } from "node:fs";
 import satisfies from "semver/functions/satisfies.js";
 import valid from "semver/functions/valid.js";
 import { validateMessages, type IMessageDefinition } from "@agent-insights/sdk";
-import { componentOf, isProtected, matches, tr, type ILanguagePack } from "../../packages/i18n/index.js";
+import { componentOf, isProtected, matches, type ILanguagePack } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { parsePack } from "../../packages/i18n/packs.js";
 import type { IRecordEntry } from "./plugin-registry.js";
 
@@ -113,14 +114,29 @@ export function installedCatalog(installed: IRecordEntry[]) {
 }
 
 /**
+ * 按安装时相同的大小与 UTF-8 限制读取资源，避免解析错误直接回显文件内容
+ * @param path 语言包或独立声明的本机路径
+ */
+function readResource(path: string) {
+	try {
+		const file = path && statSync(path);
+		if (file && file.isFile() && file.size <= 2 * 1024 * 1024) {
+			return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path)));
+		}
+	} catch {
+		// 文件不可读、编码错误和 JSON 语法错误统一使用当前语言提示
+	}
+	throw new Error(tr("cli.language.size"));
+}
+
+/**
  * 仅从作者提供的纯 JSON 声明补入当前命令的第三方目录，不执行插件也不改变安装清单
  * @param path 显式传入的组件声明文件路径
  */
 function withPlugin(path: string) {
 	const source = extendCatalog();
-	const invalid = () => new Error(tr("cli.language.declaration", "请提供独立插件的消息声明", "Provide a standalone plugin message declaration."));
-	if (!path || statSync(path).size > 2 * 1024 * 1024) throw invalid();
-	const data = JSON.parse(readFileSync(path, "utf8"));
+	const invalid = () => new Error(tr("cli.language.declaration"));
+	const data = readResource(path);
 	if (!data || Object.keys(data).some(key => !["id", "version", "messages"].includes(key))
 		|| typeof data.id !== "string" || data.id.length > 100 || !/^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$/.test(data.id)
 		|| typeof data.version !== "string" || !valid(data.version) || !data.messages
@@ -217,7 +233,7 @@ export function checkLanguage(pack: ILanguagePack, source = catalog()) {
  */
 export function assertComplete(pack: ILanguagePack, source = catalog()) {
 	if (pack.complete && !checkLanguage(pack, source).valid) {
-		throw new Error(tr("cli.language.incomplete", "声明完整的语言包未通过覆盖检查", "This complete language pack failed the coverage check."));
+		throw new Error(tr("cli.language.incomplete"));
 	}
 }
 
@@ -228,7 +244,7 @@ export function assertComplete(pack: ILanguagePack, source = catalog()) {
  */
 export function catalogCommand(args: string[], installed?: IRecordEntry[]) {
 	const index = args.indexOf("--plugin");
-	if (installed && index !== -1) throw new Error(tr("cli.language.exclusive", "请只选择一种插件目录来源", "Select one plugin catalog source."));
+	if (installed && index !== -1) throw new Error(tr("cli.language.exclusive"));
 	const source = installed ? installedCatalog(installed) : index === -1 ? catalog() : withPlugin(args[index + 1] ?? "");
 	const [, command, path] = args.filter((arg, i) => arg !== "--installed" && arg !== "--preview" && (index === -1 || (i !== index && i !== index + 1)));
 	if (command === "export") {
@@ -238,10 +254,14 @@ export function catalogCommand(args: string[], installed?: IRecordEntry[]) {
 		if (source.issues.length) process.exitCode = 1;
 		return;
 	}
-	if (!path || statSync(path).size > 2 * 1024 * 1024) {
-		throw new Error(tr("cli.language.size", "请指定不超过 2 MiB 的 JSON 文件", "Provide a JSON file up to 2 MiB."));
+	const raw = readResource(path ?? "");
+	let pack: ILanguagePack;
+	try {
+		pack = parsePack(raw, true);
+	} catch {
+		throw new Error(tr("cli.language.manifest"));
 	}
-	const result = checkLanguage(parsePack(JSON.parse(readFileSync(path, "utf8")), true), source);
+	const result = checkLanguage(pack, source);
 	const { missing, ...summary } = result;
 	console.log(JSON.stringify({ ...summary, missingCount: missing.length, missing: args.includes("--preview") ? missing : undefined }, null, 2));
 	if (!result.valid) process.exitCode = 1;

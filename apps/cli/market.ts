@@ -3,7 +3,8 @@ import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { valid } from "semver";
-import { canonical, tr } from "../../packages/i18n/index.js";
+import { canonical } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import codex from "../../plugins/codex/package.json" with { type: "json" };
 import claude from "../../plugins/claude-code/package.json" with { type: "json" };
 import copilot from "../../plugins/copilot/package.json" with { type: "json" };
@@ -71,7 +72,7 @@ function source() {
  * @param limit 资源上限，单位为字节
  */
 async function read(url: URL, limit: number): Promise<Buffer> {
-	const invalid = tr("cli.plugin.download", "无法读取市场资源，请检查目录和网络", "Could not read the marketplace resource. Check the catalog and your connection.");
+	const invalid = tr("cli.plugin.download");
 	if (url.protocol === "file:" && source().protocol === "file:") {
 		const file = fileURLToPath(url);
 		const info = statSync(file);
@@ -103,8 +104,7 @@ export function packageName(name: unknown): name is string {
 
 /** 向管理界面和命令行说明协议不匹配时的处理方法，保留机器可识别的错误码 */
 export function unsupportedPluginApi() {
-	return "plugin.apiVersion · " + tr("cli.plugin.unsupportedApi", "插件协议不受支持，请使用当前 SDK 重新构建并安装插件",
-		"Unsupported plugin API. Rebuild with the current SDK and reinstall the plugin.");
+	return "plugin.apiVersion · " + tr("cli.plugin.unsupportedApi");
 }
 
 /** 获取市场目录，默认源离线时仍提供随包发布的官方条目 */
@@ -119,7 +119,7 @@ export async function market(): Promise<IMarketItem[]> {
 
 	// 目录只负责描述版本和来源，不允许通过条目替换宿主保留的官方身份
 	const list: IMarketItem[] = JSON.parse(bytes.toString("utf8"));
-	const invalid = tr("cli.plugin.invalid", "市场目录格式或插件身份无效", "Invalid marketplace catalog or plugin identity.");
+	const invalid = tr("cli.plugin.invalid");
 	if (!Array.isArray(list)) throw new Error(invalid);
 	const ids = new Set<string>();
 	const locales = new Map<string, Set<string>>();
@@ -157,7 +157,7 @@ export async function market(): Promise<IMarketItem[]> {
  * @param item 从 `market()` 取得的目录条目
  */
 export async function marketBytes(item: IMarketItem): Promise<Buffer> {
-	const invalid = tr("cli.plugin.integrity", "市场未提供安装包或内容校验失败", "Missing package or marketplace integrity check failed.");
+	const invalid = tr("cli.plugin.integrity");
 	if (!item.url || !item.sha256) throw new Error(invalid);
 
 	// 只按编译时内置的路径和摘要读取随附的离线语言包

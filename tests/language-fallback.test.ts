@@ -50,12 +50,12 @@ test("同地区离线补译保留原包，错误占位符逐键回退且不能�
 
 	await install("demo-base", "1.0.0", {
 		"web.settings": "設定",
-		"web.operationList": "操作一覧",
+		"web.operationList": "基本操作一覧",
 		"plugin.claude.matchedItems.other": "{count} 件一致"
 	});
 	const items = { key: "matchedItems", args: { count: 3 } };
 	assert.equal(w("settings"), "設定");
-	assert.equal(w("operationList"), "操作一覧");
+	assert.equal(w("operationList"), "基本操作一覧");
 	assert.equal(pluginText("", items), "3 件一致");
 
 	// 保留两个包，冲突键按优先级选择，缺参回退到下层日语项，未覆盖的设置仍为日语
@@ -88,10 +88,14 @@ test("同地区离线补译保留原包，错误占位符逐键回退且不能�
 	await assert.rejects(manageLanguage(home, "remove", "ja"));
 	await manageLanguage(home, "remove", "ja:demo-addon");
 	setLanguagePacks(activeLanguages(home));
-	assert.equal(w("operationList"), "操作一覧");
+	assert.equal(w("operationList"), "基本操作一覧");
 	assert.deepEqual(languages(home).map(pack => pack.id), ["demo-base"]);
 	await manageLanguage(home, "remove", "ja");
 	setLanguagePacks(activeLanguages(home));
 	assert.deepEqual(languages(home), []);
+
+	// 移除最后一个日语包后仍有内置日语，无内置资源的地区则回退英语
+	assert.equal(w("operationList"), "操作一覧");
+	setLocale("fr");
 	assert.equal(w("operationList"), "Operations");
 });

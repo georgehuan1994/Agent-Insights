@@ -676,7 +676,7 @@ export async function api<T>(endpoint: string, params: Record<string, string>, s
 	}
 	if (response.status === 410 || response.status === 409) throw new ExpiredSnapshot(() => w("snapshotExpiredReloadToContinue"));
 	const status = String(response.status);
-	if (!response.ok) throw new DisplayError(() => tr("web.readStatus", "无法读取此项，请核对数据来源（{status}）", "Could not read this item. Check the source ({status})", { status }));
+	if (!response.ok) throw new DisplayError(() => tr("web.readStatus", { status }));
 	return response.json();
 }
 
@@ -1188,7 +1188,7 @@ export async function startDemo() {
 		if (searching) changeQuery("command:python3 output:-320");
 		else if (!embedded && at.view === "events" && at.selected) inspect();
 	} catch {
-		if (token === discovery) update({ busy: false, error: () => tr("web.demo.error", "无法加载演示数据，请重试", "Unable to load the demo. Please retry.") });
+		if (token === discovery) update({ busy: false, error: () => tr("web.demo.error") });
 	}
 }
 

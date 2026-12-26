@@ -1,5 +1,5 @@
 import { pluginField, pluginText, quantity, w } from "./messages.ts";
-import { tr } from "../../packages/i18n/index.ts";
+import { tr } from "./catalog.ts";
 import { commandText, scriptText } from "./command-text.ts";
 import { compactionReadings } from "./compaction-readings.ts";
 import { receiptText } from "./receipt-text.ts";
@@ -30,9 +30,9 @@ function activityPurpose(row: TActivityName): string {
 	// 先翻译工具用途，再由语言包决定结果标题的语序，后台启动有独立的回执标题
 	const title = pluginField(name, row.attributes?.displayNameKey);
 	if (row.kind === "tool.result" && !row.attributes?.backgroundTask)
-		return tr("web.toolResultTitle", "{tool}结果", "{tool} result", { tool: title });
+		return tr("web.toolResultTitle", { tool: title });
 	if (proposal(row))
-		return tr("web.toolProposalTitle", "提议{tool}", "Proposed: {tool}", { tool: title });
+		return tr("web.toolProposalTitle", { tool: title });
 	return title;
 }
 
@@ -202,7 +202,7 @@ export function messageLabel(row: IRow): string {
 		case "assistant":
 			if (row.message?.stage === "progress") return w("assistantProgress");
 			if (row.message?.stage === "final") return w("assistantFinalAnswer");
-			if (row.message?.stage === "turnEnd") return tr("web.assistantTurnEnd", "助手 · 轮次结束", "Assistant · Turn end");
+			if (row.message?.stage === "turnEnd") return tr("web.assistantTurnEnd");
 			if (row.message || row.endpoints) return w("assistant");
 			switch (row.attributes?.phase) {
 				case "commentary": return w("assistantProgress");
@@ -241,10 +241,9 @@ export function activityHeading(row: IRow): string | undefined {
 	if (script) return script.steps?.length ? scriptText(script.steps) : oneLine(activityTitle(row));
 	if (command) {
 		const action = commandText(command);
-		const source = command.agent ? tr("web.agentDescription", "Agent 说明", "Agent description") : undefined;
-		const planned = proposal(row) ? tr("web.commandProposal", "提议", "Proposed") : undefined;
-		const note = command.inferredPurpose && tr("web.inferredProposalPurpose", "提议用途（推断关联）{purpose}",
-			"Proposed purpose (inferred link) {purpose}", { purpose: command.inferredPurpose });
+		const source = command.agent ? tr("web.agentDescription") : undefined;
+		const planned = proposal(row) ? tr("web.commandProposal") : undefined;
+		const note = command.inferredPurpose && tr("web.inferredProposalPurpose", { purpose: command.inferredPurpose });
 		// 部分识别时把 Agent 自述和提取的动作分开标记
 		return [planned, command.steps.length ? action : undefined, source, command.description, note].filter(Boolean).join(" · ");
 	}
@@ -258,11 +257,11 @@ export function activityHeading(row: IRow): string | undefined {
 	const start = a?.offset ?? a?.startLine;
 	const end = a?.endLine;
 	const range = typeof start === "number" && typeof end === "number" && end >= start
-		? tr("web.requestLines", "第 {start}–{end} 行", "lines {start}–{end}", { start, end })
-		: typeof start === "number" ? tr("web.requestStart", "从第 {start} 行", "from line {start}", { start }) : undefined;
-	const limit = typeof a?.limit === "number" ? tr("web.requestLimit", "最多 {limit} 行", "up to {limit} lines", { limit: a.limit }) : undefined;
+		? tr("web.requestLines", { start, end })
+		: typeof start === "number" ? tr("web.requestStart", { start }) : undefined;
+	const limit = typeof a?.limit === "number" ? tr("web.requestLimit", { limit: a.limit }) : undefined;
 	const action = target && !label.includes(target) ?
-		tr("web.activityTarget", "{action} {target}", "{action} {target}", { action: label, target: oneLine(target) }) : label;
+		tr("web.activityTarget", { action: label, target: oneLine(target) }) : label;
 	return [action, range, limit].filter(Boolean).join(" · ");
 }
 
@@ -360,7 +359,7 @@ export function processSummary(rows: IRow[]): string {
 	if (agents.size) names.splice(1, 0, ...Array.from(agents));
 	if (!names.length) names.push(...other);
 	if (!names.length) return rows.length ? oneLine(activityTitle(rows.at(-1)!)) : w("activity");
-	return names.slice(0, 2).map(s => s.length > 48 ? s.slice(0, 47) + "…" : s).join("、") + (names.length > 2 ? w("andMore") : "");
+	return names.slice(0, 2).map(s => s.length > 48 ? s.slice(0, 47) + "…" : s).join(w("listSeparator")) + (names.length > 2 ? w("andMore") : "");
 }
 
 /** 按已确认的包含关系继承的执行范围 */

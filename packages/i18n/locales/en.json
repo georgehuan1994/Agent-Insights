@@ -1,0 +1,5 @@
+{
+	"cli.language.invalidResource": "Invalid language pack",
+	"cli.language.protected": "Language packs cannot replace protected confirmations.",
+	"core.message.unavailable": "Message unavailable"
+}

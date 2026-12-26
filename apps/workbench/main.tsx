@@ -357,7 +357,7 @@ function App() {
 	const notification = message && <div className="notice row" role="status">
 		{error ? <Alert className="failed"/> : notice ? <Info/> : <Warning className="warn"/>}
 		<span>{message}</span>
-		{pagesMode && error && <button disabled={busy} onClick={() => void startDemo()}><Refresh/>{tr("web.demo.retry", "重试", "Retry")}</button>}
+		{pagesMode && error && <button disabled={busy} onClick={() => void startDemo()}><Refresh/>{tr("web.demo.retry")}</button>}
 		{!pagesMode && (error || (!notice && warning?.reload)) && at.entry && <button disabled={busy} onClick={() => void load(at.entry)}><Refresh/>{w("reload")}</button>}
 		<IconButton label={w("dismiss")} icon={X} onClick={dismiss}/>
 	</div>;
@@ -378,15 +378,15 @@ function App() {
 
 	// 在线试用从品牌入口返回项目主页，并标明演示数据对应的主分支版本
 	const brand = <><svg viewBox="0 0 24 24" aria-hidden><path d="M3 14V9m6 11V4m6 13V7m6 6v-2"/></svg><span>Agent Insights</span></>;
-	const preview = previewRevision === "local" ? tr("web.demo.local", "本地预览", "Local preview") :
-		tr("web.demo.preview", "main 预览", "main preview") + " · " + previewRevision;
-	const host = document.documentElement.dataset.server === "true" ? tr("web.serverReadOnly", "服务器只读", "Server · Read-only") : w("readOnly");
+	const preview = previewRevision === "local" ? tr("web.demo.local") :
+		tr("web.demo.preview") + " · " + previewRevision;
+	const host = document.documentElement.dataset.server === "true" ? tr("web.serverReadOnly") : w("readOnly");
 
 	// 提示仅显示图标名称，移向相邻按钮时立即释放上一项的悬停区域
 	return <Tooltip.Provider delayDuration={450} disableHoverableContent><ImageProvider snapshot={data?.snap}>
 		<div className={"shell" + (layout.light ? " light" : "")} style={{ "--row-height": ROW_HEIGHT + "px", "--rail": railWidth + "px" } as CSSProperties}>
 			<header className="bar">
-				{pagesMode ? <a className="brand" href={"../" + languageQuery()} aria-label={tr("web.demo.home", "返回 Agent Insights 主页", "Agent Insights home")}>{brand}</a> :
+				{pagesMode ? <a className="brand" href={"../" + languageQuery()} aria-label={tr("web.demo.home")}>{brand}</a> :
 					<div className="brand">{brand}</div>}
 				<Toolbar.Root className="row navigation" aria-label={w("sessionNavigation")}>
 					<Toolbar.Button asChild><IconButton className="history-button" icon={ArrowLeft} label={w("back2")} onClick={() => history.back()}/></Toolbar.Button>
@@ -396,7 +396,7 @@ function App() {
 					<small className="truncate">{current.workspace?.split(/[\\/]/).filter(Boolean).at(-1) || current.agent}</small><span className="slash">/</span>
 					<span className="truncate" title={title}>{title}</span>
 					{current.entries.length > 1 && <select aria-label={w("entryPoint")} value={at.entry} onChange={e => open(e.target.value)}>
-						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{pluginText(entry.title ?? tr("web.entryNumber", "入口 {index}", "Entry {index}", { index: i + 1 }), entry.titleMessage)}</option>)}
+						{current.entries.map((entry, i) => <option key={entry.id} value={entry.id}>{pluginText(entry.title ?? tr("web.entryNumber", { index: i + 1 }), entry.titleMessage)}</option>)}
 					</select>}
 				</div>}
 				<i/>
@@ -446,14 +446,14 @@ function App() {
 			{narrow && drawer && <Drawer key={drawer} side={drawer} rail={rail}>{drawer === "inspect" ? inspector : library}{notification}</Drawer>}
 			<footer className="row"><span>{pagesMode ? preview : host}</span>
 				{(pagesMode || document.documentElement.dataset.demo === "true") &&
-					<span>{tr("web.demo.simulatedUsage", "演示数据 · 模拟用量", "Demo data · Simulated usage")}</span>}
+					<span>{tr("web.demo.simulatedUsage")}</span>}
 				{data && <><span>{quantity("activities", data.snap.count)}</span><span>{quantity("actors", data.info.actors.length)}</span>
 					{(data.info.issues ?? failures.count) > 0 && <span title={w("failuresAndReturnsForTheSameCall")}>
 						{data.page ? quantity("issues", data.info.issues ?? 0) : failures.label}</span>}
 					<button onClick={() => switchView("stats")}>{issues > 0 && <Warning className="warn"/>}
 						{quantity("diagnostics", issues)}{notes > 0 && " · " + quantity("notes", notes)}
 					</button>
-					<i/><span className="mono truncate" title={data.snap.id}>{tr("web.snapshotId", "快照 {id}", "Snapshot {id}", { id: data.snap.id.slice(0, 8) })} · {duration(data.snap.elapsed)}</span></>}
+					<i/><span className="mono truncate" title={data.snap.id}>{tr("web.snapshotId", { id: data.snap.id.slice(0, 8) })} · {duration(data.snap.elapsed)}</span></>}
 				{busy && <span role="status">{state.stage ? progressLabel(state.stage) : w("loading2")}</span>}
 				{busy && state.stage && data && <button onClick={cancelLoad}>{w("cancelRead")}</button>}
 				{data?.info.pending && <span>{w("analyzing")}</span>}

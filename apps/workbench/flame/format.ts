@@ -1,4 +1,5 @@
-import { number, tr } from "../../../packages/i18n/index.ts";
+import { number } from "../../../packages/i18n/index.ts";
+import { tr } from "../catalog.ts";
 
 // 各语言共用美式千进制缩写，截断小数以免在单位边界提前进位
 const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", roundingMode: "trunc" });
@@ -20,6 +21,6 @@ export function formatTokens(value: number) {
  */
 export function formatTime(value: number, sequence: boolean) {
 	if (sequence) return "#" + number(Math.round(value));
-	return Math.abs(value) >= 1000 || !value ? tr("web.seconds", "{n} s", "{n} s", { n: +(value / 1000).toFixed(3) }) :
-		tr("web.milliseconds", "{n} ms", "{n} ms", { n: +value.toFixed(2) });
+	return Math.abs(value) >= 1000 || !value ? tr("web.seconds", { n: +(value / 1000).toFixed(3) }) :
+		tr("web.milliseconds", { n: +value.toFixed(2) });
 }

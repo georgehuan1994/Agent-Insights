@@ -37,7 +37,7 @@ export function SettingsMenu({ light, theme, reset }: IPreferences) {
 				<DropdownMenu.Item onSelect={theme}>{light ? <Moon/> : <Sun/>}{w("toggleTheme")}</DropdownMenu.Item>
 				<DropdownMenu.Sub>
 					<DropdownMenu.SubTrigger>
-						<Translate/>{tr("web.language", "显示语言", "Display language")}<i/><CaretRight/>
+						<Translate/>{tr("web.language")}<i/><CaretRight/>
 					</DropdownMenu.SubTrigger>
 					<DropdownMenu.Portal container={portal()}>
 						<DropdownMenu.SubContent className="popup menu settings-languages" sideOffset={4} collisionPadding={6}>
