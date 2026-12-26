@@ -1,8 +1,8 @@
-import type { ICorrelationKey, IEntity, IEntityV2, IResult, ITime, ITraceBatchV2, TFact } from "@agent-insights/sdk";
+import type { ICorrelationKey, IDecodedEntity, IEntity, IResult, ITime, ITraceBatch, TFact } from "@agent-insights/sdk";
 import { visible } from "./sdk-display.js";
 
 /** 当前入口的完整产品批次，关联只引用同一入口内的端点 */
-export type TBatch = Required<ITraceBatchV2>;
+export type TBatch = Required<ITraceBatch>;
 
 /** 由宿主实体补充本地标识前的各类事实 */
 type TFactInput<T extends TFact = TFact> = T extends TFact ? Omit<T, "id"> : never;
@@ -13,7 +13,7 @@ type TFactInput<T extends TFact = TFact> = T extends TFact ? Omit<T, "id"> : nev
  * @param namespace 标识来源
  * @param value 原始调用或事件标识
  */
-export function identity(row: IEntityV2, namespace: string, value: unknown): ICorrelationKey | undefined {
+export function identity(row: IEntity, namespace: string, value: unknown): ICorrelationKey | undefined {
 	if (typeof value !== "string" || visible(value) !== value || value.includes("〔内容已遮盖〕")) return;
 	const { segment, stream, turn } = row.scope;
 	return { namespace, version: 1, value, scope: JSON.stringify([segment, stream, turn]) };
@@ -24,7 +24,7 @@ export function identity(row: IEntityV2, namespace: string, value: unknown): ICo
  * @param row 当前实体
  * @param fact 除本地键外的角色和证据
  */
-export function attach(row: IEntityV2, fact: TFactInput): string {
+export function attach(row: IEntity, fact: TFactInput): string {
 	const facts = row.facts ??= [];
 	const id = JSON.stringify([row.id, fact.role, facts.length]);
 	facts.push({ ...fact, id });
@@ -58,7 +58,7 @@ export function instant(ms: number | undefined): ITime | undefined {
  * @param item 产品原始事件
  * @param output 当前端点持有的可见结果
  */
-export function result(item: IEntity, output?: string): IResult {
+export function result(item: IDecodedEntity, output?: string): IResult {
 	const { exitCode, errorCode, decision } = item.attributes ?? {};
 	return { outcome: item.outcome === "pending" || !item.outcome ? "unknown" : item.outcome,
 		exitCode: typeof exitCode === "number" ? exitCode : undefined, reasonCode: visible(errorCode ?? decision), output };

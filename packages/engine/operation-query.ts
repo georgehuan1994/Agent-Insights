@@ -1,4 +1,4 @@
-import { ContractError, type IEntityV2, type IOperation, type TFact, type TResolution } from "@agent-insights/sdk";
+import { ContractError, type IEntity, type IOperation, type TFact, type TResolution } from "@agent-insights/sdk";
 import type { IProjection } from "./projection.js";
 import { descendants, factTime, inScope, inWindow, subtreeMembers, type IStatsOptions } from "./statistics.js";
 import { searchTerms, type ISearchTerm } from "./search.js";
@@ -153,7 +153,7 @@ function duration(ms: number | undefined, term: string) {
  * @param term 当前单项查询
  * @param files 实际资源 ID 到路径的映射
  */
-function match(row: IEndpoint, fact: TFact, entity: IEntityV2, term: ISearchTerm, files: Map<string, string>) {
+function match(row: IEndpoint, fact: TFact, entity: IEntity, term: ISearchTerm, files: Map<string, string>) {
 	const { field, value } = term;
 	const action = fact.action;
 	const result = "result" in fact ? fact.result : undefined;
@@ -271,7 +271,7 @@ export function groups(operation: IOperation) {
  * @param executions 平铺尝试时保留各自的命中组
  */
 export function matchGroups(candidates: string[][], rows: IEndpoint[], local: Map<string, TFact>,
-	entities: Map<string, IEntityV2>, terms: ISearchTerm[], files: Map<string, string>, executions?: Set<string>) {
+	entities: Map<string, IEntity>, terms: ISearchTerm[], files: Map<string, string>, executions?: Set<string>) {
 	const found = new Map<string, Set<number>>();
 	for (const row of rows) {
 		const fact = local.get(row.fact)!;
@@ -319,7 +319,7 @@ export function operationPage(projection: IProjection, options: IOperationQuery 
 	const allowed = options.subtree === undefined ? undefined : descendants(projection.operations, options.subtree);
 	const sortRows = new Map<string, IEndpoint[]>();
 	const byId = new Map(projection.operations.map(operation => [operation.id, operation]));
-	const eligible = (entity: IEntityV2) => inScope(entity, options) && (!options.sources || options.sources.includes(projection.sources.get(entity.id) ?? ""));
+	const eligible = (entity: IEntity) => inScope(entity, options) && (!options.sources || options.sources.includes(projection.sources.get(entity.id) ?? ""));
 	const carriers = new Set<string>();
 	if (unit === "entity") {
 		// 原始时序按载体时间入窗，无条件时还包括纯发言和辅助记录

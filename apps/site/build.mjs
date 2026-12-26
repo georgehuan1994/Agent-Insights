@@ -47,52 +47,23 @@ function read(path) {
 }
 
 /**
- * 从指定语言的 README 提取快速开始，保留原始段落、代码块和旧书签
+ * 提取单语 README 的快速开始正文及命令，站点章节使用统一标识
  * @param path 当前语言的 README 路径
- * @param lang 站点语言，决定双语标题中展示的部分
  */
-function readQuickStart(path, lang) {
-	// 用固定书签划定范围，允许中英文标题分别改名
+function readQuickStart(path) {
+	// 仅用边界书签定位原文，渲染时保留 Markdown 自身的标题层级
 	const quick = read(path).match(/^<a name="快速开始"><\/a>[\s\S]*?(?=^<a name="复盘一次任务"><\/a>)/m)?.[0];
 	if (!quick) throw new Error(path + " 缺少快速开始章节");
-	const body = [];
-	const commands = [];
-	const legacy = [];
-	let aliases = [];
-	for (const token of new Marked().lexer(quick)) {
-		// 合并同一标题前的多个旧书签，渲染时统一放在目标标题内
-		const names = token.raw.trimEnd().split("\n").map(line => line.match(/^<a name="([\p{L}\p{N}-]+)"><\/a>$/u)?.[1]);
-		if (names.every(Boolean)) {
-			aliases.push(...names);
-			continue;
-		}
-
-		// 单语标题直接沿用，旧版双语标题仍按当前站点语言选取
-		if (token.type === "heading") {
-			const pair = token.text.split(" · ");
-			if (pair.length > 2 || pair.some(text => !text.trim())) throw new Error(path + " 章节标题格式无效 " + token.text);
-			if (!aliases.length) throw new Error(path + " 缺少章节书签 " + token.text);
-			legacy.push(aliases);
-			aliases = [];
-			body.push(pair.length === 1 ? token.raw : token.raw.replace(token.text, pair[lang === "en" ? 1 : 0]));
-			continue;
-		}
-
-		if (token.type === "code") commands.push([token.lang, token.text]);
-		body.push(token.raw);
-	}
-
-	if (aliases.length || legacy.length !== anchors.indexOf("review-a-task")) throw new Error(path + " 快速开始的章节书签与站点不一致");
-	return { markdown: body.join("").trim() + "\n\n", commands, legacy };
+	const markdown = quick.replace(/^<a name="[^"]+"><\/a>\n/gm, "").trim() + "\n\n";
+	const commands = new Marked().lexer(markdown).filter(token => token.type === "code").map(token => [token.lang, token.text]);
+	return { markdown, commands };
 }
 
-/** 校对两种语言的章节层次，并记录既有中文标题链接，兼容原来的外部分享地址 */
+/** 校对中英文指南的命令和章节层次，建立 Markdown 标题到站内章节的映射 */
 function readGuide() {
-	// 两份 README 独立维护，安装步骤和已分享的链接应在切换语言后保持一致
-	const quickZh = readQuickStart("README.zh-CN.md", "zh-CN");
-	const quickEn = readQuickStart("README.md", "en");
+	const quickZh = readQuickStart("README.zh-CN.md");
+	const quickEn = readQuickStart("README.md");
 	if (!isDeepStrictEqual(quickZh.commands, quickEn.commands)) throw new Error("请同步更新两份 README 快速开始的命令");
-	if (!isDeepStrictEqual(quickZh.legacy, quickEn.legacy)) throw new Error("请同步更新两份 README 快速开始的书签");
 
 	const chinese = quickZh.markdown + read("docs/workbench.md").replace(/^# 工作台使用指南\s+\[返回首页\]\(\.\.\/README\.zh-CN\.md\)\s+/, "## 如何复盘一次任务\n\n");
 	const english = quickEn.markdown + read(join(source, "guide.en.md"));
@@ -102,10 +73,11 @@ function readGuide() {
 	if (zh.length !== anchors.length || en.length !== anchors.length || zh.some((item, i) => item.depth !== en[i].depth)) {
 		throw new Error("请同步更新中英文指南及其章节锚点");
 	}
-	const legacy = zh.map((item, i) => quickZh.legacy[i] ?? [item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-")]);
-	const ids = anchors.concat(legacy.flat());
-	if (new Set(ids).size !== ids.length) throw new Error("章节锚点重复");
-	return { en: english, "zh-CN": chinese, legacy };
+	if (new Set(anchors).size !== anchors.length) throw new Error("章节锚点重复");
+
+	// 两种语言的 Markdown 正文使用相同的中文章节链接
+	const sections = new Map(zh.map((item, i) => [item.text.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replaceAll(" ", "-"), anchors[i]]));
+	return { en: english, "zh-CN": chinese, sections };
 }
 
 /**
@@ -126,7 +98,7 @@ function terminal(text, t) {
 
 /**
  * 为每章生成独立的吸顶范围、目录和教学组件
- * @param content 两种语言的正文和原始中文标题锚点
+ * @param content 两种语言的正文和站内章节映射
  * @param preview 构建版本
  * @param lang 当前页面的语言
  * @param t 按当前页面语言选取标签
@@ -142,14 +114,13 @@ function guide(content, preview, lang, t) {
 
 	// 目录始终定位章节的自然起点，避免已吸顶的标题影响锚点和滚动判断
 	renderer.heading = function({ tokens, depth }) {
-		const alias = content.legacy[index].map(name => `<span id="${name}" class="alias" aria-hidden="true"></span>`).join("");
 		const id = anchors[index++];
 		const label = this.parser.parseInline(tokens);
 		const link = `<a href="#${id}">${label}</a>`;
-		if (depth === 3) return `<h3 id="${id}">${alias}${link}</h3>\n`;
+		if (depth === 3) return `<h3 id="${id}">${link}</h3>\n`;
 		const end = toc.length ? "</section>" : "";
 		toc.push(link);
-		return `${end}<section class="chapter" id="${id}">${alias}<h2>${link}</h2>\n`;
+		return `${end}<section class="chapter" id="${id}"><h2>${link}</h2>\n`;
 	};
 
 	// 同页链接使用稳定锚点，GitHub 文档保持原始章节名
@@ -158,7 +129,7 @@ function guide(content, preview, lang, t) {
 		if (href.startsWith("docs/workbench.md#")) href = href.slice(href.indexOf("#"));
 		if (href.startsWith("#")) {
 			const name = decodeURIComponent(href.slice(1));
-			const anchor = anchors[content.legacy.findIndex(aliases => aliases.includes(name))];
+			const anchor = content.sections.get(name);
 			if (!anchor) throw new Error("找不到指南中的章节 " + href);
 			href = "#" + anchor;
 		} else if (href.startsWith(published + "demo/")) {

@@ -1,5 +1,5 @@
 import type {
-	IAction, IEntity, IEntityV2, IEntryPointV2, IFactBase, ILink, IResourceTarget, IRevisionV2, TFact, TSemanticMapper,
+	IAction, IDecodedEntity, IEntity, IEntryPoint, IFactBase, ILink, IResourceTarget, IRevision, TFact, TSemanticMapper,
 } from "@agent-insights/sdk";
 import { count, hidden, string } from "./activity.js";
 
@@ -28,7 +28,7 @@ function visible(value: unknown) {
  * 按工具原名读取显式输入，结果、时间和实际文件访问分别由对应端点交付
  * @param call 从 tool_use 解码的请求
  */
-function action(call: IEntity): IAction {
+function action(call: IDecodedEntity): IAction {
 	const raw = call.attributes?.input;
 	const args = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
 	const result: IAction = { kind: "tool.call" };
@@ -97,7 +97,7 @@ function reported(block: unknown): Pick<IFactBase, "reported"> {
  * 建立请求或回执的独立时点，时间戳缺失时不借用同轮其他记录
  * @param row 当前内容块
  */
-function time(row: IEntityV2): Pick<IFactBase, "at"> {
+function time(row: IEntity): Pick<IFactBase, "at"> {
 	return row.start === undefined ? {} : { at: { clock: "unix", ms: row.start } };
 }
 
@@ -109,7 +109,7 @@ function time(row: IEntityV2): Pick<IFactBase, "at"> {
  * @param links 同批事实和修订的关系
  * @param revision 确认写入的修订，读取时省略
  */
-function effect(row: IEntityV2, request: string, artifact: string, links: ILink[], revision?: IRevisionV2) {
+function effect(row: IEntity, request: string, artifact: string, links: ILink[], revision?: IRevision) {
 	const attrs = row.attributes!;
 	const change = !revision ? "read" : attrs.fileOperation === "create" ? "create" : "modify";
 	const fact: TFact = {
@@ -135,7 +135,7 @@ function effect(row: IEntityV2, request: string, artifact: string, links: ILink[
  * @param request 声明对应的请求事实 ID
  * @param links 当前批次的确认关系
  */
-function background(row: IEntityV2, call: IEntity, request: string, links: ILink[]) {
+function background(row: IEntity, call: IDecodedEntity, request: string, links: ILink[]) {
 	const taskId = visible(call.attributes?.backgroundTaskId ?? call.attributes?.agentId);
 	const launch = call.keys?.[0];
 	if (!taskId || !launch) return;
@@ -162,7 +162,7 @@ function background(row: IEntityV2, call: IEntity, request: string, links: ILink
  * @param read 经读取回执与资源目录核对的文件 ID
  * @param revisions 同一请求明确报告的写入与编辑版本
  */
-function response(row: IEntityV2, block: IEntity, call: IEntity | undefined, links: ILink[], read?: string, revisions?: IRevisionV2[]) {
+function response(row: IEntity, block: IDecodedEntity, call: IDecodedEntity | undefined, links: ILink[], read?: string, revisions?: IRevision[]) {
 	const attrs = block.attributes!;
 	const accepted = attrs.backgroundTask === true;
 	const receipt: TFact = {
@@ -193,13 +193,13 @@ function response(row: IEntityV2, block: IEntity, call: IEntity | undefined, lin
  * 对主会话及其全部子流执行同一套原生关联规则，不按时间邻近或数组顺序配对
  * @param entry 已通过文件名与主流 ID 双重校验的入口
  */
-export function semantics(entry: IEntryPointV2): TSemanticMapper {
+export function semantics(entry: IEntryPoint): TSemanticMapper {
 	return (source, batch) => {
 		const byId = new Map(source.entities.map(row => [row.id, row]));
-		const owners = new Map<string, IEntity>();
+		const owners = new Map<string, IDecodedEntity>();
 		const reads = new Map<string, string>();
-		const responses = new Map<string, IEntity>();
-		const writes = new Map<string, IRevisionV2[]>();
+		const responses = new Map<string, IDecodedEntity>();
+		const writes = new Map<string, IRevision[]>();
 		const declarations = new Map<string, number>();
 		const dispatches = new Map<string, number>();
 		const scopes = new Map<string, string>();
@@ -262,7 +262,7 @@ export function semantics(entry: IEntryPointV2): TSemanticMapper {
 			const { id, kind, actor, attributes } = block;
 			const scope = actor && actor !== entry.id ? scopes.get(actor) ?? JSON.stringify([entry.id, actor]) : entry.id;
 			if (row.keys) row.keys = row.keys.map(key => ({ ...key, scope }));
-			let turn: IEntity | undefined = block;
+			let turn: IDecodedEntity | undefined = block;
 			while (turn && turn.kind !== "turn" && turn.actor === actor) turn = owners.get(turn.id);
 			if (turn?.kind === "turn" && turn.actor === actor) row.scope.turn = turn.id;
 

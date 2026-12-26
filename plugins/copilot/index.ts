@@ -1,7 +1,7 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, translations } from "./translations.js";
 import { semantics } from "./semantics.js";
-import { defineProduct, type ISourceDecoder, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
+import { defineProduct, type ISourceDecoder, type IDecodedEntryPoint, type IDecoderContext, type IDecodedSessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { open as openSdk, string } from "./events.js";
 import { discoverLocal, openLocal } from "./local.js";
@@ -11,7 +11,7 @@ import { visible } from "./sdk-display.js";
  * 按原始文件发现 SDK 与 VS Code 本地会话，同一份 SDK 日志只列一次
  * @param ctx 当前数据根的只读服务
  */
-async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
+async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDescriptor> {
 	for await (const file of ctx.files.glob("session-state/*/events.jsonl")) {
 		const id = file.key.split("/")[1]!;
 		let title, prompt, workspace, producer, notice;
@@ -59,7 +59,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
  * @param ctx 会话所在数据根的只读服务
  * @param entry 已核对的会话入口
  */
-function open(ctx: IPluginContext, entry: IEntryPoint) {
+function open(ctx: IDecoderContext, entry: IDecodedEntryPoint) {
 	return entry.resource?.startsWith("session-state/") ? openSdk(ctx, entry) : openLocal(ctx, entry);
 }
 

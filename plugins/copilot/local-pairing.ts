@@ -1,4 +1,4 @@
-import type { IEntity } from "@agent-insights/sdk";
+import type { IDecodedEntity } from "@agent-insights/sdk";
 import type { TTrace } from "./conversation.js";
 import { mismatch, protectedReason, toolName } from "./local-tools.js";
 import { list, type Replay } from "./replay.js";
@@ -8,16 +8,16 @@ import { extendExplanation, indexed, localized, phrase } from "./translations.js
 /** 一个已提交请求中可核对的模型工具提议、响应卡片与末尾确认提示 */
 export interface IRequestTools {
 	/** 请求对应的轮次活动 */
-	turn: IEntity;
+	turn: IDecodedEntity;
 
 	/** 以不含工作台后缀的调用标识分组的模型提议，如 `read` */
-	issued: Map<string, IEntity[]>;
+	issued: Map<string, IDecodedEntity[]>;
 
 	/** 以原始工具调用标识分组的卡片 */
-	cards: Map<string, IEntity[]>;
+	cards: Map<string, IDecodedEntity[]>;
 
 	/** 响应末尾的轮次上限确认，其他提示省略 */
-	prompt?: IEntity;
+	prompt?: IDecodedEntity;
 }
 
 /**
@@ -37,7 +37,7 @@ function usable(value: unknown): value is string {
  * @param next 后一请求的轮次
  * @returns 可在下一请求查找卡片的末轮提议完整标识，证据不足时返回空集合
  */
-function continuation(trace: TTrace, log: Replay, row: number, prompt: IEntity, next: IEntity): Set<string> {
+function continuation(trace: TTrace, log: Replay, row: number, prompt: IDecodedEntity, next: IDecodedEntity): Set<string> {
 	const current = log.state?.requests[row];
 	const following = log.state?.requests[row + 1];
 	const metadata = current.result?.metadata;

@@ -1,7 +1,7 @@
-import { ContractError, type ICorrelationKey, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { ContractError, type ICorrelationKey, type IDecodedSessionDescriptor, type IDecodedTraceBatch } from "@agent-insights/sdk";
 
 /** 归并后所有集合始终可枚举 */
-export type TTrace = Required<ITraceBatch>;
+export type TTrace = Required<IDecodedTraceBatch>;
 
 /** 建立空的解析区，提交之前不对客户端可见 */
 export function emptyTrace(): TTrace {
@@ -13,7 +13,7 @@ export function emptyTrace(): TTrace {
  * @param trace 正在构建的追踪
  * @param batch 当前插件生成的事实
  */
-export function merge(trace: TTrace, batch: ITraceBatch): void {
+export function merge(trace: TTrace, batch: IDecodedTraceBatch): void {
 	for (const [key, values] of Object.entries(batch)) {
 		if (!Object.hasOwn(trace, key) || !Array.isArray(values)) throw new Error("数据批次的结构无效");
 		for (const value of values) (trace[key as keyof TTrace] as unknown[]).push(value);
@@ -52,7 +52,7 @@ function validateKeys(keys: ICorrelationKey[] = []) {
  * 核对目录变体及首选分支
  * @param rows 同一来源发现的所有入口
  */
-export function validateSessions(rows: ISessionDescriptor[]): void {
+export function validateDecodedSessions(rows: IDecodedSessionDescriptor[]): void {
 	ids(rows, "会话");
 	for (const row of rows) {
 		const entries = ids(row.entries, "入口");

@@ -199,17 +199,17 @@ export function publicDatabase(workspace: Workspace, source: ISource, byEntry: M
 			CREATE TABLE related(id TEXT PRIMARY KEY,body TEXT);`);
 
 		// 从已验证的投影恢复统计与检索。保留规范事实、端点与原顺序，排除私有来源索引、原生身份和跨入口引用
-		db.exec(`CREATE TABLE endpoints_v2 AS SELECT n,entity,op,body FROM source.endpoints_v2 ORDER BY n;
-			CREATE INDEX by_entity ON endpoints_v2(entity,op);
-			CREATE INDEX by_op ON endpoints_v2(op);
-			CREATE TABLE snapshot_v2(id TEXT PRIMARY KEY, schema INTEGER, source TEXT);
-			CREATE TABLE records_v2(collection TEXT, n INTEGER, body TEXT, PRIMARY KEY(collection,n)) WITHOUT ROWID;
-			CREATE TABLE search_v2(n INTEGER PRIMARY KEY,body TEXT);`);
-		const header = db.prepare("SELECT schema,source FROM source.snapshot_v2").get();
+		db.exec(`CREATE TABLE endpoints AS SELECT n,entity,op,body FROM source.endpoints ORDER BY n;
+			CREATE INDEX by_entity ON endpoints(entity,op);
+			CREATE INDEX by_op ON endpoints(op);
+			CREATE TABLE snapshot(id TEXT PRIMARY KEY, schema INTEGER, source TEXT);
+			CREATE TABLE records(collection TEXT, n INTEGER, body TEXT, PRIMARY KEY(collection,n)) WITHOUT ROWID;
+			CREATE TABLE search(n INTEGER PRIMARY KEY,body TEXT);`);
+		const header = db.prepare("SELECT schema,source FROM source.snapshot").get();
 		assert.equal(header?.schema, snapshotSchema);
-		db.prepare("INSERT INTO snapshot_v2 VALUES(?,?,?)").run(source.snapshot.id, snapshotSchema, String(header!.source));
-		const add = db.prepare("INSERT INTO records_v2 VALUES(?,?,?)");
-		const entries = db.prepare(`SELECT collection,n,body FROM source.records_v2 WHERE collection IN
+		db.prepare("INSERT INTO snapshot VALUES(?,?,?)").run(source.snapshot.id, snapshotSchema, String(header!.source));
+		const add = db.prepare("INSERT INTO records VALUES(?,?,?)");
+		const entries = db.prepare(`SELECT collection,n,body FROM source.records WHERE collection IN
 			('actors','artifacts','carriers','facts','graph.revisions','graph.measurements','graph.diagnostics',
 			'links','operations','identities','issues','unresolved') ORDER BY collection,n`);
 		for (const row of entries.iterate()) {
@@ -223,8 +223,8 @@ export function publicDatabase(workspace: Workspace, source: ISource, byEntry: M
 			if (row.collection === "unresolved") delete record.key;
 			add.run(String(row.collection), Number(row.n), JSON.stringify(record));
 		}
-		const addDocument = db.prepare("INSERT INTO search_v2 VALUES(?,?)");
-		for (const row of db.prepare("SELECT n,body FROM source.search_v2 ORDER BY n").iterate()) {
+		const addDocument = db.prepare("INSERT INTO search VALUES(?,?)");
+		for (const row of db.prepare("SELECT n,body FROM source.search ORDER BY n").iterate()) {
 			// 检索沿用发布时已证明的历史归属，原生身份与跨入口查找键不参与匹配
 			const document = JSON.parse(String(row.body));
 			for (const item of document.rows) {

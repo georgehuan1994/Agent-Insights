@@ -1,4 +1,4 @@
-import type { IEntity } from "@agent-insights/sdk";
+import type { IDecodedEntity } from "@agent-insights/sdk";
 import { indexed, localized, localizePreview, phrase, translations } from "./translations.js";
 import { record, type TRecordData } from "./replay.js";
 import { argumentsOf, visible } from "./sdk-display.js";
@@ -41,7 +41,7 @@ function hasResource(value: unknown): boolean {
  * @param entity 保存与索引摘要对应的消息引用，单独检查字段时可省略
  * @returns 是否识别了片段类型
  */
-export function describePart(part: TRecordData, attrs: TRecordData, entity?: IEntity): boolean {
+export function describePart(part: TRecordData, attrs: TRecordData, entity?: IDecodedEntity): boolean {
 	switch (part.kind) {
 		case "progressTaskSerialized":
 		case "progressMessage": {

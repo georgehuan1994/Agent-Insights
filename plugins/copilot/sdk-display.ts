@@ -1,4 +1,4 @@
-import { redactSecrets, redactValues, type IEntity, type ILocalizedMessage } from "@agent-insights/sdk";
+import { redactSecrets, redactValues, type IDecodedEntity, type ILocalizedMessage } from "@agent-insights/sdk";
 import { type translations, extendExplanation, localized, localizePreview, phrase } from "./translations.js";
 
 const hidden = "〔内容已遮盖〕";
@@ -83,7 +83,7 @@ export function readRange(start?: number, end?: number) {
  * 根据原生工具和输入字段说明操作，保留工具原名用于查询与统计
  * @param item 已核对执行结果和文件变化的工具活动
  */
-function tool(item: IEntity) {
+function tool(item: IDecodedEntity) {
 	const a = item.attributes!;
 	const input = a.arguments as Record<string, unknown> | undefined;
 	const name = String(a.toolName ?? "").toLowerCase();
@@ -121,7 +121,7 @@ function tool(item: IEntity) {
  * 在配对完成后生成工作台说明，派生的用途和概括不写入原始证据
  * @param item 已还原的 SDK 活动，同一执行区间保留开始和结束两份证据
  */
-export function describe(item: IEntity): void {
+export function describe(item: IDecodedEntity): void {
 	const a = item.attributes!;
 	switch (a.sourceType) {
 		case "session.start":

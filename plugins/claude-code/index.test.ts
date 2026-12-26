@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
-import { readDecoder, readPluginV2 } from "@agent-insights/testing";
+import type { IDecodedEntryPoint, IDecoderContext } from "@agent-insights/sdk";
+import { readDecoder, readPlugin } from "@agent-insights/testing";
 import source, { decoder as plugin } from "./index.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174010";
@@ -374,7 +374,7 @@ test("压缩摘要按锚点定位，保留消息只引用已核实的发言，�
 		{ type: "user", uuid: "summary", timestamp: stamp, isCompactSummary: true, message: { content: [
 			{ type: "text", text: "核实完毕" }, { type: "text", text: "private-rule", hidden: true }
 		] } }]);
-	const { trace } = await readPluginV2(source, root);
+	const { trace } = await readPlugin(source, root);
 	assert.ok(trace);
 	const mark = trace.entities.find(row => row.kind === "compaction")!;
 	const attrs = mark.attributes!;
@@ -575,7 +575,7 @@ test("用户、工具和助手图片各归属出现的消息或回执，内部�
 		 * @param ctx 合成来源的只读服务
 		 * @param entry 本次测试的主会话入口
 		 */
-		open(ctx: IPluginContext, entry: IEntryPoint) {
+		open(ctx: IDecoderContext, entry: IDecodedEntryPoint) {
 			return plugin.source.open({ ...ctx,
 				image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
 			}, entry);

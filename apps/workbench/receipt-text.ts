@@ -1,4 +1,4 @@
-import type { IEntity } from "@agent-insights/sdk";
+import type { IDecodedEntity } from "@agent-insights/sdk";
 import { pluginField, pluginText } from "./messages.ts";
 
 /**
@@ -7,7 +7,7 @@ import { pluginField, pluginText } from "./messages.ts";
  * @param mode 操作清单只取插件标记的主结果，其他视图继续显示完整预览
  * @returns 未声明有效消息时返回空值，由调用方按活动类别选择原文
  */
-export function receiptText(row: Pick<IEntity, "previewMessages" | "attributes">, mode: "full" | "primary" = "full"): string | undefined {
+export function receiptText(row: Pick<IDecodedEntity, "previewMessages" | "attributes">, mode: "full" | "primary" = "full"): string | undefined {
 	const refs = row.previewMessages;
 	const original = row.attributes?.previewGenerated ? row.attributes.previewOriginal : row.attributes?.preview;
 	const preview = typeof original === "string" && original ? pluginField(original, row.attributes?.previewKey) : undefined;

@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import { ContractError, type IAction, type ICorrelationKey, type IEntity, type IEvidenceRef, type IMeasurement, type IMeasurementV2 } from "@agent-insights/sdk";
+import { ContractError, type IAction, type ICorrelationKey, type IDecodedEntity, type IDecodedEvidenceRef, type IDecodedMeasurement, type IMeasurement } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
 import type { IImageLocation, TImageIndex } from "./images.js";
 import { snapshotSchema, type IActivitySummary, type IOverview, type IRow } from "./protocol.js";
@@ -60,7 +60,7 @@ function activitySummary(semantic: IActivityInput): IActivitySummary | undefined
  * 对原文优先进行字段级遮盖，未改动的记录保留原始字节对应的文本
  * @param ref 已经由解析插件限定可见范围的证据
  */
-export function protect<T extends Omit<IEvidenceRef, "label">>(ref: T): T {
+export function protect<T extends Omit<IDecodedEvidenceRef, "label">>(ref: T): T {
 	const raw = ref.raw;
 	if (!raw) return visibleRecord(ref);
 	const visible = safe(raw);
@@ -80,8 +80,8 @@ export function identity(key: ICorrelationKey): string {
  * 依据计量覆盖范围去重，按声明保留同一读数的末次状态
  * @param rows 保持报告顺序的读数
  */
-export function readings(rows: IMeasurement[]): IMeasurement[] {
-	const latest = new Map<string, IMeasurement>();
+export function readings(rows: IDecodedMeasurement[]): IDecodedMeasurement[] {
+	const latest = new Map<string, IDecodedMeasurement>();
 	for (const [index, m] of rows.entries()) {
 		const key = JSON.stringify([m.metric, m.unit, m.mode, m.scope, m.deduplicationKey ?? index]);
 		latest.delete(key);
@@ -99,11 +99,11 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * @param action 仅在生成当前行的展示摘要时提取本端动作和可选提示
  * @param materialize 按当前坐标生成完整行，未指定时使用已有实体
  * @param images 各活动的图片定位，普通查询只发布数量
- * @param raw 全历史原始读数，旧版调用方仅有按报告顺序排列的读数
+ * @param raw 全历史原始读数，单独构建活动索引时按报告顺序取值
  */
 export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void,
-	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IEntity) => IEntity, images?: TImageIndex,
-	raw?: IMeasurementV2[]): void {
+	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IDecodedEntity) => IDecodedEntity, images?: TImageIndex,
+	raw?: IMeasurement[]): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=DELETE;
@@ -299,7 +299,7 @@ export class IndexStore extends SnapshotReader {
 	/** 复用已打开的索引前核验文件和操作表版本，缺失或已过期时由宿主重新构建 */
 	currentSchema() {
 		return this.db.prepare("PRAGMA user_version").get()?.user_version === snapshotSchema &&
-			this.db.prepare("SELECT schema FROM snapshot_v2").get()?.schema === snapshotSchema;
+			this.db.prepare("SELECT schema FROM snapshot").get()?.schema === snapshotSchema;
 	}
 
 	/**
@@ -315,7 +315,7 @@ export class IndexStore extends SnapshotReader {
 	/** 从已发布的只读投影收集演示或测试需要的记录，省略来源私有参数和关联键 */
 	trace(): TTrace {
 		const { actors, artifacts, relations, measurements, diagnostics } = this.summary();
-		const entities: IEntity[] = [];
+		const entities: IDecodedEntity[] = [];
 		for (const row of this.db.prepare("SELECT full FROM activity ORDER BY n").iterate()) entities.push(JSON.parse(String(row.full)));
 		const revisions = this.db.prepare("SELECT body FROM revision").all().map(row => JSON.parse(String(row.body)));
 		return { actors, artifacts, relations, measurements, diagnostics, entities, revisions };

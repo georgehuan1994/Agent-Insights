@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import type { IPluginV2 } from "@agent-insights/sdk";
+import type { IPlugin } from "@agent-insights/sdk";
 import { changed, editorLocation, withReadMetrics } from "./resources.js";
-import { createContextV2 } from "./roots.js";
-import { discoverV2, ingestV2 } from "./ingest.js";
+import { createPluginContext } from "./roots.js";
+import { discoverSessions, ingest } from "./ingest.js";
 
 /**
  * 完整读取合成来源的一次枚举，保留插件发出的先后顺序
@@ -21,7 +21,7 @@ async function collect<T>(items: AsyncIterable<T>): Promise<T[]> {
 }
 
 /** 两个根可同时包含同名日志，第三个可选根故意不绑定 */
-const plugin: IPluginV2 = {
+const plugin: IPlugin = {
 	id: "sample", name: "Sample", version: "1.0.0", apiVersion: 2,
 	roots: [
 		{ id: "extra", required: true, purpose: { key: "details" } },
@@ -63,7 +63,7 @@ function sample(t: TestContext) {
 	mkdirSync(primary);
 	mkdirSync(extra);
 	const abort = new AbortController();
-	const lease = createContextV2(plugin, primary, { extra }, abort.signal);
+	const lease = createPluginContext(plugin, primary, { extra }, abort.signal);
 	t.after(() => {
 		lease.close();
 		rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -71,11 +71,11 @@ function sample(t: TestContext) {
 	return { primary, extra, abort, ...lease };
 }
 
-test("M1 根授权 · 缺必需根及未声明绑定被拒绝，可选根只报告别名", async t => {
+test("根授权 缺必需根及未声明绑定被拒绝，可选根只报告别名", async t => {
 	const { primary, extra, abort, ctx, missing, stamps } = sample(t);
 	const signal = abort.signal;
-	assert.throws(() => createContextV2(plugin, primary, {}, signal), { code: "root.required", args: { root: "extra" } });
-	assert.throws(() => createContextV2(plugin, primary, { extra, unexpected: extra }, signal), { code: "root.undeclared" });
+	assert.throws(() => createPluginContext(plugin, primary, {}, signal), { code: "root.required", args: { root: "extra" } });
+	assert.throws(() => createPluginContext(plugin, primary, { extra, unexpected: extra }, signal), { code: "root.undeclared" });
 	assert.deepEqual(missing, ["archive"]);
 	assert.equal(ctx.root("archive"), undefined);
 	assert.throws(() => ctx.root("unknown"), { code: "root.undeclared" });
@@ -94,7 +94,7 @@ test("M1 根授权 · 缺必需根及未声明绑定被拒绝，可选根只报�
 	await assert.rejects(ctx.files.text("demo.jsonl", -1), { code: "resource.limit" });
 });
 
-test("M1 根授权 · 同名消息入口和证据可区分，序号跨根独立于身份", async t => {
+test("根授权 同名消息入口和证据可区分，序号跨根独立于身份", async t => {
 	const { primary, extra, ctx, stamps, validateEvidence } = sample(t);
 	const key = "same.jsonl";
 	for (const root of [primary, extra]) writeFileSync(join(root, key), '{"text":"hello"}\n');
@@ -124,7 +124,7 @@ test("M1 根授权 · 同名消息入口和证据可区分，序号跨根独立�
 	assert.match(editorLocation(extra, stamps, key)!, /\/extra\/same.jsonl:1:1$/);
 });
 
-test("M1 证据 · 按解压后的 UTF-8 字节和物理行核对 JSON Pointer", async t => {
+test("证据 按解压后的 UTF-8 字节和物理行核对 JSON Pointer", async t => {
 	const { extra, ctx, validateEvidence } = sample(t);
 	const key = "input.jsonl.zst";
 	const head = '{"text":"零"}\r\n\n';
@@ -147,7 +147,7 @@ test("M1 证据 · 按解压后的 UTF-8 字节和物理行核对 JSON Pointer",
 	assert.throws(() => validateEvidence({ ...ref, offset: rows[1]!.endOffset }), { code: "evidence.offset" });
 });
 
-test("M1 证据 · 文本前缀、完整 JSON 与原始字节各自受已读取范围约束", async t => {
+test("证据 文本前缀、完整 JSON 与原始字节各自受已读取范围约束", async t => {
 	const { primary, ctx, validateEvidence } = sample(t);
 	const key = "data.json";
 	writeFileSync(join(primary, key), '{"n":1}');
@@ -168,7 +168,7 @@ test("M1 证据 · 文本前缀、完整 JSON 与原始字节各自受已读取�
 	assert.throws(() => validateEvidence({ ...ctx.evidence(other), pointer: "/y" }), { code: "evidence.pointer" });
 });
 
-test("M1 读取边界 · 保留同名未完成末行，任何已读根被替换都拒绝整次快照", async t => {
+test("读取边界 保留同名未完成末行，任何已读根被替换都拒绝整次快照", async t => {
 	const { primary, extra, ctx, coherent, partial, stamps } = sample(t);
 	const key = "running.jsonl";
 	const prefix = '{"text":"ok"}\n{"text":';
@@ -186,7 +186,7 @@ test("M1 读取边界 · 保留同名未完成末行，任何已读根被替换�
 	assert.equal(coherent(), false);
 });
 
-test("M1 读取边界 · 只读数据库不能伪造文本坐标，关闭任务释放事务并禁止继续读取", async t => {
+test("读取边界 只读数据库不能伪造文本坐标，关闭任务释放事务并禁止继续读取", async t => {
 	const { extra, ctx, validateEvidence, close } = sample(t);
 	const key = "store.sqlite";
 	const db = new DatabaseSync(join(extra, key));
@@ -205,7 +205,7 @@ test("M1 读取边界 · 只读数据库不能伪造文本坐标，关闭任务�
 	await assert.rejects(source.files.bytes(key), { name: "AbortError" });
 });
 
-test("M1 取消 · 父任务信号中断跨根枚举、JSONL、证据核验与新读取", async t => {
+test("取消 父任务信号中断跨根枚举、JSONL、证据核验与新读取", async t => {
 	const { primary, extra, ctx, abort, validateEvidence } = sample(t);
 	for (const key of ["first", "second"]) writeFileSync(join(primary, key), "text");
 	writeFileSync(join(extra, "lines"), "{}\n{}");
@@ -221,7 +221,7 @@ test("M1 取消 · 父任务信号中断跨根枚举、JSONL、证据核验与�
 	assert.throws(() => validateEvidence(ref), { name: "AbortError" });
 });
 
-test("M1 入口版本不稳定时重读一次，第二次仍变化则放弃所有批次", async t => {
+test("入口版本不稳定时重读一次，第二次仍变化则放弃所有批次", async t => {
 	const { primary, extra, abort } = sample(t);
 	const options = { root: primary, roots: { extra }, signal: abort.signal };
 	const path = join(primary, "changing.jsonl");
@@ -229,7 +229,7 @@ test("M1 入口版本不稳定时重读一次，第二次仍变化则放弃所�
 	writeFileSync(path, '{"text":"first"}\n');
 	let attempts = 0;
 	let unstable = false;
-	const changing: IPluginV2 = { ...plugin, source: {
+	const changing: IPlugin = { ...plugin, source: {
 		discover: plugin.source!.discover,
 		/**
 		 * 在交出最后一个批次后模拟其他进程原位改写合成日志
@@ -244,23 +244,23 @@ test("M1 入口版本不稳定时重读一次，第二次仍变化则放弃所�
 	} };
 
 	// 重读不得带入被替换版本的实体、证据和序号
-	const { trace } = await ingestV2(changing, entry, options);
+	const { trace } = await ingest(changing, entry, options);
 	assert.equal(attempts, 2);
 	assert.deepEqual(trace.entities.map(item => [item.sequence, item.text]), [[0, "new-x"]]);
 	unstable = true;
-	await assert.rejects(ingestV2(changing, entry, options), { code: "source.changed" });
+	await assert.rejects(ingest(changing, entry, options), { code: "source.changed" });
 	assert.equal(attempts, 4);
 });
 
-test("M1 错误的迭代协议和未授权入口在调用来源前后具有确定诊断", async t => {
+test("错误的迭代协议和未授权入口在调用来源前后具有确定诊断", async t => {
 	const { primary, extra, abort } = sample(t);
 	const options = { root: primary, roots: { extra }, signal: abort.signal };
-	const bad = { ...plugin, source: { ...plugin.source, discover: () => [] } } as unknown as IPluginV2;
-	await assert.rejects(discoverV2(bad, options), { code: "plugin.stream", args: { capability: "discover" } });
-	await assert.rejects(ingestV2(plugin, { id: "unavailable", root: "archive" }, options), { code: "root.unavailable" });
+	const bad = { ...plugin, source: { ...plugin.source, discover: () => [] } } as unknown as IPlugin;
+	await assert.rejects(discoverSessions(bad, options), { code: "plugin.stream", args: { capability: "discover" } });
+	await assert.rejects(ingest(plugin, { id: "unavailable", root: "archive" }, options), { code: "root.unavailable" });
 });
 
-test("M3 JSONL 跨块 UTF-8、CRLF、空白行和未换行末条按解压后物理字节定位", async t => {
+test("JSONL 跨块 UTF-8、CRLF、空白行和未换行末条按解压后物理字节定位", async t => {
 	const { primary, ctx, validateEvidence } = sample(t);
 	const size = 128 * 1024;
 	// 第一个多字节字符落在块边界上，第二个边界位于 CR 和 LF 之间
@@ -294,7 +294,7 @@ test("M3 JSONL 跨块 UTF-8、CRLF、空白行和未换行末条按解压后物�
 	}
 });
 
-test("M3 Zstd 连续帧和可跳过帧可在一行内衔接，残缺帧与格式错误不发布为部分记录", async t => {
+test("Zstd 连续帧和可跳过帧可在一行内衔接，残缺帧与格式错误不发布为部分记录", async t => {
 	const { primary, ctx, partial } = sample(t);
 	const key = "joined.jsonl.zst";
 	const a = zstdCompressSync(Buffer.from('{"n":'));
@@ -315,7 +315,7 @@ test("M3 Zstd 连续帧和可跳过帧可在一行内衔接，残缺帧与格式
 	assert.deepEqual(partial, []);
 });
 
-test("M3 前缀采样只交付实际读取范围，API 2 提前退出或修改字节不得变更原始证据", async t => {
+test("前缀采样只交付实际读取范围，插件提前退出或修改字节不得变更原始证据", async t => {
 	const { primary, ctx, validateEvidence, coherent } = sample(t);
 	const key = "active.jsonl";
 	const first = '{"one":"ok"}\n';
@@ -346,7 +346,7 @@ test("M3 前缀采样只交付实际读取范围，API 2 提前退出或修改�
 	assert.throws(() => validateEvidence({ ...ref, line: 3 }), { code: "evidence.line" });
 });
 
-test("M3 更长的后续扫描不能冲掉被覆盖的早期前缀依据", async t => {
+test("更长的后续扫描不能冲掉被覆盖的早期前缀依据", async t => {
 	const { primary, ctx, coherent } = sample(t);
 	const key = "changed.jsonl";
 	const text = '{"value":"before"}\n';
@@ -357,7 +357,7 @@ test("M3 更长的后续扫描不能冲掉被覆盖的早期前缀依据", async
 	assert.equal(coherent(), false);
 });
 
-test("M3 读取中途取消与截短不会产生成功的尾页，文本损坏按格式报错", async t => {
+test("读取中途取消与截短不会产生成功的尾页，文本损坏按格式报错", async t => {
 	const { primary, ctx, abort } = sample(t);
 	const key = "chunks.jsonl";
 	writeFileSync(join(primary, key), "a".repeat(300_000));

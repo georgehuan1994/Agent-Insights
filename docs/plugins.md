@@ -2,15 +2,6 @@
 
 在工作台的管理中心查看已安装插件，或在运行应用的机器上执行 `ainsights plugin list`。同一个应用配置目录下，网页与 CLI 共用安装记录。插件使用启动服务的系统账户权限运行。免登录服务的访问者可以安装和授权插件，部署者应限制工作台和管理接口的网络访问。
 
-## 升级到插件 API 2
-
-V3 架构只加载插件 API 2。运行 `ainsights plugin list` 检查当前版本和待确认版本。出现 `plugin.apiVersion` 时，即使传入 `--trust`，旧模块也不会执行。作者需按[开发教材](architecture/plugin-development.md)迁移源码和 `package.json`，用匹配的 SDK 重新构建。仅修改协议号无法迁移旧接口。
-
-- 使用预装版本的来源跟随应用升级，保留原有禁用和卸载选择。单独安装的旧官方制品可用 `ainsights plugin restore <id>` 恢复为当前应用的预装版本。
-- 第三方插件请保留安装记录，在原来源提供兼容版后更新。以开发目录为例，执行 `ainsights plugin update reader ./reader`，检查 `ainsights plugin list` 给出的新摘要，再执行 `ainsights plugin confirm reader --trust --digest <摘要>`。已禁用的插件仍需单独启用。不要将旧制品的确认直接沿用到新制品。
-- 管理操作改写旧版清单前在应用配置目录备份 `plugins.json`。升级保留用户设置、同一浏览器站点的会话置顶和仍有效的目录授权。旧索引按新版本重新生成，旧快照链接可能失效。升级无需改写产品会话。
-- 已安装的插件使用服务账户权限执行代码，命名根控制宿主提供的读取接口。审查第三方代码时仍需考虑其直接使用系统权限的能力。
-
 ## 选择安装方式
 
 | 来源 | 网页 | CLI |
@@ -26,7 +17,7 @@ V3 架构只加载插件 API 2。运行 `ainsights plugin list` 检查当前版�
 
 ## 授权数据目录
 
-`--root` 指定主根。插件声明附加目录时，由服务主机上的 CLI 在 `enable` 或 `confirm` 时使用 `--bind` 授权。网页无法指定任意服务器路径。下面以脚手架生成的示例为例。
+`--root` 指定主根。插件声明附加目录时，由服务主机上的 CLI 在 `enable` 或 `confirm` 时使用 `--bind` 授权。网页无法指定任意服务器路径。这些授权只限制宿主提供的读取接口，审查第三方代码时还需考虑它直接访问系统资源的能力。
 
 ```sh
 ainsights plugin create map-agent
@@ -55,6 +46,11 @@ ainsights plugin confirm reader --trust
 
 CLI 用 `plugin update reader ./reader-1.1.0.tgz` 或 `plugin update reader ./reader` 更新本地插件。网页可再次上传同名包。切换安装来源前请先移除旧记录。`plugin disable reader` 保留安装，`plugin remove reader` 移除受管模块和记录。两者都保留用户原始会话和插件开发目录。
 
+## 排查加载失败
+
+- 出现 `plugin.apiVersion` 时，核对安装包和插件入口的 `apiVersion: 2` 声明。请使用与 [SDK 契约](architecture/plugin-development.md#包清单)一致的制品。`--trust` 无法跳过协议校验。
+- 若[配置目录](deployment.md#配置与数据)中的 `plugins.json` 缺少必填字段、协议不匹配或文件已损坏，应用会拒绝加载和改写整份清单。先停止服务并修复清单。需要从默认状态重新配置时，可将该文件移出配置目录，再核对预装插件的启用状态，重新安装第三方插件并授权数据目录。
+
 ## 预装与离线使用
 
 Codex、Claude Code、GitHub Copilot 和 UED 首次启动即已安装。四个插件的标识依次为 `codex`、`claude`、`copilot`、`ued`。更新应用后，禁用和卸载选择仍然保留。执行 `ainsights plugin restore claude` 可恢复随当前应用附带的 Claude Code 版本，无需联网。执行 `ainsights plugin update claude` 可安装市场中的新版。
@@ -63,8 +59,8 @@ Codex、Claude Code、GitHub Copilot 和 UED 首次启动即已安装。四个�
 
 ## 维护市场
 
-默认读取此仓库主分支的 [market.json](../market.json)。默认市场不可达或仍提供旧协议官方插件时，应用使用构建时随附的清单。运行前可将 `AGENT_INSIGHTS_MARKET` 设为自己的 HTTPS 目录地址或本机 JSON 文件绝对路径，开发时也可指定回环 HTTP 地址。只使用自己信任的目录。目录决定哪些官方制品可以自动更新，网页不能修改来源。
+默认读取此仓库主分支的 [market.json](../market.json)。默认市场不可达时，应用使用构建时随附的清单。运行前可将 `AGENT_INSIGHTS_MARKET` 设为自己的 HTTPS 目录地址或本机 JSON 文件绝对路径，开发时也可指定回环 HTTP 地址。只使用自己信任的目录。目录决定哪些官方制品可以自动更新，网页不能修改来源。
 
 每个条目声明唯一 `id`、`kind`、`name`、`version` 和 `description`。第三方插件使用 `kind: "plugin"`，提供 npm 的 `package` 字段或同时提供归档的 `url` 与 `sha256`。相对路径以目录文件为基准。所有插件条目都要显式声明 `apiVersion: 2`。自定义市场若包含省略协议号或协议不兼容的条目，会被拒绝。语言包使用 `kind: "language"`、`locale` 与纯 JSON 资源地址和摘要。
 
-四个官方插件从各自的 `package.json` 读取运行时版本。用 `pnpm release` 连同预装该插件的 CLI 一起发版，或用 `pnpm release --only plugin-codex` 单独发布 Codex 插件。版本和标签由[发版命令](release.md)生成。工作流从 npm 下载已发布的归档，校验通过后自动更新主分支市场中的版本、下载地址和 SHA-256 摘要。切换协议时，预装版本条目暂不填写旧制品的 `url` 和 `sha256`，离线安装使用与 CLI 同包的模块。待新制品通过发布校验后再同步地址和摘要。外部 npm 安装和上传包不能占用四个官方标识或包名。
+四个官方插件从各自的 `package.json` 读取运行时版本。用 `pnpm release` 连同预装该插件的 CLI 一起发版，或用 `pnpm release --only plugin-codex` 单独发布 Codex 插件。版本和标签由[发版命令](release.md)生成。工作流从 npm 下载已发布的归档，校验通过后自动更新主分支市场中的版本、下载地址和 SHA-256 摘要。外部 npm 安装和上传包不能占用四个官方标识或包名。

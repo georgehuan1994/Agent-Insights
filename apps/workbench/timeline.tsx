@@ -4,7 +4,7 @@ import { quantity, tokenCount, w } from "./messages.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Maximize, Minus, Plus, Restore, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
-import type { IContributions } from "@agent-insights/sdk";
+import type { IDecodedContributions } from "@agent-insights/sdk";
 import { ActivityCaption } from "./chat.tsx";
 import { roleLabels } from "./operation-members.ts";
 import { axisFor, timelineLabel, tracks, type IAxis } from "./timeline-data.ts";
@@ -193,23 +193,13 @@ export function eventWindow(axis: IAxis, point: TInterval): TInterval | undefine
 /** 同一点命中的真实活动，点击堆叠柱时附上各活动对区间合计的贡献 */
 type TCandidate = Pick<IFlameEntry, "id" | "value" | "child" | "cached" | "created">;
 
-const inputKey = "metric.tokens.input";
 const outputKey = "metric.tokens.output";
 
 /**
- * 输入和输出共用原输出柱图的位置，旧配置只排过输入时沿用输入的位置
- * @param order 用户保存的完整轨道顺序
- */
-function trackOrder(order: string[]) {
-	const hasOutput = order.includes(outputKey);
-	return order.filter(key => !hasOutput || key !== inputKey).map(key => key === inputKey ? outputKey : key);
-}
-
-/**
- * 让两种用量切换时保持同一个排序键，实际绘制仍用各自的指标键
+ * 输入、输出和累计用量共用同一行的排序与显示偏好，绘制时仍按各自指标取值
  * @param track 当前时钟下的轨道
  */
-function orderKey(track: IFlameTrack) {
+function trackKey(track: IFlameTrack) {
 	return isTokenMetric(track.visual) || track.visual === "usage" ? outputKey : track.key;
 }
 
@@ -225,7 +215,7 @@ interface ITimeline {
 	usage: ReturnType<typeof useTimelinePage>["usage"];
 
 	/** 已注册的轨道和字段 */
-	extensions?: IContributions;
+	extensions?: IDecodedContributions;
 
 	/** 是否使用浅色方案 */
 	light: boolean;
@@ -264,8 +254,8 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 	const bookmark = JSON.stringify([selected, fact]);
 	const [hide, setHide] = useState(() => pref<string[]>("hide", []));
 	const [showCumulative, setShowCumulative] = useState(() => pref("showCumulative", false));
-	const [order, setOrder] = useState(() => trackOrder(pref<string[]>("order", [])));
-	const [metric, setMetric] = useState<TTokenMetric>(() => hide.includes(inputKey) && !hide.includes(outputKey) ? "output" : "input");
+	const [order, setOrder] = useState(() => pref<string[]>("order", []));
+	const [metric, setMetric] = useState<TTokenMetric>("input");
 	const [menu, setMenu] = useState(false);
 	const [cluster, setCluster] = useState<TCandidate[]>([]);
 	const [compactions, setCompactions] = useState<ICompactionMark[]>([]);
@@ -304,14 +294,14 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 		const defaults = Object.keys(groups);
 
 		// 顺序轴沿用轮次与异常优先的顺序，切换指标不改变用量行的异常优先级
-		const failed = new Set(available.filter(t => t.entries.some(e => e.outcome === "failed" || e.outcome === "denied")).map(orderKey));
+		const failed = new Set(available.filter(t => t.entries.some(e => e.outcome === "failed" || e.outcome === "denied")).map(trackKey));
 
 		/**
 		 * 优先采用用户显式排列的轨道顺序，新增轨道排在已保存的轨道之后
 		 * @param track 当前时钟下的轨道
 		 */
 		const rank = (track: IFlameTrack) => {
-			const key = orderKey(track);
+			const key = trackKey(track);
 			const visual = isTokenMetric(track.visual) || track.usage ? "tokens" : track.visual;
 			const saved = order.indexOf(key);
 			if (saved >= 0) return saved;
@@ -334,7 +324,7 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 	}), [language]);
 	const source = useMemo<IFlameData>(() => ({
 		language: frameLanguage,
-		sequence, full: axis.full, tracks: all.filter(t => !hide.includes(t.key) && (t.visual !== "usage" || t.usage)),
+		sequence, full: axis.full, tracks: all.filter(t => !hide.includes(trackKey(t)) && (t.visual !== "usage" || t.usage)),
 		tokenTitles: input && output ? { input: input.title, output: output.title } : undefined
 	}), [frameLanguage, sequence, axis, all, hide, input, output]);
 	const tokens = source.tracks.find(t => isTokenMetric(t.visual));
@@ -386,12 +376,7 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 				return result.tokens;
 			},
 			expand: () => actions.current.expand(!actions.current.expanded),
-			metric: next => {
-				// 仅显式切换可重新启用旧版曾单独隐藏的指标
-				const target = next === "input" ? input : output;
-				if (target && hide.includes(target.key)) toggleTrack(target, true);
-				setMetric(next);
-			},
+			metric: setMetric,
 			cluster: (ids, visual) => {
 				// 只取命中柱所在指标的增量，同一次调用还可能上报其他计量
 				const choices = new Map<string, TCandidate>(ids.map(id => [id, { id }]));
@@ -415,7 +400,7 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 			key: key => actions.current.shortcut(key),
 			hover: setHovered,
 		});
-	}, [api, source, sequence, axis, data, tokens, hide, input, output, usage, openCompactions]);
+	}, [api, source, sequence, axis, data, tokens, usage, openCompactions]);
 
 	useLayoutEffect(() => {
 		if(!api) return;
@@ -468,7 +453,7 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 	 * @param to 相邻目标轨道下标，从 0 开始
 	 */
 	const reorder = (i: number, to: number) => {
-		const next = all.map(orderKey);
+		const next = all.map(trackKey);
 		[next[i], next[to]] = [next[to]!, next[i]!];
 		setOrder(next);
 		save("order", next);
@@ -480,9 +465,9 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 	 * @param visible 是否显示这一行
 	 */
 	function toggleTrack(track: IFlameTrack, visible: boolean) {
-		const keys = isTokenMetric(track.visual) || track.visual === "usage" ? [inputKey, outputKey] : [track.key];
-		const next = hide.filter(key => !keys.includes(key));
-		if (!visible) next.push(...keys);
+		const key = trackKey(track);
+		const next = hide.filter(item => item !== key);
+		if (!visible) next.push(key);
 		setHide(next);
 		save("hide", next);
 	}
@@ -491,8 +476,8 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 	const tokenTrack = all.find(t => isTokenMetric(t.visual) || t.visual === "usage");
 	const onlyCumulative = tokenTrack?.visual === "usage" && !curves?.lanes.length && !curves?.hasMarks;
 	const cumulativeToggle = tokenTrack && curves?.base && <label>
-		<Checkbox.Root className="checkbox" checked={showCumulative && !hide.includes(tokenTrack.key)} onCheckedChange={value => {
-			if (value && hide.includes(tokenTrack.key)) toggleTrack(tokenTrack, true);
+		<Checkbox.Root className="checkbox" checked={showCumulative && !hide.includes(trackKey(tokenTrack))} onCheckedChange={value => {
+			if (value && hide.includes(trackKey(tokenTrack))) toggleTrack(tokenTrack, true);
 			setShowCumulative(value === true);
 			save("showCumulative", value === true);
 		}}><Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
@@ -529,7 +514,7 @@ export function Timeline({ data, axis, usage, extensions, light, collapsed, expa
 					{all.map((t, i) => <div key={t.key}>
 						<div className="row">
 							{t === tokenTrack && onlyCumulative ? cumulativeToggle : <label>
-								<Checkbox.Root className="checkbox" checked={!hide.includes(t.key)} onCheckedChange={visible => toggleTrack(t, visible === true)}>
+								<Checkbox.Root className="checkbox" checked={!hide.includes(trackKey(t))} onCheckedChange={visible => toggleTrack(t, visible === true)}>
 									<Checkbox.Indicator><Check/></Checkbox.Indicator></Checkbox.Root>
 								<span className="truncate">{t.title}</span><i/><small>{t.entries.length.toLocaleString(getLocale())}</small>
 							</label>}

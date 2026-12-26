@@ -17,9 +17,9 @@
 
 ## 离线分发与验证
 
-`pnpm build` 将脚本及其依赖打成 `dist/web/flame/frame.js`，从同目录的 `index.html` 相对加载。保留这两个路径，旧版升级器会在启用候选前逐项核验。CLI 仅允许访问这两个时间轴文件，静态演示复用同一目录。
+`pnpm build` 将脚本及其依赖打成 `dist/web/flame/frame.js`，从同目录的 `index.html` 相对加载。应用切换版本前会逐项核验这两个路径。CLI 仅允许访问这两个时间轴文件，静态演示复用同一目录。
 
 1. 运行 `pnpm check` 和 `pnpm test`，检查轨道投影、布局、升级器与离线归档。
-2. 运行 `pnpm test:web`，核对缩放、平移、框选及真实活动定位。十万条混合活动样本会报告画布点击至检查器详情加载的 P95 延迟和连续缩放、平移帧率。
+2. 运行 `pnpm test:web`，核对框选和活动定位，并在十万条混合活动上验证指针选择、缩放和平移。测量冷启动、键盘选择延迟和连续缩放、平移帧率时，单独运行[压力测试](../../../CONTRIBUTING.md#测试)。
 3. 运行 `pnpm test:pages`，确认静态演示在子路径下可直接点击文件轨进入修改详情。
 4. 验证发行包时，按 [release-check 工作流](../../../.github/workflows/release-check.yml) 将生成的 CLI 归档安装到独立目录。运行 `node scripts/verify-install.mjs <安装目录>`，验证离线演示的文件轨点击和个人服务器。

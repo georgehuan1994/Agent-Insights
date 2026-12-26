@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { readPluginV2 } from "@agent-insights/testing";
+import { readPlugin } from "@agent-insights/testing";
 import { compactLines } from "../apps/workbench/chat-lines.js";
 import { compactionReadings } from "../apps/workbench/compaction-readings.js";
 import { emptyTrace } from "../packages/engine/contract.js";
 import { IndexStore, publish } from "../packages/engine/index-store.js";
-import { publishV2 } from "../packages/engine/snapshot-v2.js";
+import { publishSnapshot } from "../packages/engine/snapshot.js";
 import claude from "../plugins/claude-code/index.js";
 import { compactionLog, compactionSession } from "./fixtures/compaction.js";
 
@@ -27,10 +27,10 @@ test("压缩活动可定位且独立加载遮盖后的摘要和按原始顺序�
 	const folder = join(root, "projects", "D--demo");
 	mkdirSync(folder, { recursive: true });
 	writeFileSync(join(folder, compactionSession + ".jsonl"), compactionLog());
-	const { trace } = await readPluginV2(claude, root);
+	const { trace } = await readPlugin(claude, root);
 	assert.ok(trace);
 	const file = join(root, "session.sqlite");
-	publishV2(file, "sample", claude, trace, []);
+	publishSnapshot(file, "sample", claude, trace, []);
 	const index = new IndexStore(file);
 	try {
 		const activities = (await index.page("", 0, 100)).items;

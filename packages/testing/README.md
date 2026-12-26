@@ -18,17 +18,17 @@ npm install --save-dev @agent-insights/testing tsx
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import { readPluginV2 } from "@agent-insights/testing";
+import { readPlugin } from "@agent-insights/testing";
 import plugin from "./index.ts";
 
 test("根授权与批次快照", async () => {
     const root = resolve("fixtures");
-    const initial = await readPluginV2(plugin, root);
+    const initial = await readPlugin(plugin, root);
     assert.equal(initial.sessions.length, 1);
     assert.equal(initial.trace?.entities.length, 16);
     assert.deepEqual(initial.missing, ["archive"]);
 
-    const result = await readPluginV2(plugin, root, {
+    const result = await readPlugin(plugin, root, {
         roots: { archive: resolve("archive") },
         entryId: "archive:batch.log",
         signal: AbortSignal.timeout(5000),
@@ -45,7 +45,7 @@ test("根授权与批次快照", async () => {
 
 ## 入口与断言
 
-`readPluginV2(plugin, root, options?)` 默认打开首个可用会话的 `preferred` 入口，未设置时取首个入口。`sessionId` 与 `entryId` 可独立指定。指定目标不存在时抛出 `testing.missingEntry`，只指定 `entryId` 且多个会话均匹配时抛出 `testing.ambiguousEntry`。传入 `roots` 授权附加的合成目录，传入 `signal` 可取消发现和还原。调用方负责管理这些目录。
+`readPlugin(plugin, root, options?)` 默认打开首个可用会话的 `preferred` 入口，未设置时取首个入口。`sessionId` 与 `entryId` 可独立指定。指定目标不存在时抛出 `testing.missingEntry`，只指定 `entryId` 且多个会话均匹配时抛出 `testing.ambiguousEntry`。传入 `roots` 授权附加的合成目录，传入 `signal` 可取消发现和还原。调用方负责管理这些目录。
 
 | 返回字段 | 验证内容 |
 | --- | --- |
@@ -56,8 +56,8 @@ test("根授权与批次快照", async () => {
 
 没有可打开入口且未显式指定目标时，`trace`、`operations`、`issues` 与 `unresolved` 缺省。测试助手不发布快照，也不会自动执行分析器。
 
-使用 `readAnalysisV2(plugin, view, signal?)` 向分析器提供实现 `IReadonlySnapshot` 的只读合成视图，检查它追加的 `measurements` 与 `diagnostics`。命令行 `ainsights plugin check ./map-agent --bind archive=./map-agent/archive` 还会执行实际的重复发现、回放和取消校验。
+使用 `readAnalysis(plugin, view, signal?)` 向分析器提供实现 `IReadonlySnapshot` 的只读合成视图，检查它追加的 `measurements` 与 `diagnostics`。命令行 `ainsights plugin check ./map-agent --bind archive=./map-agent/archive` 还会执行实际的重复发现、回放和取消校验。
 
-`readDecoder` 和 `readDecoderFiles` 只用于单独测试产品解码器的中间记录。正式插件接入测试使用 `readPluginV2`。发布后的检索、统计与浏览器交互应另做宿主集成验证。
+`readDecoder` 和 `readDecoderFiles` 只用于单独测试产品解码器的中间记录。正式插件接入测试使用 `readPlugin`。发布后的检索、统计与浏览器交互应另做宿主集成验证。
 
 [插件开发教材](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/plugin-development.md) · [SDK](https://github.com/georgehuan1994/Agent-Insights/blob/main/packages/sdk/README.md) · [MIT 许可证](https://github.com/georgehuan1994/Agent-Insights/blob/main/LICENSE)

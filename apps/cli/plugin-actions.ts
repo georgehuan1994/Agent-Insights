@@ -5,7 +5,7 @@ import { gt, valid } from "semver";
 import { tr } from "../../packages/i18n/index.js";
 import { run, type IManifest } from "../../packages/engine/process.js";
 import { rootDirectory } from "../../packages/engine/roots.js";
-import { apiUpgrade, market, marketBytes, official, type IMarketItem } from "./market.js";
+import { market, marketBytes, official, type IMarketItem } from "./market.js";
 import { checkId, compile, digest, inspect, npmPlugin, unpack } from "./plugin-package.js";
 import { bundled, commit, installation, modulePath, plugins, records, verified, type IBuild, type IPluginInfo, type IRecordEntry } from "./plugin-registry.js";
 
@@ -38,7 +38,7 @@ async function lookup(id: string) {
 }
 
 /**
- * 安装新版或新插件，未确认的第三方更新保留旧版本
+ * 安装或更新插件，第三方候选经用户确认后才切换
  * @param home 用户配置根
  * @param request 管理输入，不能指定主机读取目录
  * @param directory 仅由 CLI 传入的开发目录
@@ -84,7 +84,7 @@ async function install(home: string, request: IPluginRequest, directory?: string
 		const source = listing ? listing.kind === "official" ? "official" : "market" : directory || archive ? "local" : "npm";
 		const current = prior ?? all.find(item => item.id === pkg.id);
 		if (source === "npm" && spec !== pkg.name && !spec.startsWith(pkg.name + "@")) throw new Error(mismatch);
-		if (current && (pkg.id !== current.id || current.source !== source || current.name !== pkg.name && current.version !== "0.0.0")) throw new Error(mismatch);
+		if (current && (pkg.id !== current.id || current.source !== source || current.name !== pkg.name)) throw new Error(mismatch);
 		if (current && source === "official" && !gt(pkg.version, current.version)) throw new Error(tr("cli.plugin.latest", "插件已安装，当前没有新版", "Plugin is installed and up to date."));
 
 		const code = await compile(pkg, directory ? undefined : temp, archive && digest(archive));
@@ -93,9 +93,9 @@ async function install(home: string, request: IPluginRequest, directory?: string
 			id: pkg.id, version: pkg.version, apiVersion: pkg.apiVersion, name: pkg.name, source,
 			module: modulePath(home, pkg.id, hash), digest: hash
 		};
-		if (current?.apiVersion === 2 && current.digest === hash && verified(home, current)) throw new Error(tr("cli.plugin.duplicate", "此版本和内容已安装", "Identical package already installed."));
-		if (current && source !== "official" && (current.digest !== hash || current.apiVersion !== 2)) {
-			commit(home, current, { ...current, name: pkg.name, pending: copy }, code);
+		if (current && current.digest === hash && verified(home, current)) throw new Error(tr("cli.plugin.duplicate", "此版本和内容已安装", "Identical package already installed."));
+		if (current && source !== "official" && current.digest !== hash) {
+			commit(home, current, { ...current, pending: copy }, code);
 			return;
 		}
 
@@ -121,7 +121,7 @@ async function install(home: string, request: IPluginRequest, directory?: string
 /**
  * 仅继承仍有声明的授权，在切换版本前核实每个必需目录
  * @param meta 已通过执行入口校验的实际声明
- * @param previous 旧版授权
+ * @param previous 当前生效的目录授权
  * @param requested 用户显式指定的全量替换授权
  */
 function grantsFor(meta: IManifest, previous?: Record<string, string>, requested?: Record<string, string>) {
@@ -173,7 +173,6 @@ export async function pluginAction(home: string, request: IPluginRequest, cli: b
 	// 确认版本只切换指定副本，不能因旧页面上的确认而运行新上传的代码
 	const candidate = action === "confirm" ? current.pending : current;
 	if (!candidate) throw new Error(tr("cli.plugin.notPending", "没有待确认的版本", "No pending version."));
-	if (candidate.apiVersion !== 2) throw new Error(apiUpgrade());
 	if (candidate.source !== "official" && (trust !== true || (!cli || request.digest !== undefined) && request.digest !== candidate.digest)) {
 		throw new Error(tr("cli.plugin.trust", "插件可使用本机账户权限运行代码，请确认来源并传入 --trust 和对应摘要", "The plugin runs with your account privileges. Review the source and confirm with --trust and its digest."));
 	}

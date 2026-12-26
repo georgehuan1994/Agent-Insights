@@ -1,4 +1,4 @@
-import { points } from "./fixtures/m0/endpoints.js";
+import { points } from "./fixtures/endpoints.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { containsEvent, eventExcerpt, eventHeight, eventHit, eventLayout, finishOutline, focusEvents, operationAnchor, operationOutline, type IOutlineItem } from "../apps/workbench/event-search.ts";

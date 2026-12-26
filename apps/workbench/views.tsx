@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ToggleGroup } from "radix-ui";
 import { ArrowRight, fileIcon, Search, X } from "./icons.ts";
-import type { IContributions, IRevision } from "@agent-insights/sdk";
+import type { IDecodedContributions, IDecodedRevision } from "@agent-insights/sdk";
 import type { IOverview } from "../../packages/engine/protocol.ts";
 import { CopyButton, IconButton, ROW_HEIGHT, time, Summary } from "./display.tsx";
 import { activityTitle } from "./conversation.ts";
@@ -20,7 +20,7 @@ export interface IView {
 	data: ILoaded;
 
 	/** 插件视图声明 */
-	extensions?: IContributions;
+	extensions?: IDecodedContributions;
 
 	/** 活动时钟 */
 	axis: IAxis;
@@ -32,11 +32,11 @@ export interface IView {
  * @param id 版本键
  */
 function useRevision(snapshot: string, id?: string) {
-	const [result, setResult] = useState<[string, string, IRevision | string]>();
+	const [result, setResult] = useState<[string, string, IDecodedRevision | string]>();
 	useEffect(() => {
 		if (!id) return;
 		const c = new AbortController();
-		void api<IRevision>("revision", { snapshot, id }, c.signal).then(data => {
+		void api<IDecodedRevision>("revision", { snapshot, id }, c.signal).then(data => {
 			if (!c.signal.aborted) setResult([snapshot, id, data]);
 		}).catch(e => {
 			if (!c.signal.aborted) setResult([snapshot, id, (e as Error).message]);
@@ -115,7 +115,7 @@ function visitName(visit: TVisit) {
 }
 
 /**
- * 目录与版本比较共享正文加载和遮盖规则，V3 目录不依赖活动页的局部关系
+ * 目录与版本比较共享正文加载和遮盖规则，文件目录不依赖活动页的局部关系
  * @param props 当前作用域和可用的资源投影
  */
 function FileHistory({ data, projection }: IView & {

@@ -1,6 +1,7 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 
@@ -112,4 +113,20 @@ export async function startCliServer(t: TestContext, args: string[], root?: stri
 		output.close();
 		child.stdout!.resume();
 	}
+}
+
+/**
+ * 启动打包后的工作台，返回本次测试的回环地址
+ * @param t 负责在测试结束后关闭子进程的上下文
+ * @param source 内置插件的合成目录根或独立模式的启动参数，默认调试 SDK 示例插件
+ */
+export async function startWorkbench(t: TestContext, source: string | string[] = ["plugin", "dev", "examples/my-agent"]) {
+	// 内置来源、VS Code 附加目录和外部插件清单均与本机配置隔离
+	const root = typeof source === "string" ? source : undefined;
+	const env = root ? {
+		...process.env, AGENT_INSIGHTS_HOME: join(root, "insights"), VSCODE_USER_HOME: join(root, "Code", "User"),
+		CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude"),
+		COPILOT_HOME: join(root, "copilot"), UED_HOME: join(root, "ued")
+	} : process.env;
+	return startCliServer(t, Array.isArray(source) ? source : [], root, env);
 }

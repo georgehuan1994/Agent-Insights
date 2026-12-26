@@ -88,14 +88,14 @@ test("发布四个官方插件后同步协议版本和下载信息，重跑不�
 	assert.equal(calls.length, 8);
 });
 
-test("预装基线仅凭经核验的 API 2 回执补齐同版归档，不接受旧协议清单", async t => {
+test("预装插件仅凭经核验的回执补齐同版归档，拒绝协议不符的清单", async t => {
 	const { releases, run, calls, market } = fixture(t);
 	const { receipt, item, tarball } = releases[0]!;
 	const pending: Partial<typeof item> = { ...item, version: receipt.version };
 	delete pending.url;
 	delete pending.sha256;
 
-	// 禁止直接重标旧协议条目，正式迁移后的预装条目才允许核对远端制品
+	// 协议不匹配时直接拒绝，声明一致时才允许核对远端制品
 	writeFileSync(market, JSON.stringify([{ ...pending, apiVersion: 1 }]));
 	await assert.rejects(run([receipt]), /协议不匹配/);
 	assert.deepEqual(calls, []);

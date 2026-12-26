@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readDecoder, readPluginV2 } from "@agent-insights/testing";
+import { readDecoder, readPlugin } from "@agent-insights/testing";
 import plugin, { decoder as claude } from "../plugins/claude-code/index.ts";
 import { decoder as ued } from "../plugins/ued/index.ts";
 
@@ -100,18 +100,18 @@ test("只有演示入口能用同一主流的计时旁证扩展检查点，冲�
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	writeClaude(dir);
 	const demo = withDemoTiming(plugin);
-	const { sessions } = await readPluginV2(plugin, dir);
+	const { sessions } = await readPlugin(plugin, dir);
 	const entry = sessions.find(row => "raw" in row.label && row.label.raw.includes("TAA 拖影"))!.entries[0]!;
 	const options = { entryId: entry.id };
 	const path = join(dir, entry.resource! + ".timing.json");
 	const timing = JSON.parse(readFileSync(path, "utf8"));
-	const native = (await readPluginV2(plugin, dir, options)).trace!;
+	const native = (await readPlugin(plugin, dir, options)).trace!;
 	const original = native.entities.find(row => row.kind === "compaction")!;
 	assert.equal(original.attributes?.compactionStage, "checkpoint");
 	assert.equal(original.start, timing.end);
 
 	// 同一实体只补充时间和证据，计量、身份及两条保留关系均不重复
-	const extended = (await readPluginV2(demo, dir, options)).trace!;
+	const extended = (await readPlugin(demo, dir, options)).trace!;
 	const marks = extended.entities.filter(row => row.kind === "compaction");
 	assert.equal(marks.length, 1);
 	const mark = marks[0]!;
@@ -130,7 +130,7 @@ test("只有演示入口能用同一主流的计时旁证扩展检查点，冲�
 		{ end: timing.end + 1 }, { start: timing.start + 1 }, undefined]) {
 		if (patch) writeFileSync(path, JSON.stringify({ ...timing, ...patch }));
 		else rmSync(path);
-		const trace = (await readPluginV2(demo, dir, options)).trace!;
+		const trace = (await readPlugin(demo, dir, options)).trace!;
 		const point = trace.entities.find(row => row.id === original.id)!;
 		assert.deepEqual([point.start, point.end, point.attributes?.compactionStage], [original.start, undefined, "checkpoint"]);
 	}

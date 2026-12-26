@@ -1,11 +1,11 @@
-import type { IActor, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IPluginV2, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
+import type { IActor, IArtifact, IDecodedContributions, IDecodedDiagnostic, IDecodedEntity, IDecodedMeasurement, IPlugin, IRelation, IDecodedRevision, IDecodedSessionDescriptor } from "@agent-insights/sdk";
 import type { ICommandStep, ICommandSummary } from "./command-summary.js";
 import type { ICompactionInfo } from "./compaction.js";
 import type { IEndpoint } from "./operation-query.js";
 import type { ITokenSeries } from "./token-protocol.js";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
-export interface ISessionRow extends Omit<ISessionDescriptor, "keys" | "origin" | "originKeys"> {
+export interface ISessionRow extends Omit<IDecodedSessionDescriptor, "keys" | "origin" | "originKeys"> {
 	/** 插件 ID */
 	plugin: string;
 
@@ -40,10 +40,10 @@ export interface IPluginInfo {
 	unavailable?: string[];
 
 	/** 声明的扩展 */
-	contributes?: IContributions;
+	contributes?: IDecodedContributions;
 
-	/** API 2 插件校验过的消息目录，键为组件内的局部名称 */
-	messages?: IPluginV2["messages"];
+	/** 插件校验过的消息目录，键为组件内的局部名称 */
+	messages?: IPlugin["messages"];
 
 	/** 耗时，毫秒 */
 	elapsed?: number;
@@ -65,7 +65,7 @@ export interface ICatalog {
 }
 
 /** 本地派生索引与离线快照共用的存储版本 */
-export const snapshotSchema = 5;
+export const snapshotSchema = 6;
 
 /** 已发布的不可变分析结果 */
 export interface ISnapshot {
@@ -189,7 +189,7 @@ export interface IRowEndpoint extends Pick<IEndpoint, "operation" | "entity" | "
 }
 
 /** 摘要视图，text 截断，attributes 仅含短标量 */
-export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
+export interface IRow extends Omit<IDecodedEntity, "evidence" | "keys"> {
 	/** 归属于本行的图片数量，包含有记录但无法加载的图片 */
 	images?: number;
 
@@ -197,7 +197,7 @@ export interface IRow extends Omit<IEntity, "evidence" | "keys"> {
 	context?: boolean;
 
 	/** 插件标记的辅助性质，区别于展示组本身的成员集合 */
-	auxiliaryKind?: import("@agent-insights/sdk").IEntityV2["auxiliary"];
+	auxiliaryKind?: import("@agent-insights/sdk").IEntity["auxiliary"];
 
 	/** 原始记录的会话、轮次和历史边界 */
 	scope?: import("@agent-insights/sdk").IScope;
@@ -299,7 +299,7 @@ export interface ITimelinePage {
 	items: IRow[];
 
 	/** 代表行的指标读数，仅用于绘制轨道 */
-	measurements: IMeasurement[];
+	measurements: IDecodedMeasurement[];
 
 	/** 两端都在本层中的直接关系 */
 	relations: IRelation[];
@@ -318,7 +318,7 @@ export interface ITimelinePage {
 }
 
 /** 文件版本索引 */
-export type TVersion = Omit<IRevision, "before" | "after" | "patch" | "evidence">;
+export type TVersion = Omit<IDecodedRevision, "before" | "after" | "patch" | "evidence">;
 /** 分析概览 */
 export interface IOverview {
 	/** 紧凑概览中的全入口异常次数，按调用归属去重 */
@@ -346,10 +346,10 @@ export interface IOverview {
 	relations: IRelation[];
 
 	/** 读数 */
-	measurements: IMeasurement[];
+	measurements: IDecodedMeasurement[];
 
 	/** 提示 */
-	diagnostics: (IDiagnostic & {
+	diagnostics: (IDecodedDiagnostic & {
 		/** 未能完成分析的插件标识，仅宿主生成的失败记录提供 */
 		analysisFailure?: string;
 
@@ -370,7 +370,7 @@ export interface IRelated {
 	snapshot: string;
 
 	/** 另一端的内容及证据 */
-	entity: IEntity;
+	entity: IDecodedEntity;
 
 	/** 判定 */
 	confidence: "confirmed" | "ambiguous";
@@ -388,7 +388,7 @@ export interface IDetail {
 	materials?: Pick<IOverview, "measurements" | "revisions" | "relations" | "artifacts">;
 
 	/** 含完整正文与证据 */
-	entity: IEntity & {
+	entity: IDecodedEntity & {
 		/** 按原始顺序可定位的图片数量 */
 		images?: number;
 
@@ -432,7 +432,7 @@ export interface IDetail {
 		runningTools: Pick<IRow, "title" | "titleMessage">[];
 
 		/** 最近的原始计量值 */
-		latestReadings: IMeasurement[];
+		latestReadings: IDecodedMeasurement[];
 
 		/** 最近可见的文件版本及材料种类 */
 		latestFileVersions: {
@@ -489,7 +489,7 @@ export interface IBuildMetrics {
 	/** 已暂存的活动数 */
 	entities: number;
 
-	/** 已暂存的事实数，旧版插件没有事实 */
+	/** 已暂存的事实数 */
 	facts: number;
 
 	/** 原始关系数 */

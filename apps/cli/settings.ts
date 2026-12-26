@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gt, satisfies, valid } from "semver";
+import { gt, satisfies } from "semver";
 import { comparePacks, componentOf, tr, validateLanguagePack, type ILanguagePack } from "../../packages/i18n/index.js";
 import { assertComplete, compatibleMessages, installedCatalog } from "./language-catalog.js";
 import { market, marketBytes, type IMarketItem } from "./market.js";
@@ -98,6 +98,9 @@ interface IInstalledLanguage extends ILanguagePack {
 	/** 与规范地区共同确定语言包身份，如 `lang-ja` */
 	id: string;
 
+	/** 已安装词典的发行版本，如 `1.0.0` */
+	version: string;
+
 	/** 是否启用此包 */
 	enabled: boolean;
 
@@ -117,26 +120,42 @@ function invalidLanguage() {
 }
 
 /**
- * 逐个验证语言包，并将宿主保存的启用状态与优先级单独核对
+ * 校验可安装词典的身份和版本，匿名资源仅供预览
+ * @param raw 不含本机授权和优先级的语言资源
+ */
+function installationPack(raw: unknown) {
+	const pack = validateLanguagePack(raw);
+	if (!pack.id || !pack.version) throw invalidLanguage();
+	return { ...pack, id: pack.id, version: pack.version };
+}
+
+/**
+ * 逐个核验已安装词典，缺少来源或启停策略时拒绝整份清单
  * @param home 实例目录
  */
 export function languages(home: string): IInstalledLanguage[] {
 	const path = join(home, "languages.json");
 	if (!existsSync(path)) return [];
-	const data: unknown = JSON.parse(readFileSync(path, "utf8"));
-	if (!Array.isArray(data)) throw invalidLanguage();
-	const identities = new Set<string>();
-	return data.map(entry => {
-		if (!entry || typeof entry !== "object") throw invalidLanguage();
-		const { enabled = true, priority = 0, fromMarket = false, ...raw } = entry;
-		const pack = validateLanguagePack(raw);
-		const id = pack.id ?? "local-" + pack.locale.toLowerCase();
-		const identity = pack.locale + ":" + id;
-		if (identities.has(identity) || typeof enabled !== "boolean" || !Number.isSafeInteger(priority)
-			|| typeof fromMarket !== "boolean") throw invalidLanguage();
-		identities.add(identity);
-		return { ...pack, id, enabled, priority, fromMarket };
-	}).sort(comparePacks);
+	const text = readFileSync(path, "utf8");
+	try {
+		const data: unknown = JSON.parse(text);
+		if (!Array.isArray(data)) throw invalidLanguage();
+		const identities = new Set<string>();
+		return data.map(entry => {
+			if (!entry || typeof entry !== "object") throw invalidLanguage();
+			const { enabled, priority, fromMarket, ...raw } = entry;
+			const pack = installationPack(raw);
+			const identity = pack.locale + ":" + pack.id;
+			if (identities.has(identity) || typeof enabled !== "boolean" || !Number.isSafeInteger(priority)
+				|| typeof fromMarket !== "boolean") throw invalidLanguage();
+			identities.add(identity);
+			return { ...pack, enabled, priority, fromMarket };
+		}).sort(comparePacks);
+	} catch {
+		// 不回显解析器携带的词典原文，也不能以空清单覆盖用户配置
+		throw new Error(tr("cli.language.registry", "语言清单无效，请修复或移开 languages.json 后重新安装语言包",
+			"Invalid language list. Repair or move languages.json aside and reinstall the language packs."));
+	}
 }
 
 /**
@@ -153,7 +172,7 @@ export function languageProjection(home: string, packs: ILanguagePack[], install
 	for (const item of registry) {
 		// 保留未授权版本的命名空间，但不能把它的键误交给同前缀插件
 		const component = "plugin." + item.id;
-		const usable = item.apiVersion === 2 && item.enabled && Object.hasOwn(source.components, component);
+		const usable = item.enabled && Object.hasOwn(source.components, component);
 		versions.set(component, usable ? item.version : "");
 	}
 	return packs.map(pack => {
@@ -213,29 +232,27 @@ export function installLanguage(home: string, data: Uint8Array, item?: IMarketIt
 	} catch {
 		throw invalidLanguage();
 	}
-	const pack = validateLanguagePack(raw);
-	const id = pack.id ?? item?.id;
-	const version = pack.version ?? item?.version;
-	if (!id || !version || !valid(version) || pack.priority !== undefined || pack.enabled !== undefined) throw invalidLanguage();
+	const pack = installationPack(raw);
+	const { id, version } = pack;
 	if (item && (item.kind !== "language" || pack.locale !== item.locale || id !== item.id || version !== item.version)) {
 		throw new Error(tr("cli.language.conflict", "语言包标识、地区或版本与市场记录不一致", "Language pack ID, locale or version does not match the marketplace."));
 	}
 
 	// 版本不兼容只影响当前组件，完整包需额外通过可用组件的全部必需项检查
-	const available = languageProjection(home, [validateLanguagePack({ ...pack, id, version })], true)[0]?.active;
+	const available = languageProjection(home, [pack], true)[0]?.active;
 	if (!available) throw new Error(tr("cli.language.incompatible", "语言包与当前应用和插件版本不兼容", "No compatible language resources for this app or its plugins."));
 
 	edit(home, "languages", () => {
 		const current = languages(home);
 		const old = current.find(entry => entry.locale === pack.locale && entry.id === id);
 		if (auto && !old?.fromMarket) return;
-		if (old?.version && valid(old.version) && gt(old.version, version)) {
+		if (old && gt(old.version, version)) {
 			if (auto) return;
 			throw new Error(tr("cli.language.downgrade", "已安装的语言包版本更新", "A newer language pack is already installed."));
 		}
 
 		// 同版本可导入修订后的本地译文，启停和优先级始终由用户控制
-		const next: IInstalledLanguage = { ...pack, id, version, enabled: old?.enabled ?? true, priority: old?.priority ?? 0, fromMarket: !!item };
+		const next: IInstalledLanguage = { ...pack, enabled: old?.enabled ?? true, priority: old?.priority ?? 0, fromMarket: !!item };
 		write(home, "languages.json", [...current.filter(entry => entry !== old), next]);
 	});
 }
@@ -250,7 +267,7 @@ export async function checkLanguages(home: string, auto: boolean) {
 	if (!current.length) return [];
 	const items = await market();
 	const available = items.filter(item => item.kind === "language" && current.some(pack =>
-		pack.id === item.id && pack.locale === item.locale && (!pack.version || gt(item.version, pack.version))));
+		pack.id === item.id && pack.locale === item.locale && gt(item.version, pack.version)));
 	if (!auto) return available;
 	for (const item of available) installLanguage(home, await marketBytes(item), item, true);
 	return [];
@@ -324,7 +341,7 @@ export async function preferenceCommand(home: string, args: string[]) {
 		for (const item of await market()) if (item.kind === "language") console.log(item.locale + ":" + item.id, item.version, item.name);
 	} else if (!name || name === "list") {
 		console.log("en English\nzh-CN 简体中文");
-		for (const pack of languages(home)) console.log(pack.locale + ":" + pack.id, pack.version ?? "", pack.name,
+		for (const pack of languages(home)) console.log(pack.locale + ":" + pack.id, pack.version, pack.name,
 			pack.enabled ? tr("cli.language.enabled", "已启用", "Enabled") : tr("cli.language.disabled", "已禁用", "Disabled"), pack.priority);
 	} else if (name === "priority" && value && args.length === 4 && /^-?\d+$/.test(args[3]!)) {
 		await manageLanguage(home, name, value, Number(args[3]));

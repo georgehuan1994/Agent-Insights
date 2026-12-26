@@ -1,4 +1,4 @@
-import { ContractError, type IEntity, type IMeasurement, type IRevision } from "@agent-insights/sdk";
+import { ContractError, type IDecodedEntity, type IDecodedMeasurement, type IDecodedRevision } from "@agent-insights/sdk";
 import type { IDetail, IOverview, IPage, IRow } from "./protocol.js";
 import { searchMatch, searchTerms, type ISearchTerm } from "./search.js";
 import { readProjection } from "./projection-reader.js";
@@ -129,7 +129,7 @@ function conditions(q: string) {
 
 /** 复用本地索引的筛选、工具回执配对、分页及事件状态查询 */
 export class SnapshotReader {
-	/** 当前版本的规范图，空值表示旧版来源没有提供类型化事实 */
+	/** 当前版本的规范图，空值表示只构建了活动行索引 */
 	private projected?: IProjection | null;
 
 	/** 是否已有按实体和操作定位的端点表 */
@@ -335,9 +335,9 @@ export class SnapshotReader {
 	 * @param id 当前版本的实体 ID
 	 */
 	endpoints(id: string) {
-		this.indexed ??= !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints_v2'").get();
+		this.indexed ??= !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints'").get();
 		if (!this.indexed) return;
-		return this.db.prepare("SELECT body FROM endpoints_v2 WHERE op IN (SELECT op FROM endpoints_v2 WHERE entity=?) ORDER BY n")
+		return this.db.prepare("SELECT body FROM endpoints WHERE op IN (SELECT op FROM endpoints WHERE entity=?) ORDER BY n")
 			.all(id).map(row => JSON.parse(String(row.body)) as IEndpoint);
 	}
 
@@ -351,7 +351,7 @@ export class SnapshotReader {
 	}
 
 	/**
-	 * 使用同一份规范图计算统计，旧版来源缺少事实时不产生虚假零值
+	 * 使用同一份规范图计算统计，只有活动行索引时不产生虚假零值
 	 * @param options 历史、参与者、子树和时间范围
 	 */
 	statistics(options: IStatsOptions = {}) {
@@ -407,11 +407,11 @@ export class SnapshotReader {
 		};
 		if (q.length > 1024 || q.trim().split(/\s+/).length > 32) throw new Error("搜索条件过长");
 
-		// 类型化条件从事实命中反查实体，禁止回退到旧版单一配对或用实体跨度替代响应时间
+		// 类型化条件从事实命中反查实体，禁止回退到单一配对或用实体跨度替代响应时间
 		const fields = ["input", "output", "duration", "executionduration", "reportedduration", "command", "script", "role",
 			"file", "intent", "effect", "action", "status", "requeststatus", "executionstatus", "tool", "exitcode", "step", "pattern"];
 		const terms = searchTerms(q);
-		this.indexed ??= !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints_v2'").get();
+		this.indexed ??= !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints'").get();
 		if (this.indexed && terms.some(term => term.field && fields.includes(term.field))) {
 			const key = JSON.stringify([q, scope?.history, scope?.actor]);
 			if (this.factHits?.q !== key) {
@@ -532,12 +532,12 @@ export class SnapshotReader {
 	 * 返回选中对象及证据
 	 * @param id 对象键
 	 */
-	entity(id: string): IEntity | undefined {
+	entity(id: string): IDecodedEntity | undefined {
 		const row = this.db.prepare("SELECT full FROM activity WHERE id=?").get(id);
 		if (!row) return;
 
 		// 保留消息只能经独立的清单投影返回，跨来源详情也不能连带展开
-		const entity: IEntity = JSON.parse(String(row.full));
+		const entity: IDecodedEntity = JSON.parse(String(row.full));
 		if (entity.kind === "compaction" && entity.attributes) delete entity.attributes.retainedMessages;
 		return entity;
 	}
@@ -560,7 +560,7 @@ export class SnapshotReader {
 	 */
 	detail(id: string, before: boolean, compact = false, supplement = false): IDetail | undefined {
 		const brief = compact && this.db.prepare("SELECT brief FROM activity WHERE id=?").get(id);
-		const entity: IEntity | undefined = compact ? brief ? { ...JSON.parse(String(brief.brief)), evidence: [] } : undefined : this.entity(id);
+		const entity: IDecodedEntity | undefined = compact ? brief ? { ...JSON.parse(String(brief.brief)), evidence: [] } : undefined : this.entity(id);
 		if (!entity) return;
 		const state = this.state(entity, before);
 		const detail: IDetail = { entity, state, related: [], pending: false };
@@ -596,11 +596,11 @@ export class SnapshotReader {
 	 * 读取文件版本正文
 	 * @param id 版本键
 	 */
-	revision(id: string): IRevision | undefined {
+	revision(id: string): IDecodedRevision | undefined {
 		let row = this.db.prepare("SELECT body FROM revision WHERE id=?").get(id);
 		// 非当前历史的修订不参与当前文件状态机，明确按版本反查时才读取该份内容
-		if (!row && this.indexed !== false && this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='records_v2'").get()) {
-			row = this.db.prepare("SELECT body FROM records_v2 WHERE collection='revisions' AND json_extract(body,'$.id')=? LIMIT 1").get(id);
+		if (!row && this.indexed !== false && this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='records'").get()) {
+			row = this.db.prepare("SELECT body FROM records WHERE collection='revisions' AND json_extract(body,'$.id')=? LIMIT 1").get(id);
 		}
 		return row ? JSON.parse(String(row.body)) : undefined;
 	}
@@ -610,7 +610,7 @@ export class SnapshotReader {
 	 * @param item 选中对象
 	 * @param before 是否排除当前事件
 	 */
-	state(item: IEntity, before: boolean): IDetail["state"] {
+	state(item: IDecodedEntity, before: boolean): IDetail["state"] {
 		const op = before ? "<" : "<=";
 		const clock = item.clock ?? "unix";
 		// 压缩边界可能是完成后的检查点，只在明示结束时间时向后推进
@@ -634,7 +634,7 @@ export class SnapshotReader {
 
 		// 同一活动可携带多条读数，固定按写入顺序倒排，避免不同 SQLite 版本选用不同索引后展示顺序变化
 		const usage = this.db.prepare("SELECT summary FROM usage u CROSS JOIN activity a ON a.n=u.n WHERE a.clock=? AND (actor IS ? OR actor IS NULL) AND " +
-			when + " ORDER BY u.n DESC, u.rowid DESC LIMIT 20").all(clock, item.actor ?? null, ...args).map(r => JSON.parse(String(r.summary)) as IMeasurement);
+			when + " ORDER BY u.n DESC, u.rowid DESC LIMIT 20").all(clock, item.actor ?? null, ...args).map(r => JSON.parse(String(r.summary)) as IDecodedMeasurement);
 
 		// 以稳定字段和语言无关的值跨进程传递，保留插件消息供展示层实时切换语言
 		return {

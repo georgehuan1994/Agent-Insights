@@ -108,12 +108,11 @@ function verifyLibrary(read, manifest) {
 	const declarations = new Set(["dist/index.d.ts"]);
 	for (const path of declarations) {
 		const text = read(path).toString();
-		assert.doesNotMatch(text, /\b(?:interface IPlugin|function readPlugin(?:Files)?)\b/, "声明仍暴露旧 API " + path);
 		if (path === "dist/index.d.ts" && manifest.name === "@agent-insights/sdk") {
-			assert.match(text, /function definePlugin\(plugin: IPluginV2\): IPluginV2/);
-			assert.match(text, /interface IPluginV2\b/);
+			assert.match(text, /function definePlugin\(plugin: IPlugin\): IPlugin/);
+			assert.match(text, /interface IPlugin\b/);
 		}
-		if (path === "dist/testing/index.d.ts") assert.match(text, /function readPluginV2\(/);
+		if (path === "dist/testing/index.d.ts") assert.match(text, /function readPlugin\(/);
 		for (const [, specifier] of text.matchAll(/(?:from\s+|import\()["'](\.[^"']+)["']/g)) {
 			const file = posix.join(posix.dirname(path), specifier.replace(/\.js$/, ".d.ts"));
 			assert.ok(file.startsWith("dist/"), "声明文件引用包外源码 " + file);

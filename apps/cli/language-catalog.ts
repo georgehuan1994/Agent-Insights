@@ -8,7 +8,7 @@ import type { IRecordEntry } from "./plugin-registry.js";
 
 /** 发行组件的单条可翻译消息，位置和示例供译者使用 */
 interface IEntry extends IMessageDefinition {
-	/** 组件标识，如 `plugin.example.v2` */
+	/** 组件标识，如 `plugin.example.reader` */
 	component: string;
 
 	/** 是否仅可由官方审核资源提供 */
@@ -105,7 +105,7 @@ function register(source: ICatalog, id: string, version: string, messages: Recor
  * @param installed 已合并卸载和替换选择的当前插件记录
  */
 export function installedCatalog(installed: IRecordEntry[]) {
-	const active = installed.filter(item => item.source !== "official" && item.apiVersion === 2 && item.enabled && item.messages);
+	const active = installed.filter(item => item.source !== "official" && item.enabled && item.messages);
 	if (!active.length) return catalog();
 	const source = extendCatalog();
 	for (const item of active) register(source, item.id, item.version, item.messages!);

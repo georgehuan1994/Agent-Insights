@@ -41,7 +41,9 @@ ainsights language remove ja:my-ja
 
 每个键按地区逐层查找。例如 `sr-Latn-RS → sr-Latn → sr → en`。同层先查启用且兼容的外部包，再查内置资源。每个来源按复数类别、`other`、通用模板依次查找。缺少命名参数只跳过该键。脚本、控制字符、越权目标或受保护确认文案会使整个包被拒绝。插件授权和原文件风险提示始终使用审核过的内置资源。
 
-语言包保存在应用配置目录下的 `languages.json`，与可执行插件分开管理。开启 `ainsights settings languages on` 后，自动检查时可更新已安装的语言包。使用 `ainsights settings languages off` 关闭自动安装。语言包不会替用户授权第三方插件。
+语言包保存在[应用配置目录](deployment.md#配置与数据)下的 `languages.json`。宿主在每条安装记录中保存包标识、版本、启用状态、优先级和来源。若清单缺少必填字段或已损坏，请停止服务并修复清单，或将文件移出配置目录后重新安装所需语言包。
+
+开启 `ainsights settings languages on` 后，自动检查时可更新已安装的市场语言包。使用 `ainsights settings languages off` 关闭自动安装。语言包不会替用户授权第三方插件。
 
 ## 导出目录和检查覆盖
 
@@ -61,11 +63,11 @@ ainsights language check ./my-ja.json --plugin ./declaration.json
 
 ## 为插件提供译文
 
-API 2 以 `messages` 声明组件局部键。下面是一份可直接交给 `--plugin` 的示例声明。插件本身在活动中仅引用 `{ key: "matches", args: { count: 3 } }`，外部日语包写入 `"plugin.example.v2.matches.other": "{count} 件一致"`。带点的 ID 作为一个整体匹配。私有词典不能以 `web.`、`core.`、`cli.` 或 `plugin.` 开头。
+API 2 以 `messages` 声明组件局部键。下面是一份可直接交给 `--plugin` 的示例声明。插件本身在活动中仅引用 `{ key: "matches", args: { count: 3 } }`，外部日语包写入 `"plugin.example.reader.matches.other": "{count} 件一致"`。带点的 ID 作为一个整体匹配。私有词典不能以 `web.`、`core.`、`cli.` 或 `plugin.` 开头。
 
 ```json
 {
-  "id": "example.v2",
+  "id": "example.reader",
   "version": "1.0.0",
   "messages": {
     "matches": {
@@ -83,9 +85,9 @@ API 2 以 `messages` 声明组件局部键。下面是一份可直接交给 `--p
 
 ### 从声明引用动态文案
 
-`IEntityV2.label` 可以是 `{ raw: text }`（原文）或 `{ message: { key, args } }`（可翻译短语）。`IDiagnosticV2.code` 作为稳定的原因码，`message` 引用局部词典。业务逻辑按事实、结果及原因码判断，不能用译文判定状态。模板只读取命名参数，插入值不会再次作为模板执行。
+`IEntity.label` 可以是 `{ raw: text }`（原文）或 `{ message: { key, args } }`（可翻译短语）。`IDiagnostic.code` 作为稳定的原因码，`message` 引用局部词典。业务逻辑按事实、结果及原因码判断，不能用译文判定状态。模板只读取命名参数，插入值不会再次作为模板执行。
 
-例如，插件 `example.v2` 的检索回执可引用上面的 `matches` 键。下面的 `output` 来自原始工具，切换语言只改变摘要。
+例如，插件 `example.reader` 的检索回执可引用上面的 `matches` 键。下面的 `output` 来自原始工具，切换语言只改变摘要。
 
 ```ts
 import type { IResult } from "@agent-insights/sdk";
@@ -99,7 +101,7 @@ const result: IResult = {
 };
 ```
 
-把 `result` 放在对应的执行、观察或交付事实上。`IEntityV2.annotations` 用于进度、归档等没有操作结果的记录附注。两处共用消息引用结构，展示短语不改变证据、关联或统计。
+把 `result` 放在对应的执行、观察或交付事实上。`IEntity.annotations` 用于进度、归档等没有操作结果的记录附注。两处共用消息引用结构，展示短语不改变证据、关联或统计。
 
 ### 验证独立日语包
 
@@ -199,7 +201,7 @@ ainsights
   "name": "Français",
   "version": "1.0.0",
   "targets": {
-    "app": "^0.1.0",
+    "app": "*",
     "plugin.my-agent": "^0.1.0"
   },
   "messages": {
@@ -213,7 +215,7 @@ ainsights
 }
 ```
 
-- `id` 和 `version` 是本地导入必填项，市场包的值应与市场条目一致。`locale` 使用标准语言标签。`name` 用本语言书写。
+- 本地导入和市场安装都要求语言包声明 `id` 和 `version`。市场包的标识、版本和地区须与市场条目一致。`locale` 使用标准语言标签。`name` 用本语言书写。仅预览译文时可省略包标识和版本。
 - `targets` 可省略。指定后仅加载列出的兼容组件。`app` 同时约束网页与命令行，`plugin.<插件 ID>` 单独约束该插件。示例中插件升级至 0.2 后，它的法语译文就会停用，符合版本条件的工作台和命令行译文仍可使用。省略该字段时沿用不限制组件版本的通用译文。
 - `messages` 是一层文本映射。应用界面以 `web.` 开头，命令行以 `cli.` 开头，插件以 `plugin.<插件 ID>.` 开头。工作台常用键见源码 `apps/workbench/catalog.ts`。插件词典随插件版本维护。
 - 保留全部命名占位符。涉及数量时，可用 `.one`、`.few`、`.other` 等后缀提供对应的复数形式。缺译按条回退。

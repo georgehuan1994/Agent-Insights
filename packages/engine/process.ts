@@ -4,7 +4,7 @@ import { renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IBuildMetrics, IBuildStatus, TBuildStage } from "./protocol.js";
-import { ContractError, type IEntryPoint, type IContributions, type IPluginV2, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { ContractError, type IDecodedEntryPoint, type IDecodedContributions, type IPlugin, type IDecodedSessionDescriptor, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import type { TStamps } from "./resources.js";
 
 /** 一份显式启用的插件配置 */
@@ -24,7 +24,7 @@ export interface IInstallation {
 	/** 安装清单声明的协议，未安装的内置或测试模块可直接核验运行时声明 */
 	apiVersion?: number;
 
-	/** 已核验发行包的版本，API 2 不允许包版本与运行声明分离 */
+	/** 已核验发行包的版本，不允许包版本与运行声明分离 */
 	packageVersion?: string;
 
 	/** 注册时固定的插件标识 */
@@ -32,12 +32,12 @@ export interface IInstallation {
 }
 
 /** 通过 IPC 传输的声明，排除可执行代码 */
-export interface IManifest extends Pick<IPluginV2, "id" | "name" | "version" | "apiVersion" | "diagnostic" | "provides" | "consumes"> {
+export interface IManifest extends Pick<IPlugin, "id" | "name" | "version" | "apiVersion" | "diagnostic" | "provides" | "consumes"> {
 	/** 附有目录消息的工作台展示声明 */
-	contributes?: IContributions;
+	contributes?: IDecodedContributions;
 
-	/** 仅含数据的 API 2 开发者清单，完整保留字段、根与消息声明 */
-	declaration: Omit<IPluginV2, "source" | "analyze">;
+	/** 仅含数据的插件清单，完整保留字段、根与消息声明 */
+	declaration: Omit<IPlugin, "source" | "analyze">;
 
 	/** 是否在本来源快照完成后运行附带的分析器 */
 	analyzeOwn?: boolean;
@@ -52,7 +52,7 @@ export interface IJob extends IInstallation {
 	spool?: string;
 
 	/** 需要还原的入口，省略时执行目录发现或独立分析 */
-	entry?: IEntryPoint;
+	entry?: IDecodedEntryPoint;
 
 	/** 索引发布路径，检查入口内容时省略以跳过分析和发布 */
 	file?: string;
@@ -76,13 +76,13 @@ export interface IReport {
 	metrics?: IBuildMetrics;
 
 	/** 独立分析器生成的附加数据 */
-	analysis?: Pick<ITraceBatch, "diagnostics" | "measurements">;
+	analysis?: Pick<IDecodedTraceBatch, "diagnostics" | "measurements">;
 
 	/** 已校验的插件声明 */
 	meta: IManifest;
 
 	/** 私有目录 */
-	sessions: ISessionDescriptor[];
+	sessions: IDecodedSessionDescriptor[];
 
 	/** 是否缺少数据根目录 */
 	missing: boolean;

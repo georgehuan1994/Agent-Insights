@@ -1,7 +1,7 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, translations } from "./translations.js";
 import { semantics } from "./semantics.js";
-import { defineProduct, redactSecrets, type ISourceDecoder, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { defineProduct, redactSecrets, type ISourceDecoder, type IDecodedEntryPoint, type IDecoderContext, type IDecodedSessionDescriptor, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
 import { observe } from "./observe.js";
 import { identifier } from "./payload.js";
@@ -73,7 +73,7 @@ function caption(value: unknown): string | undefined {
  * @param path 状态文件路径
  * @param details 是否为已打开的历史记录保留首轮提示
  */
-async function history(ctx: IPluginContext, path: string, details = false): Promise<IHistory[]> {
+async function history(ctx: IDecoderContext, path: string, details = false): Promise<IHistory[]> {
 	const entries = (await ctx.json(path))?.["acp.sessionHistory"]?.entries;
 	const rows: IHistory[] = [];
 	if (!Array.isArray(entries)) return rows;
@@ -93,7 +93,7 @@ async function history(ctx: IPluginContext, path: string, details = false): Prom
  * 枚举窗口、宿主会话和文件追踪，每个原生键只由宿主会话对外提供
  * @param ctx 当前 UED 用户数据目录的资源服务
  */
-async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
+async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDescriptor> {
 	const hosts = new Map<string, IHost>();
 
 	/**
@@ -165,8 +165,8 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
  * @param ctx 插件资源服务
  * @param entry 经过发现的入口
  */
-async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
-	const trace: Required<ITraceBatch> = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGenerator<IDecodedTraceBatch> {
+	const trace: Required<IDecodedTraceBatch> = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	const data = entry.data;
 	for (const path of Array.isArray(data?.states) ? data.states : []) {
 		try {

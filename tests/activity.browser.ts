@@ -1,8 +1,7 @@
 import { strict as assert } from "node:assert";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { launchBrowser } from "./browser.js";
+import { installLanguage } from "../apps/cli/settings.js";
+import { openPage } from "./browser.js";
 import { createActivitySession } from "./fixtures/activity.js";
 import { managedServer } from "./managed-server.js";
 
@@ -17,12 +16,8 @@ async function openEvents(t: TestContext, messages?: Record<string, string>, wit
 	const sample = createActivitySession(root, true, withMixedResults);
 
 	// 沿用同一套服务与插件，临时实例只增加一份纯数据词典
-	if (messages) {
-		mkdirSync(home, { recursive: true });
-		writeFileSync(join(home, "languages.json"), JSON.stringify([{ name: "日本語", locale: "ja", version: "1.0.0", messages }]));
-	}
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1840, height: 1360 } });
+	if (messages) installLanguage(home, Buffer.from(JSON.stringify({ id: "test-ja", locale: "ja", name: "日本語", version: "1.0.0", messages })));
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1840, height: 1360 } });
 	page.setDefaultTimeout(8000);
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));

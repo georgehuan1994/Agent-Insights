@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { launchBrowser } from "./browser.js";
+import { openPage } from "./browser.js";
 import { startCliServer } from "./cli-server.js";
 import { compactionLog, compactionSession } from "./fixtures/compaction.js";
 
@@ -26,8 +26,7 @@ function openCompactionSession(t: TestContext, log: string) {
 
 test("Codex 演示会话从压缩区间打开检查器，估算读数不显示精确降幅", { timeout: 30_000 }, async t => {
 	const url = await startCliServer(t, ["--demo"]);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 940 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1680, height: 940 } });
 	page.setDefaultTimeout(7000);
 	await page.goto(url);
 	await page.locator("#catalog .session-action").filter({ hasText: "消除阴影级联切换亮边" }).click();
@@ -52,8 +51,7 @@ test("Codex 演示会话从压缩区间打开检查器，估算读数不显示�
 
 test("压缩活动默认展开摘要，保留清单按需读取并可跳到原消息", { timeout: 30_000 }, async t => {
 	const url = await openCompactionSession(t, compactionLog());
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1680, height: 940 } });
+	const page = await openPage(t, { locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1680, height: 940 } });
 	page.setDefaultTimeout(6500);
 	const errors: string[] = [];
 	const requests: string[] = [];
@@ -102,8 +100,7 @@ test("同一时刻的压缩候选逐页补读，末页能打开独立摘要", { 
 	];
 	const log = records.map(row => JSON.stringify({ sessionId: compactionSession, ...row })).join("\n") + "\n";
 	const url = await openCompactionSession(t, log);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN" });
+	const page = await openPage(t, { locale: "zh-CN" });
 	page.setDefaultTimeout(7000);
 	const offsets: string[] = [];
 	page.on("request", request => {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
+import type { IDecodedEntity, IDecodedTraceBatch } from "@agent-insights/sdk";
 import { string } from "./activity.js";
 import { localized, phrase } from "./translations.js";
 
@@ -21,20 +21,20 @@ interface INotice {
 /** 已在同一执行流核对的后台调用和启动回执 */
 interface ILaunch {
 	/** 原始工具声明 */
-	call: IEntity;
+	call: IDecodedEntity;
 
 	/** 工具返回的启动提示，时间范围只覆盖工具派发 */
-	result: IEntity;
+	result: IDecodedEntity;
 
 	/** 经委派关系确认的子代理，后台命令没有此字段 */
-	agent?: IEntity;
+	agent?: IDecodedEntity;
 }
 
 /** 任务通知暂存到各自的活动，待全部执行流完成配对后统一核验 */
-const notices = new WeakMap<IEntity, INotice>();
+const notices = new WeakMap<IDecodedEntity, INotice>();
 
 /** 同一执行流下的唯一调用或任务，空值表示标识重复 */
-type TIndex = Map<string, IEntity | null>;
+type TIndex = Map<string, IDecodedEntity | null>;
 
 const labels = new Map([["completed", "已完成"], ["failed", "失败"], ["killed", "已终止"], ["stopped", "已停止"]]);
 const header = /^<task-notification>\r?\n<task-id>([\w-]{1,96})<\/task-id>\r?\n(?:<tool-use-id>([\w-]{1,160})<\/tool-use-id>\r?\n)?<output-file>([^<>\r\n]{1,4096})<\/output-file>\r?\n<status>(completed|failed|killed|stopped)<\/status>\r?\n<summary>/;
@@ -52,7 +52,7 @@ function digest(value: string) {
  * @param entity 已投影为排队附件或内部消息的活动
  * @param row 客户端原始交付记录
  */
-export function rememberNotification(entity: IEntity, row: any) {
+export function rememberNotification(entity: IDecodedEntity, row: any) {
 	const queued = row.type === "attachment";
 	const item = queued ? row.attachment : row;
 	if (item?.origin?.kind !== "task-notification" || item.origin.producer !== "session-task" || row.isMeta || item.isMeta) return;
@@ -74,7 +74,7 @@ export function rememberNotification(entity: IEntity, row: any) {
  * @param item 调用、通知或状态快照
  * @param id 对应的调用或任务标识
  */
-function key(item: IEntity, id: unknown) {
+function key(item: IDecodedEntity, id: unknown) {
 	return JSON.stringify([item.actor, id]);
 }
 
@@ -84,7 +84,7 @@ function key(item: IEntity, id: unknown) {
  * @param id 已限定范围的索引键
  * @param item 候选活动
  */
-function unique(index: TIndex, id: string, item: IEntity) {
+function unique(index: TIndex, id: string, item: IDecodedEntity) {
 	index.set(id, index.has(id) ? null : item);
 }
 
@@ -111,7 +111,7 @@ function matchesTextReceipt(launch: ILaunch, notice: INotice): boolean {
  * @param notice 已与任务核对的通知头
  * @param launch 唯一的启动回执与调用
  */
-function connect(trace: Required<ITraceBatch>, event: IEntity, notice: INotice, launch: ILaunch) {
+function connect(trace: Required<IDecodedTraceBatch>, event: IDecodedEntity, notice: INotice, launch: ILaunch) {
 	const { call, agent } = launch;
 	const { taskId, callId, status } = notice;
 	const attrs = event.attributes!;
@@ -139,7 +139,7 @@ function connect(trace: Required<ITraceBatch>, event: IEntity, notice: INotice, 
  * @param launch 已验证的后台调用
  * @param events 同一后台任务的所有可信交付通知
  */
-function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]) {
+function finish(trace: Required<IDecodedTraceBatch>, launch: ILaunch, events: IDecodedEntity[]) {
 	const { call, result, agent } = launch;
 	const final = events.find(item => item.attributes?.callId) ?? events[0]!;
 	const status = notices.get(final)!.status;
@@ -176,7 +176,7 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
  * 在全部工具与代理配对完成后核对本流的后台任务、状态快照和终态通知
  * @param trace 同一主会话下的所有已核验执行流
  */
-export function linkNotifications(trace: Required<ITraceBatch>) {
+export function linkNotifications(trace: Required<IDecodedTraceBatch>) {
 	const calls: TIndex = new Map(), tasks: TIndex = new Map(), results: TIndex = new Map(), agents: TIndex = new Map();
 	const byId = new Map(trace.entities.map(item => [item.id, item]));
 	for (const item of trace.entities) {
@@ -194,7 +194,7 @@ export function linkNotifications(trace: Required<ITraceBatch>) {
 		if (link.kind === "contains" && target?.kind === "agent") unique(agents, link.from, target);
 	}
 
-	const matched = new Map<IEntity, IEntity[]>();
+	const matched = new Map<IDecodedEntity, IDecodedEntity[]>();
 	for (const event of trace.entities) {
 		const attrs = event.attributes;
 

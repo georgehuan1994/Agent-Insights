@@ -1,4 +1,4 @@
-import { ContractError, type IEntityV2, type ILink, type IOperation, type IRequestResolution, type IResourceTarget, type IRevisionV2, type IScope,
+import { ContractError, type IEntity, type ILink, type IOperation, type IRequestResolution, type IResourceTarget, type IRevision, type IScope,
 	type ITime, type TCoverage, type TFact, type TFactOf, type TRef, type TResolution } from "@agent-insights/sdk";
 import { measurements, type IMeasurementGroup } from "./measurements.js";
 import { uniqueTime, type IProjection } from "./projection.js";
@@ -183,7 +183,7 @@ export interface IStatistics {
 	units: Record<TUnit, number>;
 
 	/** 观察方式分布 */
-	phases: Record<NonNullable<IEntityV2["phase"]>, number>;
+	phases: Record<NonNullable<IEntity["phase"]>, number>;
 
 	/** 交付通道分布 */
 	channels: Record<TFactOf<"receipt">["channel"], number>;
@@ -458,7 +458,7 @@ function work(scoped: ISelected[], window?: IStatsOptions["window"]) {
  * @param entity 实际声明事实或发言的实体
  * @param options 已选择的历史、参与者和执行流
  */
-export function inScope(entity: IEntityV2, options: IStatsOptions) {
+export function inScope(entity: IEntity, options: IStatsOptions) {
 	return (options.history ?? ["current"]).includes(entity.scope.history)
 		&& (!options.actors || entity.actor !== undefined && options.actors.includes(entity.actor))
 		&& (!options.streams || options.streams.includes(entity.scope.stream));
@@ -489,7 +489,7 @@ export function inWindow(at: ITime | undefined, { window }: IStatsOptions) {
  * @param selected 选中的规范事实
  * @param revisions 所选范围内以实体为来源的修订
  */
-function fileCounts(projection: IProjection, selected: ISelected[], revisions: IRevisionV2[]) {
+function fileCounts(projection: IProjection, selected: ISelected[], revisions: IRevision[]) {
 	const targets: ITarget[] = [];
 	const changes = { read: 0, create: 0, modify: 0, delete: 0, move: 0 };
 	const artifacts = new Set<string>();
@@ -597,9 +597,9 @@ export function statistics(projection: IProjection, options: IStatsOptions = {},
 	const allHistory: IStatsOptions = { ...filters, history: ["current", "inherited", "superseded", "unknown"] };
 	const selectedOperations = options.subtree === undefined ? undefined : descendants(projection.operations, options.subtree);
 	const tree = selectedOperations && subtreeMembers(projection, selectedOperations);
-	const sourceMatches = (row: IEntityV2) => !options.sources || options.sources.includes(projection.sources.get(row.id) ?? "");
+	const sourceMatches = (row: IEntity) => !options.sources || options.sources.includes(projection.sources.get(row.id) ?? "");
 	const scopedEntities = trace.entities.filter(row => sourceMatches(row) && inScope(row, filters));
-	const matched = (row: IEntityV2) => !selection?.entities || selection.entities.has(row.id);
+	const matched = (row: IEntity) => !selection?.entities || selection.entities.has(row.id);
 	const subjectIds = new Set(scopedEntities.map(row => row.id));
 	// 同一历史内的更正可能更换参与者和流，必须先处理更正，再判断有效主体是否可见
 	const historyIds = new Set<string>();

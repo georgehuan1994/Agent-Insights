@@ -1,6 +1,6 @@
 import {
-	definePlugin, type IAction, type IEntityV2, type IEvidenceRefV2, type ILink, type IMessageRole,
-	type ITraceBatchV2, type TFact, type TOutcome,
+	definePlugin, type IAction, type IEntity, type IEvidenceRef, type ILink, type IMessageRole,
+	type ITraceBatch, type TFact, type TOutcome,
 } from "@agent-insights/sdk";
 
 /** 一份任务快照，提交、运行和回执可以同批出现，也可以分批到达 */
@@ -82,11 +82,11 @@ interface ITask {
  * @param sequence 从 1 开始的来源顺序
  * @param proof 当前任务在批次行内的物理证据
  */
-function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceRefV2): ITraceBatchV2 {
+function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceRef): ITraceBatch {
 	const { id, title, kind, time, until, file, text, command, uri } = task;
 	const facts: TFact[] = [];
 	const relations: ILink[] = [];
-	const batch: ITraceBatchV2 = { relations };
+	const batch: ITraceBatch = { relations };
 	const at = { clock: "unix", ms: time };
 	const end = until === undefined ? at : { clock: "unix", ms: until };
 	const link = { confidence: "confirmed", basis: "nativeReference" } as const;
@@ -137,7 +137,7 @@ function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceR
 	}];
 
 	// 保留产品原文和原始角色，派生字段分别进入展示属性与结构查询
-	const row: IEntityV2 = {
+	const row: IEntity = {
 		id, label: { raw: title }, kind, sequence, actor: task.actor ?? "main", facts, evidence: [proof],
 		scope: { stream, segment: "tasks", history: "current" },
 		start: time, type: until === undefined ? "event" : "span", ...(until !== undefined && { end: until, duration: until - time }),

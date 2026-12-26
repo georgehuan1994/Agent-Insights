@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ContractError, type IEvidenceRefV2, type IMessageV2, type IPluginContextV2, type IPluginRoot, type IPluginV2,
-	type ITraceBatchV2 } from "@agent-insights/sdk";
+import { ContractError, type IEvidenceRef, type IMessage, type IPluginContext, type IPluginRoot, type IPlugin,
+	type ITraceBatch } from "@agent-insights/sdk";
 import { context, ReadBoundary, type TStamps } from "./resources.js";
 
 /** 已经由本次读取服务提供的资源，按逻辑根和相对路径分区 */
@@ -116,7 +116,7 @@ function evidenceStore() {
  * @param ref 插件提交的证据
  * @param store 任务私有的已读内容，未读取文本时不创建
  */
-function checkLocation(source: IReadResource, ref: IEvidenceRefV2, store?: ReturnType<typeof evidenceStore>) {
+function checkLocation(source: IReadResource, ref: IEvidenceRef, store?: ReturnType<typeof evidenceStore>) {
 	const { line, offset, pointer } = ref;
 	if (line === undefined && offset === undefined && pointer === undefined) return;
 	const { delivered } = source;
@@ -163,7 +163,7 @@ export function rootDirectory(path?: string) {
 }
 
 /**
- * 为一次 API 2 调用创建共享版本边界，缺失的可选根不授予任何读权限
+ * 为一次插件调用创建共享版本边界，缺失的可选根不授予任何读权限
  * @param plugin 已校验的插件声明
  * @param root 主数据目录，对应默认根 default
  * @param roots 宿主额外授权的逻辑根与本机路径
@@ -171,7 +171,7 @@ export function rootDirectory(path?: string) {
  * @param stamps 从实际访问的绝对路径到首次读取版本的内部映射
  * @param fallbackRoot 宿主明确允许独立使用的已授权根，保留自身别名和证据归属
  */
-export function createContextV2(plugin: IPluginV2, root: string, roots: Record<string, string>, signal: AbortSignal, stamps: TStamps = new Map(), fallbackRoot?: string) {
+export function createPluginContext(plugin: IPlugin, root: string, roots: Record<string, string>, signal: AbortSignal, stamps: TStamps = new Map(), fallbackRoot?: string) {
 	signal.throwIfAborted();
 	const declarations = plugin.roots ?? [];
 	if (Object.keys(roots).some(id => !declarations.some(declared => declared.id === id))) throw new ContractError("root.undeclared");
@@ -194,7 +194,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 	const activeRoot = primary ? "default" : fallbackRoot;
 	if (!activeRoot || !paths.has(activeRoot)) throw new ContractError("root.required", { root: "default" });
 	const boundary = new ReadBoundary();
-	const partial: IEvidenceRefV2[] = [];
+	const partial: IEvidenceRef[] = [];
 	const controls = new AbortController();
 	const active = AbortSignal.any([signal, controls.signal]);
 	const resources = new Map<string, IReadResource>();
@@ -206,7 +206,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 	 * 同一组已读证据可由不同角色引用，发布前逐项复核
 	 * @param ref 带根与版本的证据
 	 */
-	function validateEvidence(ref: IEvidenceRefV2) {
+	function validateEvidence(ref: IEvidenceRef) {
 		active.throwIfAborted();
 		if (!paths.has(ref.root)) throw new ContractError("evidence.root");
 		const resource = resources.get(ref.root + ":" + ref.path);
@@ -219,7 +219,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 	 * 纯消息来源共享全入口序号，身份仅取原位置，不受打开顺序或语言影响
 	 * @param input 插件提取的消息与原始定位
 	 */
-	function message(input: IMessageV2): ITraceBatchV2 {
+	function message(input: IMessage): ITraceBatch {
 		active.throwIfAborted();
 		const { role, evidence, text, time } = input;
 		const origin = [evidence.root, evidence.path];
@@ -257,7 +257,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 		 * 获取该根中实际读过的资源证据，拒绝仅枚举但未读取的文件
 		 * @param key 根内相对路径
 		 */
-		function evidence(key: string): IEvidenceRefV2 {
+		function evidence(key: string): IEvidenceRef {
 			active.throwIfAborted();
 			const source = resources.get(id + ":" + key);
 			if (!source) throw new ContractError("evidence.unread");
@@ -424,7 +424,7 @@ export function createContextV2(plugin: IPluginV2, root: string, roots: Record<s
 	}
 
 	const bindings = new Map([...paths].map(([id, path]) => [id, bind(id, path)]));
-	const ctx: IPluginContextV2 = {
+	const ctx: IPluginContext = {
 		...bindings.get(activeRoot)!, signal: active,
 		root: id => {
 			active.throwIfAborted();

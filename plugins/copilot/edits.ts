@@ -1,7 +1,7 @@
 import { indexed, localizePreview, localized, phrase, translations } from "./translations.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { redactSecrets, type IEntity, type IEvidenceRef, type IPluginContext } from "@agent-insights/sdk";
+import { redactSecrets, type IDecodedEntity, type IDecodedEvidenceRef, type IDecoderContext } from "@agent-insights/sdk";
 import type { TTrace } from "./conversation.js";
 import { count, list, projected, record, type TRecordData, type Replay } from "./replay.js";
 import { argumentsOf, visible } from "./sdk-display.js";
@@ -110,7 +110,7 @@ interface IAction {
 /** 唯一对应工作台编辑操作的响应分组及其前置撤销边界 */
 interface IEditMatch {
 	/** 请求响应中保存的编辑组 */
-	group: IEntity;
+	group: IDecodedEntity;
 
 	/** 紧邻该组的撤销边界标识，缺失或隔有其他活动时不推断 */
 	stop?: string;
@@ -185,7 +185,7 @@ interface IVersion {
 	artifact: string;
 
 	/** 用于核对当前文本的记录 */
-	ref: IEvidenceRef;
+	ref: IDecodedEvidenceRef;
 }
 
 /** 文件时间线中可验证的操作，未知类别沿用原名 */
@@ -203,7 +203,7 @@ const operationNames = new Map<string, keyof typeof translations>([
  * @param entity 对应的文件观察
  * @returns 核验通过的文本，内容缺失或摘要不符时返回 undefined
  */
-async function content(ctx: IPluginContext, path: string, hash: unknown, trace: TTrace, entity: IEntity): Promise<string | undefined> {
+async function content(ctx: IDecoderContext, path: string, hash: unknown, trace: TTrace, entity: IDecodedEntity): Promise<string | undefined> {
 	if (hash === undefined) return;
 	try {
 		// 只允许工作台使用的七位十六进制标识作为文件名
@@ -227,7 +227,7 @@ async function content(ctx: IPluginContext, path: string, hash: unknown, trace: 
  * @param path 同一工作区、同一会话的编辑状态文件，如 `workspaceStorage/bookshop/chatEditingSessions/demo/state.json`
  * @param log 已还原的会话，缺省时不推断编辑组和操作的对应关系
  */
-export async function edits(trace: TTrace, ctx: IPluginContext, path: string, log?: Replay): Promise<void> {
+export async function edits(trace: TTrace, ctx: IDecoderContext, path: string, log?: Replay): Promise<void> {
 	// 只有已知格式才能用游标推断文件修改的生效范围
 	const state = await ctx.json(path);
 	if (state?.version !== 2) {
@@ -238,8 +238,8 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	const cursor = count(timeline.currentEpoch);
 	const turns = trace.entities.filter(entity => entity.kind === "turn");
 	const stops = trace.entities.filter(entity => entity.kind === "copilot.undoStop");
-	const checkpoints: IEntity[] = [];
-	const boundaries = new Map<string, IEntity | undefined>();
+	const checkpoints: IDecodedEntity[] = [];
+	const boundaries = new Map<string, IDecodedEntity | undefined>();
 	const versions = new Map<string, IVersion>();
 	const artifacts = new Map<string, string>();
 
@@ -264,8 +264,8 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	 * @param attributes 可展示字段
 	 * @param kind 观察类型
 	 */
-	function add(pointer: string, title: string | Pick<IEntity, "title" | "titleMessage">, attributes: TRecordData, kind = "file"): IEntity {
-		const entity: IEntity = { id: "edit" + pointer, ...(typeof title === "string" ? { title } : title),
+	function add(pointer: string, title: string | Pick<IDecodedEntity, "title" | "titleMessage">, attributes: TRecordData, kind = "file"): IDecodedEntity {
+		const entity: IDecodedEntity = { id: "edit" + pointer, ...(typeof title === "string" ? { title } : title),
 			attributes: { track: "file", ...attributes }, kind, type: "observation", sequence: trace.entities.length,
 			evidence: [{ path, pointer, projected: true, raw: JSON.stringify(projected(attributes)) }] };
 		trace.entities.push(entity);

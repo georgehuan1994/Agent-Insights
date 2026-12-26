@@ -1,4 +1,4 @@
-import type { IAction, IEntity, IEntityV2, IEntryPointV2, IResourceTarget, TFact, TSemanticMapper } from "@agent-insights/sdk";
+import type { IAction, IDecodedEntity, IEntity, IEntryPoint, IResourceTarget, TFact, TSemanticMapper } from "@agent-insights/sdk";
 import { fields, hidden, identifier } from "./payload.js";
 
 /** ACP 工具类别只描述宿主所见操作，不能证明后端已经完成 */
@@ -26,7 +26,7 @@ function visible(value: unknown) {
  * 依次保留工具输入和所有宿主定位线索，不能由卡片标题或完成状态推断文件效果
  * @param card 工具声明与同展示区间内的已确认更新
  */
-function action(card: IEntity): IAction {
+function action(card: IDecodedEntity): IAction {
 	const attrs = card.attributes!;
 	const args = fields(attrs.input);
 	const nativeName = visible(attrs.toolName);
@@ -66,7 +66,7 @@ function action(card: IEntity): IAction {
  * @param card 宿主工具记录
  * @param row 对应的宿主实体与已签证据
  */
-function observation(card: IEntity, row: IEntityV2): TFact {
+function observation(card: IDecodedEntity, row: IEntity): TFact {
 	const attrs = card.attributes!;
 	const status = attrs.status;
 	const progress = status === "in_progress" ? "running" : status === "pending" ? "pending"
@@ -85,7 +85,7 @@ function observation(card: IEntity, row: IEntityV2): TFact {
  * 保留窗口、内外层会话及观察代际，跨入口只引用有明确协议依据的目标角色
  * @param entry 按外层会话过滤的入口、独立窗口或文件追踪入口
  */
-export function semantics(entry: IEntryPointV2): TSemanticMapper {
+export function semantics(entry: IEntryPoint): TSemanticMapper {
 	return (source, batch) => {
 		const byId = new Map(source.entities.map(item => [item.id, item]));
 		for (const [index, row] of batch.entities.entries()) {

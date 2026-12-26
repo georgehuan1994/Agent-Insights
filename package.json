@@ -14,10 +14,12 @@
     "build": "node scripts/build.mjs",
     "build:pages": "pnpm build && node --import tsx apps/site/build.mjs",
     "preview:pages": "vite preview apps/site --base /Agent-Insights/ --host 127.0.0.1",
-    "test:pages": "pnpm build:pages && node --import tsx --test tests/pages/*.test.ts",
+    "test:pages": "pnpm build && pnpm run test:pages:built",
+    "test:pages:built": "node --import tsx apps/site/build.mjs && node --import tsx --test tests/pages/*.test.ts",
     "release": "node scripts/prepare-release.mjs",
     "test": "pnpm build && node --import tsx --test packages/*/*.test.ts plugins/*/*.test.ts tests/*.test.ts",
-    "test:web": "pnpm build && node --import tsx --test --test-concurrency=1 tests/*.browser.ts",
+    "test:web": "pnpm build && pnpm run test:web:built",
+    "test:web:built": "node --import tsx --test --test-concurrency=4 tests/*.browser.ts",
     "check": "tsc --noEmit && eslint apps packages plugins examples tests scripts --max-warnings 0"
   },
   "devDependencies": {

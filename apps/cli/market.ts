@@ -36,7 +36,7 @@ export interface IMarketItem {
 	/** 下载资源的 SHA-256 十六进制摘要 */
 	sha256?: string;
 
-	/** 插件必须明确声明 API 2，语言包不声明插件协议 */
+	/** 插件必须明确声明协议版本，语言包无需提供 */
 	apiVersion?: 2;
 
 	/** 语言包覆盖的地区语言，如 `fr-FR` */
@@ -101,10 +101,10 @@ export function packageName(name: unknown): name is string {
 	return typeof name === "string" && name.length <= 214 && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name);
 }
 
-/** 向管理界面和命令行说明旧制品需要重新构建，保留机器可识别的错误码 */
-export function apiUpgrade() {
-	return "plugin.apiVersion · " + tr("cli.plugin.upgradeApi", "请升级到插件 API 2，使用新版 SDK 重新构建并安装插件",
-		"Upgrade to plugin API 2. Rebuild with the current SDK and reinstall the plugin.");
+/** 向管理界面和命令行说明协议不匹配时的处理方法，保留机器可识别的错误码 */
+export function unsupportedPluginApi() {
+	return "plugin.apiVersion · " + tr("cli.plugin.unsupportedApi", "插件协议不受支持，请使用当前 SDK 重新构建并安装插件",
+		"Unsupported plugin API. Rebuild with the current SDK and reinstall the plugin.");
 }
 
 /** 获取市场目录，默认源离线时仍提供随包发布的官方条目 */
@@ -142,11 +142,9 @@ export async function market(): Promise<IMarketItem[]> {
 			locales.set(item.id, tags);
 			continue;
 		}
-		// 默认在线目录可能尚未切换协议，仅使用本机完整基线，显式选择的旧市场应报告升级要求
-		if (item.apiVersion !== 2) {
-			if (!process.env.AGENT_INSIGHTS_MARKET && item.kind === "official") return baseline;
-			throw new Error(apiUpgrade());
-		}
+
+		// 安装前核对插件协议，不能用预装版本代替协议不匹配的市场条目
+		if (item.apiVersion !== 2) throw new Error(unsupportedPluginApi());
 		if (item.id.includes("..") || item.id.endsWith(".") || locales.has(item.id)) throw new Error(invalid);
 		ids.add(item.id);
 		if (item.kind === "plugin" && !item.url && !item.package) throw new Error(invalid);

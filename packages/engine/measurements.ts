@@ -1,8 +1,8 @@
-import type { IMeasurementV2, ITime } from "@agent-insights/sdk";
+import type { IMeasurement, ITime } from "@agent-insights/sdk";
 import type { IStatsOptions } from "./statistics.js";
 
 /** 可从统计结果反查的有效读数，避免将整段原文复制到汇总中 */
-type TReading = Pick<IMeasurementV2, "id" | "subject" | "value" | "sourceOrder" | "at">;
+type TReading = Pick<IMeasurement, "id" | "subject" | "value" | "sourceOrder" | "at">;
 
 /** 一组未发生计数器重置的累计值 */
 interface ICounterSegment {
@@ -17,7 +17,7 @@ interface ICounterSegment {
 }
 
 /** 单一来源、范围、计量模式与单位内的结果，绝不跨祖先和子级求和 */
-export interface IMeasurementGroup extends Pick<IMeasurementV2, "metric" | "mode" | "scope" | "unit"> {
+export interface IMeasurementGroup extends Pick<IMeasurement, "metric" | "mode" | "scope" | "unit"> {
 	/** 来源实例，单来源快照可省略 */
 	source?: string;
 
@@ -51,7 +51,7 @@ export interface IMeasurementGroup extends Pick<IMeasurementV2, "metric" | "mode
  * @param rows 同一去重键或稳定 ID 的全部读数
  * @returns 值冲突时不选择代表项
  */
-function corrected(rows: IMeasurementV2[]): TReading | undefined {
+function corrected(rows: IMeasurement[]): TReading | undefined {
 	const ordered = rows.every(row => row.sourceOrder !== undefined);
 	const last = ordered ? rows.reduce((end, row) => Math.max(end, row.sourceOrder!), -1) : undefined;
 	const candidates = rows.filter(row => !ordered || row.sourceOrder === last);
@@ -108,12 +108,12 @@ function aggregate(group: IMeasurementGroup) {
  * @param subjects 查询限定的原始主体，在更正之后匹配，避免重新计入已撤销的旧值
  * @param inherited 与当前分支一起查看的继承副本，具有相同计量身份时以原始记录为准
  */
-export function measurements(rows: IMeasurementV2[], sources: Map<string, string>, window?: IStatsOptions["window"],
+export function measurements(rows: IMeasurement[], sources: Map<string, string>, window?: IStatsOptions["window"],
 	subjects?: ReadonlySet<string>, inherited?: ReadonlySet<string>) {
-	const partitions = new Map<string, Map<string, IMeasurementV2[]>>();
+	const partitions = new Map<string, Map<string, IMeasurement[]>>();
 	for (const row of rows) {
 		const key = JSON.stringify([sources.get(row.subject), row.metric, row.unit, row.mode, row.scope]);
-		const group = partitions.get(key) ?? new Map<string, IMeasurementV2[]>();
+		const group = partitions.get(key) ?? new Map<string, IMeasurement[]>();
 		const id = row.deduplicationKey === undefined ? "id:" + row.id : "key:" + row.deduplicationKey;
 		const entries = group.get(id) ?? [];
 		entries.push(row);

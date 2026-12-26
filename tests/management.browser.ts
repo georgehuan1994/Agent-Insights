@@ -4,14 +4,13 @@ import { test } from "node:test";
 import type { Route } from "playwright-core";
 import { create } from "tar";
 import { managedServer } from "./managed-server.js";
-import { launchBrowser } from "./browser.js";
+import { openPage } from "./browser.js";
 
 test("管理中心在真实浏览器中上传、授权、卸载、恢复、切换语言并检查更新", { timeout: 60_000 }, async t => {
 	const { url, root, cli } = await managedServer(t);
 	const file = join(root, "example.tgz");
 	await create({ file, cwd: "examples/my-agent", gzip: true, prefix: "package/" }, ["index.ts", "package.json"]);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "en-US" });
+	const page = await openPage(t, { locale: "en-US" });
 	page.setDefaultTimeout(6500);
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));

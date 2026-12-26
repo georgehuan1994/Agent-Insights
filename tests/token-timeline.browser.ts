@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { COMPACTION_STYLE } from "../apps/workbench/compaction-geometry.ts";
-import { launchBrowser } from "./browser.js";
+import { openPage } from "./browser.js";
 import { startCliServer } from "./cli-server.js";
 import { compactionLog, compactionSession } from "./fixtures/compaction.js";
 
@@ -32,8 +32,7 @@ test("时间轴区分累计与上下文，定位子代理压缩可分行对照�
 		CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude"),
 		COPILOT_HOME: join(root, "copilot"), UED_HOME: join(root, "ued")
 	});
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 940 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1680, height: 940 } });
 	page.setDefaultTimeout(6500);
 	const errors: string[] = [];
 	page.on("pageerror", error => errors.push(error.message));
@@ -143,8 +142,7 @@ test("时间轴区分累计与上下文，定位子代理压缩可分行对照�
 
 test("TAA 已选压缩切换到顺序轴后可见，斜线以真实序号为落点", { timeout: 30_000 }, async t => {
 	const url = await startCliServer(t, ["--demo"]);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 940 }, deviceScaleFactor: 1 });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1680, height: 940 }, deviceScaleFactor: 1 });
 	page.setDefaultTimeout(6500);
 	await page.goto(url);
 	const frame = page.frameLocator('iframe[title="执行轨道"]');

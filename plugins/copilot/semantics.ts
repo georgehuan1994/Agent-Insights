@@ -1,4 +1,4 @@
-import type { IEntityV2, IEntryPointV2, TFactOf, TSemanticMapper } from "@agent-insights/sdk";
+import type { IEntity, IEntryPoint, TFactOf, TSemanticMapper } from "@agent-insights/sdk";
 import { action, serialized } from "./actions.js";
 import type { TTrace } from "./conversation.js";
 import { attach, connect, identity, instant, result, type TBatch } from "./facts.js";
@@ -13,10 +13,10 @@ import { visible } from "./sdk-display.js";
  * @param entry 目录中实际打开的会话
  * @param sdk 是否为 CLI 或 SDK 事件流
  */
-function scopes(source: TTrace, batch: TBatch, entry: IEntryPointV2, sdk: boolean) {
+function scopes(source: TTrace, batch: TBatch, entry: IEntryPoint, sdk: boolean) {
 	const owners = new Map(source.relations.filter(edge => edge.kind === "contains" && edge.confidence === "confirmed").map(edge => [edge.to, edge.from]));
 	const turns = new Map(source.entities.filter(item => item.kind === "turn").map(item => [item.id, item]));
-	const last = new Map<string, IEntityV2>();
+	const last = new Map<string, IEntity>();
 	let segment = entry.id;
 	for (const [i, row] of batch.entities.entries()) {
 		const item = source.entities[i]!;
@@ -157,10 +157,10 @@ function files(batch: TBatch, sdk: boolean) {
 }
 
 /**
- * 构造当前会话的 V3 语义映射，两个产品协议均只发布当前入口的证据
+ * 构造当前会话的 语义映射，两个产品协议均只发布当前入口的证据
  * @param entry 由目录校验过的入口
  */
-export function semantics(entry: IEntryPointV2): TSemanticMapper {
+export function semantics(entry: IEntryPoint): TSemanticMapper {
 	const sdk = entry.resource?.startsWith("session-state/") === true;
 	return (source, batch) => {
 		scopes(source, batch, entry, sdk);

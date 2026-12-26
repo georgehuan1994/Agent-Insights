@@ -56,7 +56,7 @@ function trace(facts: TFact[], references: IKeyReference[] = [], relations: ILin
 	};
 }
 
-test("M2 G10 · 联合后一个原生尝试、一次实时和两次重放，来源视图不因联合而改变", () => {
+test("联合后一个原生尝试、一次实时和两次重放，来源视图不因联合而改变", () => {
 	const ids = ["same", "replay1", "replay2"];
 	const host = project(trace(ids.map(observation), ids.map(id => reference(id))));
 	const native = project(trace([attempt("same"), { ...attempt("end"), role: "execution", unit: "command", lifecycle: "ended" }]));
@@ -84,7 +84,7 @@ test("M2 G10 · 联合后一个原生尝试、一次实时和两次重放，来�
 	assert.deepEqual(reversed.operations, combined.operations);
 });
 
-test("M2 联合必须双向授权，角色、版本、作用域和命名空间均需一致", () => {
+test("联合必须双向授权，角色、版本、作用域和命名空间均需一致", () => {
 	const host = project(trace([observation("seen")], [reference("seen")]));
 	const native = project(trace([attempt("job")]));
 	const deny = () => false;
@@ -103,7 +103,7 @@ test("M2 联合必须双向授权，角色、版本、作用域和命名空间�
 	assert.throws(() => jointProjection(host, native, "host", "host", provides, consumes), { code: "joint.sameSource" });
 });
 
-test("M2 外部同键不会吞掉本地对象，也不能消除本地或目标端候选歧义", () => {
+test("外部同键不会吞掉本地对象，也不能消除本地或目标端候选歧义", () => {
 	const native = project(trace([attempt("job")]));
 	const host = project(trace([attempt("job"), observation("seen")], [reference("seen")]));
 	const combined = jointProjection(host, native, "host", "native", provides, consumes);
@@ -123,7 +123,7 @@ test("M2 外部同键不会吞掉本地对象，也不能消除本地或目标�
 		['["host","seen"]', '["native","a"]', '["native","b"]']);
 });
 
-test("M2 联合不升级推断，不隐式执行跨来源同一身份合并，不覆盖已有直接归属", () => {
+test("联合不升级推断，不隐式执行跨来源同一身份合并，不覆盖已有直接归属", () => {
 	const host = project(trace([observation("seen")], [{ ...reference("seen"), confidence: "inferred" }]));
 	const native = project(trace([attempt("job")]));
 	const inferred = jointProjection(host, native, "host", "native", provides, consumes);
@@ -149,7 +149,7 @@ test("M2 联合不升级推断，不隐式执行跨来源同一身份合并，�
 	assert.equal(retained.graph.unresolved.length, 1);
 });
 
-test("M2 联合按来源区分同名参与者、目标、影响、修订和读数，原生身份保持原值", () => {
+test("联合按来源区分同名参与者、目标、影响、修订和读数，原生身份保持原值", () => {
 	const base = trace([{
 		id: "change", role: "effect", change: "move", artifact: "new", previousArtifact: "old", evidence: [0], identity: key,
 		action: { kind: "file.move", targets: [{ kind: "file", basis: "observed", value: "new.ts", artifact: "new" }] },
@@ -174,7 +174,7 @@ test("M2 联合按来源区分同名参与者、目标、影响、修订和读�
 	assert.equal(base.entities[0]!.facts![0]!.action?.targets?.[0]?.artifact, "new");
 });
 
-test("M2 跨来源的确认归属不得成环，失败后本地引用仍旧独立可查", () => {
+test("跨来源的确认归属不得成环，失败后本地引用仍旧独立可查", () => {
 	const first = project(trace([attempt("first")], [
 		{ ...reference("first", "contains"), key: { ...key, value: "other" } },
 	]));

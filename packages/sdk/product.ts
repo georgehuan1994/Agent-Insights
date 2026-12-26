@@ -1,7 +1,7 @@
 import {
-	ContractError, definePlugin, type IEntryPointV2, type IEvidenceRef, type IEvidenceRefV2, type ILocalizedMessage,
-	type IMessageDefinition, type IMessageRef, type IPluginContext, type IPluginRoot, type IPluginV2, type IRootDeclaration,
-	type ISourceDecoder, type ITraceBatch, type ITraceBatchV2, type TDisplayText, type TSemanticMapper,
+	ContractError, definePlugin, type IEntryPoint, type IDecodedEvidenceRef, type IEvidenceRef, type ILocalizedMessage,
+	type IMessageDefinition, type IMessageRef, type IDecoderContext, type IPluginRoot, type IPlugin, type IRootDeclaration,
+	type ISourceDecoder, type IDecodedTraceBatch, type ITraceBatch, type TDisplayText, type TSemanticMapper,
 } from "./index.js";
 import { analyzeCommand } from "./commands.js";
 
@@ -40,11 +40,11 @@ function catalog(decoder: ISourceDecoder, nested: Record<string, string[]>) {
 }
 
 /**
- * 将旧式解码器的文件服务限定在本次授权的根内，证据版本由发布时的实际读取决定
+ * 将产品解码器的文件服务限定在本次授权的根内，证据版本由发布时的实际读取决定
  * @param root 已绑定的只读根
  * @param signal 本次任务的取消信号
  */
-function reader(root: IPluginRoot, signal: AbortSignal): IPluginContext {
+function reader(root: IPluginRoot, signal: AbortSignal): IDecoderContext {
 	return {
 		files: { ...root.files, resolve: entry => root.files.resolve({ id: entry.id, resource: entry.resource }) },
 		sqlite: root.sqlite, json: root.json, signal,
@@ -73,8 +73,8 @@ function reader(root: IPluginRoot, signal: AbortSignal): IPluginContext {
  * @param nested 各消息允许嵌套消息的参数
  * @param roots 可选的独立数据根
  */
-export function defineProduct(decoder: ISourceDecoder, semantics: (entry: IEntryPointV2) => TSemanticMapper,
-	nested: Record<string, string[]> = {}, roots: IRootDeclaration[] = []): IPluginV2 {
+export function defineProduct(decoder: ISourceDecoder, semantics: (entry: IEntryPoint) => TSemanticMapper,
+	nested: Record<string, string[]> = {}, roots: IRootDeclaration[] = []): IPlugin {
 	const { source, translations, contributes, ...manifest } = decoder;
 	const messages = catalog(decoder, nested);
 
@@ -145,7 +145,7 @@ export function defineProduct(decoder: ISourceDecoder, semantics: (entry: IEntry
 				 * 将位置绑定到实际读取过的资源，禁止解码结果覆盖宿主签发的版本
 				 * @param refs 产品记录上的证据位置
 				 */
-				function evidence(refs: IEvidenceRef[] = []): IEvidenceRefV2[] {
+				function evidence(refs: IDecodedEvidenceRef[] = []): IEvidenceRef[] {
 					return refs.map(({ label: caption, labelMessage, ...ref }) => ({ ...ref, ...root!.evidence(ref.path),
 						label: caption === undefined ? undefined : label(caption, labelMessage) }));
 				}
@@ -155,9 +155,9 @@ export function defineProduct(decoder: ISourceDecoder, semantics: (entry: IEntry
 				input.image = root.image;
 				for await (const part of source.open(input, { id: entry.id, resource: entry.resource, data: entry.data })) {
 					ctx.signal.throwIfAborted();
-					const records: Required<ITraceBatch> = { actors: [], entities: [], artifacts: [], revisions: [], measurements: [],
+					const records: Required<IDecodedTraceBatch> = { actors: [], entities: [], artifacts: [], revisions: [], measurements: [],
 						relations: [], diagnostics: [], ...part };
-					const batch: Required<ITraceBatchV2> = {
+					const batch: Required<ITraceBatch> = {
 						actors: records.actors, artifacts: records.artifacts, references: [],
 						entities: records.entities.map(({ title, titleMessage, outcome, previewMessages, evidence: refs, ...row }) => ({
 							...row, scope: { stream: row.actor ?? entry.id, segment: entry.id, history: "current" },

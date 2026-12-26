@@ -3,17 +3,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readPluginV2 } from "@agent-insights/testing";
+import { readPlugin } from "@agent-insights/testing";
 import { conversation } from "../apps/workbench/conversation.ts";
 import { buckets, layout } from "../apps/workbench/flame/layout.ts";
 import { summarize } from "../apps/workbench/measurements.ts";
 import { axisFor, tracks } from "../apps/workbench/timeline-data.ts";
 import { IndexStore } from "../packages/engine/index-store.ts";
-import { publishV2 } from "../packages/engine/snapshot-v2.ts";
+import { publishSnapshot } from "../packages/engine/snapshot.ts";
 import { TraceStage } from "../packages/engine/staging.ts";
 import type { IOverview, IRow, IRowEndpoint } from "../packages/engine/protocol.ts";
 import claude, { decoder } from "../plugins/claude-code/index.ts";
-import timed from "./fixtures/m6/timeline.ts";
+import timed from "./fixtures/workbench/timeline.ts";
 
 /**
  * 用合成记录构造与工作台相同的摘要索引
@@ -61,13 +61,13 @@ test("TAA 长会话保留前史和压缩区间，关键片段还原两条指令�
 		rmSync(dir, { recursive: true, force: true });
 	});
 	writeClaude(dir);
-	const { sessions } = await readPluginV2(demo, dir);
+	const { sessions } = await readPlugin(demo, dir);
 	const entry = sessions.find(item => "raw" in item.label && item.label.raw.includes("TAA 拖影"))?.entries[0];
 	assert.ok(entry);
-	const { trace } = await readPluginV2(demo, dir, { entryId: entry.id });
+	const { trace } = await readPlugin(demo, dir, { entryId: entry.id });
 	assert.ok(trace);
 	const file = join(dir, "trace.sqlite");
-	publishV2(file, "test", demo, trace, []);
+	publishSnapshot(file, "test", demo, trace, []);
 	store = new IndexStore(file);
 	const rows = (await store.page("", 0, trace.entities.length)).items;
 	const info = store.summary();
@@ -177,7 +177,7 @@ test("并行读取按各自的回执时刻标记末端，顺序轴保留逆序�
 	assert.ok(entries.every(e => !e.result && e.start === e.end));
 });
 
-test("M6 时间窗索引按事实时钟、参与者及历史分层，不加载完整投影", t => {
+test("时间窗索引按事实时钟、参与者及历史分层，不加载完整投影", t => {
 	const dir = mkdtempSync(join(tmpdir(), "ainsights-clock-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 	const path = join(dir, "trace.sqlite");
@@ -193,7 +193,7 @@ test("M6 时间窗索引按事实时钟、参与者及历史分层，不加载�
 				start: { clock, ms: 100 * i }, end: { clock, ms: 100 * i + 50 } }],
 		}] });
 	}
-	publishV2(path, "timed", timed, stage.finish(), []);
+	publishSnapshot(path, "timed", timed, stage.finish(), []);
 	const store = new IndexStore(path);
 	try {
 		const guard = t.mock.method(store, "projection", () => assert.fail("禁止重建投影"));
@@ -210,7 +210,7 @@ test("M6 时间窗索引按事实时钟、参与者及历史分层，不加载�
 	}
 });
 
-test("M6 同一载体的请求、分片、终回执与独立执行分轨，按事实和证据精确反查", () => {
+test("同一载体的请求、分片、终回执与独立执行分轨，按事实和证据精确反查", () => {
 	const response = { entity: "shared", respondsTo: "request" };
 	const action = "command.run";
 	const data = snapshot([{ ...activity("shared", "sample"), endpoints: [
@@ -236,7 +236,7 @@ test("M6 同一载体的请求、分片、终回执与独立执行分轨，按�
 	assert.equal(chart.locations.get(axis.facts.get("exec")!)?.root.id, execution.id);
 });
 
-test("M6 同一尝试的开始与结束只绘制一个跨度，两份原始阶段均可选择", () => {
+test("同一尝试的开始与结束只绘制一个跨度，两份原始阶段均可选择", () => {
 	const stage = { start: { clock: "worker", ms: 10 }, end: { clock: "worker", ms: 70 }, canonical: "open", action: "command.run" };
 	const data = snapshot([
 		{ ...activity("close", "command"), endpoints: [endpoint("close", "execution", undefined, { ...stage, lifecycle: "ended" })] },
@@ -248,7 +248,7 @@ test("M6 同一尝试的开始与结束只绘制一个跨度，两份原始阶�
 	assert.deepEqual(attempt[0]!.markers?.map(item => [item.id, item.start, item.end]), [["close", 70, 70]]);
 });
 
-test("M6 不从卡片耗时或载体时间推算回执，异钟执行分别保留起止时点", () => {
+test("不从卡片耗时或载体时间推算回执，异钟执行分别保留起止时点", () => {
 	const data = snapshot([
 		{ ...activity("job", "command"), endpoints: [endpoint("job", "execution", undefined, {
 			start: { clock: "host", ms: 100 }, end: { clock: "worker", ms: 45 },

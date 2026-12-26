@@ -5,13 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { entryKey } from "../packages/engine/workspace.js";
-import { launchBrowser } from "./browser.js";
+import { openPage } from "./browser.js";
 import { managedServer } from "./managed-server.js";
 
 test("个人服务器按可见范围显示会话图片，收起工具组时只统计回执中的图片", { timeout: 45_000 }, async t => {
 	const { url, root } = await managedServer(t);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1620, height: 1100 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1620, height: 1100 } });
 	page.setDefaultTimeout(8000);
 
 	// 用真实 PNG 检查浏览器解码、适应窗口和原始尺寸，宽度特意超过工作台视口
@@ -135,8 +134,7 @@ test("个人服务器按可见范围显示会话图片，收起工具组时只�
 
 test("UED 只有宿主观察记录时从事件详情查看图片", { timeout: 35_000 }, async t => {
 	const { url, root } = await managedServer(t);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "en", viewport: { width: 1440, height: 960 } });
+	const page = await openPage(t, { locale: "en", viewport: { width: 1440, height: 960 } });
 	page.setDefaultTimeout(8000);
 
 	// UED 不生成主线发言，直接用已发现的外层会话入口打开，不依赖原生产品会话
@@ -161,8 +159,7 @@ test("UED 只有宿主观察记录时从事件详情查看图片", { timeout: 35
 
 test("重读同一快照更新当前文件，切换会话取消旧图片请求", { timeout: 35_000 }, async t => {
 	const { url, root } = await managedServer(t);
-	const browser = await launchBrowser(t);
-	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1620, height: 1100 } });
+	const page = await openPage(t, { locale: "zh-CN", viewport: { width: 1620, height: 1100 } });
 	page.setDefaultTimeout(8000);
 
 	// 两个会话同序号的消息引用同一张本机图片，切换前只改文件，不改会话记录
