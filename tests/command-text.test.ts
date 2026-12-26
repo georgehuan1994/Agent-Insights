@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { commandSummary } from "../packages/engine/command-summary.ts";
-import { commandText } from "../apps/workbench/command-text.ts";
+import { commandText, scriptText } from "../apps/workbench/command-text.ts";
+import { activityHeading } from "../apps/workbench/conversation.ts";
 import { setLanguagePacks, setLocale } from "../packages/i18n/index.ts";
 
 /**
@@ -71,6 +72,61 @@ test("常用 Git 查询、构建与测试保留执行条件和先后顺序", () 
 	assert.equal(render("npm test || npm run lint"), "运行项目的 test 脚本，失败后再运行项目的 lint 脚本");
 });
 
+test("多目录与多条文件过滤规则保留搜索意图，正则里的竖线不分隔管道", () => {
+	// 模拟同一次搜索中穿插在过滤条件之间的普通开关
+	const search = "rg -n -i 'README(\\.md)?|#快速开始|#开发与贡献' -g '!pnpm-lock.yaml' --hidden"
+		+ " -g '!.git' -g '!node_modules' -g '!.local' -g '!dist' -g '!*.map'";
+	assert.equal(render(search), "在当前目录中搜索 README(\\.md)?|#快速开始|#开发与贡献，显示行号，排除 6 项");
+	assert.equal(render(search.replace("#快速开始", "#快速开始|#复盘一次任务|#数据来源|#个人部署与维护")), "在当前目录中搜索 README…，显示行号，排除 6 项");
+	assert.equal(render("rg -n foo apps packages"), "在 apps、packages 中搜索 foo，显示行号");
+	assert.equal(render("rg --files -g '*.ts' --glob '!dist'"), "在当前目录下查找文件，包含 1 项，排除 1 项");
+	assert.equal(render("rg -C 2 foo src"), "在 src 中搜索 foo");
+	assert.equal(render("rg --files --type ts"), "查找文件");
+	assert.equal(render("rg --files --glob='*.ts' -g '!vendor' -g '!dist' src"), "在 src 下查找文件，包含 1 项，排除 2 项");
+});
+
+test("粗略概括与 Agent 说明分别展示，未知参数值不出现在标题", () => {
+	for (const [raw, title] of [["git log --date=short", "查看提交历史"], ["Get-Content -Unknown missing", "读取文件"],
+		["rg --unknown missing xxx", "搜索文本"], ["Get-ChildItem -Unknown missing", "列出文件"]] as const) {
+		const command = commandSummary(bash(raw, "核对项目"))!;
+		assert.equal(activityHeading({ id: "cmd", anchor: "cmd", sequence: 0, type: "event", kind: "command",
+			title: "cmd", activity: { command } }), title + " · Agent 说明 · 核对项目");
+	}
+	for (const raw of ['pwsh -lc "git remote -v"', 'bash -Command "git remote -v"']) {
+		assert.doesNotMatch(render(raw), /远程仓库/);
+	}
+});
+
+test("Git 查询恢复主要用途，远程仓库修改不能被概括成查看地址", () => {
+	const script = ["Get-Location", "git status --short --branch", "git remote -v"];
+	const expected = "查看当前目录，接着查看工作区和暂存区状态，接着查看远程仓库地址";
+	for (const separator of ["\n", "\r\n"]) {
+		const cmd = script.join(separator);
+		const argv = ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoProfile", "-Command", cmd];
+		assert.equal(render(cmd), expected);
+		assert.equal(render(argv.join(" ")), expected);
+		assert.equal(commandText(commandSummary({ kind: "command.run", command: { raw: argv.join(" "), argv } })!), expected);
+	}
+	assert.equal(render("git log -5 --oneline HEAD"), "最多查看 5 条提交记录 · HEAD");
+	assert.equal(render("git show --format=short HEAD"), "查看 Git 对象 · HEAD");
+	assert.equal(render("git log --date=short"), "查看提交历史");
+	assert.equal(render("git status --porcelain=v1"), "查看工作区和暂存区状态");
+	for (const command of ["git remote remove demo", "git remote set-url demo example", "git remote -v add demo example", "git log --help"]) {
+		assert.equal(render(command), "执行命令");
+	}
+});
+
+test("未知命令保留顺序和条件，无法可靠分隔的尾段不猜数量", () => {
+	assert.equal(render("git status; other"), "查看工作区和暂存区状态，另有 1 条未识别命令");
+	assert.equal(render("git status && other"), "查看工作区和暂存区状态，成功后再执行 1 条未识别命令");
+	assert.equal(render("git status; foo; bar; pnpm test"), "查看工作区和暂存区状态，接着执行 2 条未识别命令，接着运行项目的 test 脚本");
+	assert.equal(render("other || git status"), "执行 1 条未识别命令，失败后再查看工作区和暂存区状态");
+	assert.equal(render("cat a.ts | head -n 2; other"), "从 a.ts 第 1 行起，最多读取 2 行，另有 1 条未识别命令");
+	assert.equal(render('git status; rg "unclosed; other'), "查看工作区和暂存区状态，其余步骤未完整解析");
+	assert.equal(render("git status; cat $FILE; other"), "查看工作区和暂存区状态，其余步骤未完整解析");
+	assert.equal(render("git log --date=short; other"), "查看提交历史，另有 1 条未识别命令");
+});
+
 test("切换第三方语言包仅改变展示词序，原始命令和语义保持不变", t => {
 	t.after(() => {
 		setLanguagePacks([]);
@@ -92,6 +148,9 @@ test("切换第三方语言包仅改变展示词序，原始命令和语义保�
 			"web.command.pipe": "{before} → {after}",
 			"web.command.first": "先頭 {count} 件を表示",
 			"web.command.partial": "コマンドを実行（一部未解析）",
+			"web.command.unknownSteps": "未認識のコマンドを {count} 件実行",
+			"web.command.scriptCall": "スクリプトを実行 · {action}",
+			"web.command.gitRemote": "リモートの URL を表示",
 			"web.command.run": "コマンドを実行",
 		},
 	}]);
@@ -99,16 +158,21 @@ test("切换第三方语言包仅改变展示词序，原始命令和语义保�
 	assert.equal(commandText(command), "未ステージの変更のファイル統計を表示、成功したらスクリプト test を実行");
 	assert.equal(render("cat a.ts | head -n 5"), "a.ts の 1 行目から最大 5 行を読む");
 	assert.equal(render("rg '{after}' src | head -n 3"), "src で {after} を検索 → 先頭 3 件を表示");
-	assert.equal(render("git status && other"), "コマンドを実行（一部未解析）");
+	assert.equal(render("git status && other"), "Check working tree and staging area status、成功したら未認識のコマンドを 1 件実行");
+	assert.equal(render("git status; cat $FILE"), "Check working tree and staging area status, remaining steps not fully parsed");
 	assert.equal(render("other"), "コマンドを実行");
 	assert.equal(render("other", "原文说明"), "原文说明");
+	const remote = commandSummary(bash("git remote -v"))!;
+	assert.equal(scriptText(remote.steps), "スクリプトを実行 · リモートの URL を表示");
 
 	// 未提供的键回退到英语，切换语言无需重算已有摘要
 	assert.equal(render("git status"), "Check working tree and staging area status");
 	setLocale("en");
+	assert.equal(scriptText(remote.steps), "Run script · View remote repository URLs");
 	assert.equal(commandText(command), "View file statistics for unstaged changes then on success, Run the project's test script");
 	assert.equal(render("npm run test -- labels"), "Run the project's test script · labels");
 	setLocale("zh-CN");
+	assert.equal(scriptText(remote.steps), "执行脚本 · 查看远程仓库地址");
 	assert.equal(commandText(command), "查看未暂存改动的文件统计，成功后再运行项目的 test 脚本");
 	assert.equal(JSON.stringify(command), serialized);
 });

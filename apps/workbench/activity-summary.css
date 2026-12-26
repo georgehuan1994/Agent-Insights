@@ -15,22 +15,28 @@
 	color:var(--text);
 }
 .command-body {
+	--preview-lines:2;
 	display:flex;
 	align-items:flex-start;
 	gap:6px;
 }
 .command-body .activity-preview {
 	font:inherit;
-	color:inherit;
+	color:var(--reading);
 	flex:1;
 	min-width:0;
 	white-space:pre-wrap;
 	overflow-wrap:anywhere;
+	tab-size:4;
+	user-select:text;
 }
+/* 上限按实际折行计算，保留脚本原有的换行、缩进和搜索高亮 */
 .command-body[data-expanded=false] .activity-preview {
-	white-space:nowrap;
+	display:-webkit-box;
+	-webkit-box-orient:vertical;
+	-webkit-line-clamp:var(--preview-lines);
+	max-height:calc(var(--preview-lines) * 1lh);
 	overflow:hidden;
-	text-overflow:ellipsis;
 }
 .command-body .expand-command {
 	flex:none;

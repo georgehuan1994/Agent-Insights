@@ -50,7 +50,17 @@ Personal sessions open in “Conversation” at the first message of the main th
 - Switch to **Sequence** to check which concurrent call finished first. Each source record has one row. Requests and responses in the same record remain individually selectable. Switching views keeps your selection. Use the tree view button to inspect parent and child events or collapse the activities following a message.
 - Switch to **Executions** to see documented attempts. If an attempt fails and a later attempt succeeds under the same request, `executionStatus:failed` finds the failed attempt. Use “Scope and grouping” to select a history or participant, or to separate inferred links.
 
-In “Conversation” and “Operations”, consecutive auxiliary records such as token balance reminders stay collapsed until you expand them or a search matches them. Full paths wrap below the action. Common commands and simple combinations show a summary and a one-line preview. For example, `git diff --stat` appears as “View file statistics for unstaged changes”. “Agent description” identifies a summary supplied by the assistant. Click “Expand” beside a long command to check the recorded command in place.
+In “Conversation” and “Operations”, consecutive auxiliary records such as token balance reminders stay collapsed until you expand them or a search matches them. Full paths wrap below the action.
+
+In “Conversation” and all “Events” views, commands and Codex `exec` scripts wrap to fit the available width. Collapsed previews show up to two lines below the title. The title summarizes the action. For example, `git remote -v` lists Git remote URLs, and `rg -g '*.ts' -g '!*.test.ts' render src` searches TypeScript files under `src` for `render`, excluding `*.test.ts`.
+
+When a command’s purpose is clear, the summary omits arguments the workbench can’t interpret. For a partially recognized sequence, the summary shows how many steps remain unparsed. If the count is uncertain, it only flags the unparsed remainder. “Agent description” identifies a summary supplied by the assistant.
+
+If an `exec` script calls `tools.exec_command` directly with a fixed string for `cmd`, the workbench summarizes the recognized command in your selected language. If it can’t identify the command, it keeps the tool name and script text. A script summary adds no execution records. “Executions” only lists attempts with evidence that they ran.
+
+When the workbench can identify the script in a command such as `pwsh -Command` or `bash -lc`, the preview starts with the script. Select the activity to expand the recorded text in place, including the shell path and arguments. Sensitive values stay masked. If the source truncated the command, only the recorded portion is available.
+
+When you select another activity, the previous preview collapses if it opened automatically. To compare two entries, click “Expand” beside the other entry. Your selection stays put, and entries you expand manually stay open. If you click “Collapse” on the selected entry, it stays collapsed until you expand it or select it again after moving away.
 
 When you switch between “Conversation” and “Events”, the workbench follows the selected item if it’s visible. If you’ve scrolled past it, the workbench keeps your reading position and the inspector contents. For a section you collapsed manually, it takes you to the group header.
 

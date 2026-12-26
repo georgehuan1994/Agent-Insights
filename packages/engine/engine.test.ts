@@ -219,6 +219,79 @@ test("先遮盖完整正文再生成预览，详情与全文检索保留安全�
 	assert.equal((await db.page("hidden_", 0, 10)).total, 0);
 });
 
+test("脚本按声明生成多行预览，补读脱敏原文不影响定位锚点", async t => {
+	let previous: IndexStore, current: IndexStore;
+	t.after(() => { previous?.close(); current?.close(); });
+	const root = directory(t);
+	const trace = emptyTrace();
+
+	// 让双码元字符恰好跨过预览边界，保留末尾标记用于验证列表和完整详情各自的数据范围
+	const first = "const token=hidden_script;\n\t";
+	const visible = first.replace("hidden_script", "〔内容已遮盖〕");
+	const script = first + "x".repeat(238 - visible.length) + "🧭\nrun('end-marker')";
+	const short = "for (const job of jobs) {\n  await run(job);\n}";
+	const command = "pwsh -Command demo password=hidden_command --verbose";
+	trace.entities = [script, short, short, command].map((input, index) => ({
+		...event(index), kind: "tool", title: "exec", attributes: { input },
+	}));
+
+	// 同一原始记录先按通用工具发布，再补上脚本语义，旧链接仍须命中同一条活动
+	const baseline = join(root, "before.sqlite");
+	const path = join(root, "after.sqlite");
+	publish(baseline, trace);
+	publish(path, trace, undefined, undefined, id => {
+		if (id === "id3") return { action: { kind: "command.run", command: { raw: command } } };
+		if (id === "id2") return { action: { kind: "tool.call", input: short } };
+		return { action: { kind: "tool.call", script: { raw: id === "id0" ? script : short } } };
+	});
+	previous = new IndexStore(baseline);
+	current = new IndexStore(path);
+	const { items } = await current.page("", 0, 10);
+	assert.equal(items[0]?.anchor, (await previous.page("", 0, 1)).items[0]?.anchor);
+	assert.deepEqual(items[0]?.activity, { script: { preview: visible.padEnd(238, "x") + "…", expandable: true } });
+	assert.deepEqual(items[1]?.activity, { script: { preview: short } });
+	assert.equal(items[2]?.activity?.script, undefined);
+	assert.equal(items[3]?.activity?.command?.body, "demo password=〔内容已遮盖〕 --verbose");
+
+	// 搜索仍能命中预览外的安全文字，只有完整详情携带脱敏的脚本与命令原文
+	assert.doesNotMatch(JSON.stringify(items), /end-marker|scriptRaw|commandRaw/);
+	assert.equal((await current.page("end-marker", 0, 10)).items[0]?.id, "id0");
+	assert.equal(current.detail("id0", false, true)?.entity.scriptRaw, undefined);
+	assert.equal(current.detail("id0", false)?.entity.scriptRaw, script.replace("hidden_script", "〔内容已遮盖〕"));
+	assert.equal(current.detail("id2", false)?.entity.scriptRaw, undefined);
+	assert.equal(current.detail("id3", false)?.entity.commandRaw, command.replace("hidden_command", "〔内容已遮盖〕"));
+	assert.doesNotMatch(readFileSync(path).toString("utf8"), /hidden_/);
+});
+
+test("固定脚本与独立执行记录只共享标题用途，各自保留原文和活动身份", async t => {
+	let db: IndexStore;
+	t.after(() => db?.close());
+	const path = join(directory(t), "script.sqlite");
+	const trace = emptyTrace();
+	const script = 'text(await tools.exec_command({cmd:"git status"}))';
+	const command = "git status";
+	trace.entities = [
+		{ ...event(0), kind: "tool", title: "exec", attributes: { input: script } },
+		{ ...event(1), kind: "tool", title: "执行命令", attributes: { command } },
+	];
+	publish(path, trace, undefined, undefined, id => id === "id0"
+		? { action: { kind: "tool.call", nativeName: "exec", script: { raw: script, language: "javascript" } } }
+		: { action: { kind: "command.run", command: { raw: command } } });
+	db = new IndexStore(path);
+
+	// 解析脚本不能派生出另一条执行活动，也不能让脚本详情指向命令正文
+	const { items, total } = await db.page("", 0, 10);
+	assert.equal(total, 2);
+	assert.equal(items[0]?.activity?.script?.steps?.[0]?.action.kind, "gitStatus");
+	assert.deepEqual(items[0]?.activity?.script?.steps, items[1]?.activity?.command?.steps);
+	assert.equal(items[0]?.activity?.script?.preview, script);
+	assert.equal(items[0]?.activity?.command, undefined);
+	assert.equal(db.detail("id0", false)?.entity.scriptRaw, script);
+	assert.equal(db.detail("id0", false)?.entity.commandRaw, undefined);
+	assert.equal(db.detail("id1", false)?.entity.commandRaw, command);
+	assert.equal(db.detail("id1", false)?.entity.scriptRaw, undefined);
+});
+
 test("长工具预览先遮盖再压缩，中文名称、原始类型与完整查询可独立匹配", async t => {
 	let db: IndexStore;
 	t.after(() => db?.close());

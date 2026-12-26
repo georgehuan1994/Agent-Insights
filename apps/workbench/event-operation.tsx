@@ -27,14 +27,14 @@ interface IOperationProps extends IReadingOperation {
 	/** 是否显示请求和回执的原始时刻 */
 	open: boolean;
 
-	/** 是否就地展示命令全文 */
+	/** 是否就地展示命令或脚本全文 */
 	expanded: boolean;
 
 	/** 切换两端的原始记录 */
 	toggle: () => void;
 
-	/** 仅切换命令全文 */
-	toggleCommand: () => void;
+	/** 仅切换命令或脚本正文 */
+	onToggle: () => void;
 
 	/** 以原始活动标识同步详情和时间轴 */
 	choose: (id: string) => void;
@@ -44,7 +44,7 @@ interface IOperationProps extends IReadingOperation {
  * 对齐开始时间、操作对象、回执摘要和耗时，异常原因跨列显示
  * @param props 当前活动与原始记录的选择和展开操作
  */
-export function EventOperation({ row, result, members, chat, selected, matches, open, expanded, toggle, toggleCommand, choose }: IOperationProps) {
+export function EventOperation({ row, result, members, chat, selected, matches, open, expanded, toggle, onToggle, choose }: IOperationProps) {
 	const fact = useApp(s => s.at.fact);
 	const item = { row, result, members };
 	const primary = primaryPoint(row);
@@ -97,7 +97,7 @@ export function EventOperation({ row, result, members, chat, selected, matches, 
 			status && <div className="operation-status">{status}</div>}
 		{length !== undefined && <span className="mono" data-column="duration">{duration(length)}</span>}
 		{hasEventBody(row) && <div className="event-body">
-			<ActivityBody row={row} match={match} expanded={expanded} onToggle={toggleCommand}/>
+			<ActivityBody row={row} match={match} expanded={expanded} onToggle={onToggle}/>
 		</div>}
 		{reason && <div className="event-reason">{reason}</div>}
 		{!!failures.size && <div className="event-reason">{tr("web.failedAttemptCount", "失败尝试 · {count}", "Failed attempts · {count}", { count: failures.size })}</div>}

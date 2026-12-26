@@ -83,6 +83,147 @@ test("对话合并逆序回执，按原始 ID 跳转并按需展开辅助记录�
 	assert.deepEqual(errors, []);
 });
 
+test("Codex 命令和脚本分别显示用途，正文预览两行，选中时展开并保留手动选择", { timeout: 45_000 }, async t => {
+	const { url, root } = await managedServer(t);
+	const folder = join(root, "codex", "sessions", "2026", "01", "02");
+	const thread = "019b6000-1111-7000-8000-000000000021";
+
+	// 解释器路径本身已超过列表预览上限，必须先提取脚本才能看见实际命令
+	const executable = "C:\\Program Files\\WindowsApps\\" + "DemoRuntime_1.0.0_x64\\".repeat(10) + "pwsh.exe";
+	const command = [executable, "-NoProfile", "-Command", [
+		"Get-ChildItem -Path .\\src -Recurse |",
+		"  Where-Object Extension -eq '.ts' |",
+		"  Sort-Object LastWriteTime -Descending |",
+		"  Select-Object -First 10 FullName"
+	].join("\n")];
+
+	// exec 的末行在预览之外，执行项也有独立标识，不应合并为同一条活动
+	const input = [
+		"const matches = ALL_TOOLS.filter(t =>",
+		'  t.name.endsWith("read_thread") ||',
+		'  t.name.endsWith("set_thread_title")',
+		")",
+		'const note = "' + "long-script-".repeat(14) + '"',
+		"text(matches)"
+	].join("\n");
+
+	// 这段单行脚本短于摘要上限，窄栏恰好折为三行，加宽后只占两行
+	const single = 'text("' + "preview ".repeat(16) + '")';
+
+	// 脚本中的命令和相邻的实际执行没有关联键，故意使用两个不同的 Git 操作以区分各自的用途
+	const submitted = 'text(await tools.exec_command({cmd:"git status"}))';
+	const observed = ["pwsh", "-Command", "git remote -v"];
+	const rows = [
+		{ type: "session_meta", payload: { id: thread, cwd: "D:\\demo" } },
+		{ type: "event_msg", payload: { type: "task_started", turn_id: "main" } },
+		{ type: "response_item", payload: { type: "message", role: "user", content: "检查工具和源文件" } },
+		{ type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id: "wrap", input } },
+		{ type: "event_msg", payload: { type: "item_completed", turn_id: "main", item: {
+			type: "CommandExecution", id: "list", command, status: "completed", exit_code: 0
+		} } },
+		{ type: "response_item", payload: { type: "custom_tool_call_output", call_id: "wrap", output: "完成" } },
+		{ type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id: "single", input: single } },
+		{ type: "response_item", payload: { type: "custom_tool_call", name: "exec", call_id: "status", input: submitted } },
+		{ type: "event_msg", payload: { type: "item_completed", turn_id: "main", item: {
+			type: "CommandExecution", id: "remote", command: observed, status: "completed", exit_code: 0
+		} } },
+		{ type: "response_item", payload: { type: "custom_tool_call_output", call_id: "status", output: "完成" } },
+		{ type: "event_msg", payload: { type: "task_complete", turn_id: "main" } }
+	];
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(folder, "rollout-2026-01-02T03-04-05-" + thread + ".jsonl"), rows.map((row, ordinal) => JSON.stringify({ ordinal, ...row })).join("\n") + "\n");
+	const browser = await launchBrowser(t);
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1060, height: 1100 } });
+	page.setDefaultTimeout(8000);
+	await page.request.get(url + "api/catalog?refresh=1", { headers: { "x-agent-insights": "1" } });
+	await page.goto(url);
+	const list = page.locator("#events");
+	await list.locator(".process-toggle").last().click();
+	const bodies = list.locator(".command-body");
+	const script = bodies.filter({ hasText: "const matches" });
+	const shell = bodies.filter({ hasText: "Get-ChildItem" });
+	const wrapped = bodies.filter({ hasText: single });
+
+	// 窄栏按实际显示行数截断，保留脚本缩进，不能靠压成一行或横向溢出隐藏正文
+	await shell.waitFor();
+	await script.waitFor();
+	await wrapped.getByRole("button", { name: "展开脚本" }).waitFor();
+	assert.doesNotMatch(await shell.innerText(), /pwsh\.exe/);
+	assert.ok((await script.locator("code").textContent())?.startsWith(input.split("\n").slice(0, 2).join("\n")));
+	assert.deepEqual(await shell.or(script).or(wrapped).locator("code").evaluateAll(nodes => nodes.map(node =>
+		node.clientHeight === 2 * parseFloat(getComputedStyle(node).lineHeight) && node.scrollWidth <= node.clientWidth + 1)), [true, true, true]);
+
+	// 仅因自然折行产生的第三行也要能手动展开，不应改变选中项
+	const link = page.url();
+	await wrapped.getByRole("button", { name: "展开脚本" }).click();
+	assert.ok(await wrapped.locator("code").evaluate(node => node.clientHeight === 3 * parseFloat(getComputedStyle(node).lineHeight)));
+	assert.equal(page.url(), link);
+	await wrapped.getByRole("button", { name: "收起脚本" }).click();
+
+	// 手动收起当前选中项后，改变面板宽度不应使其重新展开，切走再用方向键选回才自动展开
+	await shell.locator("code").click();
+	await shell.locator("code").filter({ hasText: "pwsh.exe" }).waitFor();
+	assert.equal(await shell.locator("code").textContent(), command.join(" "));
+	await shell.getByRole("button", { name: "收起命令" }).click();
+	await page.setViewportSize({ width: 1720, height: 1100 });
+	await wrapped.getByRole("button", { name: "展开脚本" }).waitFor({ state: "detached" });
+	assert.ok(await wrapped.locator("code").evaluate(node => node.clientHeight === 2 * parseFloat(getComputedStyle(node).lineHeight)));
+	await shell.getByRole("button", { name: "展开命令" }).waitFor();
+	await script.locator("code").click();
+	await script.locator("code").filter({ hasText: "text(matches)" }).waitFor();
+	assert.equal(await script.locator("code").textContent(), input);
+	await list.press("ArrowDown");
+	await shell.locator("code").filter({ hasText: "pwsh.exe" }).waitFor();
+
+	// 键盘选择未显式传入主事实，点击同一标题补齐标识时仍应尊重本次手动收起
+	const selected = list.locator('.operation-main[aria-current="true"]');
+	await shell.getByRole("button", { name: "收起命令" }).click();
+	await selected.locator(".operation-title").click();
+	await shell.getByRole("button", { name: "展开命令" }).waitFor();
+	await list.press("ArrowUp");
+	await script.getByRole("button", { name: "收起脚本" }).waitFor();
+	await list.press("ArrowDown");
+	await shell.locator("code").filter({ hasText: "pwsh.exe" }).waitFor();
+
+	// 上一项已自动收起，单独点击其展开按钮不改选，再切到提问时仅保留手动展开的脚本
+	await script.getByRole("button", { name: "展开脚本" }).click();
+	await script.locator("code").filter({ hasText: "text(matches)" }).waitFor();
+	await selected.filter({ hasText: "pwsh.exe" }).waitFor();
+	await list.locator(".message.user").click();
+	await shell.getByRole("button", { name: "展开命令" }).waitFor();
+	assert.equal(await script.locator("code").textContent(), input);
+
+	// 脚本用途来自明确的字符串参数，独立的执行项仍按自己的原生命令翻译和展开
+	const call = list.locator(".operation-main").filter({ hasText: submitted });
+	const run = list.locator(".operation-main").filter({ hasText: "git remote -v" });
+	assert.equal(await call.locator(".activity-title").textContent(), "执行脚本 · 查看工作区和暂存区状态");
+	assert.equal(await run.locator(".activity-title").textContent(), "查看远程仓库地址");
+	await call.locator(".operation-title").click();
+	assert.equal(await selected.locator("code").textContent(), submitted);
+	await run.locator(".operation-title").click();
+	await selected.locator("code").filter({ hasText: "pwsh" }).waitFor();
+	assert.equal(await selected.locator("code").textContent(), observed.join(" "));
+
+	// 各模式交替选择调用和执行，平铺执行只列实际尝试，不额外生成脚本执行行
+	await page.getByRole("tab", { name: "事件", exact: true }).click();
+	for (const [mode, button, body, original] of [
+		["operations", "操作清单", script, input],
+		["sequence", "逐条时序", shell, command.join(" ")],
+		["tree", "切换到层级视图", script, input],
+		["execution", "平铺执行", shell, command.join(" ")]
+	] as const) {
+		if (mode !== "operations") await page.getByRole("button", { name: button, exact: true }).click();
+		await page.locator('.grid-wrap[data-mode="' + mode + '"]').waitFor();
+		await body.locator("code").click();
+		const code = list.locator('.event[aria-selected="true"] .command-body[data-expanded="true"] code');
+		await code.filter({ hasText: original }).waitFor();
+		assert.equal(await code.textContent(), original);
+	}
+	assert.equal(await script.count(), 0);
+	assert.equal(await bodies.filter({ hasText: submitted }).count(), 0);
+	assert.equal(await bodies.count(), 2);
+});
+
 test("正文和命令只遮盖凭据值，展开、复制、证据和搜索保留上下文", { timeout: 35_000 }, async t => {
 	const { url, root } = await managedServer(t);
 	const project = join(root, "claude", "projects", "D--demo");
