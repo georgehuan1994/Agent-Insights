@@ -9,8 +9,8 @@ export const pagesMode = typeof __PAGES__ !== "undefined" && __PAGES__;
 export const previewRevision = pagesMode ? __PAGES_REV__ : "";
 const params = pagesMode ? new URLSearchParams(location.search) : undefined;
 
-// 站点链接只接受内置语言，旧链接或未知语言沿用工作台自身的选择
-const language = params?.get("lang");
+// 显式语言参数优先于中文静态分享页，普通入口沿用工作台自身的选择
+const language = params?.get("lang") ?? (pagesMode && location.pathname.endsWith("/zh-CN.html") ? "zh-CN" : undefined);
 export const requestedLanguage = language === "en" || language === "zh-CN" ? language : undefined;
 
 /**

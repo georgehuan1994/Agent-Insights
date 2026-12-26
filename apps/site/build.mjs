@@ -7,6 +7,7 @@ import { Marked, Renderer } from "marked";
 import { highlightTokens } from "../workbench/inspector-code.tsx";
 import { buildWorkbench } from "../../scripts/workbench.mjs";
 import { exportDemo } from "../../scripts/export-demo.ts";
+import { entry, metadata, published, sitemap } from "./metadata.mjs";
 import { readTrace } from "./trace.mjs";
 import { renderTrace } from "./timeline.mjs";
 
@@ -15,7 +16,6 @@ const site = join(source, "dist");
 const demo = join(site, "demo");
 const data = join(demo, "data");
 const repository = "https://github.com/georgehuan1994/Agent-Insights";
-const published = "https://georgehuan1994.github.io/Agent-Insights/";
 const fromWorkbench = createRequire(new URL("../workbench/package.json", import.meta.url));
 const { renderToStaticMarkup } = fromWorkbench("react-dom/server");
 
@@ -133,9 +133,7 @@ function guide(content, preview, lang, t) {
 			if (!anchor) throw new Error("找不到指南中的章节 " + href);
 			href = "#" + anchor;
 		} else if (href.startsWith(published + "demo/")) {
-			const query = new URL(href).searchParams;
-			query.set("lang", lang);
-			href = "../demo/?" + query;
+			href = "../demo/" + entry(lang, new URL(href).searchParams);
 		} else if (href.endsWith(".md") || href.includes(".md#")) {
 			// README 中的文档链接从仓库根目录出发，指南正文则以 docs 目录为起点
 			href = repository + "/blob/main/docs/" + href.replace(/^docs\//, "");
@@ -158,7 +156,7 @@ function guide(content, preview, lang, t) {
 		return `<figure id="${scene}">
 			<figcaption><span>${t("Try it", "动手试试")}</span>${title}</figcaption>
 			<iframe loading="lazy" src="../demo/?embed=${scene}&amp;lang=${lang}" title="${title}"></iframe>
-			<noscript><a href="../demo/?scene=${scene}&amp;lang=${lang}">${link.text}</a></noscript>
+			<noscript><a href="../demo/${entry(lang, { scene }).replaceAll("&", "&amp;")}">${link.text}</a></noscript>
 		</figure>`;
 	};
 	const article = new Marked({ renderer }).parse(content[lang]);
@@ -166,7 +164,7 @@ function guide(content, preview, lang, t) {
 
 	return `<main class="guide wrap" id="main">
 		<aside><details open><summary>${t("On this page", "本页目录")}</summary><nav aria-label="${t("Chapters", "章节")}">${toc.join("")}</nav></details>
-			<a class="run" href="../demo/?lang=${lang}">${t("Try the demo", "在线试用")} <span>↗</span></a></aside>
+			<a class="run" href="../demo/${entry(lang)}">${t("Try the demo", "在线试用")} <span>↗</span></a></aside>
 		<article><div class="kicker">${t("Documentation", "使用文档")}　/　${preview}</div>
 			<h1>${t("Agent Insights user guide", "Agent Insights 使用指南")}</h1>
 			<nav class="practice" aria-label="${t("Interactive exercises", "交互练习")}">
@@ -186,7 +184,7 @@ function guide(content, preview, lang, t) {
  */
 function home(trace, lang, t) {
 	const labels = {
-		lang, timeline: renderTrace(trace, lang, t),
+		entry: entry(lang), timeline: renderTrace(trace, lang, t),
 		heading: t("Coding agent timelines", "编程助手的执行时间线"),
 		description: t("Follow local Codex, Claude Code, and GitHub Copilot conversations. See which files the agent read, what it ran, and what changed.", "在本机复盘 Codex、Claude Code 和 GitHub Copilot 的对话，查看助手读了哪些文件、运行了哪些命令、改了哪些代码。"),
 		demo: t("Open demo", "打开在线演示"), examples: t("12 sample sessions, no install", "12 段示例会话，无需安装"),
@@ -217,78 +215,87 @@ function layout(docs, version, content, lang) {
 	const t = (english, chinese) => lang === "en" ? english : chinese;
 	const other = t("zh-CN", "en");
 	const preview = version === "local" ? t("Local preview", "本地预览") : t("Preview of main", "main 预览") + " · " + version;
-	const title = docs ? t("User guide · Agent Insights", "使用指南 · Agent Insights") :
-		t("Agent Insights · Coding agent timelines", "Agent Insights · 编程助手的执行时间线");
-	const description = t("Explore Codex, Claude Code, and GitHub Copilot sessions. Inspect tool calls, subagents, code changes, and tests in your browser.",
-		"在浏览器中复盘 Codex、Claude Code 和 GitHub Copilot 的会话，查看工具调用、子代理、代码改动与测试结果。");
 	const body = docs ? guide(content, preview, lang, t) : home(content, lang, t);
 	const install = t("Install", "本机安装");
 	const html = `<a class="skip" href="#main">${t("Skip to content", "跳至正文")}</a>
 <header><nav class="wrap" aria-label="${t("Main", "主导航")}">
-	<a class="brand" href="${root}?lang=${lang}"><img src="${root}mark.svg" width="32" height="32" alt="">Agent Insights</a>
-	<a class="doc-link" href="${root}docs/?lang=${lang}"${docs ? ' aria-current="page"' : ""}>${t("User guide", "使用指南")}</a>
+	<a class="brand" href="${root}${entry(lang)}"><img src="${root}mark.svg" width="32" height="32" alt="">Agent Insights</a>
+	<a class="doc-link" href="${root}docs/${entry(lang)}"${docs ? ' aria-current="page"' : ""}>${t("User guide", "使用指南")}</a>
 	<a class="github" href="${repository}" aria-label="${t("GitHub repository", "GitHub 仓库")}">
 		<svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true"><path d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.25.8-.56v-2.2c-3.25.7-3.94-1.39-3.94-1.39-.52-1.36-1.3-1.72-1.3-1.72-1.06-.73.09-.72.09-.72 1.17.08 1.8 1.2 1.8 1.2 1.05 1.8 2.75 1.28 3.42.98.11-.76.41-1.28.74-1.57-2.6-.3-5.34-1.3-5.34-5.8 0-1.29.47-2.34 1.22-3.16-.12-.3-.53-1.5.12-3.12 0 0 .99-.32 3.23 1.2a11.3 11.3 0 0 1 5.88 0c2.24-1.52 3.22-1.2 3.22-1.2.65 1.62.24 2.82.12 3.12.76.82 1.22 1.87 1.22 3.16 0 4.51-2.75 5.5-5.36 5.8.42.36.79 1.08.79 2.18v3.24c0 .32.21.67.81.56A11.7 11.7 0 0 0 12 .6Z"/></svg><span>GitHub</span>
 	</a>
-	<a class="language" href="?lang=${other}" lang="${other}" hreflang="${other}" aria-label="${t("切换为简体中文", "Switch to English")}">
+	<a class="language" href="./${entry(other)}" lang="${other}" hreflang="${other}" aria-label="${t("切换为简体中文", "Switch to English")}">
 		<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
 			<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/>
 		</svg>${t("简体中文", "English")}
 	</a>
-	${docs ? `<a class="launch" href="../demo/?lang=${lang}">${t("Try demo", "在线试用")} <span>↗</span></a>` :
+	${docs ? `<a class="launch" href="../demo/${entry(lang)}">${t("Try demo", "在线试用")} <span>↗</span></a>` :
 		`<a class="install" href="#install">${install} ↓</a>`}
 </nav></header>
 ${body}
 <footer class="wrap"><span>Agent Insights　/　${preview}</span>
 	<a href="${repository}/blob/main/LICENSE">${t("MIT license", "MIT 许可")}</a>
-	<a href="${root}docs/?lang=${lang}#local-sessions">${install}</a>
+	<a href="${root}docs/${entry(lang)}#local-sessions">${install}</a>
 	<a href="${repository}/issues">${t("Report an issue", "反馈问题")} ↗</a>
 </footer>`;
-	return { title, description, html };
+	return html;
 }
 
 /**
- * 默认输出英文页面，中文保存在惰性模板内，首次排版前只挂载读者选择的语言
+ * 两个静态入口各自带有完整正文，旧链接指定的语言和已保存的偏好在首次排版前生效
  * @param docs 是否生成使用指南
  * @param version 预览版本标识
  * @param content 已校对的双语正文或时间轴
+ * @param lang 静态入口的语言
  */
-function page(docs, version, content) {
+function page(docs, version, content, lang) {
 	const root = docs ? "../" : "./";
-	const en = layout(docs, version, content, "en");
-	const zh = layout(docs, version, content, "zh-CN");
+	const other = lang === "en" ? "zh-CN" : "en";
 	return `<!doctype html>
-<html lang="en">
+<html lang="${lang}">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<meta name="description" content="${en.description}">
-	<title>${en.title}</title>
+	${metadata(docs ? "docs/" : "", lang)}
 	<link rel="icon" href="${root}mark.svg">
 	<link rel="stylesheet" href="${root}site.css">
 	<script type="module" src="${root}site.js"></script>
 </head>
 <body class="${docs ? "manual" : "home"}">
-${en.html}
-<template id="zh-CN" data-title="${zh.title}" data-description="${zh.description}">${zh.html}</template>
+${layout(docs, version, content, lang)}
+<template id="translation">${layout(docs, version, content, other)}</template>
 <script>
-	// 链接指定的语言优先，禁用存储时也可通过链接切换
+	// 显式参数优先于中文静态入口，默认入口兼容浏览器记住的语言
 	const requested = new URLSearchParams(location.search).get("lang");
-	let language = requested === "zh-CN" ? "zh-CN" : "en";
+	let language = requested === "en" || requested === "zh-CN" ? requested : document.documentElement.lang;
 	try {
 		const key = "agent-insights.site.language";
-		if (requested === "en" || requested === "zh-CN") localStorage.setItem(key, language);
+		if (requested === "en" || language === "zh-CN") localStorage.setItem(key, language);
 		else if (localStorage.getItem(key) === "zh-CN") language = "zh-CN";
 	} catch {}
-	const chinese = document.getElementById("zh-CN");
-	if (language === "zh-CN") {
+	const translation = document.getElementById("translation");
+	if (language !== document.documentElement.lang) {
 		document.documentElement.lang = language;
-		document.title = chinese.dataset.title;
-		document.querySelector('meta[name="description"]').content = chinese.dataset.description;
-		document.body.replaceChildren(chinese.content);
-	} else chinese.remove();
+		document.body.replaceChildren(translation.content);
+	} else translation.remove();
 </script>
 </body></html>\n`;
+}
+
+/** 只处理 Pages 的工作台入口，两个语言版本共用 Vite 产物与公开会话库 */
+function writeDemoPages() {
+	const html = read(join(demo, "index.html"));
+	const title = "<title>Agent Insights</title>";
+	if (!html.includes(title)) throw new Error("找不到在线演示的页面标题");
+	for (const lang of ["en", "zh-CN"]) {
+		const en = lang === "en";
+		const message = en ? "Enable JavaScript to explore 12 simulated coding agent sessions." : "启用 JavaScript 即可体验 12 段模拟的编程助手会话。";
+		const guide = en ? "../docs/" : "../docs/zh-CN.html";
+		const fallback = `<noscript><h1>Agent Insights</h1><p>${message}</p><a href="${guide}">${en ? "User guide" : "使用指南"}</a></noscript>`;
+		const page = html.replace('<html lang="zh-CN">', `<html lang="${lang}">`)
+			.replace(title, metadata("demo/", lang)).replace("<body>", "<body>" + fallback);
+		writeFileSync(join(demo, en ? "index.html" : "zh-CN.html"), page);
+	}
 }
 
 /**
@@ -297,8 +304,15 @@ ${en.html}
  */
 export function writePages(version) {
 	mkdirSync(join(site, "docs"), { recursive: true });
-	writeFileSync(join(site, "index.html"), page(false, version, readTrace(data)));
-	writeFileSync(join(site, "docs/index.html"), page(true, version, readGuide()));
+	const trace = readTrace(data);
+	const guide = readGuide();
+	for (const lang of ["en", "zh-CN"]) {
+		const file = lang === "en" ? "index.html" : "zh-CN.html";
+		writeFileSync(join(site, file), page(false, version, trace, lang));
+		writeFileSync(join(site, "docs", file), page(true, version, guide, lang));
+	}
+	writeFileSync(join(site, "sitemap.xml"), sitemap());
+	cpSync("screenshots/social-preview.png", join(site, "social-preview.png"));
 	for (const name of ["site.css", "mark.svg"]) cpSync(join(source, name), join(site, name));
 	cpSync(join(source, "site.mjs"), join(site, "site.js"));
 }
@@ -307,6 +321,7 @@ if (import.meta.main) {
 	// 复用 CLI 构建的时间轴子页面，单独保留浏览器运行库的第三方许可
 	const version = revision();
 	await buildWorkbench(demo, version);
+	writeDemoPages();
 	cpSync("dist/web/flame", join(demo, "flame"), { recursive: true });
 	const sqlite = dirname(fromWorkbench.resolve("@sqlite.org/sqlite-wasm/package.json"));
 	cpSync(join(sqlite, "LICENSE.md"), join(demo, "SQLITE-WASM-LICENSE.md"));
