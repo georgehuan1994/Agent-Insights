@@ -31,11 +31,11 @@ Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe 
 
 <a name="快速开始"></a>
 
-## 快速开始 · Quick start
+## 快速开始
 
 <a name="体验演示会话"></a>
 
-### 在线演示 · Live demo
+### 在线演示
 
 [打开在线演示](https://georgehuan1994.github.io/Agent-Insights/demo/?lang=zh-CN)，无需安装即可浏览 **12 段合成的游戏开发会话**。演示基于 `main` 分支，不读取你的日志。
 
@@ -46,7 +46,7 @@ Agent Insights 在本机将 **Codex、Claude Code、GitHub Copilot 和 Universe 
 <a name="查看自己的会话"></a>
 <a name="本地安装"></a>
 
-### 本地安装 · Local installation
+### 本地安装
 
 本地运行需要 [Node.js](https://nodejs.org/zh-cn/download) 22.23.2 或更高版本及 npm，支持 Windows、macOS 和 Linux。
 
@@ -63,7 +63,7 @@ ainsights
 
 <a name="本地开发"></a>
 
-### 本地开发 · Local development
+### 本地开发
 
 准备好 Git、Node.js 22.23.2 或更高版本和 [pnpm](https://pnpm.io/zh/installation)，然后克隆仓库并安装依赖。
 
@@ -79,7 +79,7 @@ pnpm install --frozen-lockfile
 
 <a name="复盘一次任务"></a>
 
-## 复盘一次任务 · Review a task
+## 复盘一次任务
 
 | 复盘问题 | 查看方法 |
 | --- | --- |
@@ -94,7 +94,7 @@ pnpm install --frozen-lockfile
 
 <a name="数据来源"></a>
 
-## 数据来源 · Session sources
+## 数据来源
 
 四个预装插件以只读方式访问服务主机上的会话记录。GitHub Copilot 的 CLI / SDK 和 VS Code 本地聊天可分别配置。
 
@@ -112,7 +112,7 @@ pnpm install --frozen-lockfile
 
 <a name="个人部署与维护"></a>
 
-## 个人部署与维护 · Self-hosting and maintenance
+## 个人部署与维护
 
 运行 `ainsights serve` 启动个人服务器。默认只监听 `127.0.0.1`，不打开浏览器。
 
@@ -124,7 +124,7 @@ pnpm install --frozen-lockfile
 
 <a name="开发与贡献"></a>
 
-## 开发与贡献 · Development and contributing
+## 开发与贡献
 
 欢迎提交 PR 修复问题、改进功能或完善文档。提交前请阅读[贡献指南](CONTRIBUTING.md)。
 
@@ -142,6 +142,6 @@ node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-ag
 
 <a name="许可证"></a>
 
-## 许可证 · License
+## 许可证
 
 Agent Insights 采用 [MIT 许可证](LICENSE)。随附的第三方组件和图标保留各自的许可证与版权声明。
