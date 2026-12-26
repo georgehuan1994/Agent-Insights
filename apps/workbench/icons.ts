@@ -3,6 +3,7 @@ import { createElement, type ReactElement } from "react";
 import type { Icon, IconProps, IconWeight } from "@phosphor-icons/react";
 import type { IEntity } from "@agent-insights/sdk";
 import { StackIcon } from "@phosphor-icons/react/Stack";
+import { ArrowsInLineVerticalIcon } from "@phosphor-icons/react/ArrowsInLineVertical";
 import { ChatCircleDotsIcon } from "@phosphor-icons/react/ChatCircleDots";
 import { CubeIcon } from "@phosphor-icons/react/Cube";
 import { RobotIcon } from "@phosphor-icons/react/Robot";
@@ -91,6 +92,7 @@ export const bookmarkIcon = symbol(BookmarkIcon);
 /** 轨道和检查器共用类别名称，权限只表示活动类型，授权结果由状态列说明 */
 export const groups: Record<string, [TKey, ReactElement]> = {
 	turn: ["turn", symbol(StackIcon)],
+	compaction: ["tokenCompaction", symbol(ArrowsInLineVerticalIcon, "bold")],
 	message: ["message", symbol(ChatCircleDotsIcon)],
 	model: ["model", symbol(CubeIcon)],
 	agent: ["agent", symbol(RobotIcon)],

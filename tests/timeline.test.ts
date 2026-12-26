@@ -50,8 +50,10 @@ function endpoint(fact: string, role: IRowEndpoint["role"], ms?: number, extra: 
 		at: ms === undefined ? undefined : { clock: "unix", ms }, ...extra };
 }
 
-test("TAA 演示从插件索引还原两条指令、混合输出、并行文件操作和三次真实子调用", async t => {
+test("TAA 长会话保留前史和压缩区间，关键片段还原两条指令、混合输出和三次子调用", async t => {
 	const { writeClaude } = await import(new URL("../examples/demo/claude.mjs", import.meta.url).href);
+	const { withDemoTiming } = await import(new URL("../examples/demo/claude-timing.mjs", import.meta.url).href);
+	const demo = withDemoTiming(claude);
 	const dir = mkdtempSync(join(tmpdir(), "insights-timeline-"));
 	let store: IndexStore | undefined;
 	t.after(() => {
@@ -59,13 +61,13 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 		rmSync(dir, { recursive: true, force: true });
 	});
 	writeClaude(dir);
-	const { sessions } = await readPluginV2(claude, dir);
+	const { sessions } = await readPluginV2(demo, dir);
 	const entry = sessions.find(item => "raw" in item.label && item.label.raw.includes("TAA 拖影"))?.entries[0];
 	assert.ok(entry);
-	const { trace } = await readPluginV2(claude, dir, { entryId: entry.id });
+	const { trace } = await readPluginV2(demo, dir, { entryId: entry.id });
 	assert.ok(trace);
 	const file = join(dir, "trace.sqlite");
-	publishV2(file, "test", claude, trace, []);
+	publishV2(file, "test", demo, trace, []);
 	store = new IndexStore(file);
 	const rows = (await store.page("", 0, trace.entities.length)).items;
 	const info = store.summary();
@@ -77,21 +79,25 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 
 	// 轮次结束标记决定输入区间，子代理派发输入单独保留在消息轨
 	const prompts = result.find(track => track.visual === "prompt")!.entries;
-	assert.deepEqual(prompts.map(e => [e.start - zero, e.end - zero]), [[0, 27097], [34597, 59425]]);
-	assert.match(prompts[0]!.label!, /先查原因，别改代码/);
+	assert.equal(prompts.length, 5);
+	const excerpt = prompts.at(-2)!.start;
+	assert.equal(prompts[0]!.start, zero);
+	assert.ok(prompts[2]!.end < excerpt);
+	assert.match(prompts.at(-2)!.label!, /先查原因，别改代码/);
+	assert.deepEqual(prompts.slice(-2).map(e => [e.start - excerpt, e.end - excerpt]), [[0, 38547], [46047, 83455]]);
 	const messages = result.find(track => track.key === "message")!.entries;
 	assert.deepEqual(messages.filter(e => e.role === "user").map(e => e.id), prompts.map(e => e.id));
 	assert.equal(messages.filter(e => !e.role).length, 2);
 
 	// 主线的 Read 与 CaptureProbe 发生在派发期间，子代理的同名调用只能出现在所属父条内
 	const agent = result.find(track => track.visual === "agent")!.entries;
-	assert.deepEqual(agent.map(e => [e.label, e.end - e.start]), [["Explore", 10598]]);
-	assert.deepEqual(agent[0]!.children!.map(e => [e.label, e.start - zero]), [["Grep", 11695], ["Read", 14545], ["Read", 16680]]);
-	const files = result.find(track => track.visual === "file")!.entries;
+	assert.deepEqual(agent.map(e => [e.label, e.end - e.start]), [["Explore", 17398]]);
+	assert.deepEqual(agent[0]!.children!.map(e => [e.label, e.start - excerpt]), [["Grep", 17095], ["Read", 21995], ["Read", 26180]]);
+	const files = result.find(track => track.visual === "file")!.entries.filter(e => e.start >= excerpt);
 	assert.deepEqual(files.map(e => e.label), ["Grep", "Read", "Read", "Edit"]);
 	assert.ok(files.every(e => e.result && axis.targets.get(e.result.id)?.endpoint?.respondsTo === axis.targets.get(e.id)?.endpoint?.canonical &&
 		e.result.start === e.end));
-	const commands = result.find(track => track.visual === "command")!.entries;
+	const commands = result.find(track => track.visual === "command")!.entries.filter(e => e.start >= excerpt);
 	assert.deepEqual(commands.map(e => e.label), ["CaptureProbe", "python3", "ctest", "ctest", "git diff"]);
 	assert.deepEqual(commands.filter(e => e.label === "ctest").map(e => e.outcome), ["failed", "success"]);
 	assert.equal(result.find(track => track.key === "ext.agents")?.title, "子代理日志");
@@ -105,21 +111,44 @@ test("TAA 演示从插件索引还原两条指令、混合输出、并行文件�
 	const tokens = result.find(track => track.visual === "output")!;
 	assert.equal(tokens.title, "输出 Token");
 	const output = tokens.entries;
-	assert.equal(output.length, 14);
-	assert.equal(files.at(-1)!.start - zero, 42967);
-	assert.equal(output.find(e => e.start === files.at(-1)!.start)?.value, 383);
+	assert.equal(output.filter(e => e.start >= excerpt).length, 14);
+	assert.equal(files.at(-1)!.start - excerpt, 65047);
+	assert.equal(output.find(e => e.start === files.at(-1)!.start)?.value, 290);
 	const { result: groups } = buckets(output, axis.full, 10000);
-	assert.deepEqual(groups.map(g => [g.main, g.child]), [[462, 0], [0, 230], [249, 44], [115, 0], [496, 0], [133, 0]]);
-	assert.equal(groups.reduce((sum, g) => sum + g.main + g.child, 0), 1729);
+	const generated = info.measurements.filter(m => m.metric === "tokens.output").reduce((sum, m) => sum + m.value, 0);
+	assert.equal(groups.reduce((sum, g) => sum + g.main + g.child, 0), generated);
+	assert.equal(groups.reduce((sum, g) => sum + g.child, 0), 289);
 
 	// Claude 已把缓存读写计入输入，同一响应在两轨保留相同的活动、时刻与代理归属
 	const input = result.find(track => track.visual === "input")!;
 	assert.equal(input.title, "输入 Token");
 	assert.deepEqual(input.entries.map(e => [e.id, e.start, e.child]), output.map(e => [e.id, e.start, e.child]));
 	assert.equal(input.entries[0]!.cached, 0);
-	assert.equal(input.entries[0]!.created, 4120);
+	assert.ok(input.entries[0]!.created! > 0);
 	const reported = info.measurements.filter(m => m.metric === "tokens.input").reduce((sum, m) => sum + m.value, 0);
 	assert.equal(buckets(input.entries, axis.full, 10000).result.reduce((sum, g) => sum + g.main + g.child, 0), reported);
+
+	// 仅取节选仍继承已有占用和累计消耗，抓帧输出大于偏移量短回执，子代理单独计量
+	const main = input.entries.filter(e => !e.child && e.start >= excerpt).map(e => e.value!);
+	assert.equal(main.length, 10);
+	assert.ok(main[3]! - main[2]! > 10000 && main[4]! - main[3]! < 300);
+	assert.ok(main[8]! > main[7]! && main[9]! > main[8]!);
+	const children = input.entries.filter(e => e.child).map(e => e.value!);
+	assert.equal(children.length, 4);
+	assert.ok(children.every((value, i) => value < main[0]! && (!i || value > children[i - 1]!)));
+	const series = store.timeline({ tokenView: "series", start: excerpt, end: axis.full[1], tokensOnly: true }, 1000).tokens!;
+	assert.ok(series.contexts[0]!.at < excerpt);
+	assert.equal(series.base.total, [...input.entries, ...output].filter(e => e.start < excerpt).reduce((sum, e) => sum + e.value!, 0));
+	assert.equal(series.compactions.length, 1);
+	const mark = series.compactions[0]!;
+	assert.ok(commands[2]!.end < mark.start && mark.end < files.at(-1)!.start);
+	assert.deepEqual([mark.stage, mark.end - mark.start, mark.duration], ["interval", 6400, 6400]);
+	assert.ok(mark.before! > main[5]! && mark.after! < main[5]! && mark.after === main[6]);
+	assert.deepEqual(series.contexts.filter(p => p.quality === "measured").map(p => [p.at, p.value]), [[mark.end, mark.after]]);
+
+	// 检查点上报的窗口读数不计为新增消耗，也不会清零此前已发生的模型用量
+	const total = store.timeline({ tokenView: "probe", tokensOnly: true, at: axis.full[1] }, 1).tokens!.probe!;
+	assert.equal(total.total, reported + generated);
 });
 
 test("并行读取按各自的回执时刻标记末端，顺序轴保留逆序到达的独立结果", () => {

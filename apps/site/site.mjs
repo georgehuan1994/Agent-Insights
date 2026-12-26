@@ -4,15 +4,32 @@ const switcher = document.querySelector(".language");
 const trace = document.querySelector(".trace");
 if (trace) {
 	const records = trace.querySelectorAll("template");
-	const calls = Array.from(trace.querySelectorAll("button[data-tool]")).sort((a, b) => a.dataset.index - b.dataset.index);
+	const steps = Array.from(trace.querySelectorAll("button[data-index]")).sort((a, b) => a.dataset.index - b.dataset.index);
 	const detail = trace.querySelector("#trace-detail");
 	const scope = trace.querySelector(".scope");
 	const cursor = trace.querySelector(".cursor span");
+	const context = trace.querySelector(".context>span small");
+	const compaction = trace.querySelector(".compactions button");
+	const metric = trace.querySelector(".tokens select");
 	const marks = scope.querySelectorAll(".axis div span");
 	const play = trace.querySelector(".play");
 	let timer;
 	let paused = false;
-	let current = calls.findIndex(button => button.getAttribute("aria-pressed") === "true");
+	let current = steps.findIndex(button => button.getAttribute("aria-pressed") === "true");
+
+	/** 仅省略与前一个数字相碰的柱顶标签，原始输入和输出量都可从柱的提示中查看 */
+	function fitLabels() {
+		const labels = trace.querySelectorAll(".reading ." + metric.value);
+		const boxes = Array.from(labels, item => item.getBoundingClientRect());
+		let right = -Infinity;
+		labels.forEach((label, i) => {
+			const visible = boxes[i].left >= right + 4;
+			label.style.visibility = visible ? "" : "hidden";
+			if (visible) right = boxes[i].right;
+		});
+	}
+	metric.addEventListener("change", fitLabels);
+	new ResizeObserver(fitLabels).observe(trace.querySelector(".tokens>div"));
 
 	/** 小屏横向滚动到所选活动，保持文档垂直位置与键盘焦点 */
 	function reveal() {
@@ -24,24 +41,31 @@ if (trace) {
 			mark.style.visibility = overlaps ? "hidden" : "";
 		});
 
-		const offset = box.left - scope.getBoundingClientRect().left;
-		const label = scope.querySelector(".axis>span").offsetWidth;
-		if (offset < label || offset + box.width > scope.clientWidth) {
-			scope.scrollLeft += offset + box.width / 2 - (scope.clientWidth + label) / 2;
+		// 窄屏首次定位到修改时，若空间足够，连同此前的压缩标记一起显示
+		const viewport = scope.getBoundingClientRect();
+		const left = viewport.left + scope.querySelector(".axis>span").offsetWidth;
+		const mark = compaction.getBoundingClientRect();
+		const start = Math.min(mark.left, box.left), end = Math.max(mark.right, box.right);
+		const focus = steps[current] === compaction || steps[current].dataset.scene === "taa-edit";
+		if (box.left < left || box.right > viewport.right ||
+			(focus && (mark.left < left || mark.right > viewport.right))) {
+			const center = end - start + 12 <= viewport.right - left ? (start + end) / 2 : (box.left + box.right) / 2;
+			scope.scrollLeft += center - (left + viewport.right) / 2;
 		}
 	}
 
 	/**
-	 * 在同一时间轴上切换工具，游标、回执和完整演示入口保持同步
-	 * @param index 按时间排列的调用下标，允许从端点循环
+	 * 在同一时间轴上切换活动，游标、详情和完整演示入口保持同步
+	 * @param index 按时间排列的活动下标，允许从端点循环
 	 */
 	function select(index) {
-		calls[current].setAttribute("aria-pressed", "false");
-		current = (index + calls.length) % calls.length;
-		const button = calls[current];
+		steps[current].setAttribute("aria-pressed", "false");
+		current = (index + steps.length) % steps.length;
+		const button = steps[current];
 		button.setAttribute("aria-pressed", "true");
 		trace.style.setProperty("--cursor", button.style.getPropertyValue("--at"));
 		cursor.textContent = button.dataset.time;
+		context.textContent = button.dataset.context;
 		detail.replaceChildren(records[current].content.cloneNode(true));
 		const url = new URL(switcher.href);
 		url.searchParams.set("call", current);
@@ -49,10 +73,10 @@ if (trace) {
 		reveal();
 	}
 
-	/** 停在当前回执，读者可以继续播放或自行选中其他工具 */
+	/** 停在当前活动，读者可以继续播放或自行选中其他活动 */
 	function pause() {
 		clearInterval(timer);
-		paused = current < calls.length - 1;
+		paused = current < steps.length - 1;
 		play.setAttribute("aria-pressed", "false");
 		play.querySelector("span").textContent = paused ? (english ? "Resume" : "继续回放") : (english ? "Replay" : "逐项回放");
 	}
@@ -61,12 +85,12 @@ if (trace) {
 	play.addEventListener("click", () => {
 		if (play.getAttribute("aria-pressed") === "true") return pause();
 		select(paused ? current + 1 : 0);
-		if (current === calls.length - 1) return pause();
+		if (current === steps.length - 1) return pause();
 		play.setAttribute("aria-pressed", "true");
 		play.querySelector("span").textContent = english ? "Pause" : "暂停回放";
 		timer = setInterval(() => {
 			select(current + 1);
-			if (current === calls.length - 1) pause();
+			if (current === steps.length - 1) pause();
 		}, 2500);
 	});
 	document.addEventListener("visibilitychange", () => {
@@ -74,27 +98,29 @@ if (trace) {
 	});
 
 	/**
-	 * 手动导航优先，避免下一次定时切换覆盖读者正在查看的回执
-	 * @param index 在全部调用中的时间顺序
+	 * 手动导航优先，避免下一次定时切换覆盖读者正在查看的详情
+	 * @param index 在全部活动中的时间顺序
 	 */
 	function choose(index) {
 		select(index);
 		if (paused || play.getAttribute("aria-pressed") === "true") pause();
 	}
 
-	for (const [index, button] of calls.entries()) button.addEventListener("click", () => choose(index));
+	for (const [index, button] of steps.entries()) button.addEventListener("click", () => choose(index));
 	for (const button of trace.querySelectorAll("[data-step]")) {
 		button.addEventListener("click", () => choose(current + Number(button.dataset.step)));
 	}
 	scope.addEventListener("keydown", event => {
+		// 指标下拉框保留浏览器原生的方向键选项切换
+		if (event.target instanceof HTMLSelectElement) return;
 		if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
 		event.preventDefault();
 		choose(current + (event.key === "ArrowRight" ? 1 : -1));
-		calls[current].focus({ preventScroll: true });
+		steps[current].focus({ preventScroll: true });
 	});
-	// 语言切换沿用选中的工具，不自动启动播放
+	// 语言切换沿用选中的活动，不自动启动播放
 	const selected = new URLSearchParams(location.search).get("call");
-	const index = calls.findIndex(button => button.dataset.index === selected);
+	const index = steps.findIndex(button => button.dataset.index === selected);
 	if (index >= 0) select(index);
 	new ResizeObserver(reveal).observe(scope);
 	if (location.hash === "#install") switcher.hash = "#install";

@@ -292,7 +292,7 @@ test("M7 旧派生索引拒绝直接读取，重开同一入口从未修改的�
 	// 模拟旧版本遗留的索引，只有缓存文件改变，来源时间与正文完全不动
 	const old = new DatabaseSync(cached.file);
 	try {
-		old.exec("PRAGMA user_version=3; UPDATE snapshot_v2 SET schema=3");
+		old.exec("PRAGMA user_version=4; UPDATE snapshot_v2 SET schema=4");
 	} finally {
 		old.close();
 	}

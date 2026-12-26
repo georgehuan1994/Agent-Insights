@@ -67,11 +67,11 @@ export function layout(data: IFlameData) {
 	const order: IFlameEntry[] = [];
 
 	for (const track of data.tracks) {
-		if (!track.entries.length) continue;
+		if (!track.entries.length && !track.usage) continue;
 		const row: IRowLayout = { track, lanes: [], groups: [], peak: 1, error: false };
 		rows.push(row);
 		const agents = track.visual === "agent";
-		const tokens = isTokenMetric(track.visual);
+		const tokens = isTokenMetric(track.visual) || !!track.usage;
 
 		/**
 		 * 将子调用绑定到派发所在层，重复出现在计量轨和事件轨时优先使用专用轨
@@ -125,6 +125,11 @@ export function layout(data: IFlameData) {
 				last.end = Math.max(last.end, end);
 				if (error) last.entry = entry;
 			} else lane.push({ entry, start, end });
+		}
+		// 压缩标记与增量使用不同的纵向命中区，采样点不占键盘导航位置
+		if (track.usage) {
+			row.lanes[0] ??= [];
+			for (const mark of track.usage.marks) remember(mark, mark, 0);
 		}
 	}
 	return { rows, locations, order };

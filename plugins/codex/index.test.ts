@@ -6,8 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
-import { readDecoder } from "@agent-insights/testing";
-import { decoder as plugin } from "./index.js";
+import { readDecoder, readPluginV2 } from "@agent-insights/testing";
+import source, { decoder as plugin } from "./index.js";
 
 const thread = "019b6000-1111-7000-8000-000000000001";
 const branch = "019b6000-1111-7000-8000-000000000002";
@@ -105,6 +105,144 @@ test("并行命令独立计时，执行条目不依照文本或时间猜测调�
 	const turn = trace.entities.find(e => e.kind === "turn");
 	assert.ok(runs.every(e => trace.relations.some(r => r.from === turn?.id && r.to === e.id)));
 	assert.deepEqual(trace.entities.filter(e => e.kind === "tool").map(e => e.attributes?.output), [0, 1, 2]);
+});
+
+test("同轮压缩只产生一个区间，区分响应量、压缩估值、累计基数和保留消息", async t => {
+	const { root, write } = fixture(t);
+	const item = { type: "ContextCompaction", id: "compact_1", trigger: "manual" };
+	const prompt = { type: "message", role: "user", id: "m1", content: [{ type: "input_text", text: "检查库存" }] };
+	const usage = { response_id: "r", usage: { input_tokens: 249517, output_tokens: 6459, total_tokens: 255976 },
+		thread_token_usage: { total_tokens: 3143101 } };
+	const finish = { ...event("item_completed", { item }), timestamp: "2026-01-01T00:00:04Z" };
+
+	// 原生检查点未携带条目 ID，夹在已配对通知中的快照使用与普通响应相同的字段名
+	write(thread, [header, event("task_started", { model_context_window: 272000 }), { type: "response_item", payload: prompt },
+		event("token_count", { info: { last_token_usage: { input_tokens: 244320, output_tokens: 1, total_tokens: 244321 } } }),
+		{ ...event("item_started", { item }), timestamp: "2026-01-01T00:00:01Z" },
+		{ type: "token_usage_record", timestamp: "2026-01-01T00:00:02Z", payload: usage },
+		{ type: "compacted", payload: { message: "摘要 token=private-key", compaction_response_id: "r",
+			latest_token_usage_record: usage, replacement_history: [prompt,
+				{ type: "message", role: "developer", content: [{ type: "input_text", text: "private-rule" }] },
+				{ type: "compaction", encrypted_content: "private-cipher" }] } },
+		{ type: "turn_context", payload: { turn_id: "turn_1" } },
+		{ ...event("token_count", { info: { last_token_usage: { input_tokens: 0, output_tokens: 0, total_tokens: 45063 },
+			total_token_usage: { total_tokens: 2887125 } } }), timestamp: "2026-01-01T00:00:03Z" },
+		finish, finish, event("task_complete")]);
+	const { trace } = await readPluginV2(source, root);
+	assert.ok(trace);
+	const marks = trace.entities.filter(row => row.kind === "compaction");
+	assert.equal(marks.length, 1);
+	const mark = marks[0]!;
+	const attrs = mark.attributes!;
+	assert.deepEqual([attrs.compactionStage, mark.start, mark.end, mark.duration, attrs.trigger],
+		["interval", Date.parse("2026-01-01T00:00:01Z"), Date.parse(finish.timestamp), 3000, "manual"]);
+	assert.deepEqual([attrs.contextBefore, attrs.contextBeforeQuality, attrs.contextAfter, attrs.contextAfterQuality, attrs.contextLimit],
+		[244321, "response", 45063, "estimated", 272000]);
+	assert.deepEqual([attrs.summaryState, attrs.retainedCount, mark.text], ["masked", 1, "摘要 token=〔内容已遮盖〕"]);
+	assert.equal(trace.relations.filter(edge => edge.kind.endsWith(".record.retains") && edge.confidence === "confirmed").length, 1);
+	assert.doesNotMatch(JSON.stringify(trace), /private-|replacement_history/);
+	const model = trace.entities.find(row => row.kind === "model")!;
+	assert.deepEqual([model.attributes?.tokenBase, model.attributes?.tokenTotal, model.attributes?.contextInputEstimate], [2887125, 255976, undefined]);
+	assert.deepEqual(trace.measurements.filter(m => m.mode === "delta").map(m => [m.value, m.at?.ms]),
+		[[249517, Date.parse("2026-01-01T00:00:02Z")], [6459, Date.parse("2026-01-01T00:00:02Z")]]);
+	assert.deepEqual(trace.measurements.filter(m => m.mode === "gauge").map(m => m.value), [244321, 45063]);
+});
+
+test("不同压缩条目、被发言隔开的检查点和前后倒序的时刻不能拼成区间", async t => {
+	const { root, write } = fixture(t);
+	const item = { type: "ContextCompaction", id: "a" };
+	write(thread, [header, event("task_started"),
+		event("item_started", { item, started_at_ms: 20 }),
+		{ type: "compacted", payload: { compaction_item_id: "b", replacement_history: [{ type: "compaction", encrypted_content: "private-key" }] } },
+		event("item_completed", { item, completed_at_ms: 10 }),
+		{ type: "compacted", payload: { message: "独立摘要", replacement_history: [] } },
+		{ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "处理中" }] } },
+		event("item_completed", { item: { ...item, id: "c" } }),
+		event("item_started", { item: { ...item, id: "d" }, started_at_ms: 30 }),
+		event("task_complete")]);
+	const { trace } = await readDecoder(plugin, root);
+	const marks = trace.entities.filter(row => row.kind === "compaction");
+	assert.deepEqual(marks.map(row => [row.attributes?.compactionStage, row.start, row.end]), [
+		["completed", 10, undefined], ["checkpoint", undefined, undefined], ["checkpoint", undefined, undefined],
+		["completed", undefined, undefined], ["started", 30, undefined]
+	]);
+	assert.equal(marks[1]?.attributes?.summaryState, "encrypted");
+	assert.equal(marks[1]?.attributes?.retainedCount, undefined);
+	assert.equal(marks[2]?.attributes?.retainedCount, 0);
+	assert.doesNotMatch(JSON.stringify(trace), /private-key/);
+});
+
+test("不按相邻位置关联压缩，只有窗口估值后的同轮唯一完成条目能承接无键检查点", async t => {
+	const { root, write } = fixture(t);
+	const item = { type: "ContextCompaction", id: "a" };
+	const estimate = event("token_count", { info: { last_token_usage: { input_tokens: 0, output_tokens: 0, total_tokens: 50 } } });
+	write(thread, [header, event("task_started"),
+		{ type: "compacted", payload: { message: "第一段" } }, event("item_completed", { item }),
+		{ type: "compacted", payload: { message: "第二段" } }, estimate,
+		event("item_completed", { item: { ...item, id: "b" }, completed_at_ms: 20 }),
+		event("item_started", { item: { ...item, id: "c" }, started_at_ms: 30 }),
+		event("item_started", { item: { ...item, id: "c" }, started_at_ms: 31 }),
+		event("item_completed", { item: { ...item, id: "c" }, completed_at_ms: 40 }), event("task_complete")]);
+	const { trace } = await readDecoder(plugin, root);
+	const marks = trace.entities.filter(row => row.kind === "compaction");
+	assert.deepEqual(marks.map(row => [row.attributes?.compactionStage, row.start, row.text]), [
+		["checkpoint", undefined, "第一段"], ["completed", undefined, undefined], ["completed", 20, "第二段"],
+		["started", 30, undefined], ["completed", 40, undefined]
+	]);
+});
+
+test("原消息标识与实际正文同时核对，截短保留项、未命中的键和损坏元数据分别处理", async t => {
+	const { root, write } = fixture(t);
+	const prompt = { type: "message", role: "user", id: "m", content: [{ type: "input_text", text: "核对库存及日期" }] };
+	const partial = { ...prompt, truncated: true, content: [{ type: "input_text", text: "核对库存" }] };
+	const hidden = { ...prompt, content: [{ type: "input_text", text: "private-rule" }] };
+	write(thread, [header, event("task_started"), { type: "response_item", payload: prompt },
+		{ type: "compacted", payload: { replacement_history: [partial, hidden, { ...hidden, hidden: true }] } },
+		{ type: "compacted", payload: { replacement_history: [hidden], replacement_history_metadata: [] } },
+		{ type: "compacted", payload: { replacement_history: [hidden] } }]);
+	const { trace } = await readDecoder(plugin, root);
+	const marks = trace.entities.filter(row => row.kind === "compaction");
+	assert.deepEqual(marks.map(row => row.attributes?.retainedCount), [1, undefined, undefined]);
+	const kept = marks[0]!.attributes!.retainedMessages as Record<string, unknown>[];
+	assert.deepEqual([kept[0]?.text, kept[0]?.partial], ["核对库存", true]);
+	assert.doesNotMatch(JSON.stringify(marks), /private-rule|及日期|replacement_history/);
+});
+
+test("压缩之外的可靠输入可以估算窗口，显式总量及重置单独记录，冲突读数不计入", async t => {
+	const { root, write } = fixture(t);
+	const first = { type: "token_usage_record", timestamp: "2026-01-01T00:00:00Z", payload: {
+		response_id: "first", usage: { input_tokens: 12, output_tokens: 4, cached_input_tokens: 8 }, thread_token_usage: { total_tokens: 100 } } };
+	const reset = { type: "token_usage_record", payload: { response_id: "reset", usage: { total_tokens: 3 }, thread_token_usage: { total_tokens: 3 } } };
+	const bad = { type: "token_usage_record", payload: { response_id: "bad", usage: { total_tokens: 30 } } };
+	write(thread, [header, event("task_started", { model_context_window: 5000 }), first, first, reset, bad,
+		{ ...bad, payload: { ...bad.payload, usage: { total_tokens: 32 } } }, event("task_complete")]);
+	const { trace } = await readPluginV2(source, root);
+	assert.ok(trace);
+	const [ordinary, next, conflict] = trace.entities.filter(row => row.kind === "model").map(row => row.attributes!);
+	assert.deepEqual([ordinary?.contextInputEstimate, ordinary?.contextLimit, ordinary?.tokenBase], [true, 5000, 84]);
+	assert.deepEqual([next?.tokenReset, next?.tokenTotal, next?.contextInputEstimate, conflict?.tokenIncomplete], [true, 3, undefined, true]);
+	assert.deepEqual(trace.measurements.map(m => m.value), [12, 4, 8, 3]);
+	assert.equal(trace.measurements.at(-1)?.at, undefined);
+});
+
+test("缺少时区或无法排除压缩调用时不估算占用，只有耗时的检查点不反推时间", async t => {
+	const { root, write } = fixture(t);
+	const usage = { input_tokens: 12, output_tokens: 4, total_tokens: 16 };
+	write(thread, [header, event("task_started"),
+		{ type: "token_usage_record", timestamp: "2026-01-01T00:00:01Z", payload: { response_id: "normal", usage } },
+		event("token_count", { info: { last_token_usage: usage, model_context_window: 4096 } }),
+		{ type: "token_usage_record", timestamp: "2026-01-01T00:00:02", payload: { response_id: "undated", usage } },
+		{ type: "token_usage_record", timestamp: "2026-01-01T00:00:03Z", payload: { response_id: "ambiguous", usage } },
+		{ type: "compacted", payload: { duration_ms: 250 } }, event("task_complete")]);
+	const { trace } = await readDecoder(plugin, root);
+	const models = trace.entities.filter(row => row.kind === "model");
+	assert.deepEqual(models.map(row => row.attributes?.contextInputEstimate), [true, undefined, undefined]);
+	assert.equal(models[0]?.attributes?.contextLimit, 4096);
+	assert.ok(trace.measurements.filter(row => row.subject === models[1]?.id).every(row => row.at === undefined));
+	const mark = trace.entities.find(row => row.kind === "compaction")!;
+	assert.deepEqual([mark.attributes?.compactionStage, mark.duration, mark.start, mark.end], ["duration", 250, undefined, undefined]);
+	assert.equal(mark.attributes?.contextBefore, undefined);
+	assert.ok(!trace.relations.some(row => row.kind === "uses" && row.from === mark.id));
 });
 
 test("区分继承片段、同一响应的重复明细、压缩读数和独立文件变更", async t => {

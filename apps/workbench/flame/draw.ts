@@ -2,6 +2,10 @@ import { number, tr } from "../../../packages/i18n/index.ts";
 import { quantity, tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameEntry, type IFlameTrack, type TFlameInterval } from "./contract.ts";
 import { buckets, failed, firstVisible, step, type IRowLayout, type ISpan } from "./layout.ts";
+import { formatTime, formatTokens } from "./format.ts";
+import { drawUsage, type IUsagePart } from "./usage-draw.ts";
+
+export { formatTime, formatTokens };
 
 /**
  * 同时列出过程标记和唯一终回执，普通活动无标记
@@ -39,6 +43,12 @@ export interface IStrip {
 
 	/** 用量行显示当前分桶刻度的标签，其他轨道省略 */
 	scale?: HTMLElement;
+
+	/** 原始 Token 柱占用的高度，单位为 CSS 像素 */
+	bars?: number;
+
+	/** 与柱图共用排序位置的累计和上下文子行 */
+	parts?: IUsagePart[];
 }
 
 /** 当前帧的绘图参数 */
@@ -52,7 +62,7 @@ export interface IScene {
 	/** 选中活动的原始标识 */
 	selected: string;
 
-	/** 选中活动在轨道上的起点 */
+	/** 选中活动在轨道上的定位点，压缩时段取完成时刻 */
 	cursor?: number;
 
 	/** 顶层派发标识，用于选择紧凑时可见的子代理 */
@@ -72,30 +82,6 @@ const mono = '12px Consolas,"SFMono-Regular",monospace';
 const small = '11px Consolas,"SFMono-Regular",monospace';
 const tokenFont = '10px Consolas,"SFMono-Regular",monospace';
 const sans = '12px "Segoe UI","Microsoft YaHei UI",sans-serif';
-
-// 各语言共用美式千进制缩写，截断小数以免在单位边界提前进位
-const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", roundingMode: "trunc" });
-
-/**
- * 缩写柱顶和刻度上的 Token 数，悬停明细仍显示完整读数
- * @param value 单次用量或区间合计，如 `22578` 显示为 `22k`
- */
-export function formatTokens(value: number) {
-	// 原生格式从一万亿起改用 T，时间轴的最大单位固定为 B
-	if (value >= 1e12) return Math.trunc(value / 1e9) + "B";
-	return compactTokens.format(value).replace("K", "k");
-}
-
-/**
- * 格式化相对时刻或从一开始的顺序编号
- * @param value 毫秒数或活动序号
- * @param sequence 是否按顺序展示
- */
-export function formatTime(value: number, sequence: boolean) {
-	if (sequence) return "#" + number(Math.round(value));
-	return Math.abs(value) >= 1000 || !value ? tr("web.seconds", "{n} s", "{n} s", { n: +(value / 1000).toFixed(3) }) :
-		tr("web.milliseconds", "{n} ms", "{n} ms", { n: +value.toFixed(2) });
-}
 
 /**
  * 为一次快照创建绘制器，聚合缓存的生命周期跟随轨道
@@ -235,7 +221,8 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 		 * @param top 轨道顶端
 		 */
 		function tokens(strip: IStrip, top: number) {
-			const { row: { track }, height: h, scale } = strip;
+			const { row: { track }, scale } = strip;
+			const h = strip.bars ?? strip.height;
 			const entries = track.entries;
 			const size = step(unit * 9, sequence);
 
@@ -602,7 +589,10 @@ export function painter(canvas: HTMLCanvasElement, full: TFlameInterval, sequenc
 			const { row, height: h, count } = strip;
 			const y = strip.top + ruler - scroll;
 			if (y >= height || y + count * h <= ruler) continue;
-			if (isTokenMetric(row.track.visual)) tokens(strip, y);
+			if (row.track.usage) {
+				drawUsage(ctx, strip, y, scene, colors, targets);
+				if (isTokenMetric(row.track.visual)) tokens(strip, y);
+			} else if (isTokenMetric(row.track.visual)) tokens(strip, y);
 			else {
 				const compact = row.track.visual === "agent" && count === 1;
 				for (let n = Math.max(0, Math.floor((ruler - y) / h)); n < count && y + h * n < height; n++) {

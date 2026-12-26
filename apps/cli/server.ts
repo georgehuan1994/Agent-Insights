@@ -91,7 +91,11 @@ async function query(workspace: Workspace, url: URL, response: ServerResponse, v
 			const { history, actors, sources, streams, window, subtree } = options;
 			return statistics(projection, { history, actors, sources, streams, window, subtree });
 		}
-		case "inspect": return workspace.inspect(cached, params.get("entity") ?? "", params.get("side") === "before", compact);
+		case "inspect": {
+			const entity = params.get("entity") ?? "";
+			if (params.has("retainedOffset")) return store.retained(entity, Number(params.get("retainedOffset")));
+			return workspace.inspect(cached, entity, params.get("side") === "before", compact);
+		}
 		case "revision": return store.revision(params.get("id") ?? "");
 		case "editor": {
 			const uri = workspace.editor(cached, params.get("entity") ?? "", Number(params.get("index")));

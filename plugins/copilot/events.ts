@@ -40,7 +40,7 @@ export function string(value: unknown): string | undefined {
  * @param value 带时区的时间文本
  */
 function time(value: unknown) {
-	const ms = typeof value === "string" ? Date.parse(value) : NaN;
+	const ms = typeof value === "string" && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? Date.parse(value) : NaN;
 	return Number.isFinite(ms) ? ms : undefined;
 }
 
@@ -323,12 +323,21 @@ export async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGener
 					apiCallId: string(data.apiCallId), inputTokens: tokens(data.inputTokens), outputTokens: tokens(data.outputTokens),
 					cacheReadTokens: tokens(data.cacheReadTokens) }, parent);
 			item.attributes!.model ??= turn?.attributes?.model ?? model;
+			if (usage && tokens(data.totalTokens) !== undefined) item.attributes!.tokenTotal = data.totalTokens;
+
+			// 不同执行者可能复用同一个调用键，分块更正仅在当前会话的同一执行流内生效
+			const scope = actor === "copilot" ? entry.id : JSON.stringify([entry.id, actor]);
+			const at = start === undefined ? undefined : { clock: "unix", ms: start };
+			if (usage && tokens(data.totalTokens) !== undefined && tokens(data.inputTokens) === undefined && tokens(data.outputTokens) === undefined) {
+				trace.measurements.push({ metric: "tokens.total", value: data.totalTokens, unit: "token", mode: "delta", scope,
+					subject: id, at, deduplicationKey: string(data.apiCallId) ?? id, evidence: item.evidence });
+			}
 
 			// 消息记录的是回放上下文增量，不能与接口用量混加，分块响应按调用 ID 去重
 			for (const [field, metric] of [["inputTokens", "tokens.input"], ["outputTokens", "tokens.output"], ["cacheReadTokens", "tokens.cached"]] as const) {
 				const value = item.attributes![field];
 				if ((usage || field === "outputTokens") && typeof value === "number") {
-					trace.measurements.push({ metric: usage ? metric : "copilot.contextOutput", value, unit: "token", mode: "delta", scope: entry.id, subject: id,
+					trace.measurements.push({ metric: usage ? metric : "copilot.contextOutput", value, unit: "token", mode: "delta", scope, subject: id, at,
 						deduplicationKey: string(data.apiCallId) ?? id, evidence: item.evidence });
 				}
 			}

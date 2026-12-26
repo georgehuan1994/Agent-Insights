@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { IFlameEntry, IFlameTrack, TFlameInterval } from "../apps/workbench/flame/contract.ts";
+import type { IFlameEntry, IFlameTrack, IUsageTrack, TFlameInterval } from "../apps/workbench/flame/contract.ts";
 import { formatTime, formatTokens, painter } from "../apps/workbench/flame/draw.ts";
 import { candidates, hitTest, type IRegion } from "../apps/workbench/flame/hit-test.ts";
 import { buckets, failed, firstVisible, layout, step } from "../apps/workbench/flame/layout.ts";
+import { compactionLabel, contextAt, contextLabel, samplePosition, usageAt, usageSteps } from "../apps/workbench/flame/usage.ts";
+import { drawUsage, markGroups } from "../apps/workbench/flame/usage-draw.ts";
+import { compactionGeometry, COMPACTION_STYLE as style } from "../apps/workbench/compaction-geometry.ts";
+import type { ICompactionMark, IContextPoint, ITokenSeries } from "../packages/engine/token-protocol.ts";
 import { quantity } from "../apps/workbench/messages.ts";
 import { getLocale, setLocale } from "../packages/i18n/index.ts";
 
@@ -257,4 +261,234 @@ test("执行条末端按真实坐标绘制和拾取，短条与密集条保留�
 	assert.deepEqual(pick(overflow, 1, 170), ["late", "middle"]);
 	assert.deepEqual(pick(overflow, 50, 170), ["late", "middle", "middle-result"]);
 	assert.deepEqual(pick(overflow, 99, 170), ["late"]);
+});
+
+test("累计阶梯保留视窗起点、按桶尾跃升，可靠基数重新起算时不重加缓存", () => {
+	const series: ITokenSeries = {
+		base: { total: 100, child: 100, cached: 40 }, streams: [], contexts: [], compactions: [],
+		coverage: { partial: false, untimed: false, unattributed: false },
+		buckets: [
+			{ start: 11, end: 12, total: 70, child: 70, cached: 50, count: 2 },
+			{ start: 13, end: 13, at: 13, total: 10, count: 1, restart: { total: 250, child: 250 } },
+			{ start: 13, end: 13, at: 13, total: 5, child: 5, count: 1 }
+		]
+	};
+	const usage: IUsageTrack = { base: series.base, coverage: series.coverage, steps: usageSteps(series), streams: [],
+		marks: [], lanes: [], hasMarks: false, separateMissing: false };
+	assert.deepEqual(usageAt(usage, 10).totals, series.base);
+	assert.equal(usageAt(usage, 11).pending?.at, 12);
+	assert.equal(usageAt(usage, 11).totals, undefined);
+	assert.equal(usageAt(usage, 12).totals?.total, 170);
+	assert.equal(usageAt(usage, 12).totals?.cached, 90);
+	assert.equal(usageAt(usage, 13).totals?.child, 255);
+	assert.equal(usageAt(usage, 13).totals?.cached, undefined);
+	assert.equal(usageAt(usage, 13).totals?.main, undefined);
+});
+
+test("密集上下文按段绘制虚实线，只标首尾读数且不跨越压缩间隙", t => {
+	const previous = getLocale();
+	t.after(() => setLocale(previous));
+	setLocale("zh-CN");
+
+	// 让估算序列每像素都有一次读数，压缩后改为实测，两段之间留出明确的空档
+	const main = { stream: "main", child: false };
+	const lane = { ...main, name: "主助手", samples: [
+		...Array.from({ length: 201 }, (_, at) => ({ ...main, at, value: 100_000 + at * 700, entity: "m" + at, quality: "estimated" as const })),
+		{ ...main, at: 240, value: 32_000, entity: "after", quality: "measured" as const, breakBefore: true },
+		{ ...main, at: 450, value: 48_000, entity: "last", quality: "measured" as const }
+	] };
+	const usage: IUsageTrack = {
+		streams: [lane], lanes: [lane], steps: [], coverage: { partial: false, untimed: false, unattributed: false },
+		hasMarks: true, separateMissing: false, marks: [{ ...entry("c", 210, 230),
+			compaction: { ...main, entity: "c", stage: "interval", start: 210, end: 230 } }]
+	};
+	const track: IFlameTrack = { key: "usage", title: "上下文占用", visual: "usage", entries: [], usage };
+	const row = layout({ tracks: [track], full: [0, 500], sequence: false }).rows[0]!;
+	const strip = { row, height: 54, top: 0, count: 1, parts: [
+		{ kind: "context" as const, lane, height: 54, top: 0, label: {} as HTMLElement }
+	] };
+
+	// 只记录占用线的笔画和文字，逐个样本重新起笔或绘制圆点都会破坏密集段的可读性
+	const strokes: [number, number, boolean][] = [];
+	const labels: string[] = [];
+	let start = 0, end = 0, dashed = false;
+	const noop = () => undefined;
+	const ctx = {
+		canvas: { clientWidth: 500, clientHeight: 54 },
+		save: noop, restore: noop, fill: noop, fillRect: noop, rect: noop, clip: noop, beginPath: noop,
+		strokeStyle: "", moveTo: (x: number) => { start = x; }, lineTo: (x: number) => { end = x; },
+		setLineDash: (dash: number[]) => { dashed = !!dash.length; },
+		stroke: () => { if (ctx.strokeStyle === "green") strokes.push([start, end, dashed]); },
+		arc: () => assert.fail("占用曲线不应逐点画圆"),
+		fillText: (text: string) => labels.push(text), measureText: (text: string) => ({ width: 6 * text.length })
+	};
+	drawUsage(ctx as unknown as CanvasRenderingContext2D, strip, 0,
+		{ view: [0, 500], selected: "", light: false, ruler: 0, strips: [strip], scroll: 0 },
+		{ command: "green", agent: "purple", grid: "", bg: "", dim: "", file: "", active: "orange" }, []);
+	assert.deepEqual(strokes, [[0, 200, true], [240, 500, false]]);
+	assert.deepEqual(labels, ["约 100k", "约 240k", "32k", "48k"]);
+	assert.equal(samplePosition(lane.samples, 73.1, .2), 73);
+});
+
+test("压缩标记只影响所属上下文，提前写入的估算值在完成时可查，密集候选保留真实数量", t => {
+	const previous = getLocale();
+	t.after(() => setLocale(previous));
+	setLocale("zh-CN");
+	const child = { child: true, stream: "child" };
+	const main = { child: false, stream: "main" };
+	const active: ICompactionMark = { ...child, entity: "c", start: 49, end: 55, stage: "interval",
+		before: 8_000, beforeQuality: "measured", after: 1_860, afterQuality: "estimated" };
+	const events: ICompactionMark[] = [active, { ...active, entity: "c2", start: 50, end: 50, count: 12 },
+		{ ...active, entity: "c3", start: 80, end: 80, stage: "completed" }];
+	const usage: IUsageTrack = {
+		lanes: [], streams: [], steps: [], coverage: { partial: false, untimed: false, unattributed: false },
+		hasMarks: true, separateMissing: false,
+		marks: events.map(mark => ({ ...entry(mark.entity, mark.start, mark.end), compaction: mark }))
+	};
+	const samples = [
+		{ ...child, entity: "request", at: 35, value: 5_000, quality: "estimated" as const, basis: "input" as const },
+		{ ...child, entity: "checkpoint", at: 54.99, value: 1_860, quality: "estimated" as const, breakBefore: true }
+	];
+	const lane = { ...child, name: "子代理", samples };
+	const other = { ...main, name: "主助手", samples: [{ ...main, entity: "measured", at: 40, value: 32_000, quality: "measured" as const }] };
+	assert.equal(samplePosition(samples, 34.99, .1), 35);
+	assert.match(contextLabel(contextAt(lane, usage, 35), false), /按本次请求输入估算/);
+	assert.equal(contextAt(lane, usage, 51), "compacting");
+	assert.match(contextLabel(contextAt(lane, usage, 55), false), /约 1,860\n来源估算/);
+	assert.match(contextLabel(contextAt(other, usage, 51), false), /32,000\n来源实测/);
+	assert.equal(contextAt(lane, usage, 80), undefined);
+	assert.doesNotMatch(compactionLabel(active, true), /%/);
+	assert.match(compactionLabel({ ...active, afterQuality: "measured", after: 2_000 }, true), /−75%/);
+	assert.deepEqual(markGroups(usage, 0, 100, 300).map(group => group.count), [13, 1]);
+	assert.deepEqual(markGroups(usage, 53, 70, 300).map(group => group.count), [1]);
+});
+
+test("压缩图形只采用同流同事件的实测端点，顺序轴、单点和仅有耗时的记录没有可绘制时长", () => {
+	const mark: ICompactionMark = { stream: "main", child: false, entity: "compress", stage: "interval",
+		start: 10, end: 50, before: 90, after: 0, beforeQuality: "measured", afterQuality: "measured" };
+	assert.deepEqual(compactionGeometry(mark, "main"), { start: 10, end: 50, interval: true, before: 90, after: 0,
+		change: { before: 90, after: 0 } });
+	assert.equal(compactionGeometry(mark, "other"), undefined);
+	assert.equal(compactionGeometry({ ...mark, count: 12 }), undefined);
+	assert.equal(compactionGeometry({ ...mark, afterQuality: "estimated" })?.change, undefined);
+	assert.equal(compactionGeometry({ ...mark, before: undefined })?.before, undefined);
+	assert.equal(compactionGeometry({ ...mark, after: -1 })?.change, undefined);
+
+	// 顺序轴保留原始阶段，但起止序号相同。单点不可按来源耗时向前推算起点
+	for (const stage of ["interval", "duration", "checkpoint", "started", "completed"] as const) {
+		const point = { ...mark, stage, start: 50, duration: 40 };
+		assert.deepEqual(compactionGeometry(point), { start: 50, end: 50, interval: false, before: 90, after: 0,
+			change: { before: 90, after: 0 } });
+	}
+});
+
+test("压缩斜线按真实区间裁切，单点宽度不随倍率改变，装饰不会占用累计或标记的命中区", () => {
+	const main = { stream: "main", child: false };
+	const interval: ICompactionMark = { ...main, entity: "c", stage: "interval", start: 30, end: 70,
+		before: 120, beforeQuality: "measured", after: 30, afterQuality: "measured" };
+	const point: ICompactionMark = { ...interval, stage: "checkpoint", start: 70, duration: 40 };
+
+	/**
+	 * 固定画布宽度和累计，记录橙色笔画、单独的端点刻度和命中区
+	 * @param mark 当前可核实的压缩事件或聚合记录
+	 * @param view 视窗在原始时钟中的范围
+	 * @param light 是否使用浅色主题
+	 * @param samples 同一执行流的占用采样，默认留空，验证端点单独定标
+	 */
+	function paint(mark: ICompactionMark, view: TFlameInterval = [0, 100], light = false, samples: IContextPoint[] = []) {
+		const lane = { ...main, name: "主助手", samples };
+		const usage: IUsageTrack = { streams: [lane], lanes: [lane], base: { total: 1000 }, steps: [],
+			coverage: { partial: false, untimed: false, unattributed: false }, hasMarks: true, separateMissing: false,
+			marks: [{ ...entry(mark.entity, mark.start, mark.end), compaction: mark }] };
+		const track: IFlameTrack = { key: "usage", title: "用量", visual: "usage", entries: [], usage };
+		const row = layout({ tracks: [track], full: [0, 100], sequence: false }).rows[0]!;
+		const label = {} as HTMLElement;
+		const strip = { row, height: 94, top: 0, count: 1, parts: [
+			{ kind: "cumulative" as const, label, top: 0, height: 20 },
+			{ kind: "context" as const, lane, label, top: 20, height: 54 },
+			{ kind: "compactions" as const, label, top: 74, height: 20 }
+		] };
+		const heat = light ? style.lightHeat : style.heat, edge = light ? style.lightEdge : style.edge;
+		const bands: number[][] = [], lines: number[][] = [], ticks: number[][] = [], starts: number[] = [];
+		const cumulative: number[][] = [], targets: IRegion[] = [], curves: number[][] = [];
+		let path: number[] = [], pattern: number[] = [];
+		const noop = () => undefined;
+		const ctx = {
+			canvas: { clientWidth: 100, clientHeight: 94 },
+			save: noop, restore: noop, fill: noop, rect: noop, clip: noop, roundRect: noop, fillText: noop,
+			measureText: (text: string) => ({ width: 6 * text.length }),
+			fillStyle: "", strokeStyle: "", globalAlpha: 1, lineWidth: 1,
+			beginPath: () => { path = []; },
+			moveTo: (x: number, y: number) => path.push(x, y),
+			lineTo: (x: number, y: number) => path.push(x, y),
+			setLineDash: (dash: number[]) => { pattern = dash; },
+			stroke: () => {
+				if (ctx.strokeStyle === heat) lines.push([...path, ctx.lineWidth, ...pattern]);
+				if (ctx.strokeStyle === "green") curves.push([...path, ...pattern]);
+				if (ctx.strokeStyle === edge) starts.push(path[0]!);
+				if (ctx.strokeStyle === "blue") cumulative.push(path);
+			},
+			fillRect: (x: number, y: number, width: number, height: number) => {
+				if (ctx.fillStyle !== heat) return;
+				if (height === 1.5) ticks.push([x + width / 2, y + height / 2]);
+				else bands.push([x, y, width, height, ctx.globalAlpha]);
+			}
+		};
+		drawUsage(ctx as unknown as CanvasRenderingContext2D, strip, 0,
+			{ view, selected: mark.entity, light, ruler: 0, strips: [strip], scroll: 0 },
+			{ command: "green", agent: "purple", grid: "", bg: "", dim: "", file: "blue", active: "orange" }, targets);
+		assert.deepEqual(cumulative, [[0, 4, 100, 4]]);
+		assert.equal(hitTest(targets, 50, 45), undefined);
+		return { bands, starts, lines, ticks, targets, curves };
+	}
+
+	// 区间前值为纵轴最大值，右端为其四分之一。裁切中段时两侧都不能出现原始端点
+	const full = paint(interval);
+	assert.deepEqual(full.lines, [[30, 33, 70, 60, 1.35, 4, 3]]);
+	assert.deepEqual(full.bands, [[30, 0, 40, 20, .075], [30, 20, 40, 54, .075]]);
+	assert.deepEqual(full.starts, [30.5]);
+	assert.deepEqual(full.ticks, [[30, 33], [70, 60]]);
+	const middle = paint(interval, [40, 60], true);
+	assert.deepEqual(middle.lines, [[0, 39.75, 100, 53.25, 1.35, 4, 3]]);
+	assert.deepEqual(middle.starts, []);
+	assert.deepEqual(middle.ticks, []);
+	assert.deepEqual(paint(interval, [10, 50]).ticks, [[50, 33]]);
+	assert.deepEqual(paint(interval, [50, 90]).ticks, [[50, 60]]);
+
+	// 单点不反推开始时间，18 像素的示意宽度不参与命中、裁切或聚合
+	const single = paint(point);
+	assert.deepEqual(single.bands, []);
+	assert.deepEqual(single.starts, []);
+	assert.deepEqual(single.lines, [[52, 33, 70, 60, 1.35, 4, 3]]);
+	assert.equal(hitTest(single.targets, 70, 84)?.entry.id, "c");
+	assert.deepEqual(paint(point, [40, 90]).lines, [[42, 33, 60, 60, 1.35, 4, 3]]);
+	assert.deepEqual(paint(point, [65, 90]).lines, [[2, 33, 20, 60, 1.35, 4, 3]]);
+	assert.deepEqual(paint(point, [68, 88]).lines, [[0, 45, 10, 60, 1.35, 4, 3]]);
+	assert.deepEqual(paint(point, [0, 69]).lines, []);
+	assert.deepEqual(paint(point, [0, 69]).targets, []);
+
+	// 同流实测起点仅接续最近一段阶梯，不跨断档，不在单点或未知前值时补连线
+	const prior: IContextPoint = { ...main, entity: "prior", at: 10, quality: "estimated", value: 80 };
+	const after: IContextPoint = { ...main, entity: "c", at: 70, quality: "measured", value: 30, breakBefore: true };
+	const samples = [prior, after];
+	assert.deepEqual(paint(interval, [0, 100], false, samples).curves[0], [10, 45, 30, 45, 30, 33, 5, 3]);
+	assert.deepEqual(paint(interval, [0, 100], false, [
+		prior, { ...prior, at: 20, breakBefore: true }, after
+	]).curves[0], [20, 45, 30, 45, 30, 33, 5, 3]);
+	assert.equal(paint(point, [0, 100], false, samples).curves[0]?.[0], 70);
+	assert.equal(paint({ ...interval, before: undefined }, [0, 100], false, samples).curves[0]?.[0], 70);
+	assert.deepEqual(samples.map(sample => sample.at), [10, 70]);
+
+	// 单侧读数、估算、异流及聚合不能拼成实测变化
+	const missing = paint({ ...interval, before: undefined });
+	assert.equal(missing.bands.length, 2);
+	assert.deepEqual(missing.lines, []);
+	assert.deepEqual(missing.ticks, [[70, 33]]);
+	assert.deepEqual(paint({ ...point, afterQuality: "estimated" }).lines, []);
+	assert.deepEqual(paint({ ...interval, stream: "other" }).lines, []);
+	assert.deepEqual(paint({ ...interval, stream: "other" }).bands, []);
+	const grouped = paint({ ...interval, count: 6 });
+	assert.deepEqual(grouped.lines, []);
+	assert.deepEqual(grouped.bands, []);
+	assert.equal(grouped.targets[0]?.compactions?.[0]?.compaction?.count, 6);
 });

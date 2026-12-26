@@ -1,9 +1,10 @@
 import { setLocale, setLanguagePacks, tr } from "../../../packages/i18n/index.ts";
 import { tokenCount, w } from "../messages.ts";
-import { isTokenMetric, type IFlameApi, type IFlameCallbacks, type IFlameData, type TFlameInterval, type IFlameState } from "./contract.ts";
+import { isTokenMetric, type IFlameApi, type IFlameCallbacks, type IFlameData, type IFlameEntry, type TFlameInterval, type IFlameState } from "./contract.ts";
 import { formatTime, painter, type IStrip } from "./draw.ts";
 import { candidates, hitTest, type IRegion } from "./hit-test.ts";
 import { layout } from "./layout.ts";
+import { sizeUsage, usagePanel } from "./usage-panel.ts";
 
 const host = document.querySelector<HTMLElement>("#chart")!;
 const labels = document.querySelector<HTMLElement>("aside section")!;
@@ -116,11 +117,29 @@ interface IMetricView {
 	/** 轨道纵向滚动量，单位为像素 */
 	scroll: number;
 
-	/** 是否恢复指标选择框的键盘焦点 */
-	focus: boolean;
+	/** 更新后需要恢复键盘焦点的用量控件 */
+	focus?: string;
 
 	/** 切换前的布局与定位状态，避免重复执行上一次定位 */
 	state: IFlameState;
+
+	/** 画布捕获中的指针起始横坐标，单位为 CSS 像素 */
+	press?: number;
+
+	/** 最近一次平移时的指针横坐标 */
+	lastX: number;
+
+	/** 是否正在按住 Shift 选择范围 */
+	selecting: boolean;
+
+	/** 是否已越过轻点容差 */
+	moved: boolean;
+
+	/** 尚未松开指针的框选范围 */
+	dragging?: TFlameInterval;
+
+	/** 最近一次悬停的纵坐标，移出面板后为负值 */
+	pointerY: number;
 }
 
 /**
@@ -138,14 +157,17 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 	const folded = previous?.folded ?? new Set<string>();
 	const strips: IStrip[] = [];
 	let state: IFlameState = { light: false, expanded: previous?.state.expanded ?? false, locate: previous?.state.locate, selected: "", marks: [] };
+	let initial = !previous;
 	let view = full;
 	let frame = 0, ruler = 0, scroll = previous?.scroll ?? 0, extent = 0;
 	let switching = false;
-	let dragging: TFlameInterval | undefined;
+	let dragging = previous?.dragging;
 	let regions: IRegion[] = [];
 	let hover: IRegion | undefined;
-	let pointerY = -1;
+	let pointerY = previous?.pointerY ?? -1;
 	let hovered: Element | undefined;
+	let controls: ReturnType<typeof usagePanel> | undefined;
+	let usage: IStrip | undefined;
 
 	document.querySelector("aside header")!.textContent = sequence ? w("sequence") : tr("web.relativeTime", "相对时间", "Relative time");
 
@@ -179,20 +201,25 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 			if (start === hi) mark.classList.add("terminal");
 			mark.style.left = (Math.max(lo, start) - lo) * 100 / (hi - lo) + "%";
 			mark.style.width = (Math.min(hi, end) - Math.max(lo, start)) * 100 / (hi - lo) + "%";
+
+			// 选中线贯穿所有轨道，只有书签需要避开压缩端点和标签
+			if (kind === "mark") controls?.maskGuide(mark, start);
 			content.append(mark);
 		}
 		if (section) line("range", section[0], section[1]);
 		for (const id of state.marks) {
 			const item = locations.get(id);
-			if (item) line("mark", item.entry.start);
+			if (item) line("mark", eventPosition(item.entry));
 		}
 		const current = locations.get(state.selected);
-		if (current) line("current", current.entry.start);
+		if (current) line("current", eventPosition(current.entry));
 		overlays.replaceChildren(content);
 	}
 
 	/** 清除上一帧的悬停预览，防止滚动后继续显示旧位置的活动 */
 	function clearHover() {
+		controls?.clear();
+		controls?.refresh();
 		if (!hover) return;
 		hover = undefined;
 		callbacks.hover();
@@ -200,11 +227,21 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		canvas.style.cursor = "";
 	}
 
+	/**
+	 * 压缩区间统一定位至完成时刻，选中线、标尺和读数不能各自使用不同端点
+	 * @param entry 当前活动或书签
+	 */
+	function eventPosition(entry: IFlameEntry) {
+		return entry.compaction?.end ?? entry.start;
+	}
+
 	/** 同时更新画面和命中区域，防止急速缩放后误选前一帧的活动 */
 	function draw() {
 		frame = 0;
 		const item = locations.get(state.selected);
-		regions = paint({ strips, view, ruler, scroll, light: state.light, selected: state.selected, root: item?.root.id, cursor: item?.entry.start });
+		regions = paint({ strips, view, ruler, scroll, light: state.light, selected: state.selected, root: item?.root.id,
+			cursor: item && eventPosition(item.entry) });
+		controls?.refresh();
 	}
 
 	/** 将同一帧的数次平移、定位与尺寸变化合并到一次绘制 */
@@ -220,6 +257,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		scroll = Math.round(Math.max(0, Math.min(offset, extent + ruler - canvas.clientHeight)));
 		if (vertical.scrollTop !== scroll) vertical.scrollTop = scroll;
 		labels.style.setProperty("--scroll", scroll + "px");
+		if (usage?.row.track.usage?.hasMarks) decorateView();
 		highlightRow();
 		clearHover();
 		schedule();
@@ -229,7 +267,8 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 	function resizeRows() {
 		const large = state.expanded;
 		const height = canvas.clientHeight;
-		const tight = !large && height < 169;
+		const minimum = usage?.parts?.reduce((sum, part) => sum + (part.kind === "compactions" ? 20 : part.lane ? 26 : 22), 0) ?? 0;
+		const tight = !large && height < 169 + minimum;
 		ruler = large ? 31 : tight ? 20 : 24;
 		document.documentElement.style.setProperty("--ruler-height", ruler + "px");
 		const heights = large ? { prompt: 38, tokens: 82, file: 36, command: 36, agent: 40 } :
@@ -237,7 +276,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 				{ prompt: 25, tokens: 46, file: 23, command: 23, agent: 28 };
 		// 五条主轨正好占满首屏时把不足一行的余量留给读数，避免底部露出半行标题
 		const extra = height - (tight ? 125 : 169);
-		if (!large && extra > 0 && extra < 17 && strips.length >= 5 && strips.slice(0, 5).every(s => s.row.track.visual)) heights.tokens += extra;
+		if (!usage && !large && extra > 0 && extra < 17 && strips.length >= 5 && strips.slice(0, 5).every(s => s.row.track.visual)) heights.tokens += extra;
 		extent = 0;
 		for (const [index, strip] of strips.entries()) {
 			const { track, lanes } = strip.row;
@@ -246,12 +285,18 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 			strip.count = hidden ? 1 : lanes.length;
 			strip.top = extent;
 			const visual = isTokenMetric(track.visual) ? "tokens" : track.visual;
-			strip.height = visual ? heights[visual] : large ? 24 : 17;
+			strip.height = visual === "usage" ? 0 : visual ? heights[visual] : large ? 24 : 17;
+			if (strip.parts) {
+				// 标题容器保留原有柱图高度，额外的子行共用排序、滚动及隐藏偏好
+				strip.bars = strip.height;
+				strip.height = sizeUsage(strip, extra + heights.tokens - strip.bars, large);
+				if (strip.bars) label.style.marginBottom = strip.height - strip.bars + "px";
+			}
 			label.style.setProperty("--offset", extent + "px");
-			label.style.setProperty("--row-height", strip.height + "px");
-			label.style.height = strip.count * strip.height + "px";
+			label.style.setProperty("--row-height", (strip.bars || strip.height) + "px");
+			label.style.height = (strip.bars || strip.count * strip.height) + "px";
 			extent += strip.count * strip.height;
-			const button = label.querySelector("button");
+			const button = label.querySelector<HTMLButtonElement>(":scope > button");
 			if (button) {
 				button.setAttribute("aria-expanded", String(!hidden));
 				button.title = tr("web.trackAction", "{action}{title}轨道", "{action} {title} track", {
@@ -262,6 +307,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		vertical.hidden = extent <= canvas.clientHeight - ruler;
 		vertical.firstElementChild!.setAttribute("style", "height:" + extent + "px");
 		scrollToRow(scroll);
+		if (canvas.clientWidth && callbacks.columns) callbacks.columns(Math.ceil(canvas.clientWidth / 64) * 64);
 	}
 
 	// 标题栏保持真实 DOM，折叠多层轨道后键盘焦点留在原按钮
@@ -275,6 +321,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		if (isTokenMetric(track.visual) && data.tokenTitles && callbacks.metric) {
 			// 只在两种增量均可用时提供切换，其他会话沿用普通轨道名
 			const select = document.createElement("select");
+			select.dataset.control = "metric";
 			select.setAttribute("aria-label", w("tokenMetric"));
 			select.title = track.title;
 			for (const key of ["input", "output"] as const) select.add(new Option(data.tokenTitles[key], key));
@@ -296,20 +343,32 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 				resizeRows();
 			};
 			label.append(button);
-		} else {
+		} else if (track.visual !== "usage") {
 			const title = document.createElement("span");
 			title.textContent = title.title = track.title;
 			label.append(title);
 		}
 		if (isTokenMetric(track.visual)) {
+			label.dataset.trackPart = "bars";
 			label.classList.add("tokens");
 			strip.scale = document.createElement("small");
 			label.append(strip.scale);
 		}
+		if (track.usage) {
+			usage = strip;
+			controls = usagePanel(strip, label, callbacks, () => {
+				const selected = locations.get(state.selected)?.entry;
+				const at = selected && eventPosition(selected);
+				return { origin: full[0], view, sequence, selected: state.selected, scroll,
+					at: at !== undefined && at >= view[0] && at <= view[1] ? at : view[1] };
+			}, tooltip, signal);
+		}
 		labels.append(label);
 		strips.push(strip);
 	}
-	if (previous?.focus) labels.querySelector("select")?.focus({ preventScroll: true });
+	if (previous?.focus) queueMicrotask(() => {
+		if (!signal.aborted) labels.querySelector<HTMLElement>('[data-control="' + previous.focus + '"]')?.focus({ preventScroll: true });
+	});
 
 	/**
 	 * 同步本地手势产生的视窗，宿主回传同一区间时避免递归
@@ -359,9 +418,10 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		} else scrollToRow(scroll + event.deltaY * scale);
 	}, { signal, passive: false });
 
-	let press: number | undefined;
-	let lastX = 0;
-	let selecting = false, moved = false;
+	// 更新可见层时画布节点仍持有指针，继续尚未完成的平移或框选
+	let press = previous?.press;
+	let lastX = previous?.lastX ?? 0;
+	let selecting = previous?.selecting ?? false, moved = previous?.moved ?? false;
 
 	/**
 	 * 指针移出边界后仍能框选到视窗端点
@@ -376,6 +436,16 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 	 * @param event 画布上的指针位置
 	 */
 	function preview(event: PointerEvent) {
+		if (controls && usage && event.offsetY >= ruler) {
+			const offset = event.offsetY - ruler + scroll - usage.top;
+			if (controls.preview(position(event.offsetX), offset, event.clientX, event.clientY)) {
+				if (hover) callbacks.hover();
+				hover = undefined;
+				canvas.style.cursor = "crosshair";
+				return;
+			}
+			if (!hover) canvas.style.cursor = "";
+		} else controls?.clear();
 		const target = event.offsetY < ruler ? undefined : hitTest(regions, event.offsetX, event.offsetY);
 		if (target === hover) return;
 		if (!target) return clearHover();
@@ -384,7 +454,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		canvas.style.cursor = "pointer";
 
 		// 堆叠柱没有单一的活动、结果或响应时刻，避免把第一条的状态标成整个区间的结果
-		const aggregate = isTokenMetric(target.track.visual) && !!target.candidates;
+		const aggregate = isTokenMetric(target.track.visual) && !!target.candidates || !!target.compactions && !!target.detail;
 		callbacks.hover(aggregate || target.expand ? undefined : entry.id);
 		const outcome = entry.outcome === "denied" ? w("denied3") : entry.outcome === "failed" ? w("failed") : entry.outcome === "success" ? w("success") : "";
 		const duration = sequence || entry.start === entry.end ? "" : formatTime(entry.end - entry.start, false);
@@ -444,8 +514,9 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 			draw();
 		}
 		const target = hitTest(regions, event.offsetX, event.offsetY);
-		if (!target) return;
+		if (!target) return preview(event);
 		if (target.expand) return callbacks.expand();
+		if (target.compactions) return callbacks.compactions?.(target.compactions.map(item => item.compaction!));
 		const ids = candidates(regions, target, event.offsetX, event.offsetY);
 		if (ids.length > 1) callbacks.cluster(ids, target.track.visual);
 		else if (ids.length) callbacks.select(ids[0]!);
@@ -455,7 +526,10 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		canvas.style.cursor = "";
 		decorateView();
 	}, { signal });
-	canvas.addEventListener("pointerleave", clearHover, { signal });
+	// 触屏轻点结束即触发离开，保留读数至下一次轻点或焦点离开
+	canvas.addEventListener("pointerleave", event => { if (event.pointerType !== "touch") clearHover(); }, { signal });
+	window.addEventListener("blur", clearHover, { signal });
+	document.addEventListener("pointerdown", event => { if (event.target !== canvas) clearHover(); }, { signal });
 	window.addEventListener("pointermove", event => {
 		pointerY = event.clientY;
 		highlightRow();
@@ -500,7 +574,8 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		const span = view[1] - view[0];
 		if (item.start < view[0] || item.start > view[1]) move(item.start - span / 2, span);
 		reveal(item.id);
-		callbacks.select(item.id);
+		if (item.compaction && callbacks.compactions) callbacks.compactions([item.compaction]);
+		else callbacks.select(item.id);
 	}, { signal });
 	window.addEventListener("keydown", event => {
 		const key = event.key.toLowerCase();
@@ -511,9 +586,18 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		event.stopPropagation();
 		callbacks.key(command);
 	}, { signal: events.signal, capture: true });
-	const resize = new ResizeObserver(resizeRows);
+	// 观察器挂载后的首次回调不重复重排，避免指标切换后清掉刚显示的明细
+	let dimensions = "";
+	/** 面板尺寸确实变化时才重排，保留布局未变时的光标读数 */
+	function resized() {
+		const next = canvas.clientWidth + "/" + canvas.clientHeight;
+		if (next === dimensions) return;
+		dimensions = next;
+		resizeRows();
+	}
+	const resize = new ResizeObserver(resized);
 	resize.observe(host);
-	resizeRows();
+	resized();
 
 	return {
 		/**
@@ -521,8 +605,10 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 		 * @param fullRange 新轨道投影使用的完整时钟区间
 		 * @param updating 是否仅更新显示语言
 		 */
-		metricView: (fullRange: TFlameInterval, updating: boolean) => (switching || updating) && fullRange === full ?
-			{ folded, scroll, state, focus: document.activeElement?.tagName === "SELECT" } : undefined,
+		metricView: (fullRange: TFlameInterval, updating: boolean) => (switching || updating || usage) &&
+			fullRange[0] === full[0] && fullRange[1] === full[1] ?
+			{ folded, scroll, state, press, lastX, selecting, moved, dragging, pointerY,
+				focus: (document.activeElement as HTMLElement | null)?.dataset.control } : undefined,
 
 		setState: (next: IFlameState) => {
 			const locate = !!next.locate && next.locate !== state.locate;
@@ -533,14 +619,16 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 			const previous = state;
 			state = next;
 			if (resized) resizeRows();
-			if (locate) reveal(next.selected);
+			// 顺序轴可能把 Token 排在末尾，切换时带出已选压缩。之后的分桶更新保留用户滚动位置
+			if (locate || initial && selected?.entry.compaction) reveal(next.selected);
+			initial = false;
 
 			// 本地连续手势已经更新滑块和覆盖层，回传相同状态时复用待绘制帧
 			if (!changed && next.light === previous.light && next.selected === previous.selected &&
 				next.range === previous.range && next.marks === previous.marks) return;
 			document.documentElement.classList.toggle("light", next.light);
 			view = next.window ?? full;
-			if (changed) clearHover();
+			if (changed || previous.selected !== next.selected) clearHover();
 			updateScrollbar(view);
 			decorateView();
 			schedule();

@@ -42,6 +42,36 @@
 	color:var(--reading);
 }
 .context-preview { margin-left:24px; overflow-wrap:anywhere }
+.compaction-facts {
+	display:grid;
+	gap:5px;
+	padding:10px 12px;
+	color:var(--muted);
+	font-size:12px;
+	font-variant-numeric:tabular-nums;
+	line-height:1.6;
+}
+.compaction-facts:empty { display:none }
+.compaction-change,.retained-message .row { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px }
+.compaction-change strong { font-size:14px; color:var(--bright); font-weight:500 }
+.compaction-change span { color:var(--positive) }
+.compaction-details pre {
+	margin:4px 12px 12px;
+	padding:8px 10px;
+	background:var(--panel);
+	border-inline-start:2px solid var(--edge);
+	color:var(--reading);
+	font:inherit;
+	line-height:1.65;
+	white-space:pre-wrap;
+	overflow-wrap:anywhere;
+}
+.compaction-details .compaction-summary pre { border-inline-start-color:var(--accent) }
+.retained-message .row { padding:4px 12px; align-items:center }
+.retained-message .row strong { color:var(--bright); font-weight:500 }
+.retained-message .row button { color:var(--accent); font-size:12px }
+.retained-message + .retained-message { border-top:1px solid var(--line) }
+.activity-caption[data-kind=compaction] .activity-title { color:var(--warm) }
 .context-protocol { margin-right:10px; font-size:14px; color:var(--accent); font-weight:500 }
 .tool-declarations,.world-changes { line-height:1.55; font-size:12px }
 .tool-declarations h3,.world-changes h3 { padding:6px 12px; border-top:1px solid var(--line) }

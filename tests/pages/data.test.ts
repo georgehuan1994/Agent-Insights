@@ -71,7 +71,8 @@ test("公开数据仅包含合成会话，换目录后仍可复用教学链接",
 			try {
 				const names = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map(row => row.name);
 				assert.deepEqual(names, ["activity", "compact", "edges", "endpoints_v2", "file_state", "overview", "points", "reading",
-					"records_v2", "related", "revision", "search_v2", "snapshot_v2", "timeline_points", "usage"]);
+					"records_v2", "related", "revision", "search_v2", "snapshot_v2", "timeline_points",
+					"token_compactions", "token_contexts", "token_ranges", "token_usage", "usage"]);
 				assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, snapshotSchema);
 				assert.equal(db.prepare("SELECT id FROM snapshot_v2 WHERE schema=?").get(snapshotSchema)?.id, snapshot.id);
 
@@ -100,6 +101,8 @@ test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件�
 	const published = manifest(directory);
 	await withDemo(async (workspace, sources) => {
 		const byEntry = new Map(sources.map(s => [s.cached.snap.entry, s]));
+		const compacted = sources.find(item => item.session.plugin === "codex" && item.session.title === "消除阴影级联切换亮边");
+		assert.ok(compacted);
 		for (const source of sources) {
 			const { cached, snapshot } = source;
 			const snap = published.snapshots.find(row => row.entry === snapshot.entry);
@@ -118,13 +121,35 @@ test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件�
 				assert.deepEqual(await reader.page("", 0, snap.count), rows);
 				assert.equal(rows.total, snap.count);
 
+				// 时间轴只携带位置和效果，原文与保留消息分别通过公开的详情、清单接口核对
+				if (source === compacted) {
+					const curve = reader.timeline({ clock: "unix", tokenView: "series", tokensOnly: true }, 1).tokens!;
+					assert.equal(curve.compactions.length, 1);
+					const mark = curve.compactions[0]!;
+					assert.equal(mark.end - mark.start, 6000);
+					assert.equal(mark.after, 1860);
+					assert.equal(mark.afterQuality, "estimated");
+					assert.ok(!JSON.stringify(curve).includes("ShadowResolve.cpp"));
+					const detail = reader.inspect(mark.entity, false)!;
+					assert.equal(detail.compaction?.summaryState, "available");
+					assert.match(detail.entity.text!, /已在 ShadowResolve\.cpp.*\n构建通过/);
+					assert.equal(detail.entity.attributes?.retainedMessages, undefined);
+					const retained = reader.retained(mark.entity, 0);
+					assert.deepEqual(retained, cached.store.retained(mark.entity, 0));
+					assert.equal(retained.items.length, 1);
+					assert.equal(retained.items[0]!.role, "user");
+					assert.match(retained.items[0]!.text!, /相机沿栈桥往前推/);
+					assert.deepEqual(reader.retained(mark.entity, 1).items, []);
+				}
+
 				// 在线和离线读取同一组规范身份，操作页、端点、执行次数和文件下钻必须逐项一致
 				const signal = new AbortController().signal;
 				for (const [route, fields] of [
 					["events", "unit=operation&limit=4"], ["events", "unit=execution&limit=3"], ["events", "unit=entity&q=role:receipt"],
 					["statistics", "part=summary"], ["statistics", "part=summary&q=status:failed"],
 					["statistics", "part=facts&role=invocation&limit=2"], ["statistics", "part=files"], ["statistics", "part=readings&group=0"],
-					["timeline", "limit=10"],
+					["timeline", "limit=10"], ["timeline", "tokenView=series&columns=8&limit=10"],
+					["timeline", "tokenView=probe&clock=sequence&at=20"], ["timeline", "tokenView=members&clock=sequence&limit=2"],
 				] as const) {
 					const params = new URLSearchParams("workbench=1&" + fields);
 					const expected = await workbenchQuery(cached.store, route, params, signal, snap.count);
@@ -150,8 +175,42 @@ test("浏览器 WASM 查询与工作台正式解析的顺序、片段、文件�
 					assert.deepEqual(reader.state(local.entity, true), cached.store.state(local.entity, true), row.id);
 				}
 
-				// 组合查询跨页时两端仍属同一操作，其他调用的输入不能与该回执拼成一次命中
+				// 场景共享同一段绝对时间窗，完整快照仍能定位前史、诊断终答与授权
 				if (snap.entry !== published.scenes["taa-read"]!.entry) continue;
+				const scene = published.scenes["taa-compaction"]!;
+				assert.equal(scene.entry, snap.entry);
+				assert.ok(scene.window);
+				const [start, end] = scene.window;
+				for (const target of Object.values(published.scenes).filter(item => item.entry === snap.entry)) {
+					assert.deepEqual(target.window, scene.window);
+					const time = rows.items.find(row => row.id === target.entity)?.start;
+					assert.ok(time !== undefined && time >= start && time <= end);
+				}
+				const selected = rows.items.find(row => row.id === published.scenes["taa-read"]!.entity)!;
+				const main = rows.items.filter(row => row.actor === selected.actor);
+				const prompts = main.filter(row => row.message?.stage === "input");
+				assert.ok(prompts.length > 2 && prompts[0]!.start! < start);
+				assert.equal(prompts.at(-2)!.start, start);
+				const answers = main.filter(row => row.message?.stage === "turnEnd");
+				assert.equal(answers.at(-1)!.start, end);
+				assert.deepEqual(reader.retained(scene.entity, 0).items.map(item => [item.role, item.entity]),
+					[["assistant", answers.at(-2)!.id], ["user", prompts.at(-1)!.id]]);
+
+				// 两个读取入口必须返回同一压缩区间，压缩完成前不产生新窗口读数
+				const options = { clock: "unix", start, end, tokenView: "series", tokensOnly: true } as const;
+				const series = reader.timeline(options, 1000).tokens!;
+				assert.deepEqual(series, cached.store.timeline(options, 1000).tokens);
+				assert.equal(series.compactions.length, 1);
+				const mark = series.compactions[0]!;
+				assert.equal(mark.entity, scene.entity);
+				assert.equal(mark.stage, "interval");
+				assert.ok(mark.end > mark.start && mark.end - mark.start === mark.duration);
+				assert.ok(mark.before! > mark.after! && mark.after! > 0);
+				assert.ok(series.contexts[0]!.at < start);
+				assert.ok(!series.contexts.some(point => point.at >= mark.start && point.at < mark.end));
+				assert.ok(series.contexts.some(point => point.at === mark.end && point.value === mark.after && point.breakBefore));
+
+				// 组合查询跨页时两端仍属同一操作，其他调用的输入不能与该回执拼成一次命中
 				const pair = "command:python3 output:-320";
 				for (const q of ["command:python3", "output:-320", pair, "command:ctest output:-320", "status:failed", 'output:"Errors while running CTest"',
 					"status:success command:ctest", "duration:>2s", "input:TAAHistory.hlsli", "PrevViewSize", "Bash", "L4[0]"]) {

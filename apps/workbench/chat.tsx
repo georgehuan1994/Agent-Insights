@@ -1,5 +1,5 @@
 import { tr, useLanguageVersion } from "./i18n.ts";
-import { quantity, tokenCount, w } from "./messages.ts";
+import { pluginText, quantity, tokenCount, w } from "./messages.ts";
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
@@ -18,6 +18,18 @@ import { useDetail } from "./inspector.tsx";
 import { SessionImages } from "./session-images.tsx";
 import { directoryMessages, inspect, move, restored, select, update, useApp, type ILoaded } from "./model.ts";
 import "./chat.css";
+
+/**
+ * 在紧凑活动标题中也显示压缩所属参与者，避免按代理名称猜测归属
+ * @param props 当前活动声明的参与者
+ */
+function CompactionActor({ id }: {
+	/** 参与者的快照内标识 */
+	id: string;
+}) {
+	const actor = useApp(s => s.data?.info.actors.find(a => a.id === id));
+	return actor && <span className="activity-preview truncate">{pluginText(actor.name, actor.nameMessage)}</span>;
+}
 
 /**
  * 分栏显示协议原名、语义名称和安全预览，发言阶段只拆分工作台生成的角色标签
@@ -45,12 +57,13 @@ export function ActivityCaption({ row, chat, heading, compact }: {
 	const pattern = compact && !!row.activity?.pattern;
 	return <span className="activity-caption" data-role={role} data-kind={row.kind} data-source={source || undefined} data-summary={heading ? true : undefined}
 		data-command={row.kind === "command" && name === w("runCommand") && !!preview || undefined}>
-		{showSource && source && <span className="activity-source truncate">{source}</span>}
+		{showSource && source && row.kind !== "compaction" && <span className="activity-source truncate">{source}</span>}
 		{child && <span className="activity-child">{w("subagent")}</span>}
 		<span className="activity-title truncate" data-pattern={pattern || undefined}>
 			{pattern ? name?.split(/(?<=\|)/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr/>}{part}</Fragment>) : name}
 		</span>
 		{phase && <span className="activity-phase">{phase}</span>}
+		{row.kind === "compaction" && row.actor && <CompactionActor id={row.actor}/>}
 		{preview && <span className="activity-preview truncate">{preview}</span>}
 		{protection && <span className="activity-protection">{protection}</span>}
 	</span>;

@@ -8,6 +8,7 @@ import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, IS
 import { hasSearchText } from "../../packages/engine/search.ts";
 import type { IMeasurement } from "@agent-insights/sdk";
 import { conversation, messageRole, type IConversation } from "./conversation.ts";
+import { isTaaDemo, taaExcerpt } from "./demo-scene.ts";
 import type { IScene } from "./static/protocol.ts";
 
 /** 是否将浏览器查询引擎纳入构建，直接替换条件以便本机打包时移除动态导入 */
@@ -987,11 +988,18 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 		const data = Array.isArray(result) ? indexRows(snap, result, info) : pageData(snap, info, result, at.query, 0);
 		const { byId, chat, rows } = data;
 		const view = at.view === "conversation" && !chat.messages.length ? "events" : at.view;
-		// 演示优先打开有回执的文件读取，其他样本从工具或命令切入，保留链接中的明确定位
+
+		// 首次从演示目录进入时聚焦诊断和修复，重读、历史恢复和主动返回全局均沿用原视窗
 		let selected = at.selected;
+		let viewport = location ? location.window : useViewport.getState();
 		if (!selected && view === "conversation" && (pagesMode || document.documentElement.dataset.demo === "true")) {
+			const session = current().catalog.sessions.find(row => row.entries.some(item => item.id === entry));
+			const excerpt = session && isTaaDemo(session) ? taaExcerpt(rows) : undefined;
+			if (excerpt && !preserve && !restore && !at.clock && !viewport) viewport = excerpt.window;
+
+			// 其他演示优先打开有回执的文件读取，其次选取首条工具或命令
 			const read = info.relations.find(r => r.kind === "reads" && r.confidence === "confirmed" && chat.owner.has(r.from));
-			selected = read?.from ?? rows.find(r => (r.kind === "tool" || r.kind === "command") && chat.owner.has(r.id))?.id ?? "";
+			selected = excerpt?.entity ?? read?.from ?? rows.find(r => (r.kind === "tool" || r.kind === "command") && chat.owner.has(r.id))?.id ?? "";
 		}
 		selected ||= (view === "conversation" ? chat.messages[0]?.id : rows[0]?.id) || "";
 		// 历史分支与行内位置独立于显示模式，实体内容变更或原位置消失时不得改选第一条事实
@@ -1006,7 +1014,7 @@ export async function load(entry: string, location?: ILocation, checked?: ISnaps
 		update({ busy: false, stage: undefined, at: { ...current().at, view: at.view }, drawer: location && drawer === origin && drawer !== "plugin" ? undefined : drawer, data, change: undefined,
 			endpointHits: pageHits(data),
 			notice: lost ? () => w("thisLinkHasExpiredTheOriginalObject") : undefined });
-		move({ ...at, view, window: location ? location.window : useViewport.getState(), selected: lost ? "" : selected,
+		move({ ...at, view, window: viewport, selected: lost ? "" : selected,
 			fact: lost ? undefined : point?.fact ?? at.fact, record: lost ? 0 : at.record, version: lost ? undefined : at.version });
 	} catch (e) {
 		if (!signal.aborted) update({ busy: false, stage: undefined, error: e instanceof DisplayError ? e.render : () => String((e as Error).message) });
@@ -1133,9 +1141,11 @@ export async function discover(refresh = false) {
 				if (!pending.size || catalog.sessions.some(s => s.entries.some(e => e.id === at.entry))) void load(at.entry);
 			}
 			else {
-				// 等合成目录齐备再按更新时间选择首条，避免插件扫描先后改变演示的起点
-				if (pending.size && document.documentElement.dataset.demo === "true") return;
-				const entry = catalog.sessions.find(s => !s.diagnostic && !s.parent && !s.archived && preferred(s));
+				// 等合成目录齐备再选取与官网一致的教学会话，个人目录仍按更新时间进入
+				const demo = document.documentElement.dataset.demo === "true";
+				if (pending.size && demo) return;
+				const entry = (demo && catalog.sessions.find(s => isTaaDemo(s) && preferred(s))) ||
+					catalog.sessions.find(s => !s.diagnostic && !s.parent && !s.archived && preferred(s));
 				if (entry) {
 					move({ entry: preferred(entry)!.id });
 					void load(current().at.entry);
@@ -1166,7 +1176,7 @@ export async function startDemo() {
 		const preset = scene && Object.hasOwn(scenes, scene) ? scene : undefined;
 		const target = scenes[preset ?? "taa-read"]!;
 		const at: ILocation = origin.entry ? origin : {
-			...origin, entry: target.entry, selected: target.entity, view: preset ? "events" : "conversation"
+			...origin, entry: target.entry, selected: target.entity, window: target.window, view: preset ? "events" : "conversation"
 		};
 		update({ catalog, at });
 		await load(at.entry, at);

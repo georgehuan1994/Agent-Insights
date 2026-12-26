@@ -68,6 +68,25 @@ function session(root, day, project, title, originator, duration, compose) {
 	}
 
 	/**
+	 * 给普通响应和压缩请求使用同一组线程与轮次计数器
+	 * @param ms 模型响应的 Unix 毫秒时间戳
+	 * @param response 响应标识
+	 * @param input 输入 Token 数，包含缓存命中
+	 * @param cached 缓存命中的输入 Token 数
+	 * @param output 输出 Token 数
+	 */
+	function recordUsage(ms, response, input, cached, output) {
+		const usage = { input_tokens: input, cached_input_tokens: cached, output_tokens: output, total_tokens: input + output };
+		for (const key of Object.keys(usage)) {
+			total[key] += usage[key];
+			turnUsage[key] += usage[key];
+		}
+		append(ms, "token_usage_record", { turn_id: turn, response_id: response, model, usage,
+			thread_token_usage: total, turn_token_usage: turnUsage });
+		return usage;
+	}
+
+	/**
 	 * 写入一次模型响应，分别记录响应增量、线程累计和当前上下文读数
 	 * @param at 发言相对会话起点的秒数
 	 * @param text 进度消息或最终答复
@@ -78,18 +97,35 @@ function session(root, day, project, title, originator, duration, compose) {
 	 */
 	function reply(at, text, input, cached, output, final = false) {
 		const ms = start + at * 1000;
-		const usage = { input_tokens: input, cached_input_tokens: cached, output_tokens: output, total_tokens: input + output };
-		for (const key of Object.keys(usage)) {
-			total[key] += usage[key];
-			turnUsage[key] += usage[key];
-		}
-		append(ms - 12, "token_usage_record", { turn_id: turn, response_id: "resp_" + day + "_" + at, model, usage,
-			thread_token_usage: total, turn_token_usage: turnUsage });
+		const usage = recordUsage(ms - 12, "resp_" + day + "_" + at, input, cached, output);
 		append(ms - 8, "event_msg", { type: "token_count", turn_id: turn,
 			info: { last_token_usage: usage, total_token_usage: total, model_context_window: 272000 } });
 		append(ms - 4, "response_item", { type: "message", role: "assistant", phase: final ? "final_answer" : "commentary",
 			id: "msg_" + day + "_" + at, content: [{ type: "output_text", text }] });
 		if (final) append(ms, "event_msg", { type: "task_complete", turn_id: turn, completed_at: ms / 1000, duration_ms: ms - turnStart });
+	}
+
+	/**
+	 * 模拟手动压缩，原提问由同一消息标识关联，压缩响应与新窗口估值分别记录
+	 * @param at 压缩开始的相对秒数
+	 * @param until 压缩完成的相对秒数
+	 * @param prompt 当前轮次保留的原提问
+	 * @param message 写入压缩检查点的可读摘要
+	 */
+	function compact(at, until, prompt, message) {
+		const item = { type: "ContextCompaction", id: "compact_" + turn, trigger: "manual" };
+		const response = "resp_compact_" + turn;
+		const finish = start + until * 1000;
+		append(start + at * 1000, "event_msg", { type: "item_started", thread_id: id, turn_id: turn, item });
+		recordUsage(finish - 30, response, 5699, 3968, 186);
+		append(finish - 20, "compacted", { compaction_item_id: item.id, compaction_response_id: response, message,
+			replacement_history: [{ type: "message", role: "user", id: "msg_" + turn,
+				content: [{ type: "input_text", text: prompt }], internal_chat_message_metadata_passthrough: { content_item_kinds: ["user.text"] } }] });
+		append(finish - 10, "event_msg", { type: "token_count", turn_id: turn, info: {
+			last_token_usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 1860 },
+			total_token_usage: total, model_context_window: 272000
+		} });
+		append(finish, "event_msg", { type: "item_completed", thread_id: id, turn_id: turn, item });
 	}
 
 	/**
@@ -139,7 +175,7 @@ function session(root, day, project, title, originator, duration, compose) {
 
 	// 文件名、首条元数据与目录索引共用同一线程标识，目录时间独立于生成机器的时钟
 	append(start, "session_meta", { id, cwd, originator, timestamp: iso, cli_version: "0.126.0", source: originator === "codex_cli_rs" ? "cli" : "vscode" });
-	compose({ ask, reply, run, patch });
+	compose({ ask, reply, run, patch, compact });
 	const folder = join(root, "sessions", "2026", "06", String(day));
 	const file = join(folder, "rollout-" + iso.slice(0, 19).replaceAll(":", "-") + "-" + id + ".jsonl");
 	mkdirSync(folder, { recursive: true });
@@ -260,8 +296,9 @@ export function writeCodex(root) {
 			run(47, 364, "./out/AssetCook --fixture Cliff --incremental", "512 hits  0 rebuilt  0 missing inputs");
 			reply(60, "旧缓存键只包含材质和直接引用的图，漏了图内的 Noise.inc。改用去重、排序后的完整依赖列表后，修改噪声函数只重烘了干湿两种岩石材质，另外 510 份命中缓存。新键首次使用需要预热，随后无改动的构建全部命中。", 4807, 2432, 169, true);
 		}),
-		session(root, 12, "Renderer", "消除阴影级联切换亮边", "codex_desktop", 60, ({ ask, reply, run, patch }) => {
-			ask(0, "相机沿栈桥往前推，栏杆阴影在离镜头 28 米左右突然变亮。帮我查一下级联切换，先保持阴影贴图尺寸不变。");
+		session(root, 12, "Renderer", "消除阴影级联切换亮边", "codex_desktop", 60, ({ ask, reply, run, patch, compact }) => {
+			const prompt = "相机沿栈桥往前推，栏杆阴影在离镜头 28 米左右突然变亮。帮我查一下级联切换，先保持阴影贴图尺寸不变。";
+			ask(0, prompt);
 			reply(4, "我会锁定太阳方向，沿原相机轨迹逐帧采样同一根栏杆，记录级联索引和阴影可见度。", 3652, 2048, 81);
 			const probe = "./out/RenderProbe Pier.scene --path Dolly --sample Rail07";
 			run(9, 1340, probe, "CSM 4 x 2048²  split[0]=28 m  overlap=[26,28] m\ndepth (m)   27.9    28.0    28.1\ncascade        0       1       1\nvisibility  0.18    0.46    0.46");
@@ -277,7 +314,8 @@ export function writeCodex(root) {
 			].join("\n"));
 			run(37, 5450, "cmake --build out --target RenderProbe", "[1/2] Compiling ShadowResolve.cpp\n[2/2] Linking RenderProbe");
 			run(47, 1410, probe, "CSM 4 x 2048²  split[0]=28 m  overlap=[26,28] m\ndepth (m)   27.9    28.0    28.1\nfar weight  0.95    1.00    1.00\nvisibility 0.446   0.460   0.460");
-			reply(60, "固定采样点从 27.9 米移到 28 米，可见度变化从 0.28 降到 0.014。贴图仍是四级 2048²，只有重叠区多一次采样。当前只复测了栈桥镜头，低角度日光下的远级联还需要复核。", 5699, 3968, 159, true);
+			compact(49, 55, prompt, "已在 ShadowResolve.cpp 的 26 至 28 米重叠区混合两级采样，保留原贴图尺寸。\n构建通过。栈桥镜头复测时可见度从 0.446 变到 0.460，还需说明低角度日光场景尚未复测。");
+			reply(60, "固定采样点从 27.9 米移到 28 米，可见度变化从 0.28 降到 0.014。贴图仍是四级 2048²，只有重叠区多一次采样。当前只复测了栈桥镜头，低角度日光下的远级联还需要复核。", 1906, 1536, 159, true);
 		}),
 	];
 	writeFileSync(join(root, "session_index.jsonl"), sessions.join("\n") + "\n");

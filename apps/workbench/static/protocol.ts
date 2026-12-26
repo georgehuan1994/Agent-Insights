@@ -7,6 +7,9 @@ export interface IScene {
 
 	/** 当前构建中核实过的活动标识 */
 	entity: string;
+
+	/** 初次查看教学片段的起止 Unix 毫秒，省略时展示全局，不限制搜索和回看 */
+	window?: [number, number];
 }
 
 /** 与公开会话清单配套的只读数据库 */

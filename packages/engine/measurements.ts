@@ -106,8 +106,10 @@ function aggregate(group: IMeasurementGroup) {
  * @param sources 主体实体到来源实例的映射，避免不同来源偶然复用同一个去重键
  * @param window 可选的同钟半开时间区间
  * @param subjects 查询限定的原始主体，在更正之后匹配，避免重新计入已撤销的旧值
+ * @param inherited 与当前分支一起查看的继承副本，具有相同计量身份时以原始记录为准
  */
-export function measurements(rows: IMeasurementV2[], sources: Map<string, string>, window?: IStatsOptions["window"], subjects?: ReadonlySet<string>) {
+export function measurements(rows: IMeasurementV2[], sources: Map<string, string>, window?: IStatsOptions["window"],
+	subjects?: ReadonlySet<string>, inherited?: ReadonlySet<string>) {
 	const partitions = new Map<string, Map<string, IMeasurementV2[]>>();
 	for (const row of rows) {
 		const key = JSON.stringify([sources.get(row.subject), row.metric, row.unit, row.mode, row.scope]);
@@ -128,7 +130,10 @@ export function measurements(rows: IMeasurementV2[], sources: Map<string, string
 		const source = sources.get(subject);
 		const group: IMeasurementGroup = { metric, mode, scope, unit, ...(source && { source }), readings: [], conflicts: [], ordered: false };
 		for (const id of [...partition.keys()].sort()) {
-			const entries = partition.get(id)!.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+			// 副本可能在较晚的物理位置出现且没有原始时刻，不能将其作为更正覆盖原值
+			const candidates = partition.get(id)!;
+			const originals = inherited && candidates.length > 1 ? candidates.filter(row => !inherited.has(row.subject)) : undefined;
+			const entries = (originals?.length ? originals : candidates).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 			const reading = corrected(entries);
 			if (reading) {
 				if ((!subjects || subjects.has(reading.subject)) && included(reading.at)) group.readings.push(reading);

@@ -601,6 +601,13 @@ export function statistics(projection: IProjection, options: IStatsOptions = {},
 	const scopedEntities = trace.entities.filter(row => sourceMatches(row) && inScope(row, filters));
 	const matched = (row: IEntityV2) => !selection?.entities || selection.entities.has(row.id);
 	const subjectIds = new Set(scopedEntities.map(row => row.id));
+	// 同一历史内的更正可能更换参与者和流，必须先处理更正，再判断有效主体是否可见
+	const historyIds = new Set<string>();
+	const inherited = new Set<string>();
+	for (const row of trace.entities) if (filters.history.includes(row.scope.history)) {
+		historyIds.add(row.id);
+		if (row.scope.history === "inherited") inherited.add(row.id);
+	}
 	const timedEntities = new Set(scopedEntities.filter(row => matched(row) && inWindow(row.start === undefined ? undefined :
 		{ clock: row.clock ?? "unix", ms: row.start }, filters)).map(row => row.id));
 	const revisions = trace.revisions.filter(row => timedEntities.has(row.entity) && (!tree || tree.entities.has(row.entity) || tree.revisions.has(row.id)));
@@ -727,6 +734,7 @@ export function statistics(projection: IProjection, options: IStatsOptions = {},
 		requestCoverage: responseCoverage(invocations), modelCoverage: responseCoverage(proposals),
 		requestSuccess: success(requestOutcomes), executionSuccess,
 		durations: durations(selected), work: work(scoped, window), files,
-		measurements: measurements(trace.measurements.filter(row => subjectIds.has(row.subject)), projection.sources, window, selection?.entities),
+		measurements: measurements(trace.measurements.filter(row => historyIds.has(row.subject)), projection.sources, window,
+			selection?.entities ? new Set([...subjectIds].filter(id => selection.entities!.has(id))) : subjectIds, inherited),
 	};
 }

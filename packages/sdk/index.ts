@@ -449,6 +449,9 @@ export interface IMeasurement {
 	/** 组内去重键，如 `model-2/tokens.output`，同键保留末次读数 */
 	deduplicationKey?: string;
 
+	/** 来源确认的测量时点，缺省时仅有记录顺序，不能借用所属活动的起点 */
+	at?: ITime;
+
 	/** 读数的来源证据 */
 	evidence?: IEvidenceRef[];
 }
@@ -1099,9 +1102,6 @@ export interface IMeasurementV2 extends Omit<IMeasurement, "evidence" | "dedupli
 
 	/** 同范围内可比较的原始序号 */
 	sourceOrder?: number;
-
-	/** 原始测量时点 */
-	at?: ITime;
 
 	/** 该读数的来源证据 */
 	evidence?: IEvidenceRefV2[];

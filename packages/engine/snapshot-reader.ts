@@ -2,6 +2,7 @@ import { ContractError, type IEntity, type IMeasurement, type IRevision } from "
 import type { IDetail, IOverview, IPage, IRow } from "./protocol.js";
 import { searchMatch, searchTerms, type ISearchTerm } from "./search.js";
 import { readProjection } from "./projection-reader.js";
+import { compactionInfo, retainedPage } from "./compaction.js";
 import { operationPage, type IEndpoint, type IOperationQuery } from "./operation-query.js";
 import { searchDocuments } from "./fact-search.js";
 import { statistics, type IStatsOptions } from "./statistics.js";
@@ -533,7 +534,21 @@ export class SnapshotReader {
 	 */
 	entity(id: string): IEntity | undefined {
 		const row = this.db.prepare("SELECT full FROM activity WHERE id=?").get(id);
-		return row ? JSON.parse(String(row.full)) : undefined;
+		if (!row) return;
+
+		// 保留消息只能经独立的清单投影返回，跨来源详情也不能连带展开
+		const entity: IEntity = JSON.parse(String(row.full));
+		if (entity.kind === "compaction" && entity.attributes) delete entity.attributes.retainedMessages;
+		return entity;
+	}
+
+	/**
+	 * 从当前快照读取一次压缩后保留的消息
+	 * @param id 压缩活动标识
+	 * @param offset 清单内的起始下标，从零开始
+	 */
+	retained(id: string, offset: number) {
+		return retainedPage(this.db, id, offset);
 	}
 
 	/**
@@ -549,6 +564,7 @@ export class SnapshotReader {
 		if (!entity) return;
 		const state = this.state(entity, before);
 		const detail: IDetail = { entity, state, related: [], pending: false };
+		if (entity.kind === "compaction") detail.compaction = compactionInfo(entity);
 		if (supplement && !compact) detail.materials = this.materials(id, state.latestFileVersions.map(row => row.version));
 		const points = this.endpoints(id);
 		if (points?.length) detail.endpoints = points;
@@ -597,7 +613,9 @@ export class SnapshotReader {
 	state(item: IEntity, before: boolean): IDetail["state"] {
 		const op = before ? "<" : "<=";
 		const clock = item.clock ?? "unix";
-		const at = before ? item.start : item.end ?? (item.start !== undefined ? item.start + (item.duration ?? 0) : undefined);
+		// 压缩边界可能是完成后的检查点，只在明示结束时间时向后推进
+		const at = before ? item.start : item.end ?? (item.kind === "compaction" ? item.start :
+			item.start !== undefined ? item.start + (item.duration ?? 0) : undefined);
 		const ordinal = Number(this.db.prepare("SELECT n FROM activity WHERE id=?").get(item.id)?.n);
 
 		// 区间结束后可见其间完成的子活动，独立时钟不合并，缺少时刻才回退到记录顺序

@@ -6,14 +6,22 @@ import { strict as assert } from "node:assert";
  */
 export async function verifyTimeline(page) {
 	const frame = page.frameLocator("iframe");
-	const track = frame.locator('aside [data-visual="file"] :is(span, button)').first();
-	await track.waitFor();
+	const track = frame.locator('aside [data-visual="file"]').first();
+	await frame.locator('#scrollbar[aria-disabled="false"][aria-valuenow="100"]').waitFor();
 	const row = await track.boundingBox();
 	const canvas = await frame.locator("canvas").first().boundingBox();
 	assert.ok(row && canvas);
 
-	// 演示完整区间为 59.425 秒，43.4 秒落在第 33 条编辑区间内
-	await page.mouse.click(canvas.x + canvas.width * 43.4 / 59.425, row.y + row.height / 2);
-	await page.locator("#detail .identity .mono").filter({ hasText: /^#33$/ }).waitFor();
+	// 本机安装和静态演示共用文件轨道提示，按请求名称区分编辑请求和旁边的回执圆点
+	const hint = frame.locator("#tooltip:visible").filter({ hasText: / · (编辑文件|Edit file) · / });
+	const y = row.y + row.height / 2;
+	for (let x = canvas.x + canvas.width - 1; x > canvas.x; x -= 6) {
+		await page.mouse.move(x, y);
+		if (await hint.isVisible()) break;
+	}
+	assert.ok(await hint.isVisible(), "TAA 片段中找不到 Edit 请求");
+	await page.mouse.down();
+	await page.mouse.up();
+	await page.locator("#detail .identity").filter({ hasText: "Edit" }).waitFor();
 	await page.locator("#detail .block").filter({ hasText: "return prevUV * PrevViewSize" }).first().waitFor();
 }

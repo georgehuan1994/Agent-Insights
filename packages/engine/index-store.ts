@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import { ContractError, type IAction, type ICorrelationKey, type IEntity, type IEvidenceRef, type IMeasurement } from "@agent-insights/sdk";
+import { ContractError, type IAction, type ICorrelationKey, type IEntity, type IEvidenceRef, type IMeasurement, type IMeasurementV2 } from "@agent-insights/sdk";
 import type { TTrace } from "./contract.js";
 import type { IImageLocation, TImageIndex } from "./images.js";
 import { snapshotSchema, type IActivitySummary, type IOverview, type IRow } from "./protocol.js";
@@ -9,7 +9,9 @@ import { bodyPreview, commandSummary } from "./command-summary.js";
 import { scriptCommandSteps } from "./script-summary.js";
 import { searchable, toolPeers, toolValues } from "./search.js";
 import { SnapshotReader } from "./snapshot-reader.js";
+import { compactionInfo } from "./compaction.js";
 import { timeMarks } from "./timeline.js";
+import { tokenIndex } from "./token-index.js";
 import { safe, safeActor, visibleRecord } from "./redact.js";
 
 export { safe } from "./redact.js";
@@ -97,9 +99,11 @@ export function readings(rows: IMeasurement[]): IMeasurement[] {
  * @param action 仅在生成当前行的展示摘要时提取本端动作和可选提示
  * @param materialize 按当前坐标生成完整行，未指定时使用已有实体
  * @param images 各活动的图片定位，普通查询只发布数量
+ * @param raw 全历史原始读数，旧版调用方仅有按报告顺序排列的读数
  */
 export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) => void, sample?: () => void,
-	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IEntity) => IEntity, images?: TImageIndex): void {
+	action?: (id: string) => IActivityInput | undefined, materialize?: (row: IEntity) => IEntity, images?: TImageIndex,
+	raw?: IMeasurementV2[]): void {
 	const db = new DatabaseSync(file);
 	try {
 		db.exec(`PRAGMA journal_mode=DELETE;
@@ -124,6 +128,8 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 		const mark = db.prepare("INSERT INTO timeline_points VALUES(?,?,?,?)");
 		const link = db.prepare("INSERT OR IGNORE INTO lookup VALUES(?,?)");
 		const names = new Map(trace.actors.map(a => [a.id, a.name]));
+		const tokens = tokenIndex(db, trace, raw ?? trace.measurements.map((row, sourceOrder) =>
+			({ ...row, evidence: undefined, id: String(sourceOrder), sourceOrder })), sample);
 		trace.entities.sort((a, b) => a.sequence - b.sequence);
 		const peers = toolPeers(trace.entities, trace.relations);
 		for (const [n, item] of trace.entities.entries()) {
@@ -150,6 +156,13 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			}
 			const attributes = Object.fromEntries(Object.entries(row.attributes ?? {}).filter(([, v]) => typeof v === "boolean" || typeof v === "number" || (typeof v === "string" && v.length <= 256)));
 
+			// 压缩摘要与保留的原消息只在选中对应活动时读取，列表和时间轴共用轻量状态
+			if (row.kind === "compaction") {
+				attributes.summaryState = compactionInfo(row).summaryState;
+				delete attributes.preview;
+				delete attributes.previewOriginal;
+			}
+
 			// 提示只进入列表摘要，避免重复存储大段正文或改变活动的定位校验值
 			if (row.kind === "context" && row.text && row.attributes) delete row.attributes.preview;
 			if (!row.previewMessages?.length && !attributes.preview && (row.kind === "tool" || row.kind === "tool.result")) attributes.preview = shortPreview(semantic?.action.input ?? row.attributes?.output);
@@ -164,7 +177,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			// 配对及搜索只改变列表投影，保持完整详情、证据顺序和旧定位链接稳定
 			const peer = peers.get(n);
 			const toolName = peer !== undefined && row.kind === "tool.result" ? safe(trace.entities[peer]!.title) : undefined;
-			const brief: IRow = { ...row, text: row.text?.slice(0, 240), attributes, anchor, toolName, activity, match: undefined };
+			const brief: IRow = { ...row, text: row.kind === "compaction" ? undefined : row.text?.slice(0, 240), attributes, anchor, toolName, activity, match: undefined };
 
 			// 图片计数与脱敏脚本原文在计算定位值后补入，保留已有快照的定位链接
 			const count = images?.get(row.id)?.length;
@@ -181,7 +194,8 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 			const fields = peer === undefined ? [row.title, row.text, row.kind, actor, JSON.stringify(row.attributes), ...refs.map(searchable)]
 				: [row.kind, actor, ...Array.from(toolValues(row, toolName), ([, value]) => value)];
 			const search = fields.join("\n").toLowerCase();
-			const end = row.end ?? (row.start !== undefined && row.duration !== undefined ? row.start + row.duration : row.start);
+			// 压缩检查点是记录时刻，另报的耗时不能用于延伸状态边界或框选范围
+			const end = row.end ?? (row.kind !== "compaction" && row.start !== undefined && row.duration !== undefined ? row.start + row.duration : row.start);
 			put.run(n, row.id, JSON.stringify(brief), published,
 				search, row.actor ?? null, row.clock ?? "unix", row.kind, row.start ?? null,
 				row.end ?? (row.duration !== undefined ? end ?? null : null));
@@ -193,7 +207,9 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 				brief.scope?.history ?? "current", row.actor ?? null);
 
 			// 原始记录只占一个顺序坐标，同一记录的端点可在不同真实时钟独立定位
-			for (const item of timeMarks(brief)) mark.run(n, item.clock, item.start, item.end);
+			const marks = timeMarks(brief);
+			tokens.observe(brief, marks);
+			for (const item of marks) mark.run(n, item.clock, item.start, item.end);
 			for (const key of keys ?? []) if (key.value) link.run(identity(key), row.id);
 		}
 		// 时间窗、异常计数和按页获取关系只读独立的轻量索引
@@ -223,6 +239,7 @@ export function publish(file: string, trace: TTrace, extra?: (db: DatabaseSync) 
 				material: item.after !== undefined ? "updatedContents" : item.patch !== undefined ? "partialDiff" : "recordOnly",
 			})));
 		}
+		tokens.finish();
 		const measurements = readings(trace.measurements);
 		const record = db.prepare("INSERT INTO usage VALUES((SELECT n FROM activity WHERE id=?),?)");
 		for (const item of measurements) record.run(item.subject, JSON.stringify(visibleRecord(item)));

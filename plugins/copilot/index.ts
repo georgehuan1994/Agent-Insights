@@ -83,7 +83,9 @@ export const decoder = {
 		metrics: [
 			{ id: "tokens.input", ...localized("title", "input"), unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "tokens.output", ...localized("title", "output"), unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "tokens.total", ...localized("title", "totalTokens"), unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "tokens.cached", ...localized("title", "cacheRead"), unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "context.tokens", ...localized("title", "contextReading"), unit: "token", mode: "gauge", aggregation: "last" },
 			{ id: "copilot.contextOutput", ...localized("title", "contextOutput"), unit: "token", mode: "delta", aggregation: "sum" },
 			{ id: "copilot.lastOutput", ...localized("title", "finalOutput"), unit: "token", mode: "gauge", aggregation: "last" },
 			{ id: "copilot.turn.input", ...localized("title", "input"), unit: "token", mode: "cumulative", aggregation: "last" },

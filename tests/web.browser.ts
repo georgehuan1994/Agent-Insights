@@ -6,7 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { Locator } from "playwright-core";
 import type { TFlameWindow } from "../apps/workbench/flame/contract.ts";
-import type { ICatalog, TChanges } from "../packages/engine/protocol.js";
+import { formatTokens } from "../apps/workbench/flame/format.ts";
+import type { ICatalog, IPage, ITimelinePage, TChanges } from "../packages/engine/protocol.js";
 import { launchBrowser } from "./browser.js";
 import { startCliServer } from "./cli-server.js";
 
@@ -31,11 +32,11 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	const browser = await launchBrowser(t);
 	const screenshot = process.env.INSIGHTS_SCREENSHOT;
 
-	// 文档截图沿用工作台的面板尺寸偏好，保证代码和完整路径能在同一行读完
-	const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1680, height: screenshot ? 948 : 940 },
+	// 文档截图为上下文占用、压缩和轮次留出整行，在压缩后的修改活动上展示测试失败和代码变更
+	const page = await browser.newPage({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: { width: 1680, height: screenshot ? 1004 : 940 },
 		deviceScaleFactor: screenshot ? 2 : 1,
 		storageState: screenshot ? { cookies: [], origins: [{ origin: new URL(url).origin, localStorage: [
-			{ name: "ai.layout", value: JSON.stringify({ left: 244, right: 492, height: 296 }) }
+			{ name: "ai.layout", value: JSON.stringify({ left: 244, right: 492, height: 324 }) }
 		] }] } : undefined });
 	page.setDefaultTimeout(8000);
 	const errors: string[] = [];
@@ -47,6 +48,7 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	const chat = page.getByRole("list", { name: "对话内容" });
 	const selected = chat.locator('.process-activity[aria-current="true"]');
 	await selected.filter({ hasText: "读取文件" }).waitFor();
+	assert.match(await page.locator("footer").innerText(), /演示数据 · 模拟用量/);
 	await chat.locator('.process-toggle[aria-expanded="true"]').first().waitFor();
 	await chat.locator(".process-activity").filter({ hasText: "nested_memory" }).waitFor();
 	// 七条原始活动中的两份回执与请求同行，仍有各自的定位入口
@@ -54,6 +56,8 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	assert.equal(await chat.locator(".operation-result").count(), 2);
 	const detail = page.locator("#detail");
 	await detail.locator('.inspector-code[data-kind="json"]').filter({ hasText: "src/TAAHistory.hlsli" }).first().waitFor();
+	await detail.locator(".identity h2").filter({ hasText: "Read" }).waitFor();
+	assert.equal(await detail.getAttribute("data-ready-entity"), await selected.getAttribute("data-entity"));
 	const output = detail.locator('.inspector-code[data-kind="source"]');
 	await output.locator(".tok-keyword").first().waitFor();
 	assert.match(await output.innerText(), /return prevUV \* ViewSize \* InvHistorySize/);
@@ -73,17 +77,41 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 		assert.deepEqual((await rows.locator(".client-badge").allTextContents()).sort(), clients);
 	}
 	if (screenshot) {
-		// 置顶演示会话，保留对话中的提问、助手进度和展开的搜索与读取结果
+		// 置顶演示会话，在时间轴上选择压缩完成后的首次修改，不改变演示入口的读取定位
 		const current = page.locator("#catalog .session:has(.session-action[aria-current=true])");
 		await current.hover();
 		await current.locator(".pin").click();
 		await current.getByRole("button", { name: "取消置顶" }).waitFor();
 		await page.getByRole("tab", { name: "对话", exact: true, selected: true }).waitFor();
-		await selected.locator(".file-path").click();
-		await selected.locator(".operation-result").filter({ hasText: "第 1–12 行" }).waitFor();
+		const { verifyTimeline } = await import(new URL("../scripts/verify-timeline.mjs", import.meta.url).href);
+		await verifyTimeline(page);
+		await selected.filter({ hasText: "编辑文件" }).waitFor();
+		const group = chat.locator(".process-toggle").filter({ hasText: "上下文压缩" });
+		if (await group.getAttribute("aria-expanded") !== "true") await group.click();
+		const compression = chat.locator(".process-activity").filter({ hasText: "上下文压缩" });
+		await compression.waitFor();
+		await selected.locator(".operation-result").filter({ hasText: "更新文件" }).waitFor();
+
+		// 在选中项上方留出空间，同时看见用户授权、测试失败和有起止时间的压缩活动
+		await selected.evaluate(row => {
+			const list = row.closest("#events")!;
+			list.scrollTop += row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 20;
+		});
+		const frame = page.frameLocator('iframe[title="执行轨道"]');
+		await frame.locator('#scrollbar[aria-disabled="false"][aria-valuenow="100"]').waitFor();
+		await frame.locator('[data-track-part="context"] small').filter({ hasText: /^约 \d/ }).waitFor();
+		await frame.locator('[data-track-part="compactions"]').waitFor();
 		await page.mouse.move(0, 0);
 		await page.evaluate(() => document.fonts.ready);
+		assert.equal(await page.evaluate(() => window.scrollY), 0);
+		const before = await compression.boundingBox(), after = await selected.boundingBox();
+		assert.ok(before && after && before.y < after.y && after.y + after.height < page.viewportSize()!.height);
+		assert.equal(await frame.locator("#overlays .current").evaluate(node => getComputedStyle(node).maskImage), "none");
 		await page.screenshot({ path: screenshot });
+
+		// 其余用例继续从教学读取入口核对宿主关联
+		await page.goBack();
+		await selected.filter({ hasText: "读取文件" }).waitFor();
 	}
 
 	// 同一次读取在 Claude Code 和 UED 日志中都能找到
@@ -115,15 +143,33 @@ test("演示工作台区分会话客户端，展示 UED 关联和 VS Code 聊天
 	await hits.last().and(page.locator("[aria-selected=true]")).waitFor();
 	await detail.locator(".block[open]").filter({ hasText: /\[\s*-320,\s*-180\s*\]/ }).first().waitFor();
 
-	// 两次测试的输入完全相同，依次核对失败输出和修复后的编译结果，避免复测沿用旧回执
+	// 两次测试的输入完全相同，展开默认收起的长输出，防止复测沿用失败时的旧回执
+	const commandOutput = detail.locator(".block").filter({ has: page.locator("summary").filter({ hasText: " · output" }) });
 	await query.fill("command:ctest");
 	await count.filter({ hasText: /^2$/ }).waitFor();
 	await query.press("Enter");
 	await count.filter({ hasText: /^1 \/ 2$/ }).waitFor();
-	await detail.locator(".block[open]").filter({ hasText: "***Failed" }).first().waitFor();
+	await commandOutput.filter({ hasText: "***Failed" }).locator("summary").click();
+	await commandOutput.locator(".inspector-code").filter({ hasText: "***Failed" }).waitFor();
 	await query.press("Enter");
 	await count.filter({ hasText: /^2 \/ 2$/ }).waitFor();
-	await detail.locator(".block[open]").filter({ hasText: "Compiling Resolve.hlsl" }).filter({ hasText: "Passed" }).first().waitFor();
+	await commandOutput.filter({ hasText: "Compiling Resolve.hlsl" }).locator("summary").click();
+	await commandOutput.locator(".inspector-code").filter({ hasText: "Passed" }).waitFor();
+
+	// 教学片段只影响可见时段，搜索能找到前史，历史导航按原倍率恢复两次浏览位置
+	const frame = page.frameLocator('iframe[title="执行轨道"]');
+	const firstQuestion = "先看码头回放的帧时间";
+	await query.fill(firstQuestion);
+	await hits.filter({ hasText: firstQuestion }).first().click();
+	await detail.filter({ hasText: firstQuestion }).waitFor();
+	await frame.locator('#scrollbar[aria-disabled="false"][aria-valuenow="0"]').waitFor();
+	const prior = page.url();
+	await page.goBack();
+	await frame.locator('#scrollbar[aria-disabled="false"][aria-valuenow="100"]').waitFor();
+	await commandOutput.filter({ hasText: "Compiling Resolve.hlsl" }).waitFor();
+	await page.goForward();
+	await frame.locator('#scrollbar[aria-disabled="false"][aria-valuenow="0"]').waitFor();
+	assert.equal(page.url(), prior);
 
 	// 切换来源时检查解析后的回放偏差和崩溃栈，避免只有目录标题或选中后仍显示旧详情
 	for (const [title, evidence] of [
@@ -306,9 +352,11 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 	await page.locator(".chart-hint").filter({ hasText: /输入 Token.*主助手.*子代理/ }).waitFor();
 
 	// 中文界面也按千缩写输入峰值，悬停刻度仍能读到完整数值
-	const scale = frame.locator('[data-visual="input"] small').filter({ hasText: /^0–6\.3k$/ });
+	const scale = frame.locator('[data-visual="input"] small').filter({ hasText: /^0–[\d.]+k$/ });
 	await scale.waitFor();
-	assert.equal(await scale.getAttribute("title"), "0–6,340");
+	const title = await scale.getAttribute("title");
+	assert.match(title!, /^0–\d{1,3}(,\d{3})+$/);
+	assert.equal(await scale.innerText(), "0–" + formatTokens(Number(title!.slice(2).replaceAll(",", ""))));
 
 	// 先标记所选文件读取，再框选一段与当前视窗不同的范围，防止放大面板误触发时间缩放
 	await bookmark.click();
@@ -357,34 +405,11 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 	assert.ok(Math.abs((await overview.boundingBox())!.height - height) < 1);
 	assert.deepEqual(await snapshot(), before);
 
-	// 同一毫秒的模型输入和文件编辑各自可选，三个内层调用之间的空白仍属于父代理
+	// 取消范围并返回全局，读数和书签仍保留，不重新强制定位教学片段
 	await range.click();
 	await page.getByRole("button", { name: "返回全局" }).click();
 	await frame.locator('#scrollbar[aria-disabled="true"]').waitFor();
 	assert.deepEqual(errors, []);
-	const current = page.locator('.process-activity[aria-current="true"]');
-	for (const [track, ms, sequence, caption] of [
-		["input", 42967, 31, "模型响应"],
-		["file", 42967, 33, "Edit"],
-		["agent", 12300, 50, "Grep"],
-		["agent", 13095, 51, "Grep"],
-		["agent", 14600, 53, "TAA.cpp"],
-		["agent", 16720, 56, "ViewState.cpp"],
-		["agent", 18000, 13, "Explore"],
-	] as const) {
-		// 演示会话的两轮从首条指令到末次回答共 59425 毫秒，定位时使用各轨道自身的中线
-		const row = (await frame.locator('aside section > div[data-visual="' + track + '"]').boundingBox())!;
-		const bounds = (await canvas.boundingBox())!;
-		const position = { x: bounds.width * ms / 59425, y: row.y - bounds.y + row.height / 2 };
-		if (track === "input") {
-			// 同一次调用的缓存读写量仅作明细，点击后仍定位模型活动
-			await canvas.hover({ position });
-			await frame.locator("#tooltip").filter({ hasText: /输入 Token.*5,614 Token.*缓存读取 Token 5,320.*缓存写入 Token 240/ }).waitFor();
-		}
-		await canvas.click({ position });
-		await page.locator("#detail .identity").getByText("#" + sequence, { exact: true }).waitFor();
-		await current.filter({ hasText: caption }).waitFor();
-	}
 
 	// 看输出时保存的轨道顺序在刷新后仍生效，但新打开的会话默认看输入，已隐藏的指令轨道不会自动补回
 	await picker.selectOption("output");
@@ -400,6 +425,103 @@ test("TAA 执行概览默认展示五条主轨道，切换用量和调整面板�
 		["file", "input", "command", "agent"]);
 	assert.equal(await frame.locator('aside section > div[data-visual="prompt"]').count(), 0);
 	assert.deepEqual(errors, []);
+});
+
+test("TAA 默认聚焦诊断和修复，节选内的用量、子代理和压缩均可回到原活动", { timeout: 30_000 }, async t => {
+	const url = await startWorkbench(t, ["--demo"]);
+	const browser = await launchBrowser(t);
+	const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1680, height: 940 } });
+	page.setDefaultTimeout(6000);
+
+	// 取工作台实际加载的活动和用量，时间窗从倒数第二次提问开始，不从首条历史消息开始
+	const [events, layer] = await Promise.all([
+		page.waitForResponse("**/api/events?*"),
+		page.waitForResponse(response => response.url().includes("/api/timeline?") && response.url().includes("tokenView=series")),
+		page.goto(url)
+	]);
+	const { items } = await events.json() as IPage;
+	const { tokens, start: origin, end } = await layer.json() as ITimelinePage;
+	const prompts = items.filter(row => row.message?.stage === "input");
+	const start = prompts.at(-2)!.start!;
+	assert.ok(tokens && origin < start && (tokens.base.total ?? 0) > 0);
+	assert.match(prompts.at(-2)!.text!, /先查原因，别改代码/);
+	const params = new URL(layer.url()).searchParams;
+	assert.equal(Number(params.get("start")), start);
+	assert.equal(Number(params.get("end")), end);
+
+	const frame = page.frameLocator('iframe[title="执行轨道"]');
+	const canvas = frame.locator("canvas").first();
+	const bar = frame.locator("#scrollbar");
+	await frame.locator('#scrollbar[aria-disabled="false"][aria-valuenow="100"]').waitFor();
+	await frame.locator('[data-track-part="compactions"]').waitFor();
+	const bounds = (await canvas.boundingBox())!;
+	const width = (await bar.locator("span").boundingBox())!.width;
+	assert.ok(Math.abs(width / (await bar.boundingBox())!.width - (end - start) / (end - origin)) < .002);
+
+	/**
+	 * 按可见时钟和轨道中线计算命中点，前史增减不会改变测试的点击目标
+	 * @param track 轨道标签或用量子行
+	 * @param at 目标活动的 Unix 毫秒
+	 */
+	async function position(track: Locator, at: number) {
+		const box = (await track.boundingBox())!;
+		return { x: bounds.width * (at - start) / (end - start), y: box.y - bounds.y + box.height / 2 };
+	}
+
+	// 编辑和模型读数位于同一毫秒，子代理三次工具调用外的空白仍属于父派发
+	const edit = items.find(row => row.endpoints?.some(p => p.role === "invocation" && p.action === "file.edit"))!;
+	const model = items.find(row => row.kind === "model" && row.start === edit.start)!;
+	const delegate = items.find(row => row.endpoints?.some(p => p.role === "invocation" && p.action === "agent.delegate"))!;
+	const nested = items.filter(row => row.delegatedBy === delegate.id && row.kind === "tool");
+	assert.equal(nested.length, 3);
+	const grep = nested[0]!, source = nested[1]!, view = nested[2]!;
+	const receipt = items.find(row => row.delegatedBy === delegate.id && row.kind === "tool.result" && row.start === grep.end)!;
+	const current = page.locator('.process-activity[aria-current="true"]');
+	for (const [track, row, at, caption] of [
+		["input", model, model.start!, "模型响应"],
+		["file", edit, edit.start!, "Edit"],
+		["agent", grep, (grep.start! + grep.end!) / 2, "Grep"],
+		["agent", receipt, receipt.start!, "Grep"],
+		["agent", source, source.start!, "TAA.cpp"],
+		["agent", view, view.start!, "ViewState.cpp"],
+		["agent", delegate, (view.end! + delegate.end!) / 2, "Explore"]
+	] as const) {
+		const point = await position(frame.locator('aside section > div[data-visual="' + track + '"]'), at);
+		if (track === "input") {
+			// 同一次响应的缓存读写仅作明细，点击柱子时仍应定位模型活动
+			const usage = tokens.buckets.find(item => item.at === at)!;
+			await canvas.hover({ position: point });
+			const tooltip = frame.locator("#tooltip:visible");
+			await tooltip.filter({ hasText: "输入 Token" }).waitFor();
+			const text = await tooltip.innerText();
+			assert.ok(text.includes(usage.input!.toLocaleString("zh-CN") + " Token"));
+			assert.ok(text.includes("缓存读取 Token " + usage.cached!.toLocaleString("zh-CN")));
+			assert.ok(text.includes("缓存写入 Token " + usage.created!.toLocaleString("zh-CN")));
+		}
+		await canvas.click({ position: point });
+		await page.locator("#detail .identity").getByText("#" + row.sequence, { exact: true }).waitFor();
+		await current.filter({ hasText: caption }).waitFor();
+	}
+
+	// 失败和编辑之间应能悬停看到压缩中，点击标记后查看同一条摘要和完整保留清单
+	const mark = tokens.compactions[0]!;
+	assert.equal(mark.stage, "interval");
+	assert.ok(mark.start < mark.end && mark.end <= edit.start!);
+	await canvas.hover({ position: await position(frame.locator('[data-track-part="context"]'), (mark.start + mark.end) / 2) });
+	await frame.locator("#tooltip:visible").filter({ hasText: "压缩中" }).waitFor();
+	await canvas.click({ position: await position(frame.locator('[data-track-part="compactions"]'), mark.start) });
+	const compression = page.locator("#detail .compaction-details");
+	await compression.locator(".compaction-summary pre").filter({ hasText: /尚未修改代码.*PrevViewSize/ }).waitFor();
+	assert.equal(await page.locator("#detail").getAttribute("data-ready-entity"), mark.entity);
+	const change = await compression.locator(".compaction-change").innerText();
+	assert.ok(change.includes(mark.before!.toLocaleString("zh-CN") + " → " + mark.after!.toLocaleString("zh-CN") + " Token"));
+	assert.ok(change.includes("释放 " + (mark.before! - mark.after!).toLocaleString("zh-CN") + " Token"));
+	await compression.locator(".retained-list summary").click();
+	const retained = compression.locator(".retained-message pre");
+	await retained.nth(1).waitFor();
+	assert.equal(await retained.count(), 2);
+	assert.match(await retained.first().innerText(), /建议把历史采样换算改用 .*PrevViewSize.*还没改代码。$/);
+	assert.equal(await retained.last().innerText(), prompts.at(-1)!.text);
 });
 
 test("工作区设置复用会话旁的标签页，分类滚动、搜索和快捷浮窗共用偏好", { timeout: 30_000 }, async t => {

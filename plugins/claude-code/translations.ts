@@ -495,6 +495,7 @@ export const translations = {
 	input: { zh: "输入", en: "Input" },
 	output: { zh: "输出", en: "Output" },
 	cacheHits: { zh: "缓存命中", en: "Cache hits" },
+	totalTokens: { zh: "总用量", en: "Total tokens" },
 	cacheWrites: { zh: "缓存创建", en: "Cache writes" },
 	postCompactionReading: { zh: "压缩后读数", en: "Post-compaction reading" },
 	clientCostEstimate: { zh: "客户端费用估算", en: "Client cost estimate" },

@@ -1,6 +1,8 @@
 import type { IActor, IArtifact, IContributions, IDiagnostic, IEntity, IMeasurement, IPluginV2, IRelation, IRevision, ISessionDescriptor } from "@agent-insights/sdk";
 import type { ICommandStep, ICommandSummary } from "./command-summary.js";
+import type { ICompactionInfo } from "./compaction.js";
 import type { IEndpoint } from "./operation-query.js";
+import type { ITokenSeries } from "./token-protocol.js";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
 export interface ISessionRow extends Omit<ISessionDescriptor, "keys" | "origin" | "originKeys"> {
@@ -63,7 +65,7 @@ export interface ICatalog {
 }
 
 /** 本地派生索引与离线快照共用的存储版本 */
-export const snapshotSchema = 4;
+export const snapshotSchema = 5;
 
 /** 已发布的不可变分析结果 */
 export interface ISnapshot {
@@ -290,6 +292,9 @@ export interface IPage {
 
 /** 单一时钟的可见轨道及全局坐标，序号轴使用来源的 sequence */
 export interface ITimelinePage {
+	/** 按全局筛选范围单独计算的用量层，未请求时省略 */
+	tokens?: ITokenSeries;
+
 	/** 有界的可见行，聚集区域保留代表项 */
 	items: IRow[];
 
@@ -373,6 +378,9 @@ export interface IRelated {
 
 /** 检查器数据 */
 export interface IDetail {
+	/** 压缩摘要状态和保留清单计数，消息按需分页读取 */
+	compaction?: ICompactionInfo;
+
 	/** 是否只取摘要，需要查看原文时按同一快照和实体再次请求 */
 	truncated?: boolean;
 

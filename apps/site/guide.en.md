@@ -10,12 +10,17 @@ You can interact with Tool call details and Activity search directly in the onli
 
 ### Claude Code · TAA ghosting when the render resolution changes
 
+The demo opens on the last two turns of a longer investigation. Choose “Reset view” to see the earlier camera checks, frame comparisons and rendering pipeline analysis. Token counts and timings are simulated.
+
 The railing in the dock scene appears double only on frame 1842, even with the camera locked. The user starts this Claude Code session (动态分辨率切换时的 TAA 拖影) through UED and asks the assistant to find the cause without editing the code yet.
 
 1. **Compare the request with the result.** The selected `Read` request asks for up to 80 lines starting at line 1. The inspector on the right shows that the tool returned all 12 lines of `TAAHistory.hlsli`. Notice that `HistoryUV` uses the current frame’s `ViewSize`. Switch to “Relations” to check UED’s record of the same read.
 2. **Check the assistant’s explanation.** A `nested_memory` record follows the read. The assistant mentions a texture allocation rule in the project notes. Expand the next activity group. After delegating to a subagent, the main assistant runs `CaptureProbe` and reads `captures/Dock/1842.json`. The file read starts last and finishes first. Compare the dimensions the main assistant found with the order of constant updates the subagent traced in `TAA.cpp`.
 3. **Recalculate the offset from the capture.** The current viewport is 1920 × 1080 and the previous one was 2560 × 1440. The motion vector at the center is zero. Converting that point to pixel coordinates in each viewport gives `(960, 540)` and `(1280, 720)` respectively. Check the offset `[-320, -180]` in the command output.
-4. **Check what the user approved and what the tests covered.** In “Files”, find the edit that replaces `ViewSize` with `PrevViewSize`. It comes after the user grants permission in the second turn. The rerun checks three sets of sample coordinates. The final reply still lists a visual check on the target machine as an open task.
+4. **See what survived compaction.** [Open the automatic compaction record](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-compaction) between the failed test and the first edit. Check which cases failed and what the user approved. Expand the retained messages to find the assistant’s diagnosis followed by the user’s authorization.
+5. **Check what the user approved and what the tests covered.** In “Files”, find the edit that replaces `ViewSize` with `PrevViewSize`. It comes after the user grants permission and compaction finishes. The rerun checks three sets of sample coordinates. The final reply still lists a visual check on the target machine as an open task.
+
+**Why is the reading before compaction higher than the previous input bar?** The test failure log arrived after the request and was in context when compaction started. Afterward, only the project instructions, summary and two retained messages count toward the new context. This example estimates one token per three UTF-8 bytes. In real sessions, compaction readings come from the logs.
 
 [Inspect the read and its related UED record](https://georgehuan1994.github.io/Agent-Insights/demo/?scene=taa-read)
 
@@ -173,9 +178,17 @@ The compact timeline groups overlapping subagents. Choose “Enlarge timeline pa
 
 The token track defaults to **Input tokens**. Click the track name to switch to **Output tokens**. Each metric has its own scale. Hover over a column for exact counts, including any recorded cache reads and writes for a single input sample. Switching metrics keeps your zoom, selected range, bookmarks, and current selection.
 
-If the session only has output counts, the track starts on output. Zero is a valid input count. Zooming into a range with no input samples keeps the selected metric. The track appears only when the session has individual usage increments. The workbench lists cumulative counts, snapshots, and estimates separately.
+If the session only has output counts, the track starts on output. Zero is a valid input count. Zooming into a range with no input samples keeps the selected metric. Without individual input or output counts, the timeline can still show recorded totals, context usage, and compactions.
 
 When you zoom out, each stacked column totals the recorded increments over one interval. Green shows the main assistant’s contribution and purple shows the subagents’ share. Click a stack to inspect individual contributions and their sources.
+
+**Total usage** is hidden by default. Select **Total usage** in **Manage tracks** to see the token count from the start of the session through the cursor position. The workbench remembers your choice. Hover for input, output, cache, and participant details. Switching the column metric keeps the total unchanged. Filtering by participant updates both columns and totals. If a request already includes subagents and the source provides no breakdown, the workbench indicates that individual counts are unavailable.
+
+**Context usage** starts with the main assistant. Switch to a subagent or compare two contexts in separate rows without changing the total usage filter. Solid lines show measurements. Dashed lines and “≈” mark estimates. The line breaks at each compaction. When space allows, labels show the first and last readings of each segment. For some Codex and Claude Code requests, the input count provides an estimate of context usage. Hover to check individual readings, their source, and any recorded context limit.
+
+**Inspect a compaction.** In the Renderer project, open the Codex session “消除阴影级联切换亮边”. Select the compaction between 49 and 55 seconds or find it in Events. The inspector opens the summary by default. Expand “Messages kept after compaction” and follow the link to the original request about shadow map resolution. A compaction can add to total usage while reducing the size of the context.
+
+A pale orange band marks a recorded interval. A vertical dashed line marks its start. Orange dashes connect comparable measurements before and after the same compaction. There are no intermediate samples. When only a completion time or checkpoint is known, a short diagonal shows the change. Its width carries no timing information. For records with only a duration, use the sequence view or the event list. Without comparable measurements the timeline omits the connector and the inspector omits the reduction. The inspector also indicates missing, redacted or encrypted summaries and partially retained messages.
 
 Hold `Shift` and drag on the timeline to select a range. The range includes its start and excludes its end. A response outside the range can still confirm a request inside it and appears as context. In “Statistics”, expand “Request success rate” to inspect the numerator, denominator and exclusions. Click a member to open the request. If no independent execution evidence is available, the number of executions is unknown.
 
