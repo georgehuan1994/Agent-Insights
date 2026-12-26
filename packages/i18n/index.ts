@@ -1,5 +1,10 @@
 import type { IMessageDefinition, IMessageRef, TArgKind, TPlural } from "@agent-insights/sdk";
 import { canonical, comparePacks, isProtected, marker, matches, parsePack, type ILanguagePack } from "./packs.js";
+import names from "./languages.json" with { type: "json" };
+import en from "./locales/en.json" with { type: "json" };
+import zh from "./locales/zh-CN.json" with { type: "json" };
+import ja from "./locales/ja.json" with { type: "json" };
+import ko from "./locales/ko.json" with { type: "json" };
 export { canonical, comparePacks, componentOf, isProtected, matches, packConflicts, protectedKeys, validTemplate,
 	type ILanguagePack, type IPackConflict } from "./packs.js";
 
@@ -19,6 +24,23 @@ export interface ILanguageIssue {
 
 	/** 可选的资源包来源 */
 	source?: string;
+}
+
+/** 工作台、管理中心和命令行共用的内置语言，以各自的语言显示名称 */
+export const builtinLanguages = Object.entries(names);
+
+// 词典沿用已有的 zh 键，地区标签单独控制数字、时间和语言菜单
+const builtinTags = new Map(builtinLanguages.map(([tag]) => [new Intl.Locale(tag).language, tag]));
+const tr = createTranslator(en, { zh, ja, ko });
+
+/**
+ * 查找地区对应的内置菜单项，卸载地区包时保留用户选择的语种
+ * @param value 用户选择的地区标签，如 `ko-KR`
+ * @returns 内置语言标签，未内置该语种时返回 undefined
+ */
+export function builtinLocale(value: string) {
+	const locale = canonical(value);
+	return locale ? builtinTags.get(new Intl.Locale(locale).language) : undefined;
 }
 
 let current = localeContext("zh-CN");
@@ -97,9 +119,9 @@ export function validateLanguagePack(raw: unknown): ILanguagePack {
 		return parsePack(raw);
 	} catch (error) {
 		if (error instanceof Error && error.message === "language.protected") {
-			throw new Error(tr("cli.language.protected", "语言包不能覆盖受保护的确认文案", "Language packs cannot replace protected confirmations."));
+			throw new Error(tr("cli.language.protected"));
 		}
-		throw new Error(tr("cli.language.invalidResource", "语言包格式无效", "Invalid language pack"));
+		throw new Error(tr("cli.language.invalidResource"));
 	}
 }
 
@@ -158,7 +180,7 @@ export function matchLocale(preferred: readonly string[]) {
 	for (const value of preferred) {
 		const locale = canonical(value);
 		if (!locale) continue;
-		if (new Intl.Locale(locale).language === "en" || candidates(locale).some(tag => tag === "zh" || tag !== "en" && resources.has(tag))) {
+		if (builtinTags.has(new Intl.Locale(locale).language) || candidates(locale).some(tag => tag !== "en" && resources.has(tag))) {
 			return locale;
 		}
 	}
@@ -253,7 +275,7 @@ export function message(key: string, original: string, translations: TDictionary
 			const value = args && Object.hasOwn(args, match[1]!) ? args[match[1]!] : undefined;
 			if (typeof value !== "string" && !Number.isFinite(value)) {
 				report(key, "argument");
-				return tr("core.message.unavailable", "无法显示此消息", "Message unavailable");
+				return tr("core.message.unavailable");
 			}
 		}
 	}
@@ -261,25 +283,32 @@ export function message(key: string, original: string, translations: TDictionary
 	return fill(template(key, original, translations, typeof count === "number" ? count : undefined)!, args);
 }
 
-/**
- * 查询带英语和简体中文默认值的应用文案
- * @param key 组件内稳定的消息标识，如 `cli.help`
- * @param zh 简体中文模板
- * @param en 英语模板
- * @param args 提示所需的参数
- */
-export function tr(key: string, zh: string, en: string, args?: TArguments): string {
-	return message(key, en, { zh, en }, args);
-}
+/** 英语默认文案可以按数量选择模板，other 也是导出目录时的默认值 */
+type TDefault = string | Partial<Record<TPlural, string>> & Record<"other", string>;
 
 /**
- * 只从经审核的内置资源选择授权文案
- * @param zh 官方简体中文
- * @param en 官方英语
- * @param args 受保护模板使用的参数
+ * 绑定一个组件的独立语言文件，按英语键约束调用点及其他语言
+ * @param defaults 英语默认模板，缺少对应语言时逐键回退
+ * @param locales 组件的其他内置译文，键名与默认模板一致
  */
-export function protectedText(zh: string, en: string, args?: TArguments) {
-	return fill(context().fallback.includes("zh") ? zh : en, args);
+export function createTranslator<K extends string>(defaults: Record<K, TDefault>,
+	locales: Record<"zh" | "ja" | "ko", Record<NoInfer<K>, NonNullable<TDictionary[string]>>>) {
+	/**
+	 * 在实际渲染时选择模板，避免切换语言后沿用缓存的译文
+	 * @param key 组件限定的消息键，如 `web.formatAtLine`
+	 * @param args 插值使用的原文或数值
+	 */
+	return function translate(key: K, args?: TArguments): string {
+		// 旧快照中的动态键可能已不存在，局部回退以免中断整个视图
+		if (!Object.hasOwn(defaults, key)) {
+			report(key, "unknown");
+			return tr("core.message.unavailable");
+		}
+		const item = defaults[key];
+		const original = typeof item === "string" ? item : item.other;
+		const translations = { en: item, zh: locales.zh[key], ja: locales.ja[key], ko: locales.ko[key] };
+		return message(key, original, translations, args, typeof item !== "string" && original.includes("{n}") ? "n" : "count");
+	};
 }
 
 /**
@@ -375,7 +404,7 @@ export function renderMessage(prefix: string, ref: IMessageRef, definitions: Rea
 			stack.delete(item);
 		}
 	}
-	return resolve(ref) ?? tr("core.message.unavailable", "无法显示此消息", "Message unavailable");
+	return resolve(ref) ?? tr("core.message.unavailable");
 }
 
 /**

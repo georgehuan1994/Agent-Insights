@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { checkLanguage } from "../apps/cli/language-catalog.ts";
-import { validateLanguagePack } from "../packages/i18n/index.ts";
+import { protectedKeys, validateLanguagePack } from "../packages/i18n/index.ts";
 
 /**
  * 隔离译者命令，确保不需要访问本机插件、私有会话或市场服务
@@ -40,6 +40,15 @@ test("发行目录的所有普通键都可由单个纯文本包独立覆盖，�
 	assert.equal(source.messages["web.command.read"].args.file, "raw");
 	assert.equal(source.messages["plugin.claude.matchedItems"].pluralBy, "count");
 	assert.equal(source.messages["web.count.activities"].translations.en.one, "{count} activity");
+	for (const key of protectedKeys) {
+		// 每种内置语言都必须随发行包提供可信提示，任何外部语言包都不能改写它
+		const entry = source.messages[key];
+		assert.equal(entry.protected, true, key);
+		for (const locale of ["zh", "en", "ja", "ko"]) {
+			assert.ok(entry.translations[locale]?.trim(), key + " " + locale);
+			assert.throws(() => validateLanguagePack({ locale, name: "Test", messages: { [key]: "Test" } }));
+		}
+	}
 	const messages: Record<string, string> = {};
 	for (const key of Object.keys(source.messages)) {
 		const entry = source.messages[key];
@@ -58,6 +67,23 @@ test("发行目录的所有普通键都可由单个纯文本包独立覆盖，�
 	assert.ok(!preview.missing.includes("web.manage.trustRisk"));
 	const japanese = JSON.parse(readFileSync("market/ja.json", "utf8"));
 	assert.equal(checkLanguage({ ...japanese, complete: true }).valid, false);
+});
+
+test("校验命令使用本次语言报告输入错误，不回显 JSON 原文和路径", t => {
+	const { root } = tools(t);
+	const path = join(root, "sample.json");
+	const check = (language: string) => spawnSync(process.execPath, ["dist/cli.mjs", "--lang", language, "language", "check", path], {
+		encoding: "utf8", env: { ...process.env, AGENT_INSIGHTS_HOME: root },
+	});
+	writeFileSync(path, "invalid-private-example");
+	const syntax = check("ja");
+	assert.equal(syntax.status, 1);
+	assert.match(syntax.stderr, /JSON ファイル/);
+	assert.ok(!syntax.stderr.includes(root) && !syntax.stderr.includes("invalid-private-example"));
+	writeFileSync(path, "{}");
+	const structure = check("ko");
+	assert.equal(structure.status, 1);
+	assert.match(structure.stderr, /언어 팩/);
 });
 
 test("离线校验同时报告错误参数、复数缺支、越权、保护键、未知键和版本冲突", t => {

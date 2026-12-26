@@ -193,6 +193,15 @@ async function verifyPlugin(name, manifest, read, cli) {
 	assert.equal(plugin.version, manifest.version);
 	assert.equal(typeof plugin.source?.discover, "function");
 	assert.equal(typeof plugin.source?.open, "function");
+
+	// 预装和独立包可能同时沿用旧构建，直接比对当前四份源文件，排除 SDK 生成的原文透传模板
+	const messages = Object.entries(plugin.messages).filter(([key]) => key !== "verbatim");
+	for (const locale of ["en", "zh-CN", "ja", "ko"]) {
+		const path = join(root, "plugins", name, "locales", locale + ".json");
+		const tag = locale === "zh-CN" ? "zh" : locale;
+		const bundled = Object.fromEntries(messages.map(([key, message]) => [key, message.translations?.[tag]]));
+		assert.deepEqual(bundled, JSON.parse(readFileSync(path, "utf8")), name + " 归档译文与源文件不一致 " + locale);
+	}
 }
 
 assert.equal(process.argv.length, 3, "用法 node scripts/pack-release.mjs <输出目录>");

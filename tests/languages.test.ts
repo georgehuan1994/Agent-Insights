@@ -31,6 +31,16 @@ function encode(value: unknown) {
 	return Buffer.from(JSON.stringify(value));
 }
 
+test("CLI 的语言选项缺值与非法偏好错误遵循终端语言和已保存的选择", t => {
+	const home = profile(t);
+	const env = { ...process.env, AGENT_INSIGHTS_HOME: home, LC_ALL: "ko_KR.UTF-8", NODE_NO_WARNINGS: "1" };
+	const run = (...args: string[]) => spawnSync(process.execPath, ["dist/cli.mjs", ...args], { env, encoding: "utf8" });
+	assert.match(run("--help", "--lang").stderr, /--lang 값이 누락되었습니다/);
+	assert.match(run("language", "use", "invalid!").stderr, /설정이 올바르지 않습니다/);
+	settings(home, { locale: "ja" });
+	assert.match(run("--lang", "--help").stderr, /--lang の値が指定されていません/);
+});
+
 test("更新失败原子保留旧包、启停与用户优先级", async t => {
 	const home = profile(t);
 	installLanguage(home, encode(addon));
@@ -201,7 +211,13 @@ test("正式启动器在工作台已运行时按已安装的市场日语包、�
 		assert.equal(conflict("--lang", "ja-JP"), japanese);
 		assert.equal(conflict("--lang", "zh-CN"), "此配置目录已有工作台正在运行");
 		execFileSync(process.execPath, [launcher, "language", "disable", "ja:lang-ja"], options);
-		assert.equal(conflict(), "A workbench is already running for this configuration directory");
+
+		// 日语不依赖预览包，卸载时也应保留显式选择，其他地区仍按需回退
+		assert.equal(conflict(), "この設定ディレクトリではすでにワークベンチが実行中です");
+		execFileSync(process.execPath, [launcher, "language", "remove", "ja:lang-ja"], options);
+		assert.equal(settings(home).locale, "ja");
+		assert.equal(conflict(), japanese);
+		assert.equal(conflict("--lang", "fr-CA"), "A workbench is already running for this configuration directory");
 	} finally {
 		if (child.connected) {
 			const stopped = once(child, "exit", { signal: AbortSignal.timeout(8_000) });

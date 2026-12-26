@@ -104,6 +104,11 @@ test("管理中心在真实浏览器中上传、授权、卸载、恢复、切�
 	await button("Languages").click();
 	assert.equal(await panel.getByRole("combobox").count(), 0);
 
+	// 四种内置语言没有启停和卸载按钮，额外安装的同名日语包仍可独立管理
+	const builtins = panel.locator("article").filter({ hasText: "Built-in" });
+	assert.deepEqual((await builtins.locator("strong").allTextContents()).sort(), ["English", "日本語", "简体中文", "한국어"]);
+	assert.equal(await builtins.getByRole("button").count(), 0);
+
 	// 本地导入的第二个包与市场日语并存，优先级、停用及卸载都会更新可核对的生效来源
 	const addon = { id: "addon", locale: "ja", version: "1.0.0", name: "日本語補足", messages: { "web.operationList": "操作リスト" } };
 	await panel.locator('input[type="file"][accept=".json"]').setInputFiles({
@@ -129,15 +134,26 @@ test("管理中心在真实浏览器中上传、授权、卸载、恢复、切�
 	await button("Set display language").click();
 	const language = page.locator("#settings-display-language");
 	await language.and(page.locator(":focus")).waitFor();
+	assert.equal(await language.locator('option[value="ja"]').count(), 1);
 	await language.selectOption("ja");
-	await page.locator("#settings-language").getByRole("button", { name: "Manage language packs" }).click();
+	await page.locator("#settings-language").getByRole("button", { name: "言語パックを管理" }).click();
 	await panel.getByRole("button", { name: "言語", pressed: true }).waitFor();
 	await button("インストール済み").click();
-	assert.equal(await panel.getByLabel("npm package").inputValue(), "@example/draft");
+	assert.equal(await panel.getByLabel("npm パッケージ名").inputValue(), "@example/draft");
 	await button("マーケット").click();
 	assert.equal(await panel.getByRole("searchbox").inputValue(), "日本語");
 	await button("言語").click();
-	await button("Set display language").click();
+
+	// 旧包与内置日语对卸载按钮的译法不同，借此核实启停后的实际来源和移除后的偏好
+	await base.getByRole("button", { name: "削除" }).waitFor();
+	await base.getByRole("button", { name: "無効にする" }).click();
+	await base.getByRole("button", { name: "アンインストール" }).waitFor();
+	await base.getByRole("button", { name: "有効にする" }).click();
+	await base.getByRole("button", { name: "削除" }).click();
+	await base.waitFor({ state: "detached" });
+	await button("表示言語を設定").click();
+	await language.and(page.locator(":focus")).waitFor();
+	assert.equal(await language.inputValue(), "ja");
 	await language.selectOption("zh-CN");
 
 	// 手动检查仍在管理中心，定向打开更新设置时应解除遮挡目标的筛选

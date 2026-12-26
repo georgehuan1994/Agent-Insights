@@ -31,10 +31,11 @@
     "test:pages": "pnpm build && pnpm run test:pages:built",
     "test:pages:built": "node --import tsx apps/site/build.mjs && node --import tsx --test tests/pages/*.test.ts",
     "release": "node scripts/prepare-release.mjs",
-    "test": "pnpm build && node --import tsx --test packages/*/*.test.ts plugins/*/*.test.ts tests/*.test.ts",
+    "test": "pnpm build && node --import tsx --test packages/*/*.test.ts plugins/*/*.test.ts tests/*.test.ts tests/*.test.mjs",
     "test:web": "pnpm build && node --import tsx --test --test-concurrency=4 tests/*.browser.ts tests/scale/*.browser.ts",
     "test:web:built": "node --import tsx --test --test-concurrency=2 tests/*.browser.ts && node --import tsx --test tests/scale/*.browser.ts",
-    "check": "tsc --noEmit && eslint apps packages plugins examples tests scripts --max-warnings 0"
+    "i18n:check": "node scripts/check-locales.mjs",
+    "check": "pnpm i18n:check && tsc --noEmit && eslint apps packages plugins examples tests scripts --max-warnings 0"
   },
   "devDependencies": {
     "@agent-insights/sdk": "workspace:*",

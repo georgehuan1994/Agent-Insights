@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { Workspace } from "../../packages/engine/workspace.js";
-import { packConflicts, setLanguagePacks, tr } from "../../packages/i18n/index.js";
+import { packConflicts, setLanguagePacks } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { checkPlugins, managePlugin, type IPluginRequest } from "./extensions.js";
 import { installed, plugins, type IPluginInfo } from "./plugin-registry.js";
 import { unsupportedPluginApi, market, type IMarketItem } from "./market.js";
@@ -36,7 +37,7 @@ interface IRequest {
  */
 export function message(error: unknown) {
 	if (error instanceof Error && error.message === "plugin.apiVersion") return unsupportedPluginApi();
-	return error instanceof Error ? error.message : tr("cli.manage.failed", "操作失败，请重试", "Operation failed. Try again.");
+	return error instanceof Error ? error.message : tr("cli.manage.failed");
 }
 
 /**
@@ -218,7 +219,7 @@ export class ManagementService {
 	 * @param input 限长解析后的 JSON 或压缩包
 	 */
 	async execute(route: string, input: unknown) {
-		if (this.busy) throw new Error(tr("cli.manage.busy", "已有任务正在运行，请稍后重试", "Another task is running. Retry shortly."));
+		if (this.busy) throw new Error(tr("cli.manage.busy"));
 		this.busy = true;
 		this.touch();
 		try {
@@ -230,7 +231,7 @@ export class ManagementService {
 				installLanguage(this.home, input);
 				return;
 			}
-			const invalid = tr("cli.manage.invalid", "管理请求无效", "Invalid management request.");
+			const invalid = tr("cli.manage.invalid");
 			const data = input as IRequest;
 			if (!data || typeof data.action !== "string") throw new Error(invalid);
 			const { action, target, digest, trust } = data;

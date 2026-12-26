@@ -11,7 +11,7 @@ import { getLocale, setLanguagePacks, setLocale } from "../packages/i18n/index.t
 import claude from "../plugins/claude-code/index.ts";
 import { phrase } from "../plugins/claude-code/translations.ts";
 
-test("同一条工具回执切换语言时只需补充语言包，路径与返回原文不参与模板翻译", t => {
+test("工具回执的错误补译按键回退到内置语言，路径与返回原文不参与模板翻译", t => {
 	const locale = getLocale();
 	t.after(() => {
 		selectPlugin();
@@ -26,13 +26,16 @@ test("同一条工具回执切换语言时只需补充语言包，路径与返�
 	assert.equal(receiptText(read), "Lines 1–49 · Total lines: 49");
 	assert.equal(receiptText(read, "primary"), "Lines 1–49");
 
-	// 第三方包只声明插件消息键，缺失或丢失参数的译文按现有语言规则回退
+	// 故意在两种语言中漏掉同一个计数参数，区分内置日语和非内置法语的回退目标
 	setLanguagePacks([{ locale: "ja", name: "日本語", messages: {
 		"plugin.claude.readRange": "{start}〜{end} 行目",
 		"plugin.claude.fileTotalLines": "全 {count} 行",
 		"plugin.claude.readStart": "{start} 行目から",
 		"plugin.claude.readLimit": "上限",
 		"plugin.claude.readFile": "ファイルを読む"
+	} }, { locale: "fr", name: "Français", messages: {
+		"plugin.claude.readStart": "À partir de la ligne {start}",
+		"plugin.claude.readLimit": "Limite",
 	} }]);
 	setLocale("ja");
 	assert.equal(receiptText(read), "1〜49 行目 · 全 49 行");
@@ -42,8 +45,11 @@ test("同一条工具回执切换语言时只需补充语言包，路径与返�
 	const request = { attributes: { preview: "読み方/{start}.md" }, previewMessages: [
 		{ key: "readStart", args: { start: 9 } }, phrase("readLimit", { count: 40 })
 	] };
-	assert.equal(receiptText(request), "読み方/{start}.md · 9 行目から · Line limit: 40");
+	assert.equal(receiptText(request), "読み方/{start}.md · 9 行目から · 最大 40 行");
 	assert.equal(receiptText(request, "primary"), undefined);
+	setLocale("fr-FR");
+	assert.equal(receiptText(request), "読み方/{start}.md · À partir de la ligne 9 · Line limit: 40");
+	assert.equal(receiptText(read), "Lines 1–49 · Total lines: 49");
 
 	// 切走来源后不再借用此前的词典，也不从回执行内读取模板
 	selectPlugin();
@@ -78,8 +84,18 @@ test("展示短语随工具摘要进入快照，改变模板不改变证据定�
 			assert.deepEqual(row.previewMessages, previewMessages);
 			if (previewMessages) {
 				assert.equal(row.attributes?.preview, undefined);
-				assert.ok(receiptText(row, "primary")?.includes("12"));
-				assert.equal(receiptText(row, "primary"), receiptText({ previewMessages: [refs[1]!] }));
+
+				// 展示层按当前语言重排计数和单位，普通搜索继续命中原始标题，不收录译文
+				for (const [language, expected] of [
+					["en", "Matches: 12"], ["zh-CN", "匹配 12 项"], ["ja", "12 件一致"], ["ko", "12개 일치"]
+				] as const) {
+					setLocale(language);
+					assert.equal(receiptText(row, "primary"), expected);
+					assert.equal(receiptText(row, "primary"), receiptText({ previewMessages: [refs[1]!] }));
+					assert.equal((await store.page("工具返回", 0, 1)).items[0]?.anchor, row.anchor);
+					assert.equal((await store.page("件一致", 0, 1)).total, 0);
+					assert.equal((await store.page("일치", 0, 1)).total, 0);
+				}
 			}
 			anchors.push(row.anchor);
 		} finally {

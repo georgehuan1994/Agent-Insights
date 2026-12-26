@@ -116,18 +116,18 @@ function useImage(cache: ImageCache, { entity, index }: IPosition, version?: str
 function placeholder(status?: number) {
 	switch (status) {
 		case undefined: return w("loading");
-		case 403: return tr("web.imageRestricted", "图片目录未授权", "Image folder not authorized");
-		case 409: case 410: return tr("web.imageChanged", "内容已变化，请重新读取会话", "Content changed. Reload the session.");
-		case 413: return tr("web.imageLimit", "图片过大", "Image too large");
-		case 415: return tr("web.imageFormat", "不支持此图片格式", "Unsupported image format");
-		default: return tr("web.imageUnavailable", "图片不可用", "Image unavailable");
+		case 403: return tr("web.imageRestricted");
+		case 409: case 410: return tr("web.imageChanged");
+		case 413: return tr("web.imageLimit");
+		case 415: return tr("web.imageFormat");
+		default: return tr("web.imageUnavailable");
 	}
 }
 
 /** 标识当前文件，提醒用户图片可能和会话记录时不同 */
 function FileLabel() {
-	return <span className="image-source" title={tr("web.imageCurrentHint", "文件内容可能与会话当时不同", "The file may have changed since this session.")}>
-		{tr("web.imageCurrent", "当前文件", "Current file")}
+	return <span className="image-source" title={tr("web.imageCurrentHint")}>
+		{tr("web.imageCurrent")}
 	</span>;
 }
 
@@ -138,7 +138,7 @@ function FileLabel() {
 function Thumbnail(props: IPosition) {
 	const { cache, open } = useContext(Images)!;
 	const { anchor, view } = useImage(cache, props);
-	const label = tr("web.imageOpen", "查看第 {index} 张图片", "View image {index}", { index: props.index + 1 });
+	const label = tr("web.imageOpen", { index: props.index + 1 });
 	return <div className="session-thumbnail" ref={anchor}>
 		{typeof view === "object" ? <button type="button" aria-label={label} aria-haspopup="dialog" onClick={event => {
 			event.stopPropagation();
@@ -182,11 +182,11 @@ function Viewer(props: IPreview) {
 			<div className="bar">
 				{view.file && <FileLabel/>}<i/>
 				<button type="button" onClick={() => setOriginal(!original)}>
-					{original ? tr("web.imageFit", "适应窗口", "Fit to window") : tr("web.imageActual", "原始尺寸", "Actual size")}
+					{original ? tr("web.imageFit") : tr("web.imageActual")}
 				</button>
 			</div>
 			<div className="image-surface" data-original={original} tabIndex={0}>
-				<img src={view.url} alt={tr("web.imageNumber", "图片 {index}", "Image {index}", { index: props.index + 1 })}/>
+				<img src={view.url} alt={tr("web.imageNumber", { index: props.index + 1 })}/>
 			</div>
 		</> : <p className="empty" role="status">{placeholder(view)}</p>}
 	</div>;
@@ -210,7 +210,7 @@ export function ImageProvider({ snapshot, children }: {
 	useEffect(() => { setPreview(undefined); }, [snapshot]);
 	return <Images.Provider value={images}>
 		{children}
-		{preview && preview.cache === images?.cache && <Dialog title={tr("web.imagePreview", "查看图片", "Image preview")} onClose={() => setPreview(undefined)}>
+		{preview && preview.cache === images?.cache && <Dialog title={tr("web.imagePreview")} onClose={() => setPreview(undefined)}>
 			<Viewer {...preview}/>
 		</Dialog>}
 	</Images.Provider>;

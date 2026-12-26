@@ -75,8 +75,8 @@ export function SectionToggle({ section, closed, toggle }: {
 	toggle: () => void;
 }) {
 	const count = section.hits === undefined ? quantity("activities", section.count) :
-		tr("web.groupHits", "命中 {hits} / {total}", "{hits} hits / {total}", { hits: section.hits, total: section.count });
-	const action = tr("web.toggleActivities", "{action}发言后的 {activities}", "{action} {activities} after this message", {
+		tr("web.groupHits", { hits: section.hits, total: section.count });
+	const action = tr("web.toggleActivities", {
 		action: closed ? w("expand") : w("collapse2"), activities: quantity("activities", section.count)
 	});
 	const label = section.hits === undefined ? action : action + " · " + count;

@@ -23,7 +23,8 @@ export async function buildWorkbench(outDir, revision) {
 					 * @param id Rollup 解析后的模块标识
 					 */
 					manualChunks(id) {
-						// 拆出 React 使压缩前的入口保持在 esbuild 的临时文件阈值以内，避免 Windows 拒绝删除临时文件
+						// 将四语词典和 React 从入口拆出，避免超过 esbuild 临时文件阈值后触发 Windows 删除权限错误
+						if (/\/workbench\/locales\/[^/]+\.json$/.test(id)) return "locales";
 						if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(id)) return "react";
 						if (/\/node_modules\/(?:@radix-ui|radix-ui|@tanstack|cmdk|react-resizable-panels)\//.test(id)) return "controls";
 					},

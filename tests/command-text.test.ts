@@ -90,7 +90,7 @@ test("粗略概括与 Agent 说明分别展示，未知参数值不出现在标�
 		["rg --unknown missing xxx", "搜索文本"], ["Get-ChildItem -Unknown missing", "列出文件"]] as const) {
 		const command = commandSummary(bash(raw, "核对项目"))!;
 		assert.equal(activityHeading({ id: "cmd", anchor: "cmd", sequence: 0, type: "event", kind: "command",
-			title: "cmd", activity: { command } }), title + " · Agent 说明 · 核对项目");
+			title: "cmd", activity: { command } }), title + " · 代理说明 · 核对项目");
 	}
 	for (const raw of ['pwsh -lc "git remote -v"', 'bash -Command "git remote -v"']) {
 		assert.doesNotMatch(render(raw), /远程仓库/);
@@ -133,7 +133,7 @@ test("切换第三方语言包仅改变展示词序，原始命令和语义保�
 		setLocale("zh-CN");
 	});
 
-	// 同一份列表摘要分别在日语、英语及中文界面中渲染，连词和嵌套参数都由语言包控制
+	// 日语补译只替换指定的连词和嵌套动作，未提供的键沿用内置日语
 	const command = commandSummary(bash("git diff --stat && pnpm test"))!;
 	const serialized = JSON.stringify(command);
 	setLanguagePacks([{
@@ -153,20 +153,30 @@ test("切换第三方语言包仅改变展示词序，原始命令和语义保�
 			"web.command.gitRemote": "リモートの URL を表示",
 			"web.command.run": "コマンドを実行",
 		},
+	}, {
+		locale: "fr", name: "Français", messages: {
+			"web.command.onSuccess": "{before} puis, en cas de succès, {after}",
+			"web.command.unknownSteps": "exécuter {count} commande non reconnue",
+		},
 	}]);
 	setLocale("ja-JP");
 	assert.equal(commandText(command), "未ステージの変更のファイル統計を表示、成功したらスクリプト test を実行");
 	assert.equal(render("cat a.ts | head -n 5"), "a.ts の 1 行目から最大 5 行を読む");
 	assert.equal(render("rg '{after}' src | head -n 3"), "src で {after} を検索 → 先頭 3 件を表示");
-	assert.equal(render("git status && other"), "Check working tree and staging area status、成功したら未認識のコマンドを 1 件実行");
-	assert.equal(render("git status; cat $FILE"), "Check working tree and staging area status, remaining steps not fully parsed");
+	assert.equal(render("git status && other"), "作業ツリーとステージングエリアの状態を確認、成功したら未認識のコマンドを 1 件実行");
+	assert.equal(render("git status; cat $FILE"), "作業ツリーとステージングエリアの状態を確認、残りの手順は一部未解析");
 	assert.equal(render("other"), "コマンドを実行");
 	assert.equal(render("other", "原文说明"), "原文说明");
 	const remote = commandSummary(bash("git remote -v"))!;
 	assert.equal(scriptText(remote.steps), "スクリプトを実行 · リモートの URL を表示");
 
-	// 未提供的键回退到英语，切换语言无需重算已有摘要
+	// 未内置的法语只提供连接词和未知动作，单个命令和未解析的组合模板仍须回退到英语
+	setLocale("fr-CA");
+	assert.equal(render("git status && other"), "Check working tree and staging area status puis, en cas de succès, exécuter 1 commande non reconnue");
+	assert.equal(render("git status; cat $FILE"), "Check working tree and staging area status, remaining steps not fully parsed");
 	assert.equal(render("git status"), "Check working tree and staging area status");
+
+	// 在已有摘要上切换语言，无需再次解析命令
 	setLocale("en");
 	assert.equal(scriptText(remote.steps), "Run script · View remote repository URLs");
 	assert.equal(commandText(command), "View file statistics for unstaged changes then on success, Run the project's test script");

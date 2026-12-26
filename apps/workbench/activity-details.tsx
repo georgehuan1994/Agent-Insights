@@ -86,12 +86,12 @@ export function ActivityValue({ name, label, value, date = false }: {
 
 	// 单位随数值展示，避免窄侧栏拆开单位，复制与悬停仍保留原始精度
 	const milliseconds = (name === "reportedDuration" || name === "wallDuration") && typeof value === "number";
-	const text = date ? localDate(value) : milliseconds ? tr("web.milliseconds", "{n} ms", "{n} ms", { n: value }) : typeof value === "boolean" ? value ? w("yes") : w("no") : raw;
+	const text = date ? localDate(value) : milliseconds ? tr("web.milliseconds", { n: value }) : typeof value === "boolean" ? value ? w("yes") : w("no") : raw;
 	const exit = (name === "exitCode" || name === "exit_code") && /^-?\d+$/.test(raw);
 	return <div className="pair"><dt title={name}>{label}</dt>
 		<dd className="field-value mono">
 			<span title={date || milliseconds ? raw : undefined} className={exit ? Number(value) === 0 ? "tok-ok" : "tok-bad" : undefined}>{text}</span>
-			<CopyButton text={raw} label={tr("web.copyField", "复制{name}", "Copy {name}", { name: name })}/>
+			<CopyButton text={raw} label={tr("web.copyField", { name: name })}/>
 		</dd>
 	</div>;
 }

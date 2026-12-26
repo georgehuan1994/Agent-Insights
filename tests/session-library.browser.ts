@@ -178,7 +178,7 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	const client = filters.getByRole("combobox", { name: "客户端" });
 	await client.click();
 	assert.ok(await client.evaluate(node => node.matches(":open")));
-	for (const name of ["客户端", "Agent", "项目", "时间", "状态"]) {
+	for (const name of ["客户端", "代理", "项目", "时间", "状态"]) {
 		await filters.getByText(name, { exact: true }).click();
 		assert.equal(await filters.locator("select:open").count(), 0);
 	}
@@ -186,7 +186,7 @@ test("会话目录按产品筛选，切换会话和查看宿主关联时保留�
 	assert.equal(await client.inputValue(), "");
 
 	// 快捷按钮与下拉菜单双向同步，选中按钮不再通过内阴影绘制底部高亮线
-	const agent = filters.getByRole("combobox", { name: "Agent", exact: true });
+	const agent = filters.getByRole("combobox", { name: "代理", exact: true });
 	assert.equal(await agent.inputValue(), "codex");
 	await agent.selectOption("claude");
 	await client.selectOption("UED");

@@ -1,4 +1,5 @@
-import { setLocale, setLanguagePacks, tr } from "../../../packages/i18n/index.ts";
+import { setLocale, setLanguagePacks } from "../../../packages/i18n/index.ts";
+import { tr } from "../catalog.ts";
 import { tokenCount, w } from "../messages.ts";
 import { isTokenMetric, type IFlameApi, type IFlameCallbacks, type IFlameData, type IFlameEntry, type TFlameInterval, type IFlameState } from "./contract.ts";
 import { formatTime, painter, type IStrip } from "./draw.ts";
@@ -169,7 +170,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 	let controls: ReturnType<typeof usagePanel> | undefined;
 	let usage: IStrip | undefined;
 
-	document.querySelector("aside header")!.textContent = sequence ? w("sequence") : tr("web.relativeTime", "相对时间", "Relative time");
+	document.querySelector("aside header")!.textContent = sequence ? w("sequence") : tr("web.relativeTime");
 
 	/** 按轨道整行高亮，从标签移动到画布时保持连续 */
 	function highlightRow() {
@@ -299,7 +300,7 @@ function mount(data: IFlameData, callbacks: IFlameCallbacks, previous?: IMetricV
 			const button = label.querySelector<HTMLButtonElement>(":scope > button");
 			if (button) {
 				button.setAttribute("aria-expanded", String(!hidden));
-				button.title = tr("web.trackAction", "{action}{title}轨道", "{action} {title} track", {
+				button.title = tr("web.trackAction", {
 					action: hidden ? w("expand") : w("collapse"), title: track.title
 				});
 			}

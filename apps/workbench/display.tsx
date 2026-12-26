@@ -43,9 +43,9 @@ export function elapsed(row: Pick<IDecodedEntity, "duration" | "start" | "end" |
  */
 export function duration(value?: number): string {
 	if (value === undefined || !Number.isFinite(value)) return "—";
-	if (Math.abs(value) < 1_000) return tr("web.milliseconds", "{n} ms", "{n} ms", { n: +value.toFixed(2) });
-	if (Math.abs(value) < 60_000) return tr("web.seconds", "{n} s", "{n} s", { n: +(value / 1_000).toFixed(2) });
-	return tr("web.minutesSeconds", "{m}m {s}s", "{m}m {s}s", { m: Math.trunc(value / 60_000), s: Math.floor(Math.abs(value % 60_000) / 1_000) });
+	if (Math.abs(value) < 1_000) return tr("web.milliseconds", { n: +value.toFixed(2) });
+	if (Math.abs(value) < 60_000) return tr("web.seconds", { n: +(value / 1_000).toFixed(2) });
+	return tr("web.minutesSeconds", { m: Math.trunc(value / 60_000), s: Math.floor(Math.abs(value % 60_000) / 1_000) });
 }
 
 let formatter: Intl.DateTimeFormat | undefined;
@@ -57,7 +57,7 @@ let timeLocale = "";
  */
 export function time(row: Pick<IDecodedEntity, "clock" | "start">): string {
 	if (row.start === undefined) return "—";
-	if (row.clock && row.clock !== "unix") return tr("web.milliseconds", "{n} ms", "{n} ms", { n: row.start });
+	if (row.clock && row.clock !== "unix") return tr("web.milliseconds", { n: row.start });
 
 	// 跨大量可见行复用当前语言的时间格式器，明确使用本机时区及毫秒精度
 	if (!formatter || timeLocale !== getLocale()) {

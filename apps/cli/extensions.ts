@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build, context } from "esbuild";
 import { run, type IInstallation } from "../../packages/engine/process.js";
-import { tr } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { market } from "./market.js";
 import sdk from "../../packages/sdk/package.json" with { type: "json" };
 import { checkPlugins, pluginAction, type IPluginRequest } from "./plugin-actions.js";
@@ -31,7 +31,7 @@ function create(id: string) {
 		name: id, version: "0.1.0", type: "module", main: "index.ts", agentInsights: { id, apiVersion: 2, entry: "index.ts" },
 		dependencies: { "@agent-insights/sdk": sdk.version }
 	}, null, 2) + "\n");
-	console.log(tr("cli.plugin.created", "已创建 {root}", "Created {root}", { root }) + "\nainsights plugin dev ./" + id);
+	console.log(tr("cli.plugin.created", { root }) + "\nainsights plugin dev ./" + id);
 }
 
 /**
@@ -42,13 +42,13 @@ function create(id: string) {
 async function check(config: IInstallation, dir: string) {
 	const start = performance.now();
 	const first = await run(config);
-	if (first.missing) throw new Error(tr("cli.plugin.data", "缺少测试数据，请使用 --root 指定数据目录", "Missing sample data. Set the data folder with --root."));
+	if (first.missing) throw new Error(tr("cli.plugin.data"));
 	const next = await run(config);
 	const sessions = (data: typeof first) => JSON.stringify(data.sessions.map(row => [row.id, row.entries.map(entry => entry.id)]));
-	if (sessions(first) !== sessions(next)) throw new Error(tr("cli.plugin.unstableSession", "重复发现时会话或入口标识发生变化", "Unstable session or entry IDs."));
+	if (sessions(first) !== sessions(next)) throw new Error(tr("cli.plugin.unstableSession"));
 	const entries = first.sessions.flatMap(session => session.entries);
 	if (first.meta.analyzer) entries.push({ id: "empty" });
-	if (!entries.length) throw new Error(tr("cli.plugin.noSamples", "缺少可解析的示例入口", "No sample entries found."));
+	if (!entries.length) throw new Error(tr("cli.plugin.noSamples"));
 	let count = 0;
 	for (const entry of entries) {
 		const configEntry = { ...config, entry };
@@ -58,7 +58,7 @@ async function check(config: IInstallation, dir: string) {
 			// 独立分析器校验空快照，附带分析器校验当前来源的已发布快照
 			await run({ ...config, input: join(dir, "first.sqlite") });
 		}
-		if (a.digest !== b.digest) throw new Error(tr("cli.plugin.unstable", "重复解析时活动标识不稳定", "Unstable activity IDs."));
+		if (a.digest !== b.digest) throw new Error(tr("cli.plugin.unstable"));
 		count += a.count;
 		rmSync(join(dir, "first.sqlite"));
 		rmSync(join(dir, "second.sqlite"));
@@ -69,9 +69,8 @@ async function check(config: IInstallation, dir: string) {
 	const pending = run(config, controller.signal);
 	controller.abort();
 	const cancelled = await pending.then(() => false, error => error.code === "worker.cancelled");
-	if (!cancelled) throw new Error(tr("cli.plugin.cancelCheck", "插件取消校验失败", "Cancellation check failed."));
-	console.log(tr("cli.plugin.passed", "检查通过 {id} · {entries} 个入口 · {count} 个活动 · {ms} ms",
-		"Passed {id} · {entries} entries · {count} events · {ms} ms", { id: config.id!, entries: entries.length, count, ms: Math.round(performance.now() - start) }));
+	if (!cancelled) throw new Error(tr("cli.plugin.cancelCheck"));
+	console.log(tr("cli.plugin.passed", { id: config.id!, entries: entries.length, count, ms: Math.round(performance.now() - start) }));
 }
 
 /**
@@ -103,14 +102,13 @@ async function dev(pkg: IPackageInfo, launch: (config: IInstallation) => Promise
 						const candidate = join(dir, "next.mjs");
 						publish(candidate, result.outputFiles[0].contents);
 						const report = await run({ ...config, module: candidate });
-						if (report.missing) throw new Error(tr("cli.plugin.missingRoot", "缺少数据目录，请指定 --root", "Missing data directory. Specify --root."));
+						if (report.missing) throw new Error(tr("cli.plugin.missingRoot"));
 						renameSync(candidate, config.module);
 						if (update) update();
 						else update = await launch(config);
-						console.log(tr("cli.plugin.loaded", "已加载 {id} · {count} 个会话 · {ms} ms", "Loaded {id} · {count} sessions · {ms} ms",
-							{ id: pkg.id, count: report.sessions.length, ms: Math.round(performance.now() - start) }));
+						console.log(tr("cli.plugin.loaded", { id: pkg.id, count: report.sessions.length, ms: Math.round(performance.now() - start) }));
 					} catch (error) {
-						console.error(tr("cli.plugin.devError", "开发插件加载失败", "Plugin reload failed"), error);
+						console.error(tr("cli.plugin.devError"), error);
 					}
 				});
 			}
@@ -124,13 +122,13 @@ async function dev(pkg: IPackageInfo, launch: (config: IInstallation) => Promise
  * @param entries 当前插件及可能的市场更新
  */
 function list(entries: IPluginInfo[]) {
-	if (!entries.length) console.log(tr("cli.plugin.empty", "尚未安装插件", "No plugins installed."));
+	if (!entries.length) console.log(tr("cli.plugin.empty"));
 	for (const item of entries) {
-		const status = item.broken ? tr("cli.plugin.tampered", "文件已变化", "Modified")
-			: item.enabled ? tr("cli.plugin.enabled", "已启用", "Enabled") : tr("cli.plugin.disabled", "已禁用", "Disabled");
+		const status = item.broken ? tr("cli.plugin.tampered")
+			: item.enabled ? tr("cli.plugin.enabled") : tr("cli.plugin.disabled");
 		console.log(item.id, status, item.name, item.version, item.source, item.root, item.digest);
-		if (item.pending) console.log("  " + tr("cli.plugin.pending", "待确认", "Awaiting confirmation"), item.pending.version, item.pending.digest);
-		if (item.update) console.log("  " + tr("cli.plugin.available", "可更新", "Update available"), item.update);
+		if (item.pending) console.log("  " + tr("cli.plugin.pending"), item.pending.version, item.pending.digest);
+		if (item.update) console.log("  " + tr("cli.plugin.available"), item.update);
 	}
 }
 
@@ -165,7 +163,7 @@ export async function extensions(home: string, args: string[], launch: (config: 
 	const roots = bindings(args);
 	const index = args.indexOf("--root");
 	const root = index < 0 ? args.find(value => value.startsWith("--root="))?.slice(7) : args[index + 1];
-	if (index >= 0 && (!root || root.startsWith("--"))) throw new Error(tr("cli.plugin.root", "--root 缺少数据路径", "--root requires a data directory."));
+	if (index >= 0 && (!root || root.startsWith("--"))) throw new Error(tr("cli.plugin.root"));
 	if (action === "list") return list(plugins(home));
 	if (action === "updates") return list(await checkPlugins(home));
 	if (action === "search") {
@@ -208,14 +206,13 @@ export async function extensions(home: string, args: string[], launch: (config: 
 	const path = action === "install" && existsSync(target) ? target : action === "update" && !args[2]?.startsWith("-") ? args[2] : undefined;
 	const directory = path && statSync(path).isDirectory() ? path : undefined;
 	const hash = args.indexOf("--digest");
-	if (hash >= 0 && !args[hash + 1]) throw new Error(tr("cli.plugin.hash", "插件摘要无效", "Invalid plugin digest."));
+	if (hash >= 0 && !args[hash + 1]) throw new Error(tr("cli.plugin.hash"));
 	await pluginAction(home, {
 		action: action as IPluginRequest["action"], target, trust: args.includes("--trust"),
 		digest: hash < 0 ? undefined : args[hash + 1], archive: path && !directory ? localArchive(path) : undefined
 	}, true, directory, root, roots);
 	list(plugins(home));
 	if (action === "install" || action === "update") {
-		console.log(tr("cli.plugin.review", "核对来源与摘要后，可用 enable <id> --trust 启用，或 confirm <id> --trust 确认新版",
-			"Verify the source and digest before running enable <id> --trust or confirm <id> --trust."));
+		console.log(tr("cli.plugin.review"));
 	}
 }

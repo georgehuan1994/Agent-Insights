@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { getLocale, matchLocale, number, setLanguagePacks, setLocale, tr, validateLanguagePack, type ILanguagePack } from "./index.js";
+import { getLocale, matchLocale, number, setLanguagePacks, setLocale, message, validateLanguagePack, type ILanguagePack } from "./index.js";
 import { localizedContributions, pluginText, quantity, selectPlugin, sessionTitle, w } from "../../apps/workbench/messages.js";
 import { emptyTrace } from "../engine/contract.js";
 import { IndexStore, publish } from "../engine/index-store.js";
@@ -31,7 +31,7 @@ test("按用户偏好、地区、通用语言、英语逐条回退，同时沿�
 	assert.equal(number(1234.5), new Intl.NumberFormat("fr-CA").format(1234.5));
 
 	// 参数中的占位符只替换一次，避免把用户输入当作第二个模板
-	assert.equal(tr("cli.greeting", "你好 {name}", "Hello {name}", { name: "{name}" }), "Bonjour {name}");
+	assert.equal(message("cli.greeting", "Hello {name}", { zh: "你好 {name}", en: "Hello {name}" }, { name: "{name}" }), "Bonjour {name}");
 	setLocale("zh_CN.UTF-8");
 	assert.equal(w("settings"), "设置");
 	assert.equal(quantity("activities", 1), "1 项活动");
@@ -61,7 +61,7 @@ test("语言包更新拒绝脚本和控制字符，失败后保留旧版，敏�
 	assert.throws(() => setLanguagePacks([{ ...french, messages: { "web.openOriginalFileInVsCode": "Afficher les détails" } }]));
 	setLanguagePacks([{ ...french, messages: { "cli.greeting": "Bonjour {unknown}" } }]);
 	assert.equal(w("openOriginalFileInVsCode"), "Open original file in VS Code");
-	assert.equal(tr("cli.greeting", "你好 {name}", "Hello {name}", { name: "Ada" }), "Hello Ada");
+	assert.equal(message("cli.greeting", "Hello {name}", { zh: "你好 {name}", en: "Hello {name}" }, { name: "Ada" }), "Hello Ada");
 });
 
 test("语言包可分别限制应用和插件版本，拒绝未知组件、空词典和畸形范围", () => {

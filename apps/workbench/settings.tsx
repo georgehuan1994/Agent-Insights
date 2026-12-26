@@ -43,8 +43,8 @@ export function SettingsPage({ active, target, light, theme, reset }: ISettingsT
 	const term = query.trim();
 	const groups = useMemo(() => settingsGroups(term, managed, remote), [term, version, remote]);
 	const count = groups.reduce((sum, group) => sum + group.items.length, 0);
-	const searchLabel = tr("web.settings.search", "搜索设置", "Search settings");
-	const clearLabel = tr("web.settings.clear", "清除搜索", "Clear search");
+	const searchLabel = tr("web.settings.search");
+	const clearLabel = tr("web.settings.clear");
 
 	/**
 	 * 记录开始搜索前的滚动位置，清空查询后从原处继续阅读
@@ -143,8 +143,8 @@ export function SettingsPage({ active, target, light, theme, reset }: ISettingsT
 			<p id={hint}>{description}</p>
 			<div className="setting-controls">
 				{key === "theme" ? <select id={id} aria-describedby={hint} value={light ? "light" : "dark"} onChange={theme}>
-					<option value="dark">{tr("web.settings.dark", "深色", "Dark")}</option>
-					<option value="light">{tr("web.settings.light", "浅色", "Light")}</option>
+					<option value="dark">{tr("web.settings.dark")}</option>
+					<option value="light">{tr("web.settings.light")}</option>
 				</select> : <select id={id} aria-describedby={hint} value={languagePreference()} onChange={event => changeLanguage(event.target.value)}>
 					<option value="auto">{w("followBrowser")}</option>
 					{languages().map(([locale, name]) => <option key={locale} value={locale}>{name}</option>)}
@@ -184,22 +184,22 @@ export function SettingsPage({ active, target, light, theme, reset }: ISettingsT
 				<small role="status">{term && quantity("items", count)}</small>
 				{query && count > 0 && <IconButton label={clearLabel} icon={X} onClick={clear}/>}
 			</div>
-			<nav className="settings-nav" aria-label={tr("web.settings.categories", "设置分类", "Settings categories")}>
+			<nav className="settings-nav" aria-label={tr("web.settings.categories")}>
 				{groups.map(({ id, title }) => <button key={id} data-category={id} aria-current={category === id} aria-controls={"settings-" + id}
 					onClick={() => jump(id)}>{title}</button>)}
 			</nav>
 			<div className="settings-scroll scroll" ref={scroll} onScroll={syncCategory}>
 				{!groups.length && <div className="empty">
-					{tr("web.settings.empty", "没有匹配的设置", "No matching settings")}
+					{tr("web.settings.empty")}
 					<button className="settings-link" onClick={clear}>{clearLabel}</button>
 				</div>}
 				{groups.map(({ id, title, items }) => <section key={id} data-section={id} id={"settings-" + id}
 					tabIndex={-1} aria-labelledby={"settings-heading-" + id}>
 					<h2 id={"settings-heading-" + id}>{title}</h2>
 					{id === "updates" && <>
-						<p className="settings-scope">{tr("web.settings.scope", "更改会影响当前服务的所有用户", "Changes apply to all users of this service.")}</p>
+						<p className="settings-scope">{tr("web.settings.scope")}</p>
 						{error && <div role="alert" className="failed">
-							{error}<button className="settings-link" onClick={retry} disabled={busy}><Refresh/>{tr("web.settings.retry", "重试", "Retry")}</button>
+							{error}<button className="settings-link" onClick={retry} disabled={busy}><Refresh/>{tr("web.settings.retry")}</button>
 						</div>}
 						{!error && !settings && <p role="status">{w("loading")}</p>}
 					</>}

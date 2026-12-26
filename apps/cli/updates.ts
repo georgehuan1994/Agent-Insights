@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { gt } from "semver";
-import { tr } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { alive, appVersion, atomicWrite, claim, resolveRelease, stableVersion, stageRelease } from "./releases.js";
 
 /** 网页和命令行共用的最近一次版本切换记录 */
@@ -99,7 +99,7 @@ export function updateState(home: string): IUpdateState {
 	const state: IUpdateState = JSON.parse(readFileSync(path, "utf8"));
 	if (!stableVersion(state?.active) || [state.previous, state.pending, state.available].some(v => v !== undefined && !stableVersion(v))
 		|| state.pending && (state.job?.version !== state.pending || !["ready", "restarting"].includes(state.job.phase))) {
-		throw new Error(tr("cli.update.damaged", "应用版本记录损坏，请检查 updates.json", "Invalid version state. Check updates.json"));
+		throw new Error(tr("cli.update.damaged"));
 	}
 	return state;
 }
@@ -127,7 +127,7 @@ export function applicationStatus(home: string): IApplicationStatus {
 
 /** 提示另一个更新正在占用同一配置目录 */
 export function updateBusy() {
-	return new Error(tr("cli.update.busy", "另一项应用更新正在进行，请稍后重试", "Another application update is in progress. Retry shortly"));
+	return new Error(tr("cli.update.busy"));
 }
 
 /**
@@ -145,7 +145,7 @@ export async function checkApplication(home: string): Promise<IApplicationStatus
 			state.available = gt(version, state.active) ? version : undefined;
 			state.error = state.job?.error;
 		} catch {
-			state.error = tr("cli.update.checkFailed", "无法检查应用更新，请核对网络和发布状态", "Cannot check for updates. Check connectivity and release availability");
+			state.error = tr("cli.update.checkFailed");
 			saveUpdate(home, state);
 			throw new Error(state.error);
 		}
@@ -179,7 +179,7 @@ async function waitForPreparation(home: string, version?: string) {
  * @param version 目标稳定版本，省略时采用最新版本
  */
 export async function prepareApplication(home: string, version?: string): Promise<IApplicationStatus> {
-	if (version !== undefined && !stableVersion(version)) throw new Error(tr("cli.update.version", "请指定稳定版号，如 1.2.3", "Specify a stable version such as 1.2.3"));
+	if (version !== undefined && !stableVersion(version)) throw new Error(tr("cli.update.version"));
 	const release = claim(home, "update");
 	if (!release) return waitForPreparation(home, version);
 	try {
@@ -204,7 +204,7 @@ export async function prepareApplication(home: string, version?: string): Promis
 				job.phase = "ready";
 			} else {
 				if (version && pkg.version !== state.active) {
-					throw new Error(tr("cli.update.older", "如需恢复旧版，请使用回滚", "Use rollback to restore an earlier version"));
+					throw new Error(tr("cli.update.older"));
 				}
 				state.available = undefined;
 				job.phase = "applied";
@@ -212,7 +212,7 @@ export async function prepareApplication(home: string, version?: string): Promis
 		} catch (error) {
 			job.phase = "failed";
 			state.error = job.error = error instanceof Error && !("code" in error) && !(error instanceof TypeError) ? error.message :
-				tr("cli.update.stageFailed", "应用更新失败，请检查发行包、磁盘和网络", "Update failed. Check the release, disk space and network");
+				tr("cli.update.stageFailed");
 			saveUpdate(home, state);
 			throw new Error(state.error);
 		}
@@ -233,7 +233,7 @@ export async function rollbackApplication(home: string): Promise<IApplicationSta
 	try {
 		const state = updateState(home);
 		if (state.job?.phase === "restarting") throw updateBusy();
-		if (!state.previous && !state.pending) throw new Error(tr("cli.update.noPrevious", "没有可回滚的版本", "No previous version available"));
+		if (!state.previous && !state.pending) throw new Error(tr("cli.update.noPrevious"));
 		if (state.pending) {
 			state.failed = state.pending;
 			state.pending = undefined;
@@ -288,13 +288,13 @@ export function onApplicationRestart(shutdown: () => void) {
  * @param state 当前应用状态
  */
 function report(state: IApplicationStatus) {
-	console.log(tr("cli.update.versionLine", "应用 {current}，启动器 {launcher}", "Application {current}, launcher {launcher}", {
+	console.log(tr("cli.update.versionLine", {
 		current: state.current, launcher: state.launcher
 	}));
-	if (state.pending) console.log(tr("cli.update.staged", "下次启动生效 {version}", "Ready for the next start {version}", { version: state.pending }));
-	else if (state.available) console.log(tr("cli.update.available", "可用更新 {version}", "Available update {version}", { version: state.available }));
-	else if (state.checkedAt && !state.error) console.log(tr("cli.update.latest", "当前已是最新版本", "Up to date"));
-	if (state.previous) console.log(tr("cli.update.previous", "上一版本 {version}", "Previous version {version}", { version: state.previous }));
+	if (state.pending) console.log(tr("cli.update.staged", { version: state.pending }));
+	else if (state.available) console.log(tr("cli.update.available", { version: state.available }));
+	else if (state.checkedAt && !state.error) console.log(tr("cli.update.latest"));
+	if (state.previous) console.log(tr("cli.update.previous", { version: state.previous }));
 	if (state.error) console.error(state.error);
 }
 

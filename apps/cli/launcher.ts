@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gt } from "semver";
 import { activeLanguages, settings } from "./settings.js";
-import { setLanguagePacks, setLocale, tr } from "../../packages/i18n/index.js";
+import { setLanguagePacks, setLocale } from "../../packages/i18n/index.js";
+import { tr } from "./i18n.js";
 import { appVersion, atomicWrite, claim, versionRoot } from "./releases.js";
 import { saveUpdate, updateState, type IRunningApp, type IUpdateState } from "./updates.js";
 
@@ -71,7 +72,7 @@ function restore(state: IUpdateState) {
 	const saved = JSON.parse(readFileSync(backup, "utf8"));
 	if (saved.id !== job.id || !Array.isArray(saved.files) || saved.files.length !== configFiles.length ||
 		saved.files.some((item: unknown) => item !== null && typeof item !== "string")) {
-		throw new Error(tr("cli.update.invalidBackup", "恢复点无效，请检查 update-recovery.json", "Invalid recovery point. Check update-recovery.json"));
+		throw new Error(tr("cli.update.invalidBackup"));
 	}
 	for (const [index, name] of configFiles.entries()) {
 		const path = join(home, name);
@@ -81,7 +82,7 @@ function restore(state: IUpdateState) {
 	state.failed = state.pending;
 	state.pending = undefined;
 	job.phase = "rolled-back";
-	job.error = state.error = tr("cli.update.restored", "版本 {version} 启动失败，正在恢复 {active}", "Version {version} failed to start. Restoring {active}", {
+	job.error = state.error = tr("cli.update.restored", {
 		version: job.version, active: state.active
 	});
 	saveUpdate(home, state);
@@ -217,7 +218,7 @@ function requested(instance: string) {
 /** 管理工作台生命周期，正常退出不会被误认为升级重启 */
 async function supervise() {
 	const unlock = claim(home, "launcher");
-	if (!unlock) throw new Error(tr("cli.update.running", "此配置目录已有工作台正在运行", "A workbench is already running for this configuration directory"));
+	if (!unlock) throw new Error(tr("cli.update.running"));
 	let child: ChildProcess | undefined;
 	let port: number | undefined;
 	let quitting = false;
@@ -244,7 +245,7 @@ async function supervise() {
 				if (release && !handoff && state.job?.phase === "restarting") restore(state);
 				if (release && state.job?.phase === "preparing") {
 					state.job.phase = "failed";
-					state.job.error = state.error = tr("cli.update.interrupted", "上次准备更新时中断，请重新检查", "The last update was interrupted. Check again");
+					state.job.error = state.error = tr("cli.update.interrupted");
 					saveUpdate(home, state);
 				}
 				if (!existsSync(executable(state.active))) {

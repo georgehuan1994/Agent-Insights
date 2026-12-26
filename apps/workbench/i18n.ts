@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { embedded, pagesMode, requestedLanguage } from "./host.ts";
-import { direction, getLocale, matchLocale, setLanguagePacks, setLocale, type ILanguagePack } from "../../packages/i18n/index.ts";
-export { getLocale, message, number, tr, t, type ILanguagePack } from "../../packages/i18n/index.ts";
+import { builtinLanguages, builtinLocale, direction, getLocale, matchLocale, setLanguagePacks, setLocale, type ILanguagePack } from "../../packages/i18n/index.ts";
+export { tr } from "./catalog.ts";
+export { builtinLanguages, getLocale, number, t, type ILanguagePack } from "../../packages/i18n/index.ts";
 
 const listeners = new Set<() => void>();
 let generation = 0;
@@ -55,7 +56,7 @@ export function languagePreference() {
 
 /** 枚举内置语言和本机已安装的语言包，按语言标签去重 */
 export function languages() {
-	const entries = new Map([["en", "English"], ["zh-CN", "简体中文"]]);
+	const entries = new Map<string, string>(builtinLanguages);
 	for (const { locale, name } of packs) if (!entries.has(locale)) entries.set(locale, name);
 	return [...entries];
 }
@@ -103,7 +104,8 @@ export async function refreshWebLanguages(read: () => Promise<ILanguagePack[]>) 
 
 	setLanguagePacks(installed);
 	packs = installed;
-	if (choice !== "auto" && !languages().some(([id]) => id === choice)) changeLanguage("auto");
+	// 地区包消失时保留同一语种的内置菜单项，只有不再支持该语言时才跟随浏览器
+	if (choice !== "auto" && !languages().some(([id]) => id === choice)) changeLanguage(builtinLocale(choice) ?? "auto");
 	else refresh();
 }
 

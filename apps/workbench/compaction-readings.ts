@@ -1,5 +1,6 @@
 import type { IDecodedEntity } from "@agent-insights/sdk";
-import { number, tr } from "../../packages/i18n/index.ts";
+import { number } from "../../packages/i18n/index.ts";
+import { tr } from "./catalog.ts";
 import { w } from "./messages.ts";
 
 /**
@@ -9,7 +10,7 @@ import { w } from "./messages.ts";
  */
 function reading(value: unknown, quality: unknown) {
 	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return;
-	if (quality === "estimated") return tr("web.compactionApprox", "约 {value}", "≈{value}", { value: number(value) });
+	if (quality === "estimated") return tr("web.compactionApprox", { value: number(value) });
 	if (quality === "response") return w("compactionResponse") + " " + number(value);
 	if (quality === "measured") return number(value);
 }
@@ -36,7 +37,7 @@ export function compactionReadings(entity: Pick<IDecodedEntity, "attributes">) {
 	if (left !== "measured" || right !== "measured") return { values, note: w("compactionEstimate") };
 	if (a === 0 || b > a) return { values };
 	const percent = number(Math.round((a - b) * 1_000 / a) / 10) + "%";
-	const released = tr("web.compactionReleased", "释放 {amount} Token（{percent}）", "Freed {amount} tokens ({percent})", {
+	const released = tr("web.compactionReleased", {
 		amount: number(a - b), percent
 	});
 	return { values, percent, released };

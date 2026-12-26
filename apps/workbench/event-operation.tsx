@@ -61,7 +61,7 @@ export function EventOperation({ row, result, members, chat, selected, matches, 
 	const receipt = result && activityParts(result, chat);
 	const preview = receipt?.preview || receipt?.protection;
 	const code = (result ?? row).attributes?.exitCode;
-	const exit = typeof code === "number" ? tr("web.commandExit", "退出码 {code}", "Exit {code}", { code }) : undefined;
+	const exit = typeof code === "number" ? tr("web.commandExit", { code }) : undefined;
 
 	// 正常回执只显示插件确认的一项结果，原始输出和其余读数留在展开区，失败原因始终可见
 	const outcome = primary?.outcome ?? result?.outcome ?? row.outcome;
@@ -100,7 +100,7 @@ export function EventOperation({ row, result, members, chat, selected, matches, 
 			<ActivityBody row={row} match={match} expanded={expanded} onToggle={onToggle}/>
 		</div>}
 		{reason && <div className="event-reason">{reason}</div>}
-		{!!failures.size && <div className="event-reason">{tr("web.failedAttemptCount", "失败尝试 · {count}", "Failed attempts · {count}", { count: failures.size })}</div>}
+		{!!failures.size && <div className="event-reason">{tr("web.failedAttemptCount", { count: failures.size })}</div>}
 		<InferredNotice {...item}/>
 		{match && <MatchExcerpt match={eventExcerpt(row, match)}/>}
 		{response && <MatchExcerpt match={match && response.field === "receipt" ? eventExcerpt(row, response) : response}/>}

@@ -1,4 +1,4 @@
-import { getLocale, languageQuery, message, number, tr, useLanguageVersion } from "./i18n.ts";
+import { getLocale, languageQuery, number, tr, useLanguageVersion } from "./i18n.ts";
 import { embedded, pagesMode } from "./host.ts";
 import { pluginField, pluginText, w, type TKey } from "./messages.ts";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -118,9 +118,9 @@ function Block({ name, label, value, type, collapsed = false, shownOutput }: {
 		<Summary>
 			{Icon && <Icon className="preview-icon"/>}
 			<span className="truncate" title={name}>{label && label !== name ? label + " · " : ""}{name}</span><i/>
-			{preview && <button className="preview-toggle" aria-label={raw ? tr("web.previewField", "查看{name}预览", "Show {name} preview", { name }) : tr("web.showSource", "查看{name}原文", "Show {name} source", { name })}
+			{preview && <button className="preview-toggle" aria-label={raw ? tr("web.previewField", { name }) : tr("web.showSource", { name })}
 				onClick={e => {e.preventDefault(); setRaw(!raw);}}>{raw ? w("preview") : w("source2")}</button>}
-			<CopyButton label={tr("web.copyField", "复制{name}", "Copy {name}", { name: name })} text={content}/>
+			<CopyButton label={tr("web.copyField", { name: name })} text={content}/>
 		</Summary>
 		{preview ? raw ? <pre className="raw-value">{content}</pre> : <>
 			{preview.kind === "patch" ? <InspectorPatch value={preview.value}/> :
@@ -158,7 +158,7 @@ export function Patch({ text }: {
  */
 export function diff(a: string, b: string) {
 	// 两个秘密即使不同也会变成同一占位符，不把可见部分一致解释为原始文本相同
-	if (a === b && a.includes(redactionMarker)) return tr("web.sameVisibleValues", "可见部分相同，已遮盖的值无法比较", "Visible content matches. Redacted values cannot be compared.");
+	if (a === b && a.includes(redactionMarker)) return tr("web.sameVisibleValues");
 	if (a === b) return w("identicalContent");
 
 	// 使用固定版本名，避免把本机路径写入生成的补丁或让路径中的换行改变补丁结构
@@ -275,12 +275,10 @@ function ComparisonTable({ left, right }: {
 	};
 	const count = pairs.filter(p => p.changed).length;
 	return <div className="compare">
-		<div className="bar"><small>{message("web.changedFieldCount", "{count} fields changed", {
-			zh: "{count} 个字段有变化", en: { one: "{count} field changed", other: "{count} fields changed" }
-		}, { count }, "count")}</small><i/><button aria-pressed={changedOnly} onClick={() => setChanged(!changedOnly)}>{w("changesOnly")}</button></div>
+		<div className="bar"><small>{tr("web.changedFieldCount", { count })}</small><i/><button aria-pressed={changedOnly} onClick={() => setChanged(!changedOnly)}>{w("changesOnly")}</button></div>
 		<table><thead><tr><th>{w("field")}</th><th>{w("baseline")}</th><th>{w("current")}</th></tr></thead><tbody>
 			{pairs.filter(p => !changedOnly || p.changed).map(({ k, a, b, changed }) => <tr key={k} className={changed ? "changed" : ""}>
-				<th scope="row">{k.startsWith("attribute:") ? tr("web.propertyName", "属性 · {name}", "Property · {name}", { name: k.slice(10) }) : k.startsWith("metric:") ? k.slice(7) : w(k as TKey)}</th><td>{content(a)}</td><td>{content(b)}</td>
+				<th scope="row">{k.startsWith("attribute:") ? tr("web.propertyName", { name: k.slice(10) }) : k.startsWith("metric:") ? k.slice(7) : w(k as TKey)}</th><td>{content(a)}</td><td>{content(b)}</td>
 			</tr>)}
 		</tbody></table>
 	</div>;
@@ -307,7 +305,7 @@ function Compare({ base, entity, metrics }: {
 	return <Collapsible.Root defaultOpen className="comparison">
 		<Collapsible.Trigger className="comparison-heading">
 			<CaretRight aria-hidden/>{w("comparison")}<i/>
-			{delta !== undefined && <small className="mono">{tr("web.durationChange", "耗时 {duration}", "Duration {duration}", { duration: (delta > 0 ? "+" : "") + duration(delta) })}</small>}
+			{delta !== undefined && <small className="mono">{tr("web.durationChange", { duration: (delta > 0 ? "+" : "") + duration(delta) })}</small>}
 		</Collapsible.Trigger>
 		<Collapsible.Content>
 			<ComparisonTable left={comparable(a, base.measurements)} right={comparable(b, metrics)}/>
@@ -449,18 +447,16 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 			<p className="note context-preview">{preview}</p>}
 		{index && <IndexTiming fields={extra}/>}
 		{call && <button className="stretch" onClick={() => select(call.id, true, { view: "events", panel: "details" })}>
-			{tr("web.relatedCallNumber", "对应调用 #{index}", "Related call #{index}", { index: call.sequence })} · {activityTitle(call)}<i/><ArrowRight/>
+			{tr("web.relatedCallNumber", { index: call.sequence })} · {activityTitle(call)}<i/><ArrowRight/>
 		</button>}
 		{notification && <button className="stretch" onClick={() => select(notification.id, true, { view: "events", panel: "details" })}>
-			{tr("web.taskNotificationNumber", "后续任务通知 #{index}", "Task notification #{index}", { index: notification.sequence })} · {activityTitle(notification)}<i/><ArrowRight/>
+			{tr("web.taskNotificationNumber", { index: notification.sequence })} · {activityTitle(notification)}<i/><ArrowRight/>
 		</button>}
 		{delivery && <button className="stretch" onClick={() => select(delivery.id, true, { view: "events", panel: "details" })}>
-			{tr("web.messageDeliveryNumber", "消息交付记录 #{index}", "Message delivery #{index}", { index: delivery.sequence })} · {activityTitle(delivery)}<i/><ArrowRight/>
+			{tr("web.messageDeliveryNumber", { index: delivery.sequence })} · {activityTitle(delivery)}<i/><ArrowRight/>
 		</button>}
 		{read && <button className="stretch" onClick={() => {select(entity.id, true, { view: "files" }); if (!embedded) update({ drawer: undefined });}}>{fileIcon}{w("viewFileRead")}<i/><ArrowRight/></button>}
-		{versions.length > 0 && <button className="stretch" onClick={() => {move({ view: "files", reveal: true }, true); if (!embedded) update({ drawer: undefined });}}>{fileIcon}{message("web.versionCount", "{count} file versions", {
-			zh: "{count} 个文件版本", en: { one: "{count} file version", other: "{count} file versions" }
-		}, { count: versions.length }, "count")}<i/><ArrowRight/></button>}
+		{versions.length > 0 && <button className="stretch" onClick={() => {move({ view: "files", reveal: true }, true); if (!embedded) update({ drawer: undefined });}}>{fileIcon}{tr("web.versionCount", { count: versions.length })}<i/><ArrowRight/></button>}
 		{/* 结构化参数中的命令和其余选项在同一块内预览，复制时保留整份参数 */}
 		{toolRequest?.command !== undefined && <Block name="command" label={w("command")} value={toolRequest.command}/>}
 		{toolRequest?.input !== undefined && <Block name="input" label={w("arguments")} value={toolRequest.input}/>}
@@ -557,7 +553,7 @@ function StateView({ detail, data, base }: IInspector & {
 			<i/><small>#{detail.entity.sequence}</small>
 		</div>
 		<p className="note">{w("onlyRecordedStateIsShownMissingValues")}</p>
-		{base && <details open><Summary>{tr("web.compareBoundary", "基准{before}与当前{current}", "Baseline {before} vs. current {current}", { before: sideTitle(base.side), current: sideTitle(side) })}</Summary>
+		{base && <details open><Summary>{tr("web.compareBoundary", { before: sideTitle(base.side), current: sideTitle(side) })}</Summary>
 			<ComparisonTable left={new Map(stateEntries(base.detail.state))} right={new Map(entries)}/>
 		</details>}
 		<dl className="state-text">{entries.filter(([, value]) => !Array.isArray(value) && typeof value !== "object").map(([k, v]) =>
@@ -565,7 +561,7 @@ function StateView({ detail, data, base }: IInspector & {
 		)}</dl>
 		{entries.map(([k, v]) => {
 			if (!Array.isArray(v)) return typeof v === "object" ? <Block key={k} value={v} name={k}/> : null;
-			return <details open={v.length > 0} key={k}><Summary>{w(k)}<small>{number(v.length)}</small><i/><CopyButton text={format(v)} label={tr("web.copyStateField", "复制{field}", "Copy {field}", { field: w(k) })}/></Summary>
+			return <details open={v.length > 0} key={k}><Summary>{w(k)}<small>{number(v.length)}</small><i/><CopyButton text={format(v)} label={tr("web.copyStateField", { field: w(k) })}/></Summary>
 				{!v.length && <p className="note">{w("noRecordsToShow")}</p>}
 				{v.map((item, i) => {
 					if (typeof item === "string") return <div key={i} className="state-item">{item}</div>;
@@ -631,7 +627,7 @@ function Relationships({ data, detail, recheck }: IInspector & {
 		}
 	};
 	return <>
-		<h3>{tr("web.relationshipsCount", "执行关系 · {index}", "Relationships · {index}", { index: relatives.length })}</h3>
+		<h3>{tr("web.relationshipsCount", { index: relatives.length })}</h3>
 		{relatives.map((r, i) => {
 			const other = r.from === id ? r.to : r.from;
 			const target = data.byId.get(other);
@@ -647,7 +643,7 @@ function Relationships({ data, detail, recheck }: IInspector & {
 				<div className="row"><span className="truncate">{target ? activityTitle(target) : data.page ? w("showEvents") : w("missingTarget")}</span><i/><ArrowRight/></div>
 			</button>;
 		})}
-		<h3>{tr("web.otherSourcesCount", "跨来源记录 · {index}", "Other sources · {index}", { index: detail.related.length })}</h3>
+		<h3>{tr("web.otherSourcesCount", { index: detail.related.length })}</h3>
 		{detail.pending && <p className="note">{w("checkingOtherSources")}</p>}
 		{detail.notice && <p className="note">{detail.notice === "snapshot.stale" ? w("showingTheOldSnapshotRefreshToVerify") : w("someSourcesCouldNotBeReadRefresh")}</p>}
 		{!detail.related.length && !detail.pending && !detail.notice && <p className="note">{w("noRelatedRecordsFound")}</p>}
@@ -658,7 +654,7 @@ function Relationships({ data, detail, recheck }: IInspector & {
 				<div className="row">{activityTitle(entity)}<i/><ArrowRight/></div>
 			</button>
 			{entity.text && <Block name={w("record")} value={entity.text}/>}
-			{entity.evidence.map((ref, j) => <details key={j}><Summary>{tr("web.relatedEvidenceCount", "关联证据 {index}", "Related evidence {index}", { index: j + 1 })}</Summary><Evidence refData={ref}/></details>)}
+			{entity.evidence.map((ref, j) => <details key={j}><Summary>{tr("web.relatedEvidenceCount", { index: j + 1 })}</Summary><Evidence refData={ref}/></details>)}
 		</section>)}
 	</>;
 }
@@ -684,7 +680,7 @@ function OperationEvidence({ points }: {
 		{heading && <p className="operation-heading">{heading}{target && !heading.includes(target) && <code>{target}</code>}</p>}
 		{(point?.conflict || active?.outcome === "conflict") && <p className="operation-conflict">{w("resultConflict")}</p>}
 		{!!point?.candidates?.length && <button type="button" className="candidate-link" onClick={() => move({ panel: "relations" }, true)}>
-			{tr("web.inferredCandidates", "推断候选 · {count}，查看关联依据", "Inferred candidates · {count}, view related records", { count: point.candidates.length })}
+			{tr("web.inferredCandidates", { count: point.candidates.length })}
 		</button>}
 		<h3>{w("operationEvidence")}</h3>
 		{points.map(point => {
@@ -701,10 +697,10 @@ function OperationEvidence({ points }: {
 				<span><span className="mono">#{point.sequence}</span> {w(roleLabels[point.role])}</span>
 				{point.outcome && <span>{point.outcome === "conflict" ? w("resultConflict") : w(outcomes[point.outcome])}</span>}
 				{outside && <WindowContext/>}
-				{point.durationMs !== undefined && <small>{w("responseDuration")} {tr("web.milliseconds", "{n} ms", "{n} ms", { n: point.durationMs })}</small>}
-				{point.executionMs !== undefined && <small>{w("executionDuration")} {tr("web.milliseconds", "{n} ms", "{n} ms", { n: point.executionMs })}</small>}
+				{point.durationMs !== undefined && <small>{w("responseDuration")} {tr("web.milliseconds", { n: point.durationMs })}</small>}
+				{point.executionMs !== undefined && <small>{w("executionDuration")} {tr("web.milliseconds", { n: point.executionMs })}</small>}
 				{point.reportedMs.map((ms, index) => <small key={index} title={point.reported[index]?.source}>
-					{w("reportedDuration")} {tr("web.milliseconds", "{n} ms", "{n} ms", { n: ms })}
+					{w("reportedDuration")} {tr("web.milliseconds", { n: ms })}
 				</small>)}
 			</button>;
 		})}
@@ -801,12 +797,12 @@ export function Inspector({ data: loaded, extensions, large, toggle, onClose }: 
 			</div>}
 			{base && <div className="bar pinned">
 				<Pin aria-hidden/>
-				<span className="truncate" title={activityTitle(base.detail.entity) + " · " + base.snapshot}>{tr("web.baselineNumber", "基准 #{index}", "Baseline #{index}", { index: base.detail.entity.sequence })} · {activityTitle(base.detail.entity)}</span>
-				{base.snapshot !== data.snap.id && <small title={base.snapshot}>{tr("web.snapshotId", "快照 {id}", "Snapshot {id}", { id: base.snapshot.slice(0, 6) })}</small>}
+				<span className="truncate" title={activityTitle(base.detail.entity) + " · " + base.snapshot}>{tr("web.baselineNumber", { index: base.detail.entity.sequence })} · {activityTitle(base.detail.entity)}</span>
+				{base.snapshot !== data.snap.id && <small title={base.snapshot}>{tr("web.snapshotId", { id: base.snapshot.slice(0, 6) })}</small>}
 				{canCompare && panel !== "details" && <button className="compare-action" aria-pressed={preview} onClick={() => {
 					if (!preview) previousScroll.current = ref.current?.scrollTop ?? 0;
 					setComparing(!preview);
-				}}>{preview ? tr("web.backToPanel", "返回{panel}", "Back to {panel}", { panel: w(panel === "state" ? "status" : panel) }) : w("compare")}</button>}
+				}}>{preview ? tr("web.backToPanel", { panel: w(panel === "state" ? "status" : panel) }) : w("compare")}</button>}
 				{base.snapshot === data.snap.id && <IconButton label={w("goToBaseline")} icon={ArrowRight} onClick={() => select(base.detail.entity.id, true, { side: base.side, view: "events", panel: "details" })}/>}
 				<IconButton label={w("clearBaseline")} icon={X} onClick={() => update({ base: undefined })}/>
 			</div>}

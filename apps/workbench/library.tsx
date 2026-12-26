@@ -1,6 +1,6 @@
 import { Management } from "./management.tsx";
 import { pagesMode } from "./host.ts";
-import { getLocale, message, tr, useLanguageVersion } from "./i18n.ts";
+import { getLocale, tr, useLanguageVersion } from "./i18n.ts";
 import { localizedContributions, quantity, sessionNotice, sessionTitle, sourceError, w } from "./messages.ts";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -350,7 +350,7 @@ export function Library({ directory, onClose }: {
 				{!host && <Popup label={w("moreFilters")} icon={Filter} open={extra} onOpenChange={setExtra}>
 					<div className="session-filters">
 						{/* 左侧文字不关联控件，点击时由浏览器收起当前展开的原生下拉菜单 */}
-						<div><span>Agent</span><select aria-label="Agent" value={plugin} onChange={e => setFilters({ ...filters, plugin: e.target.value })}>
+						<div><span>{w("agent")}</span><select aria-label={w("agent")} value={plugin} onChange={e => setFilters({ ...filters, plugin: e.target.value })}>
 							<option value="">{w("allAgents")}</option>
 							{agents.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
 						</select></div>
@@ -361,9 +361,7 @@ export function Library({ directory, onClose }: {
 							<option value="">{w("allProjects")}</option>{distinct("workspace").map(c => <option key={c}>{c}</option>)}
 						</select></div>
 						<div><span>{w("time")}</span><select aria-label={w("time")} value={period} onChange={e => setFilters({ ...filters, period: +e.target.value })}>
-							<option value={0}>{w("allDates")}</option>{[1, 7, 30].map(n => <option key={n} value={n}>{message("web.recentDays", "Last {count} days", {
-								zh: "最近 {count} 天", en: { one: "Last {count} day", other: "Last {count} days" }
-							}, { count: n }, "count")}</option>)}
+							<option value={0}>{w("allDates")}</option>{[1, 7, 30].map(n => <option key={n} value={n}>{tr("web.recentDays", { count: n })}</option>)}
 						</select></div>
 						<div><span>{w("status")}</span><select aria-label={w("status")} value={kind} onChange={e => setFilters({ ...filters, kind: e.target.value })}>
 							<option value="">{w("regularSessions")}</option><option value="all">{w("allSessions")}</option><option value="pinned">{w("pinnedSessions")}</option>
@@ -383,9 +381,7 @@ export function Library({ directory, onClose }: {
 			</div>}
 			{/* 只有快捷按钮已标明的条件时，省去重复摘要，避免会话列表上下跳动 */}
 			{!host && filterCount > (quickSelected ? 1 : 0) && <button className="filter-summary" onClick={() => resetFilters()} title={w("clearSessionFilters")}>
-				{message("web.appliedFilters", "Applied {count} filters", {
-					zh: "已应用 {count} 项筛选", en: { one: "Applied {count} filter", other: "Applied {count} filters" }
-				}, { count: filterCount }, "count")}<X/>
+				{tr("web.appliedFilters", { count: filterCount })}<X/>
 			</button>}
 		</div>
 		<div className="scroll sessions" ref={scroller} onKeyDown={navigate} onScroll={e => {directory.current.offset = e.currentTarget.scrollTop;}}>
@@ -455,7 +451,7 @@ export function Library({ directory, onClose }: {
 			// 只在进入宿主诊断时自动定位首个可用窗口
 			const target = catalog.sessions.find(s => s.plugin === next && s.diagnostic === "window" && preferred(s));
 			if (target) open(preferred(target)!.id);
-		}}><Diagnostics/>{host === p.id ? w("backToSessions") : tr("web.sourceDiagnostics", "{name} 诊断", "{name} diagnostics", { name: p.name })}<i/><ArrowRight/></button>)}
+		}}><Diagnostics/>{host === p.id ? w("backToSessions") : tr("web.sourceDiagnostics", { name: p.name })}<i/><ArrowRight/></button>)}
 	</nav>;
 }
 
@@ -567,7 +563,7 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 	];
 	if (data) actions.splice(1, 0, [w("filterActivities"), modifier + "F", focusQuery]);
 	if (at.entry && !pagesMode) actions.push([w("reloadSnapshot"), "", () => void load(at.entry)]);
-	const tabs = data ? views.map((view, i): TChoice => [tr("web.switchView", "切换至{view}", "Switch to {view}", { view: w(view === "stats" ? "statistics" : view) }), "Alt + " + (i + 1), () => switchView(view)]) : [];
+	const tabs = data ? views.map((view, i): TChoice => [tr("web.switchView", { view: w(view === "stats" ? "statistics" : view) }), "Alt + " + (i + 1), () => switchView(view)]) : [];
 
 	// 各类结果独立限量，长会话只遍历到命中上限，不为未显示的候选创建节点
 	const sessions: TChoice[] = [], events: TChoice[] = [], files: TChoice[] = [];
@@ -618,7 +614,7 @@ export function Commands({ theme, reset, focusLibrary, focusPlugins, focusQuery 
 			{!search && <details><Summary>{w("eventNavigationAndFilterShortcuts")}</Summary>
 				<p className="note">{w("eventTreeSelectCollapseOrExpandHome")}</p>
 				<p className="note">{w("filterEnterNextShiftEnterPreviousEsc")}</p>
-				<p className="note mono">type:tool　status:failed　duration:&gt;2s　agent:reviewer　file:price.ts</p>
+				<p className="note mono">{"type:tool　status:failed　duration:>2s　agent:reviewer　file:price.ts"}</p>
 			</details>}
 		</div>
 	</Dialog>;

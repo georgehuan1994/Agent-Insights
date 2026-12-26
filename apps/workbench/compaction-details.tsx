@@ -144,8 +144,8 @@ export function CompactionDetails({ snapshot, entity, info, actor }: {
 	const text = entity.text;
 	return <section className="compaction-details">
 		<div className="compaction-facts">
-			{values && <div className="compaction-change"><strong>{values} Token</strong>{released && <span>{released}</span>}</div>}
-			{response && <div>{response} Token</div>}
+			{values && <div className="compaction-change"><strong>{tr("web.tokenAmount", { value: values })}</strong>{released && <span>{released}</span>}</div>}
+			{response && <div>{tr("web.tokenAmount", { value: response })}</div>}
 			{note && <div>{note}</div>}
 			{(actor || timing) && <div>{[actor, timing].filter(Boolean).join(" · ")}</div>}
 			{typeof reason === "string" && reason && <div>{w("compactionTrigger")} · {reason}</div>}
@@ -157,6 +157,6 @@ export function CompactionDetails({ snapshot, entity, info, actor }: {
 		</details>
 		{retainedCount ? <RetainedMessages snapshot={snapshot} entity={entity.id} count={retainedCount}/> :
 			!unresolved && <p className="note">{w(retainedCount === 0 ? "compactionEmpty" : "compactionNoList")}</p>}
-		{!!unresolved && <p className="note">{tr("web.compactionUnknownCount", "另有 {count} 条记录无法核实", "{count} entries could not be verified", { count: number(unresolved) })}</p>}
+		{!!unresolved && <p className="note">{tr("web.compactionUnknownCount", { count: unresolved })}</p>}
 	</section>;
 }

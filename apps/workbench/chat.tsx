@@ -1,5 +1,5 @@
 import { tr, useLanguageVersion } from "./i18n.ts";
-import { pluginText, quantity, tokenCount, w } from "./messages.ts";
+import { pluginText, quantity, w } from "./messages.ts";
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { IRow, IRowMatch } from "../../packages/engine/protocol.ts";
@@ -104,7 +104,7 @@ const Message = memo(function Message({ row, current, snapshot, match, nearby }:
 	const attachments = [
 		typeof imageCount === "number" && imageCount > 0 && quantity("images", imageCount),
 		typeof documentCount === "number" && documentCount > 0 && quantity("documents", documentCount)
-	].filter(Boolean).join("、");
+	].filter(Boolean).join(w("listSeparator"));
 	const tone = user ? "user" : stage === "final" ? "final" : stage === "progress" ? "commentary" : "assistant";
 	return <article className={"message " + tone} aria-current={current} data-entity={row.id} data-search={match ? "hit" : nearby ? "near" : undefined}
 		aria-busy={reading && !full && !error || undefined} onClick={e => {
@@ -176,7 +176,7 @@ function Process({ block, open, toggle, hits, chat, selected, matches }: {
 		<button className="process-toggle" aria-expanded={open} aria-current={!!selected && !open} onClick={toggle}>
 			{open ? <CaretDown weight="fill"/> : <CaretRight weight="fill"/>}
 			<span className="truncate" title={summary}>{summary}</span>
-			<small>{matches ? tr("web.groupHits", "命中 {hits} / {total}", "{hits} hits / {total}", { hits: count, total: block.activities.length }) :
+			<small>{matches ? tr("web.groupHits", { hits: count, total: block.activities.length }) :
 				count ? quantity("activities", count) : w("outsideFilter")}{images > 0 && " · " + quantity("images", images)}</small>
 		</button>
 		{next && <button className="process-error" title={activityLabel(next, chat)} onClick={() => {
@@ -277,7 +277,7 @@ function Operation({ row, result, members, chat, selected, search, stripe, outsi
 				{(terminal?.context || result.context) && <WindowContext/>}
 				<span>{w("result")}</span>
 				{preview && <span className="activity-preview truncate">{preview}</span>}
-				{typeof result.attributes?.exitCode === "number" && <span>{tr("web.commandExit", "退出码 {code}", "Exit {code}", { code: result.attributes.exitCode })}</span>}
+				{typeof result.attributes?.exitCode === "number" && <span>{tr("web.commandExit", { code: result.attributes.exitCode })}</span>}
 				<small className="mono">{time(result)}</small>
 			</span>
 			{/* 回执中再次出现同一路径时保留命中状态，原文只在调用侧高亮一次 */}
@@ -290,7 +290,7 @@ function Operation({ row, result, members, chat, selected, search, stripe, outsi
 		{extras > 0 && <>
 			<button type="button" className="operation-more" aria-expanded={opened} aria-disabled={opened && !details || undefined}
 				onClick={() => { if (!opened || details) onDetails(); }}>
-				{opened ? <CaretDown/> : <CaretRight/>}{tr("web.extraOperationPoints", "其他端点 · {count}", "Other endpoints · {count}", { count: extras })}
+				{opened ? <CaretDown/> : <CaretRight/>}{tr("web.extraOperationPoints", { count: extras })}
 			</button>
 			{opened && <ReadingPoints {...operation} chat={chat} inChat matches={search?.matches}/>}
 		</>}
@@ -558,9 +558,8 @@ export function Chat({ data, hits, searching, search }: {
 						<button className="auxiliary-toggle" aria-expanded={item.open} aria-current={v.index === current}
 							aria-disabled={auto} onClick={() => { if (!auto) setAuxiliary(toggled(auxiliary, item.id)); }}>
 							{item.open ? <CaretDown/> : <CaretRight/>}
-							{tr("web.auxiliaryCount", "辅助记录 {count} 条", "{count} auxiliary records", { count: item.auxiliary.length })}
-							{item.remaining !== undefined && <small className="truncate">{tr("web.tokensRemaining", "剩余 {count} Token",
-								"{count} tokens remaining", { count: tokenCount.format(item.remaining) })}</small>}
+							{tr("web.auxiliaryCount", { count: item.auxiliary.length })}
+							{item.remaining !== undefined && <small className="truncate">{tr("web.tokensRemaining", { count: item.remaining })}</small>}
 						</button>
 					</div>;
 				}

@@ -1,4 +1,4 @@
-import { tr } from "../../packages/i18n/index.ts";
+import { tr } from "./catalog.ts";
 import type { TManagement } from "../cli/management.ts";
 import { w } from "./messages.ts";
 
@@ -57,23 +57,23 @@ export function settingsGroups(query: string, managed: boolean, remote: boolean)
 	// 常用设置复用原分类的标识与文案，两处控件始终指向同一项偏好
 	const theme: ISetting = {
 		key: "theme",
-		label: tr("web.settings.theme", "颜色主题", "Color theme"),
-		description: tr("web.settings.themeHint", "选择工作台和时间轴的深色或浅色主题。", "Use a dark or light theme for the workbench and timeline."),
+		label: tr("web.settings.theme"),
+		description: tr("web.settings.themeHint"),
 	};
 	const language: ISetting = {
 		key: "display-language",
-		label: tr("web.language", "显示语言", "Display language"),
-		description: tr("web.settings.languageHint", "选择工作台使用的语言，或跟随浏览器。", "Choose the workbench language or follow the browser."),
-		action: managed ? tr("web.settings.managePacks", "管理语言包", "Manage language packs") : undefined,
+		label: tr("web.language"),
+		description: tr("web.settings.languageHint"),
+		action: managed ? tr("web.settings.managePacks") : undefined,
 	};
-	const common = tr("web.settings.common", "常用设置", "Commonly Used");
+	const common = tr("web.settings.common");
 	const groups: ISettingsGroup[] = [
-		{ id: "appearance", title: tr("web.settings.appearance", "外观", "Appearance"), items: [theme] },
-		{ id: "language", title: tr("web.settings.language", "语言", "Language"), items: [language] },
-		{ id: "layout", title: tr("web.settings.layout", "布局", "Layout"), items: [{
+		{ id: "appearance", title: tr("web.settings.appearance"), items: [theme] },
+		{ id: "language", title: tr("web.settings.language"), items: [language] },
+		{ id: "layout", title: tr("web.settings.layout"), items: [{
 			key: "reset",
-			label: tr("web.settings.workspaceLayout", "工作区布局", "Workspace layout"),
-			description: tr("web.settings.layoutHint", "恢复面板的默认尺寸和显示状态，保留当前配色。", "Restore the default panel sizes and visibility without changing the current colors."),
+			label: tr("web.settings.workspaceLayout"),
+			description: tr("web.settings.layoutHint"),
 			action: w("resetLayout"),
 		}] },
 	];
@@ -81,29 +81,29 @@ export function settingsGroups(query: string, managed: boolean, remote: boolean)
 	// 沿用管理中心的翻译键，已安装的语言包仍能覆盖更新文案
 	if (managed) groups.push({
 		id: "updates",
-		title: tr("web.manage.updates", "更新", "Updates"),
+		title: tr("web.manage.updates"),
 		items: [
 			{
 				key: "check",
-				label: tr("web.manage.background", "自动检查更新", "Automatically check for updates"),
-				description: tr("web.settings.checkHint", "定期检查应用、官方插件和语言包的新版本。", "Periodically check for new versions of the application, official plugins and language packs."),
+				label: tr("web.manage.background"),
+				description: tr("web.settings.checkHint"),
 			},
 			{
 				key: "app",
-				label: tr("web.manage.app", "自动更新应用", "Automatically update the application"),
+				label: tr("web.manage.app"),
 				description: remote
-					? tr("web.manage.idle", "服务器在所有页面隐藏或关闭、任务结束且空闲两分钟后自动重启。", "Automatic updates restart the server after all tabs are hidden or closed and tasks have been idle for two minutes.")
-					: tr("web.manage.local", "应用自动更新在下次启动时生效。", "Automatic application updates take effect on the next launch."),
+					? tr("web.manage.idle")
+					: tr("web.manage.local"),
 			},
 			{
 				key: "plugins",
-				label: tr("web.manage.autoPlugins", "自动更新官方插件", "Automatically update official plugins"),
-				description: tr("web.settings.pluginsHint", "自动安装兼容的官方插件更新。第三方插件仍需逐版授权。", "Install compatible official plugin updates. Third-party plugins still require approval for each version."),
+				label: tr("web.manage.autoPlugins"),
+				description: tr("web.settings.pluginsHint"),
 			},
 			{
 				key: "languages",
-				label: tr("web.manage.autoLanguages", "自动更新语言包", "Automatically update language packs"),
-				description: tr("web.settings.languagesHint", "自动更新已安装的语言包。", "Keep installed language packs up to date."),
+				label: tr("web.manage.autoLanguages"),
+				description: tr("web.settings.languagesHint"),
 			},
 		],
 	});
