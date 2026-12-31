@@ -5,10 +5,10 @@
     "name": "Codex",
     "description": "Codex CLI & Desktop",
     "package": "@agent-insights/plugin-codex",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "apiVersion": 2,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-codex/-/plugin-codex-1.2.0.tgz",
-    "sha256": "b3a6c59e74a578029b69fc3236ae7af0d29be95204a1c27451599c3e38a45836"
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-codex/-/plugin-codex-1.2.1.tgz",
+    "sha256": "b5b81348a576ffd427290ef0b9ad65366a7ae5020e5dab713c21bf7b632c2372"
   },
   {
     "kind": "official",
@@ -16,10 +16,10 @@
     "name": "Claude Code",
     "description": "Claude Code",
     "package": "@agent-insights/plugin-claude-code",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "apiVersion": 2,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-claude-code/-/plugin-claude-code-1.2.0.tgz",
-    "sha256": "4f864bb0dfeb3da2e054c807b55dd5f3d790eeb54d249442acadcf3c9b505d66"
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-claude-code/-/plugin-claude-code-1.2.1.tgz",
+    "sha256": "25e28244dc1076fec64765f9b6d65b2b93b60213234d33f544827b4471e709aa"
   },
   {
     "kind": "official",
@@ -27,10 +27,10 @@
     "name": "GitHub Copilot",
     "description": "Copilot CLI & VS Code",
     "package": "@agent-insights/plugin-copilot",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "apiVersion": 2,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-copilot/-/plugin-copilot-1.2.0.tgz",
-    "sha256": "356a9de4f6e28d569fa7408cbe44be196c993b05d133bd09026de5d43bf352bd"
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-copilot/-/plugin-copilot-1.2.1.tgz",
+    "sha256": "f540d5afc32ff1bfd6819880ba4ac1f496344d5b7889bea9fc4fdd8687e70f60"
   },
   {
     "kind": "official",
@@ -38,10 +38,10 @@
     "name": "Universe Editor",
     "description": "Universe Editor (ACP)",
     "package": "@agent-insights/plugin-ued",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "apiVersion": 2,
-    "url": "https://registry.npmjs.org/@agent-insights/plugin-ued/-/plugin-ued-1.2.0.tgz",
-    "sha256": "8ee90e6c7b67ef8a57f943e31c3c9cbb41369317388b635ebdbfc8590097d99c"
+    "url": "https://registry.npmjs.org/@agent-insights/plugin-ued/-/plugin-ued-1.2.1.tgz",
+    "sha256": "d9369597c0812ae77de8feb244a3dab04f3c6fba7fa48e0f599f6bf85781d947"
   },
   {
     "kind": "language",
