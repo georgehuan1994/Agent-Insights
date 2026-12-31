@@ -3,7 +3,7 @@ import {
 	type ITraceBatch, type TFact, type TOutcome,
 } from "@agent-insights/sdk";
 
-/** 一份任务快照，提交、运行和回执可以同批出现，也可以分批到达 */
+/** 对应 my-agent/archive/batch.log 中的一行日志 */
 interface ITask {
 	/** 快照内的记录 ID，入口内唯一 */
 	id: string;
@@ -76,7 +76,7 @@ interface ITask {
 }
 
 /**
- * 把同一条任务快照的独立事实映射到同一个载体
+ * 把 batch.log 中的一行日志拆成 invocation（提交请求）、execution（实际运行）、receipt（回执）和 relations（executes / respondsTo）
  * @param task 任务快照
  * @param stream 本次打开的入口 ID
  * @param sequence 从 1 开始的来源顺序
@@ -166,14 +166,18 @@ export default definePlugin({
 		tracks: [{ id: "tests", type: "span", kind: "command", label: { key: "tests" } }],
 		metrics: [{ id: "tokens.output", label: { key: "outputTokens" }, mode: "delta", unit: "token", aggregation: "sum" }],
 	},
+	// 插件本质上只干两件事：
+	// 1. 列目录（discover）
+	// 2. 选定一个文件后逐行吐出结构化记录（open）
 	source: {
 		/**
-		 * 在已授权的根内枚举日志，仅用首批标题补充目录
-		 * @param ctx 当前发现任务的只读服务
+		 * 列目录
+		 * @param ctx 插件上下文
 		 */
 		async *discover(ctx) {
 			for (const root of [ctx, ctx.root("archive")]) {
 				if (!root) continue;
+				// 在已授权的根内枚举日志，仅用首批标题补充目录
 				for await (const file of root.files.glob("*.log")) {
 					for await (const { value } of root.jsonl(file.key)) {
 						if (Array.isArray(value?.tasks) && typeof value.session === "string") {
@@ -187,7 +191,7 @@ export default definePlugin({
 
 		/**
 		 * 按物理行读取批次，逐条交付快照并保留精确的 JSON 指针
-		 * @param ctx 本次回放所用的只读服务
+		 * @param ctx 插件上下文
 		 * @param entry 目录返回的入口及根别名
 		 */
 		async *open(ctx, entry) {
