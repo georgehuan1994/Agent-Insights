@@ -1,5 +1,32 @@
 # 更新日志
 
+## v0.3.1 (2026-12-31)
+
+- [@agent-insights/sdk](https://www.npmjs.com/package/@agent-insights/sdk/v/0.3.1) 0.3.0 → 0.3.1
+- [@agent-insights/testing](https://www.npmjs.com/package/@agent-insights/testing/v/0.3.1) 0.3.0 → 0.3.1
+- [@agent-insights/plugin-codex](https://www.npmjs.com/package/@agent-insights/plugin-codex/v/1.2.1) 1.2.0 → 1.2.1
+- [@agent-insights/plugin-claude-code](https://www.npmjs.com/package/@agent-insights/plugin-claude-code/v/1.2.1) 1.2.0 → 1.2.1
+- [@agent-insights/plugin-copilot](https://www.npmjs.com/package/@agent-insights/plugin-copilot/v/1.2.1) 1.2.0 → 1.2.1
+- [@agent-insights/plugin-ued](https://www.npmjs.com/package/@agent-insights/plugin-ued/v/1.2.1) 1.2.0 → 1.2.1
+- [@agent-insights/cli](https://www.npmjs.com/package/@agent-insights/cli/v/0.3.1) 0.3.0 → 0.3.1
+
+### 新功能
+
+- ` i18n · 为工作台、CLI 和四款官方插件内置简中、英语、日语和韩语 (#37) ` ([02968f7](https://github.com/georgehuan1994/Agent-Insights/commit/02968f7ab1c0e69a0c7bd0e45460df65282f0a67))
+- ` github · 优化 Release 展示并新增三种双语 Issue 表单 (#36) ` ([041249e](https://github.com/georgehuan1994/Agent-Insights/commit/041249e344d3f6e45b2b60d613ce0a47db20eca0))
+- ` site · 增加双语分享卡片和站点地图，完善 npm 搜索信息 (#35) ` ([06fe3a7](https://github.com/georgehuan1994/Agent-Insights/commit/06fe3a7814e17564ebe3490075a69927d022c125))
+
+### 修复
+
+- ` release · 在 npm 发布校验通过后创建正式标签 (#33) ` ([4288316](https://github.com/georgehuan1994/Agent-Insights/commit/42883168a44447e8fb7cd4152bc6048683251c9c))
+
+### 其他
+
+- sdk · 提出让插件作者独立读懂公共接口的重构方案 ([01e3455](https://github.com/georgehuan1994/Agent-Insights/commit/01e3455f21ebec4580d351207d7f62fdebab1f29))
+- ` readme · 增加双语产品演示、案例直达链接和 GitHub 分享预览图 (#34) ` ([85b8584](https://github.com/georgehuan1994/Agent-Insights/commit/85b85841fc16bf0bda1794e59f9d80b05e89ef1f))
+
+[查看全部变更](https://github.com/georgehuan1994/Agent-Insights/compare/v0.3.0-retry.4...v0.3.1)
+
 ## v0.3.0 (2026-12-26)
 
 - [@agent-insights/sdk](https://www.npmjs.com/package/@agent-insights/sdk/v/0.3.0) 0.2.0 → 0.3.0
