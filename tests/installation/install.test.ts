@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -46,8 +46,12 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 	assert.equal(manifest.agentInsights.apiVersion, 2);
 	assert.equal(manifest.agentInsights.id, "map-agent");
 	const tsc = fileURLToPath(import.meta.resolve("typescript/bin/tsc"));
-	execFileSync(process.execPath, [tsc, "--module", "NodeNext", "--target", "ES2023", "--strict", "--noUncheckedIndexedAccess",
-		"--noEmit", "map-agent/index.ts"], options);
+	const compile = [tsc, "--module", "NodeNext", "--target", "ES2023", "--strict", "--noUncheckedIndexedAccess", "--noEmit"];
+	execFileSync(process.execPath, [...compile, "map-agent/index.ts"], options);
+
+	// 从已安装的 SDK 入口检查具名事实和旧插件在严格可选属性模式下的写法
+	copyFileSync(new URL("./sdk-contract.ts", import.meta.url), join(cwd, "sdk-contract.ts"));
+	execFileSync(process.execPath, [...compile, "--exactOptionalPropertyTypes", "sdk-contract.ts"], options);
 	execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
 		import assert from "node:assert/strict";
 		import { readPlugin } from "@agent-insights/testing";
@@ -64,6 +68,24 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 		assert.deepEqual(batch.issues, []);
 		assert.deepEqual(batch.unresolved, []);
 		assert.deepEqual(batch.trace.entities.map(row => row.evidence[0].pointer), ["/tasks/0", "/tasks/1", "/tasks/0", "/tasks/0"]);
+
+		// A 的两份回执不能产生执行尝试，B 的第 0 个分片已经是终回执
+		const facts = batch.trace.entities.flatMap(row => row.facts ?? []);
+		assert.deepEqual(facts.filter(f => f.role === "execution").map(f => f.id), ["run:runner-9"]);
+		const receipt = facts.find(f => f.role === "receipt" && f.id === "reply:check");
+		assert.equal(receipt.part, 0);
+		assert.equal(receipt.finalForRequest, true);
+		assert.deepEqual(receipt.evidence, [0]);
+		const proof = batch.trace.entities.find(row => row.id === "check").evidence[0];
+		assert.deepEqual([proof.root, proof.path, proof.line, proof.pointer], ["archive", "batch.log", 1, "/tasks/1"]);
+
+		// 从执行和回执指向对应请求，交错出现的分片不能关联到最近一条请求
+		assert.deepEqual(batch.trace.relations.map(link => [link.from.id, link.kind, link.to.id]), [
+			["run:runner-9", "executes", "call:B"],
+			["reply:check", "respondsTo", "call:B"],
+			["reply:progress", "respondsTo", "call:A"],
+			["reply:complete", "respondsTo", "call:A"],
+		]);
 	`], options);
 
 	// 仅显式信任合成插件时绑定第二根，语言包通过公开命令独立导入

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFile, fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -60,7 +61,9 @@ test("离线安装真实 npm 发行包，替换启动器后仍可从网页回滚
 			child.disconnect();
 			await stopped;
 		}
-		rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+
+		// Windows 上回滚后的子进程可能仍在释放文件句柄，异步等待删除重试完成
+		await rm(dir, { recursive: true, force: true, maxRetries: 4 });
 	});
 	const data = await archive(dir, version);
 	const tarball = "https://registry.npmjs.org/@agent-insights/cli/-/cli-" + version + ".tgz";

@@ -1,4 +1,4 @@
-import type { IResourceTarget, TAction as TKind } from "./index.js";
+import type { IResourceTarget, TAction as TKind } from "./action.js";
 
 /** 引号外的连接关系，空串代表首条命令，换行归为顺序执行 */
 type TOperator = "" | ";" | "&&" | "||" | "|";

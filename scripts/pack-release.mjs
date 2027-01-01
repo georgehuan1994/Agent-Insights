@@ -7,6 +7,7 @@ import { join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { valid } from "semver";
 import { list } from "tar";
+import ts from "typescript";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const plugins = new Map([["codex", "codex"], ["claude-code", "claude"], ["copilot", "copilot"], ["ued", "ued"]]);
@@ -98,6 +99,46 @@ function verifyManifest(read, source) {
 }
 
 /**
+ * 沿类型导入和重导出核对归档中的模块，防止工作区文件掩盖漏打包的依赖
+ * @param read 当前 npm 归档读取器
+ * @param directory 归档内的模块根目录
+ * @param extension 对应源码或声明文件的后缀
+ */
+function verifyModules(read, directory, extension) {
+	const files = new Set([directory + "/index" + extension]);
+	for (const path of files) {
+		const text = read(path).toString();
+		for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles) {
+			if (!fileName.startsWith(".")) continue;
+			const file = posix.join(posix.dirname(path), fileName.replace(/\.js$/, extension));
+			assert.ok(file.startsWith(directory + "/"), "模块引用包外源码 " + file);
+			files.add(file);
+		}
+	}
+}
+
+/** 从已核对过归档内容的 SDK 声明入口解析公开符号，允许声明与导出位于不同文件 */
+function verifySdkExports() {
+	const entry = join(root, "packages/sdk/dist/index.d.ts");
+	const program = ts.createProgram([entry], {
+		module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2023, types: [], strict: true, noEmit: true,
+	});
+	const checker = program.getTypeChecker();
+	const source = program.getSourceFile(entry);
+	const api = checker.getExportsOfModule(checker.getSymbolAtLocation(source));
+	const plugin = api.find(item => item.name === "IPlugin");
+	const define = api.find(item => item.name === "definePlugin");
+	assert.ok(plugin && define, "SDK 入口缺少 IPlugin 或 definePlugin");
+
+	// 参数和返回值都必须指向公开的插件契约
+	const type = checker.getDeclaredTypeOfSymbol(plugin);
+	const [signature] = checker.getTypeOfSymbolAtLocation(define, source).getCallSignatures();
+	assert.ok(type.isClassOrInterface() && signature?.parameters.length === 1
+		&& checker.getTypeOfSymbolAtLocation(signature.parameters[0], source) === type
+		&& signature.getReturnType() === type, "definePlugin 应接收并返回 IPlugin");
+}
+
+/**
  * 核对 SDK 和测试工具的运行入口、类型入口及声明文件间的相对引用
  * @param read 当前 npm 归档读取器
  * @param manifest 发布时生效的包清单
@@ -105,20 +146,9 @@ function verifyManifest(read, source) {
 function verifyLibrary(read, manifest) {
 	assert.deepEqual(manifest.exports, { types: "./dist/index.d.ts", default: "./dist/index.js" });
 	read("dist/index.js");
-	const declarations = new Set(["dist/index.d.ts"]);
-	for (const path of declarations) {
-		const text = read(path).toString();
-		if (path === "dist/index.d.ts" && manifest.name === "@agent-insights/sdk") {
-			assert.match(text, /function definePlugin\(plugin: IPlugin\): IPlugin/);
-			assert.match(text, /interface IPlugin\b/);
-		}
-		if (path === "dist/testing/index.d.ts") assert.match(text, /function readPlugin\(/);
-		for (const [, specifier] of text.matchAll(/(?:from\s+|import\()["'](\.[^"']+)["']/g)) {
-			const file = posix.join(posix.dirname(path), specifier.replace(/\.js$/, ".d.ts"));
-			assert.ok(file.startsWith("dist/"), "声明文件引用包外源码 " + file);
-			declarations.add(file);
-		}
-	}
+	verifyModules(read, "dist", ".d.ts");
+	if (manifest.name === "@agent-insights/sdk") verifySdkExports();
+	else assert.match(read("dist/testing/index.d.ts").toString(), /function readPlugin\(/);
 }
 
 /**
@@ -129,6 +159,7 @@ function verifyLibrary(read, manifest) {
  */
 function verifyCli(read, manifest, stage) {
 	assert.deepEqual(manifest.bin, { ainsights: "dist/launcher.mjs" });
+	verifyModules(read, "packages/sdk", ".ts");
 	for (const file of ["README.md", "README.zh-CN.md"]) {
 		assert.ok(read(file).equals(readFileSync(join(root, file))), "随包说明与仓库版本不一致 " + file);
 	}
