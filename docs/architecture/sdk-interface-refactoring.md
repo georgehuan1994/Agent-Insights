@@ -1,8 +1,8 @@
-# Agent Insights SDK 接口可读性分析与重构提案
+# Agent Insights SDK 接口可读性与重构
 
-**状态：讨论稿，尚未实施。** 本文以 `apiVersion: 2` 的 [My Agent 示例](../../examples/my-agent/index.ts)为阅读入口，分析[公开 SDK](../../packages/sdk/index.ts)的类型声明。下文标为“建议”的类型、文件和辅助函数不是现有 API。
+**第一、第二阶段已实施。** 本文以 `apiVersion: 2` 的 [My Agent 示例](../../examples/my-agent/index.ts)为阅读入口。第 1 至 4 节保留重构前的写法与分析，第 5 节介绍[公开 SDK](../../packages/sdk/index.ts)的现有接口。第 6 节的第三阶段构造辅助函数仍待单独评审。
 
-**建议优先让插件作者能独立读懂公共接口。** 保留活动、事实、关系和证据的业务区分，完整声明核心数据结构，把确实共享的业务概念命名。`Pick` 和 `Omit` 仍然有用，但不应要求读者先理解另一套模型，才能知道当前接口要填什么。
+插件作者可以从 [会话目录](../../packages/sdk/session.ts)、[追踪批次](../../packages/sdk/trace.ts)和[活动](../../packages/sdk/entity.ts)直接查看所需字段。活动、事实、关系和证据保留各自的业务含义，共享的业务概念使用具名类型。
 
 ## 1. 问题从哪里开始
 
@@ -15,7 +15,7 @@
 | [open](../../examples/my-agent/index.ts#L197) | 选定入口，在对应根内读取日志，分批交付 | `IEntryPoint`、`ITraceBatch` |
 | [decode](../../examples/my-agent/index.ts#L85) | 把一条任务解释为活动、事实和关系 | `IEntity`、`TFact`、`ILink`、`IEvidenceRef` |
 
-困难出现在[构造活动](../../examples/my-agent/index.ts#L140)时。对 `IEntity` 按 F12，看到的第一行是：
+重构前，困难出现在[构造活动](../../examples/my-agent/index.ts#L140)时。对 `IEntity` 按 F12，看到的第一行是：
 
 ```typescript
 export interface IEntity extends Omit<IDecodedEntity, "title" | "titleMessage" | "previewMessages" | "outcome" | "evidence"> {
@@ -51,7 +51,7 @@ flowchart LR
 | `IDecodedMeasurement` | `IMeasurement` | 标准读数有稳定 ID，可附带来源顺序 |
 | `IDecodedTraceBatch` | `ITraceBatch` | 参与者和文件可直接复用，其余集合按标准契约表达，另有原生键引用 |
 
-真正的运行时转换发生在 [defineProduct](../../packages/sdk/product.ts#L76) 中。例如，它把标题转成 `label`，把记录的 `outcome` 放到 `status`，为证据绑定资源版本，再调用产品提供的语义映射器补全事实和关系。它不会仅凭记录状态推断一次命令已经执行。
+真正的运行时转换发生在 [defineProduct](../../packages/sdk/decoder/product.ts) 中。例如，它把标题转成 `label`，把记录的 `outcome` 放到 `status`，为证据绑定资源版本，再调用产品提供的语义映射器补全事实和关系。它不会仅凭记录状态推断一次命令已经执行。
 
 **阅读 My Agent 时可以先跳过 `IDecoded*` 系列。** 示例里的 `decode` 是本地函数，返回的已经是 `ITraceBatch`，不是 `IDecodedTraceBatch`。读产品适配器时再回看上表即可。
 
@@ -92,7 +92,7 @@ flowchart LR
 
 `Pick<Source, Keys>` 只选出指定字段；`Omit<Source, Keys>` 保留指定字段以外的字段。两者都保留选中属性原有的可选性，只在类型检查时生效，不会在运行时筛选、删除或转换对象属性。
 
-| 现有写法 | 优点与代价 | 建议 |
+| 重构前的写法 | 优点与代价 | 处理方式 |
 | --- | --- | --- |
 | `IAnalysisBatch extends Pick<ITraceBatch, "diagnostics" \| "measurements">` | 直接列出分析器可追加的两类输出，字段仍为可选 | 保留，运行时仍由宿主校验 |
 | `ITraceBatch extends Pick<IDecodedTraceBatch, "actors" \| "artifacts">` | 少写两行，但读者无法在批次声明中看到完整集合 | 直接声明 `actors?: IActor[]` 和 `artifacts?: IArtifact[]` |
@@ -102,24 +102,14 @@ flowchart LR
 
 判断标准是**将来是否应该一起变化**。六种事实都需要自己的身份和证据，共用 `IFactBase` 有明确意义。解码器新增一个仅用于解析日志的字段，却不应默认改变公共活动契约。反过来，完整声明也有维护成本：共享语义要用具名类型表达，两个模型的转换要有类型检查和样例验证，不能靠手工同步的约定维持。
 
-在重构落地前，可以在本地临时展开类型，用 VS Code 悬停查看第一层字段，无须修改 SDK：
-
-```typescript
-import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
-
-type Expand<Shape> = { [Key in keyof Shape]: Shape[Key] };
-type EntityView = Expand<IEntity>;
-type BatchView = Expand<ITraceBatch>;
-```
-
-## 5. 建议的接口设计
+## 5. 接口设计
 
 ### 5.1 让核心接口可以独立阅读
 
-以 `IEntity` 为例，现有必填字段只有 `id`、`type`、`kind`、`sequence`、`scope` 和 `evidence`。建议把它们放在最前面，再按参与者、展示、时间、业务语义和扩展信息排列。以下是建议的完整声明，保留现有字段和可选性。
+以 [IEntity](../../packages/sdk/entity.ts) 为例，必填字段只有 `id`、`type`、`kind`、`sequence`、`scope` 和 `evidence`。六项必填字段排在最前面，随后按参与者、展示、时间、业务语义和扩展信息排列。以下汇集了活动及其引用的[结果摘要](../../packages/sdk/result.ts)声明。
 
 ```typescript
-/** 记录自身的状态，pending 不属于事实结果 TOutcome */
+/** 记录自身的状态，`pending` 表示尚未结束，不属于事实结果 `TOutcome` */
 export type TEntityStatus = "success" | "failed" | "cancelled" | "denied" | "pending" | "unknown";
 
 /** 可本地化的结果或记录摘要 */
@@ -176,7 +166,7 @@ export interface IEntity {
 	duration?: number;
 
 	/** 记录自身的状态，不能替代操作事实的结论 */
-	status?: TEntityStatus;
+	status?: TEntityStatus | undefined;
 
 	/** 宿主记录此次观察的阶段 */
 	phase?: "live" | "replay" | "restore" | "unknown";
@@ -188,9 +178,9 @@ export interface IEntity {
 	facts?: TFact[];
 
 	/** 不属于操作结果的记录附注 */
-	annotations?: IResultSummary[];
+	annotations?: IResultSummary[] | undefined;
 
-	/** 产品扩展属性，如 `stage` */
+	/** 产品扩展属性，如 `{ stage: "validation" }` */
 	attributes?: Record<string, unknown>;
 
 	/** 跨来源关联同一活动的原生键 */
@@ -200,14 +190,14 @@ export interface IEntity {
 
 相同原则适用于 `ISessionDescriptor`、`IEntryPoint`、`IEvidenceRef`、`ITraceBatch`、`IRevision`、`IMeasurement` 和 `IDiagnostic`。不是把所有嵌套对象内联展开：`IScope`、`ITime`、`IMessageRole` 和 `ICorrelationKey` 都是值得单独阅读的业务概念。
 
-还有两处值得特别处理：
+原先的 `status` 和 `annotations` 通过索引访问可选属性，允许显式传入 `undefined`。两处声明保留了该取值，使启用 `exactOptionalPropertyTypes` 的插件也能沿用原有写法。批次提交时仍须符合宿主的序列化规则。
 
-- `IResult.summaries` 和 `IEntity.annotations` 可复用 `IResultSummary[]`，但要分别说明摘要属于操作结果还是记录本身。`IMetric.mode` 与读数口径可共享 `TMeasurementMode`，保留 `delta`、`cumulative`、`gauge` 和 `estimate` 四种值。
+- `IResult.summaries` 和 `IEntity.annotations` 复用 `IResultSummary[]`，前者属于操作结果，后者属于记录本身。`IMetric.mode` 与读数口径共享 [TMeasurementMode](../../packages/sdk/measurement.ts)，保留 `delta`、`cumulative`、`gauge` 和 `estimate` 四种值。
 - `IPluginContext.stage` 当前接收构造中的 `IDecodedEntity`，`image` 回调也使用解码阶段的证据类型。不能为了消除类型引用就替换成 `IEntity` 或 `IEvidenceRef`。先保持签名，确有相同语义再提取独立的回调契约。
 
 ### 5.2 保留事实的判别联合，给分支命名
 
-建议把 [TFact](../../packages/sdk/index.ts#L947) 的六个内联分支分别命名。以下展示联合及其中一个分支，其他分支沿用各自现有字段。
+[TFact](../../packages/sdk/fact.ts) 的六个分支各有独立名称。以下展示联合及其中一个分支，其他分支沿用各自原有字段。
 
 ```typescript
 /** 一项可独立核实的操作事实 */
@@ -245,20 +235,20 @@ export interface IExecutionFact extends IFactBase {
 
 ### 5.3 按职责组织文件，保留统一入口
 
-先把声明本身整理清楚，再按业务职责拆分。以下是建议分组，不要求每个接口单独建文件。
+各模块按业务职责组织，插件仍从 `@agent-insights/sdk` 导入。
 
-| 建议分组 | 主要职责 |
+| 模块 | 主要职责 |
 | --- | --- |
 | `index.ts` | 保留 `@agent-insights/sdk` 的统一导出，区分类型导出与运行时导出 |
-| `plugin.ts`、`context.ts`、`session.ts` | 插件声明、读取能力、会话发现和入口 |
-| `trace.ts`、`entity.ts`、`evidence.ts` | 交付批次、活动、作用域和来源定位 |
+| `plugin.ts`、`context.ts`、`resource.ts`、`session.ts` | 插件声明、读取能力、会话发现和入口 |
+| `trace.ts`、`entity.ts`、`scope.ts`、`evidence.ts` | 交付批次、活动、作用域和来源定位 |
 | `fact.ts`、`action.ts`、`result.ts`、`relation.ts` | 操作角色、动作、结果和对象关系 |
 | `revision.ts`、`measurement.ts`、`diagnostic.ts` | 文件修订、计量和诊断 |
 | `localization.ts`、`contribution.ts`、`analysis.ts` | 本地化、展示扩展与只读分析视图 |
 | `decoder/` | 产品解码器模型及 `defineProduct` 适配逻辑 |
 | `validation/` | 插件、消息、序列化等运行时契约校验 |
 
-目标依赖方向是：两套模型分别引用共享概念，由适配层同时了解两者。普通插件不必导入解码器子路径。对外仍从 `@agent-insights/sdk` 导入，现有解码器相关导出也不能因移动文件而消失。
+两套模型分别引用共享概念，由适配层完成映射。统一入口保留解码器相关导出，普通插件无需导入解码器子路径。
 
 ## 6. 分阶段实施
 
@@ -268,7 +258,7 @@ export interface IExecutionFact extends IFactBase {
 | 二：分离职责 | 拆分标准模型、解码器和校验实现，保留入口重导出，核对构建和发布清单 | 从安装包而非仅从工作区能解析全部依赖；原有入口、插件协议和运行行为保持兼容 |
 | 三：可选的构造辅助 | 根据多个插件中重复出现的工作，评估事实与关系构造函数 | 新能力可以逐步采用，直接构造 `ITraceBatch` 仍然受支持 |
 
-建议先完成前两阶段，把第三阶段作为单独的 API 设计评审。能看懂接口和能方便地构造对象是两个问题，不宜在一次类型整理中同时改变运行时行为。
+前两阶段保持运行时行为不变。第三阶段涉及新的运行时 API，需要单独评审。
 
 现有 `ctx.session.fromFile()` 和 `ctx.events.message()` 已经展示了辅助函数的方向。将来可以评估 `ctx.facts.invocation()`、`ctx.facts.execution()` 和 `ctx.links.executes()`，减少重复构造时间对象、端点和关系的代码。它们不能编造原生日志没有提供的执行、终回执或关联依据，也不能把缺失时间当成零。上述三个函数目前不存在。
 
@@ -291,4 +281,6 @@ node dist/cli.mjs plugin check ./examples/my-agent
 node dist/cli.mjs plugin check ./examples/my-agent --bind archive=./examples/my-agent/archive
 ```
 
-默认根应得到 1 个入口、16 条活动；绑定归档根后应得到 2 个入口、20 条活动。以上是未来重构的验收条件，不代表重构已经实施。
+默认根应得到 1 个入口、16 条活动。绑定归档根后应得到 2 个入口、20 条活动。
+
+独立安装验证沿用 [CI 工作流](../../.github/workflows/pages.yml)。将环境变量 `AGENT_INSIGHTS_PACK_DIR` 设为临时空目录的绝对路径，运行 `node scripts/pack-release.mjs <该目录>`，再运行 `node --import tsx --test tests/installation/install.test.ts`。该测试在仓库外安装候选包，检查公开类型、插件运行和归档样例。
