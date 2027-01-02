@@ -1,4 +1,5 @@
-import { ContractError, type IDecodedEntity, type IDecodedMeasurement, type IDecodedRevision } from "@agent-insights/sdk";
+import type { IActivityView, IMeasurementView, IRevisionView } from "./view.js";
+import { ContractError } from "@agent-insights/sdk";
 import type { IDetail, IOverview, IPage, IRow } from "./protocol.js";
 import { searchMatch, searchTerms, type ISearchTerm } from "./search.js";
 import { readProjection } from "./projection-reader.js";
@@ -532,12 +533,12 @@ export class SnapshotReader {
 	 * 返回选中对象及证据
 	 * @param id 对象键
 	 */
-	entity(id: string): IDecodedEntity | undefined {
+	entity(id: string): IActivityView | undefined {
 		const row = this.db.prepare("SELECT full FROM activity WHERE id=?").get(id);
 		if (!row) return;
 
 		// 保留消息只能经独立的清单投影返回，跨来源详情也不能连带展开
-		const entity: IDecodedEntity = JSON.parse(String(row.full));
+		const entity: IActivityView = JSON.parse(String(row.full));
 		if (entity.kind === "compaction" && entity.attributes) delete entity.attributes.retainedMessages;
 		return entity;
 	}
@@ -560,7 +561,7 @@ export class SnapshotReader {
 	 */
 	detail(id: string, before: boolean, compact = false, supplement = false): IDetail | undefined {
 		const brief = compact && this.db.prepare("SELECT brief FROM activity WHERE id=?").get(id);
-		const entity: IDecodedEntity | undefined = compact ? brief ? { ...JSON.parse(String(brief.brief)), evidence: [] } : undefined : this.entity(id);
+		const entity: IActivityView | undefined = compact ? brief ? { ...JSON.parse(String(brief.brief)), evidence: [] } : undefined : this.entity(id);
 		if (!entity) return;
 		const state = this.state(entity, before);
 		const detail: IDetail = { entity, state, related: [], pending: false };
@@ -596,7 +597,7 @@ export class SnapshotReader {
 	 * 读取文件版本正文
 	 * @param id 版本键
 	 */
-	revision(id: string): IDecodedRevision | undefined {
+	revision(id: string): IRevisionView | undefined {
 		let row = this.db.prepare("SELECT body FROM revision WHERE id=?").get(id);
 		// 非当前历史的修订不参与当前文件状态机，明确按版本反查时才读取该份内容
 		if (!row && this.indexed !== false && this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='records'").get()) {
@@ -610,7 +611,7 @@ export class SnapshotReader {
 	 * @param item 选中对象
 	 * @param before 是否排除当前事件
 	 */
-	state(item: IDecodedEntity, before: boolean): IDetail["state"] {
+	state(item: IActivityView, before: boolean): IDetail["state"] {
 		const op = before ? "<" : "<=";
 		const clock = item.clock ?? "unix";
 		// 压缩边界可能是完成后的检查点，只在明示结束时间时向后推进
@@ -634,7 +635,7 @@ export class SnapshotReader {
 
 		// 同一活动可携带多条读数，固定按写入顺序倒排，避免不同 SQLite 版本选用不同索引后展示顺序变化
 		const usage = this.db.prepare("SELECT summary FROM usage u CROSS JOIN activity a ON a.n=u.n WHERE a.clock=? AND (actor IS ? OR actor IS NULL) AND " +
-			when + " ORDER BY u.n DESC, u.rowid DESC LIMIT 20").all(clock, item.actor ?? null, ...args).map(r => JSON.parse(String(r.summary)) as IDecodedMeasurement);
+			when + " ORDER BY u.n DESC, u.rowid DESC LIMIT 20").all(clock, item.actor ?? null, ...args).map(r => JSON.parse(String(r.summary)) as IMeasurementView);
 
 		// 以稳定字段和语言无关的值跨进程传递，保留插件消息供展示层实时切换语言
 		return {

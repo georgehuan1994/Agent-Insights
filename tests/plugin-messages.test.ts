@@ -1,9 +1,10 @@
+import type { IDiagnosticView } from "../packages/engine/view.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { IDecodedDiagnostic, IPlugin } from "@agent-insights/sdk";
+import type { IPlugin } from "@agent-insights/sdk";
 import { activityTitle, messageRole } from "../apps/workbench/conversation.ts";
 import { localizedContributions, pluginText, selectPlugin, sessionNotice, sessionTitle } from "../apps/workbench/messages.ts";
 import { receiptText } from "../apps/workbench/receipt-text.ts";
@@ -81,7 +82,7 @@ test("目录、声明、证据、诊断和结果共享带点插件的消息目�
 	const ref = store.detail(row.id, false)!.entity.evidence[0]!;
 	assert.equal(pluginText(ref.label!, ref.labelMessage), "ファイル");
 	for (const compact of [false, true]) {
-		const diagnostic: IDecodedDiagnostic = store.summary(compact).diagnostics[0]!;
+		const diagnostic: IDiagnosticView = store.summary(compact).diagnostics[0]!;
 		assert.equal(store.summary(compact).diagnostics[0]?.code, "sample.note");
 		assert.equal(pluginText(diagnostic.message, diagnostic.messageRef), "ファイル");
 	}

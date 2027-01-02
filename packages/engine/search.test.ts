@@ -1,9 +1,9 @@
+import type { IActivityView, IViewRelation } from "./view.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { IDecodedEntity, IRelation } from "@agent-insights/sdk";
 import { emptyTrace, validateTrace } from "./contract.js";
 import { IndexStore, publish } from "./index-store.js";
 import { hasSearchText, searchable } from "./search.js";
@@ -14,7 +14,7 @@ import { hasSearchText, searchable } from "./search.js";
  * @param entities 合成的工具和消息活动
  * @param links 模拟插件核实后的响应，省略时根据夹具中设置的本地回连生成
  */
-function snapshot(t: TestContext, entities: IDecodedEntity[], links?: IRelation[]) {
+function snapshot(t: TestContext, entities: IActivityView[], links?: IViewRelation[]) {
 	const directory = mkdtempSync(join(tmpdir(), "insights-search-"));
 	const file = join(directory, "trace.sqlite");
 	const trace = { ...emptyTrace(), entities };
@@ -42,7 +42,7 @@ function snapshot(t: TestContext, entities: IDecodedEntity[], links?: IRelation[
  * @param command 请求命令
  * @param output 工具返回的可见正文
  */
-function pair(id: string, sequence: number, command: string, output: string): [IDecodedEntity, IDecodedEntity] {
+function pair(id: string, sequence: number, command: string, output: string): [IActivityView, IActivityView] {
 	const evidence = { path: "demo.jsonl", line: sequence + 11, raw: JSON.stringify({ output }) };
 	return [
 		{ id, kind: "tool", type: "span", title: "Bash", sequence, outcome: "success",
@@ -122,7 +122,7 @@ test("跨扫描批次的配对可取消后重新查询，查询缓存不改变�
 	result.sequence = 1026;
 
 	// 将调用和结果分置于两个批次，批次之间保留一条独立命中
-	const filler: IDecodedEntity[] = Array.from({ length: 1025 }, (_, i) => ({
+	const filler: IActivityView[] = Array.from({ length: 1025 }, (_, i) => ({
 		id: "row" + i, kind: "message.user", type: "event", title: "用户", sequence: i + 1,
 		text: i === 300 ? "echo 完成检查" : undefined, evidence: [],
 	}));
@@ -146,7 +146,7 @@ test("缺失、冲突和重复配对保持原状，遮盖优先于索引、详�
 		assert.ok((await db.page("", 0, 10)).items.every(item => !item.toolName));
 	}
 	// 完全相同的响应边可重复投递，出现另一个已确认请求时两者均不能借用返回
-	const edge: IRelation = { kind: "respondsTo", from: result.id, to: call.id, confidence: "confirmed" };
+	const edge: IViewRelation = { kind: "respondsTo", from: result.id, to: call.id, confidence: "confirmed" };
 	assert.ok(snapshot(t, [call, result], [edge, edge]).db.request(result.id));
 	const conflict = snapshot(t, [call, { ...call, id: "other" }, result], [edge, { ...edge, to: "other" }]);
 	assert.equal(conflict.db.request(result.id), undefined);

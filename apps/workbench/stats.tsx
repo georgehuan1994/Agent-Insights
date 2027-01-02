@@ -1,5 +1,6 @@
+import type { TContributionView } from "../../packages/engine/view.js";
 import { useEffect, useState } from "react";
-import type { IDecodedContributions, TFact } from "@agent-insights/sdk";
+import type { TFact } from "@agent-insights/sdk";
 import type { IStatistics } from "../../packages/engine/statistics.ts";
 import type { TWorkbenchStats } from "../../packages/engine/workbench-stats.ts";
 import { duration, Summary } from "./display.tsx";
@@ -216,7 +217,7 @@ interface IStatsPanel {
 	stats: TStatSummary;
 
 	/** 已应用当前词典的贡献声明 */
-	extensions?: IDecodedContributions;
+	extensions?: TContributionView;
 }
 
 /**

@@ -1,3 +1,4 @@
+import type { TContributionView, IRevisionView } from "../../packages/engine/view.js";
 import { redactionMarker } from "../../packages/engine/redact.ts";
 import { number, tr } from "./i18n.ts";
 import { pluginText, quantity, sourceError, w } from "./messages.ts";
@@ -5,7 +6,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ToggleGroup } from "radix-ui";
 import { ArrowRight, fileIcon, Search, X } from "./icons.ts";
-import type { IDecodedContributions, IDecodedRevision } from "@agent-insights/sdk";
 import type { IOverview } from "../../packages/engine/protocol.ts";
 import { CopyButton, IconButton, ROW_HEIGHT, time, Summary } from "./display.tsx";
 import { activityTitle } from "./conversation.ts";
@@ -20,7 +20,7 @@ export interface IView {
 	data: ILoaded;
 
 	/** 插件视图声明 */
-	extensions?: IDecodedContributions;
+	extensions?: TContributionView;
 
 	/** 活动时钟 */
 	axis: IAxis;
@@ -32,11 +32,11 @@ export interface IView {
  * @param id 版本键
  */
 function useRevision(snapshot: string, id?: string) {
-	const [result, setResult] = useState<[string, string, IDecodedRevision | string]>();
+	const [result, setResult] = useState<[string, string, IRevisionView | string]>();
 	useEffect(() => {
 		if (!id) return;
 		const c = new AbortController();
-		void api<IDecodedRevision>("revision", { snapshot, id }, c.signal).then(data => {
+		void api<IRevisionView>("revision", { snapshot, id }, c.signal).then(data => {
 			if (!c.signal.aborted) setResult([snapshot, id, data]);
 		}).catch(e => {
 			if (!c.signal.aborted) setResult([snapshot, id, (e as Error).message]);

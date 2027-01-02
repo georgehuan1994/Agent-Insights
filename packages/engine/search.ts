@@ -1,5 +1,5 @@
+import type { IActivityView, IEvidenceView, IViewRelation } from "./view.js";
 import { evidenceAt } from "./evidence-pointer.js";
-import type { IDecodedEntity, IDecodedEvidenceRef, IRelation } from "@agent-insights/sdk";
 import type { IRowMatch } from "./protocol.js";
 
 /** 活动筛选中的单个关键词、字段条件或证据定位表达式 */
@@ -58,7 +58,7 @@ export function hasSearchText(query: string): boolean {
  * 让全文索引和片段使用同一份证据，避免展示同一行其他块的内容
  * @param ref 已脱敏的单条证据
  */
-export function searchable(ref: IDecodedEvidenceRef): string {
+export function searchable(ref: IEvidenceView): string {
 	// 已裁剪的片段直接使用插件交付的内容，块序号本身不能确定原生 JSON 结构
 	if (!ref.raw || ref.projected) return ref.raw ?? "";
 	if (!ref.pointer) return ref.block === undefined ? ref.raw : "";
@@ -77,7 +77,7 @@ export function searchable(ref: IDecodedEvidenceRef): string {
  * @param relations 插件核验后的显式关系
  * @returns 相互唯一的请求和回执下标，多次投递同一条边不产生新端点
  */
-export function toolPeers(rows: IDecodedEntity[], relations: IRelation[]) {
+export function toolPeers(rows: IActivityView[], relations: IViewRelation[]) {
 	const positions = new Map<string, number>();
 	for (const [n, row] of rows.entries()) {
 		if (row.kind === "tool" || row.kind === "tool.result") positions.set(row.id, n);
@@ -117,7 +117,7 @@ export function toolPeers(rows: IDecodedEntity[], relations: IRelation[]) {
 type TSearchValue = [field: string, text: string];
 
 /** 摘要和详情共用的命中来源，证据仅按需从完整活动读取 */
-type TSearchRow = Pick<IDecodedEntity, "kind" | "title" | "text" | "attributes"> & Partial<Pick<IDecodedEntity, "evidence">>;
+type TSearchRow = Pick<IActivityView, "kind" | "title" | "text" | "attributes"> & Partial<Pick<IActivityView, "evidence">>;
 
 /**
  * 遍历已脱敏的实际值，保留路径分隔符和命令中的引号

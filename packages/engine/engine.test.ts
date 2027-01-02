@@ -1,9 +1,10 @@
+import type { IActivityView, IMeasurementView } from "./view.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { validatePlugin, type IDecodedEntity, type IDecodedMeasurement } from "@agent-insights/sdk";
+import { validatePlugin } from "@agent-insights/sdk";
 import { emptyTrace, merge, validateDecodedSessions, validateTrace } from "./contract.js";
 import { identity, IndexStore, publish, readings, safe } from "./index-store.js";
 import { visibleRecord } from "./redact.js";
@@ -24,7 +25,7 @@ function directory(t: TestContext) {
  * 生成无真实会话内容的合成活动
  * @param sequence 零基活动序号
  */
-function event(sequence: number): IDecodedEntity {
+function event(sequence: number): IActivityView {
 	return { id: "id" + sequence, type: "event", kind: "message.user", title: "用户", sequence, evidence: [] };
 }
 
@@ -120,7 +121,7 @@ test("资源边界、缺失文件、字节偏移和取消信号", async t => {
 });
 
 test("计量按口径、作用域和去重键隔离，展示先后使用最后一次更新时间", () => {
-	const m: IDecodedMeasurement = { metric: "output", subject: "id1", value: 23, mode: "delta", unit: "token", scope: "parent", deduplicationKey: "same" };
+	const m: IMeasurementView = { metric: "output", subject: "id1", value: 23, mode: "delta", unit: "token", scope: "parent", deduplicationKey: "same" };
 	const values = readings([m, { ...m, scope: "child", value: 11 }, { ...m, value: 36 }, { ...m, mode: "gauge", value: 110 }]);
 	assert.deepEqual(values.map(v => v.value), [11, 36, 110]);
 	const key = { namespace: "demo.item", scope: "a/b", value: "c" };

@@ -1,3 +1,4 @@
+import type { IActivityView } from "../../packages/engine/view.js";
 import { getLocale, tr } from "./i18n.ts";
 import { embedded } from "./host.ts";
 import { w } from "./messages.ts";
@@ -6,7 +7,6 @@ import { Dialog as Modal, Popover, Tabs as Tab, Tooltip } from "radix-ui";
 import { buttonWeight, CaretRight, Check, Copy, CopyFailed, groups, statusIcons, X, type Icon } from "./icons.ts";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import type { IDecodedEntity } from "@agent-insights/sdk";
 
 /** 展示状态不改变插件的结果判定 */
 export const outcomes = { success: "success", failed: "failed", pending: "pending", cancelled: "canceled2", denied: "denied3", unknown: "unknown" } as const;
@@ -15,7 +15,7 @@ export const outcomes = { success: "success", failed: "failed", pending: "pendin
  * 用插件明确标记的操作用途分配图标和轨道，缺省时沿用事实类型和活动类别
  * @param row 当前活动
  */
-export function group(row: Pick<IDecodedEntity, "type" | "kind" | "attributes">): string {
+export function group(row: Pick<IActivityView, "type" | "kind" | "attributes">): string {
 	// 压缩检查点可能来自观察事件，仍与有完整起止时间的压缩共用入口
 	if (row.kind === "compaction") return "compaction";
 
@@ -31,7 +31,7 @@ export function group(row: Pick<IDecodedEntity, "type" | "kind" | "attributes">)
  * 返回列表与详情标题使用的耗时，已区分工具计时来源时与时间轴保持一致
  * @param row 当前活动
  */
-export function elapsed(row: Pick<IDecodedEntity, "duration" | "start" | "end" | "attributes">) {
+export function elapsed(row: Pick<IActivityView, "duration" | "start" | "end" | "attributes">) {
 	// 调用至返回包含调度和等待，工具回执中的独立执行耗时仍可在详情查看
 	const span = row.start !== undefined && row.end !== undefined && row.end >= row.start ? row.end - row.start : undefined;
 	return typeof row.attributes?.wallDuration === "number" ? span ?? row.duration : row.duration ?? span;
@@ -55,7 +55,7 @@ let timeLocale = "";
  * 保留时钟类别，禁止将局部时刻解作 UTC 时间
  * @param row 含时间戳的活动
  */
-export function time(row: Pick<IDecodedEntity, "clock" | "start">): string {
+export function time(row: Pick<IActivityView, "clock" | "start">): string {
 	if (row.start === undefined) return "—";
 	if (row.clock && row.clock !== "unix") return tr("web.milliseconds", { n: row.start });
 
@@ -163,7 +163,7 @@ export function IconButton({ label, icon: Icon, active, mirrored, tipSide, class
  */
 export function Status({ value }: {
 	/** 插件确认的结果，缺失时显示占位符 */
-	value: IDecodedEntity["outcome"];
+	value: IActivityView["outcome"];
 }) {
 	return <span className={"outcome " + (value ?? "unknown")}>{value && statusIcons[value]}{value ? w(outcomes[value]) : "—"}</span>;
 }

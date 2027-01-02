@@ -1,4 +1,4 @@
-import type { IDecodedEntity } from "@agent-insights/sdk";
+import type { IActivityView } from "./view.js";
 import type { IQueryDatabase } from "./snapshot-reader.js";
 import { redactionMarker } from "./redact.js";
 
@@ -45,7 +45,7 @@ export interface IRetainedPage {
  * 从已遮盖的压缩活动提取清单状态，缺少扩展属性时按正文识别
  * @param entity 当前活动，紧凑查询只包含短属性
  */
-export function compactionInfo(entity: Pick<IDecodedEntity, "attributes" | "text">): ICompactionInfo {
+export function compactionInfo(entity: Pick<IActivityView, "attributes" | "text">): ICompactionInfo {
 	const { summaryState, retainedCount, retainedUnresolved } = entity.attributes ?? {};
 	const state = summaryState === "encrypted" || summaryState === "ambiguous" || summaryState === "masked" ||
 		summaryState === "partial" || summaryState === "missing" || summaryState === "available" ? summaryState :
