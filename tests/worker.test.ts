@@ -369,3 +369,30 @@ test("来源暂存后原样交付，Worker 与普通读取在长字段边界得�
 		reader.close();
 	}
 });
+
+test("教学来源遇到后续坏任务时仍能读取已发布的完整快照", async t => {
+	const sample = fixture();
+	t.after(sample.close);
+	const { file, root } = sample;
+	const source: IInstallation = {
+		id: "my-agent", module: resolve("dist/plugins/my-agent.mjs"), root, apiVersion: 2, packageVersion: "0.1.0",
+	};
+	const path = join(root, "tasks.log");
+	const first = JSON.stringify({ session: "Demo", tasks: [{ id: "first", kind: "event", title: "First", time: 1 }] });
+	writeFileSync(path, first + "\n");
+	const [session] = (await run(source, undefined, worker)).sessions;
+	const entry = session!.entries[0]!;
+	const snapshotId = "valid-tasks";
+	await run({ ...source, file, entry, snapshotId }, undefined, worker);
+
+	// 即使新任务的首批已交付，第二行失败也不能发布或留下候选文件
+	writeFileSync(path, first.replace("first", "next") + '\n{"tasks":[null]}\n');
+	await assert.rejects(run({ ...source, file, entry, snapshotId: "bad-tasks" }, undefined, worker), { code: "source.format" });
+	const reader = openSnapshot(file, snapshotId, new AbortController().signal);
+	try {
+		assert.deepEqual((await reader.view.page("entities", 0, 10)).map(row => row.id), ["first"]);
+	} finally {
+		reader.close();
+	}
+	assert.equal(readdirSync(sample.dir).some(name => name.endsWith(".pending")), false);
+});

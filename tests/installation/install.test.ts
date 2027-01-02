@@ -77,6 +77,10 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 		});
 		assert.equal(batch.sessions.length, 2);
 		assert.equal(batch.operations.length, 2);
+		const a = batch.operations.find(operation => operation.anchor === "call:A");
+		const b = batch.operations.find(operation => operation.anchor === "call:B");
+		assert.deepEqual([a.durationMs, a.attempts.length], [40, 0]);
+		assert.deepEqual(b.attempts.map(attempt => [attempt.executionMs, attempt.outcome]), [[18, "failed"]]);
 		assert.deepEqual(batch.issues, []);
 		assert.deepEqual(batch.unresolved, []);
 		assert.deepEqual(batch.trace.entities.map(row => row.evidence[0].pointer), ["/tasks/0", "/tasks/1", "/tasks/0", "/tasks/0"]);
@@ -163,12 +167,22 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 		const path = new URL(request.url()).pathname;
 		if (["/api/open", "/api/catalog"].includes(path)) loads.push(path);
 	});
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
-	await page.getByRole("menuitem", { name: "Display language" }).click();
-	await page.getByRole("menuitemradio", { name: "日本語" }).click();
-	await frame.getByText(/テストコマンド/).first().waitFor();
-	assert.equal(await search.inputValue(), "output:tiles-ready");
-	assert.equal(new URL(page.url()).hash, hash);
+
+	// 在同一份快照上切换四语，日语由安装的补译包提供，韩语缺少插件译文时显示默认英文
+	for (const [locale, name, track] of [
+		["ja", "日本語", "テストコマンド"], ["zh-CN", "简体中文", "测试命令"],
+		["ko", "한국어", "Test commands"], ["en", "English", "Test commands"],
+	] as const) {
+		await page.getByRole("button", { name: /^(设置|設定|Settings|설정)$/ }).click();
+		await page.getByRole("menuitem", { name: /^(显示语言|表示言語|Display language|표시 언어)$/ }).click();
+		await page.getByRole("menuitemradio", { name, exact: true }).click();
+		await page.locator("html[lang='" + locale + "']").waitFor();
+		await frame.locator("html[lang='" + locale + "'] canvas").waitFor();
+		await frame.getByText(track).first().waitFor();
+		await page.locator("#detail .proof").filter({ hasText: "tiles-ready" }).waitFor();
+		assert.equal(await search.inputValue(), "output:tiles-ready");
+		assert.equal(new URL(page.url()).hash, hash);
+	}
 	assert.deepEqual(loads, []);
 	assert.deepEqual(errors, []);
 });

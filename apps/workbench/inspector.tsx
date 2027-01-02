@@ -389,8 +389,8 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	const versions = data.info.revisions.filter(v => v.entity === entity.id);
 	const read = data.info.relations.some(r => r.kind === "reads" && r.confidence === "confirmed" && r.from === entity.id);
 
-	// 工具输出只在当前快照内按唯一回执取回，避免把长输出复制到请求或串到其他尝试
-	const receipts = entity.kind === "tool" && extra.output === undefined
+	// 分页摘要不读取长输出，展开详情后才从当前快照的唯一回执取回
+	const receipts = !detail.truncated && entity.kind === "tool" && extra.output === undefined
 		? detail.endpoints?.filter(point => point.role === "receipt" && point.entity !== entity.id) : undefined;
 	const [, reply] = useDetail(data.snap.id, receipts?.length === 1 ? receipts[0]!.entity : "");
 	const output = reply?.entity.attributes?.callEntity === entity.id ? reply.entity.attributes.output : undefined;
