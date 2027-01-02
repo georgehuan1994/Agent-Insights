@@ -404,7 +404,7 @@ export class WorldState {
 	read(payload: TState): IContext {
 		const full = typeof payload.full === "boolean" ? payload.full : undefined;
 		const patch = payload.state;
-		const title = localized("title", full === true ? "environmentSnapshot" : full === false ? "environmentUpdate" : "environment2");
+		const title = localized("label", full === true ? "environmentSnapshot" : full === false ? "environmentUpdate" : "environment2");
 		if (full === undefined || !object(patch)) {
 			delete this.current;
 			return {

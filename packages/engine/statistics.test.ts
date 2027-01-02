@@ -37,7 +37,7 @@ function entity(id: string, ...facts: TFact[]): IEntity {
  * @param source 出发端，字符串默认代表事实
  * @param target 目标端，字符串默认代表事实
  */
-function link(kind: string, source: string | TRef, target: string | TRef): ILink {
+function link(kind: ILink["kind"], source: string | TRef, target: string | TRef): ILink {
 	return {
 		kind, basis: "nativeReference", confidence: "confirmed",
 		from: typeof source === "string" ? { type: "fact", id: source } : source,

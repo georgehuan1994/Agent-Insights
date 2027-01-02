@@ -49,13 +49,25 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 	const compile = [tsc, "--module", "NodeNext", "--target", "ES2023", "--strict", "--noUncheckedIndexedAccess", "--noEmit"];
 	execFileSync(process.execPath, [...compile, "map-agent/index.ts"], options);
 
-	// 从已安装的 SDK 入口检查具名事实和旧插件在严格可选属性模式下的写法
+	// 正例与严格模式专用反例一起编译，错误预期只作用于下一行，避免其他错误掩盖缺值问题
 	copyFileSync(new URL("./sdk-contract.ts", import.meta.url), join(cwd, "sdk-contract.ts"));
-	execFileSync(process.execPath, [...compile, "--exactOptionalPropertyTypes", "sdk-contract.ts"], options);
+	writeFileSync(join(cwd, "strict.ts"), [
+		'import type { IEntity } from "@agent-insights/sdk";',
+		'import { activity } from "./sdk-contract.js";',
+		"// @ts-expect-error 未观测到状态时应省略字段",
+		"const status: IEntity = { ...activity, status: undefined };",
+		"// @ts-expect-error 没有附注时应省略字段",
+		"const annotations: IEntity = { ...activity, annotations: undefined };",
+	].join("\n"));
+	execFileSync(process.execPath, [...compile, "--exactOptionalPropertyTypes", "strict.ts", "map-agent/index.ts"], options);
 	execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
 		import assert from "node:assert/strict";
 		import { readPlugin } from "@agent-insights/testing";
 		import plugin from "./map-agent/index.ts";
+		import { activity, label, source } from "./sdk-contract.ts";
+		assert.deepEqual(label, { label: { message: { key: "task" } } });
+		const sample = await readPlugin(source, "./map-agent/fixtures");
+		assert.deepEqual(sample.trace.entities, [activity]);
 		const main = await readPlugin(plugin, "./map-agent/fixtures");
 		assert.deepEqual(main.missing, ["archive"]);
 		assert.equal(main.sessions.length, 1);

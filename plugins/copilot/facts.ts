@@ -40,7 +40,7 @@ export function attach(row: IEntity, fact: TFactInput): string {
  * @param basis 可复核的原始字段
  * @param inferred 是否仅为宿主卡片与模型提议间的推断
  */
-export function connect(batch: TTrace, kind: string, from: string, to: string, basis: string, inferred = false) {
+export function connect(batch: TTrace, kind: TTrace["relations"][number]["kind"], from: string, to: string, basis: string, inferred = false) {
 	batch.relations.push({ from: { type: "fact", id: from }, to: { type: kind === "materializes" ? "revision" : "fact", id: to },
 		kind, basis, confidence: inferred ? "inferred" : "confirmed" });
 }

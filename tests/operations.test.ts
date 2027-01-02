@@ -71,7 +71,7 @@ function staged(batches: TFact[][], relations: ILink[]) {
  * @param from 起点事实 ID
  * @param to 终点事实 ID
  */
-function edge(kind: string, from: string, to: string): ILink {
+function edge(kind: ILink["kind"], from: string, to: string): ILink {
 	return { from: { type: "fact", id: from }, to: { type: "fact", id: to }, kind, confidence: "confirmed", basis: "nativeReference" };
 }
 

@@ -34,7 +34,7 @@ function observation(id: string): TFact {
  * @param kind 标准关系名
  * @param targetRole 外部目标角色
  */
-function reference(id: string, kind = "observes", targetRole: TFact["role"] = "execution"): IKeyReference {
+function reference(id: string, kind: IKeyReference["kind"] = "observes", targetRole: TFact["role"] = "execution"): IKeyReference {
 	return { kind, from: { type: "fact", id }, confidence: "confirmed", basis: "native", targetRole, key };
 }
 

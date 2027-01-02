@@ -958,7 +958,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 	for (const [entity, index, key, kind] of links) {
 		const candidates = index.get(key);
 		if (candidates?.length === 1) trace.relations.push({ from: { type: "entity", id: entity.id }, to: { type: "entity", id: candidates[0]!.id },
-			kind: "plugin.claude.record." + kind, confidence: "confirmed", basis: "source.record", evidence: [] });
+			kind: `plugin.claude.record.${kind}`, confidence: "confirmed", basis: "source.record", evidence: [] });
 		else if (candidates) trace.diagnostics.push({ evidence: [], entity: entity.id, ...localized("message", "multipleMatchesForThisCorrelationId"), candidates: candidates.map(e => e.id) });
 	}
 	const tool = string(meta?.toolUseId), parent = string(meta?.parentAgentId);
@@ -1026,7 +1026,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				totalLinesAdded: count(row.totalLinesAdded), totalLinesRemoved: count(row.totalLinesRemoved) };
 			const attributes = { ...facts, sourceType: row.type, ...localized("explanation", "cumulativeClientEstimateBasedOnKnown"),
 				preview: preview(cost === undefined ? undefined : cost + " USD", facts.pricingIncomplete ? "定价不完整" : undefined) };
-			const entity = emit("claude.cost", localized("title", "estimatedClientCostToDate"), project(ref, facts), { attributes });
+			const entity = emit("claude.cost", localized("label", "estimatedClientCostToDate"), project(ref, facts), { attributes });
 			localizePreview(entity, undefined, cost === undefined ? undefined : phrase("estimatedCost", { amount: String(cost) }),
 				facts.pricingIncomplete ? phrase("incompletePricing") : undefined);
 			if (cost !== undefined) trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1,
@@ -1041,7 +1041,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				...localized("explanation", "theModelRequestFailedRetryDelay"),
 				preview: preview(facts.httpStatus === undefined ? undefined : "HTTP " + facts.httpStatus,
 					facts.retryAfter === undefined ? undefined : facts.retryAfter + " ms 后重试") };
-			const error = emit("claude.apiError", localized("title", "modelRequestFailed"), project(ref, { ...facts, error: row.error }), { status: "failed", attributes });
+			const error = emit("claude.apiError", localized("label", "modelRequestFailed"), project(ref, { ...facts, error: row.error }), { status: "failed", attributes });
 			if (facts.retryAfter !== undefined) localizePreview(error, facts.httpStatus === undefined ? undefined : "HTTP " + facts.httpStatus,
 				phrase("retryDelay", { ms: facts.retryAfter }));
 			return;
@@ -1089,7 +1089,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				[project(ref, { type: block.type }, i)] : []);
 			if (refs.length) {
 				if (!imageOwner) {
-					imageOwner = emit("message.assistant", localized("title", "assistant"), refs[0]!, {
+					imageOwner = emit("message.assistant", localized("label", "assistant"), refs[0]!, {
 						evidence: refs, attributes: { sourceType: row.type, uuid: string(row.uuid) },
 						message: { speaker: "assistant", stage: "unknown" }
 					}, model);
@@ -1113,7 +1113,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				? trackedCount === undefined ? undefined : "跟踪 " + trackedCount + " 个文件"
 				: preview(facts.path, backupVersion === undefined ? undefined : "备份 v" + backupVersion),
 				...localized("explanation", snapshot ? "fileCheckpointAndTrackedBackupsRecorded" : "filesAtThisCheckpointBackupsReflect") };
-			const entity = emit("file", localized("title", snapshot ? "fileHistorySnapshot" : "fileHistoryDelta"), ref, { attributes });
+			const entity = emit("file", localized("label", snapshot ? "fileHistorySnapshot" : "fileHistoryDelta"), ref, { attributes });
 			localizePreview(entity, facts.path, snapshot ? tally("trackedFileCount", trackedCount) :
 				backupVersion === undefined ? undefined : phrase("backupNumber", { version: String(backupVersion) }));
 			if (snapshot) add(snapshots, checkpoint, entity);
@@ -1151,7 +1151,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				masked: body?.includes(hidden) || undefined, preview: preview(facts.trigger,
 					facts.before === undefined ? undefined : "压缩前 " + facts.before + " Token",
 					facts.after === undefined ? undefined : "压缩后 " + facts.after + " Token") };
-			const entity = emit(row.isCompactSummary ? "context" : "compaction", localized("title", row.isCompactSummary ? "compactionSummary" : "contextCompaction"),
+			const entity = emit(row.isCompactSummary ? "context" : "compaction", localized("label", row.isCompactSummary ? "compactionSummary" : "contextCompaction"),
 				project(ref, { ...facts, durationMs: duration, isCompactSummary: flag(row.isCompactSummary), text: body }), { attributes, ...(body !== undefined && { text: body }), ...(duration !== undefined && { duration }) });
 			localizePreview(entity, facts.trigger, tally("beforeTokens", facts.before), tally("afterTokens", facts.after));
 			add(uuids, row.uuid, entity);
@@ -1175,7 +1175,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 			const sourceType = attachmentType ?? row.type;
 			if (attachmentType === "queued_command" && !row.isMeta && !attachment.isMeta && facts.humanTurn && facts.origin === "human") {
 				const prompt = redactSecrets(text(attachment.prompt));
-				const entity = emit("message.user", localized("title", "followUp"), project(ref, { ...facts, prompt }), { text: prompt,
+				const entity = emit("message.user", localized("label", "followUp"), project(ref, { ...facts, prompt }), { text: prompt,
 					message: { speaker: "user", stage: "followUp" },
 					attributes: { ...facts, sourceType, ...localized("explanation", "aUserFollowUpWasDelivered") } });
 				if (commandUuid && deliveryId) add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
@@ -1239,7 +1239,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 				permissionMode: string(row.permissionMode), ...position };
 			const attributes = { ...facts, sourceType: row.type, preview: string(redactSecrets(text(content))),
 				...localized("explanation", agentId ? "aParentAgentInputStartedThis" : "thisInputStartsAConversationTurn") };
-			turn = emit("turn", localized("title", agentId ? "subagentTurn" : "userInput"), project(ref, facts), { attributes }, agent);
+			turn = emit("turn", localized("label", agentId ? "subagentTurn" : "userInput"), project(ref, facts), { attributes }, agent);
 			closingModel = undefined;
 		}
 
@@ -1250,7 +1250,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 			model = messageId ? models.get(messageId) : undefined;
 			if (model) model.evidence.push(reference);
 			else {
-				model = emit("model", string(msg?.model) ?? localized("title", "modelResponse"), reference, {
+				model = emit("model", string(msg?.model) ?? localized("label", "modelResponse"), reference, {
 					keys: messageId ? [{ namespace: "claude.message", scope: nativeScope, value: messageId }] : [],
 					attributes: { sourceType: row.type, ...localized("displayName", "modelResponse"), model: string(msg?.model), messageId, samples: [],
 						...localized("explanation", "usageSamplesAreMergedByResponse") }
@@ -1296,7 +1296,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 			const first = parts[0] ?? blocks.findIndex((block: any) => block?.type === "image" || block?.type === "document");
 			if (first >= 0) {
 				const body = redactSecrets(text(content));
-				const title = localized("title", agentId ? "dispatchedInput" : body ? "user" : imageCount ? "imageInput" : "documentInput");
+				const title = localized("label", agentId ? "dispatchedInput" : body ? "user" : imageCount ? "imageInput" : "documentInput");
 				const attributes = { sourceType: row.type, uuid: string(row.uuid), imageCount: imageCount || undefined,
 					inputKind: !body && imageCount ? "image" : undefined,
 					documentCount: documentCount || undefined, textBlockCount: parts.length > 1 ? parts.length : undefined,
@@ -1330,7 +1330,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 					const thought = body && redactSecrets(body);
 					const attributes = { sourceType: block.type, masked: !thought || thought !== body, track: "model",
 						...localized("explanation", "onlyTheModelResponseAndOriginal") };
-					emit("claude.thinking", localized("title", block.type === "thinking" ? "thinkingFragment" : "redactedThinkingFragment"),
+					emit("claude.thinking", localized("label", block.type === "thinking" ? "thinkingFragment" : "redactedThinkingFragment"),
 						project(ref, { type: block.type, thinking: thought }, index), { type: "observation", ...(thought !== undefined && { text: thought }), attributes }, model);
 				} else if (assistant && block.type === "tool_use") {
 					// 保留工具原名用于派发和文件判断，预览消息不混入操作参数和证据
@@ -1339,7 +1339,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 					const input = toolInput(block.input);
 					const { previewMessages, ...description } = toolActivity(name, input);
 					const attributes = { input, uuid: row.uuid, callId: block.id, cwd: string(row.cwd), sourceType: rawName ?? block.type, ...description };
-					const entity = emit("tool", rawName ?? localized("title", "toolCall"), project(ref, { type: block.type, name: block.name, id: block.id, input }, index), {
+					const entity = emit("tool", rawName ?? localized("label", "toolCall"), project(ref, { type: block.type, name: block.name, id: block.id, input }, index), {
 						attributes, ...annotations(previewMessages),
 						keys: string(block.id) ? [{ namespace: "claude.tool", scope: nativeScope, value: block.id }] : []
 					}, model);
@@ -1359,9 +1359,9 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 						exitCode: receipt?.exitCode,
 						...localized("explanation", "visibleToolOutputTheRequestIs") };
 					const details = receiptDetails(row.toolUseResult, receipt, facts.output);
-					const entity = emit("tool.result", localized("title", "toolResult"), project(ref, { ...facts, details }, index), { attributes });
+					const entity = emit("tool.result", localized("label", "toolResult"), project(ref, { ...facts, details }, index), { attributes });
 					if (allowImages && visibleSource(block)) registerImages(ctx, entity, ref, block.content, resultCount === 1 ? row.toolUseResult : undefined);
-					if (attributes.denied) emit("permission", localized("title", rule ? "deniedByPolicy" : "markedAsDeniedByTheUser"), project(ref, { toolDenialKind: denialKind }), {
+					if (attributes.denied) emit("permission", localized("label", rule ? "deniedByPolicy" : "markedAsDeniedByTheUser"), project(ref, { toolDenialKind: denialKind }), {
 						status: "denied", attributes: { sourceType: "toolDenialKind", denialKind, callId: facts.callId,
 							...localized("explanation", rule ? "permissionRulesBlockedTheToolA"
 								: "theClientMarkedThisCallAs") }
@@ -1373,7 +1373,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 					const attributes = { sourceType: row.type, uuid: string(row.uuid), ...localized("explanation", assistant
 						? "visibleTextFromTheModelResponse" : agentId ? "taskInputSentFromTheParent" : "visibleTextInThisInput") };
 					const body = redactSecrets(block.text);
-					const entity = emit(assistant ? "message.assistant" : "message.user", localized("title", assistant ? "assistant" : agentId ? "dispatchedInput" : "user"),
+					const entity = emit(assistant ? "message.assistant" : "message.user", localized("label", assistant ? "assistant" : agentId ? "dispatchedInput" : "user"),
 						project(ref, { type: block.type, text: body }, index), { text: body, attributes,
 							message: assistant ? { speaker: "assistant", stage: "unknown" } : { speaker: "user", stage: agentId ? "delegatedInput" : "input" } }, model ?? turn);
 					if (visibleSource(row) && visibleSource(msg) && visibleSource(block)) add(messages, row.uuid, entity);
@@ -1387,7 +1387,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 					const evidence = project(ref, block, index);
 					const attributes = { sourceType: block.type, masked: image || block.source?.type === "base64" || evidence.masked,
 						...localized("explanation", "onlyTheAttachmentTypeAndOriginal") };
-					const attachment = emit("claude.attachment", localized("title", image ? "imageInput" : "documentInput"),
+					const attachment = emit("claude.attachment", localized("label", image ? "imageInput" : "documentInput"),
 						evidence, { attributes });
 					if (allowImages && image && !imageOwner) registerImages(ctx, attachment, ref, [block]);
 				}

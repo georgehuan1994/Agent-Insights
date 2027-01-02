@@ -15,7 +15,7 @@ export function historyEvents(log: Replay): IEntity[] {
 		// 工作台保存的是是否仍有待处理编辑，不能从清除标记推断用户选择
 		events.push({ scope: { stream: "copilot", segment: ref.path, history: "current" },
 			id: "hasPendingEdits/" + ref.line, type: "observation", kind: "copilot.hasPendingEdits", sequence: 0,
-			...localized("title", "pendingEditsChanged"),
+			...localized("label", "pendingEditsChanged"),
 			attributes: displayFields({
 				sourceType: "hasPendingEdits", track: "file", previousValue, currentValue,
 				...localized("preview", currentValue ? "pendingEditsDetected" : "noPendingEdits"),
@@ -31,7 +31,7 @@ export function historyEvents(log: Replay): IEntity[] {
 		const value = ref.pointer === "/k/0" ? "customTitle" : title;
 		events.push({ scope: { stream: "copilot", segment: ref.path, history: "current" },
 			id: "customTitle/" + ref.line, type: "observation", kind: "copilot.customTitle", sequence: 0,
-			...localized("title", currentValue === undefined ? "clearSessionTitle" : "sessionTitleChanged"),
+			...localized("label", currentValue === undefined ? "clearSessionTitle" : "sessionTitleChanged"),
 			attributes: displayFields({ sourceType: "customTitle", track: "event", title, preview: title, masked,
 				...localized("explanation", "sessionTitleUpdatedTheDirectoryMay") }),
 			evidence: [{ ...ref, projected: true, ...(masked && { masked }), ...(value !== undefined && { raw: JSON.stringify(value) }) }],
@@ -53,7 +53,7 @@ function append(trace: TTrace, owner: IEntity, suffix: string, title: keyof type
 	const id = owner.id + "/" + suffix;
 	const entity: IEntity = { scope: { ...owner.scope },
 		id, type: "observation", kind: "copilot." + attributes.sourceType, sequence: trace.entities.length,
-		...localized("title", title), attributes, evidence,
+		...localized("label", title), attributes, evidence,
 	};
 	displayFields(attributes);
 	trace.entities.push(entity);

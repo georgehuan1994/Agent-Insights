@@ -112,7 +112,7 @@ export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 		if (!boundary) continue;
 		item.kind = "copilot.editBoundary";
 		item.type = "observation";
-		Object.assign(item, localized("title", "editCodeBlockBoundary"));
+		Object.assign(item, localized("label", "editCodeBlockBoundary"));
 		delete item.text;
 		Object.assign(item.attributes!, { track: "file", ...localized("explanation", "theWorkbenchMarksEditBoundariesWith") });
 		if (boundary !== true) inheritAgent(item, boundary);
@@ -132,7 +132,7 @@ export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 			text.push(referenceText(ref), tail.text);
 			tail.kind = "copilot.messageFragment";
 			tail.type = "observation";
-			Object.assign(tail, localized("title", "assistantTextContinuation"));
+			Object.assign(tail, localized("label", "assistantTextContinuation"));
 			Object.assign(tail.attributes!, { track: "message", ...localized("explanation", "originalTextFollowingAnInlineReference") });
 			for (const fragment of [ref, tail]) {
 				first.evidence.push(...fragment.evidence);

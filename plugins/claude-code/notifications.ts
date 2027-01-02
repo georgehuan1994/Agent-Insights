@@ -159,7 +159,7 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
 	}
 	const state = { key: status === "killed" ? "terminated" : status };
 	if (agent) {
-		agent.status = final.status;
+		if (final.status) agent.status = final.status;
 		agent.attributes!.callEntity = call.id;
 	}
 

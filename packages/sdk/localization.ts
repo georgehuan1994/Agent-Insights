@@ -96,7 +96,7 @@ export function pluginTranslations<K extends string, L extends string>(id: strin
 /** 静态展示字段直接引用词典，检索属性另存原文和消息键 */
 type TLabel<F extends string> = F extends "message"
 	? Record<"message", IMessageRef> & Record<"code", string>
-	: F extends "title" | "label" ? Record<"label", TDisplayText>
+	: F extends "label" ? Record<"label", TDisplayText>
 	: F extends "notice" ? Record<"notice", TDisplayText>
 	: F extends "name" ? Record<"name", string> & Record<"nameMessage", IMessageRef>
 	: Record<F, string> & Record<`${F}Key`, string>;
@@ -112,12 +112,12 @@ export function pluginLabels<T extends TTranslations>(translations: T, indexLoca
 	 * @param field 需要本地化的展示字段
 	 * @param key 插件词典中未插值的静态消息键
 	 */
-	return function label<F extends string>(field: F, key: keyof T & string): TLabel<F> {
+	return function label<F extends string>(field: Exclude<F, "title">, key: keyof T & string): TLabel<F> {
 		const entry = translations[key]!;
 		const value = entry[indexLocale] ?? entry.en ?? key;
 		const message = { key };
 		if (field === "message") return { code: key, message } as TLabel<F>;
-		if (field === "title" || field === "label") return { label: { message } } as TLabel<F>;
+		if (field === "label") return { label: { message } } as TLabel<F>;
 		if (field === "notice") return { notice: { message } } as TLabel<F>;
 		if (field === "name") return { name: value, nameMessage: message } as TLabel<F>;
 		return { [field]: value, [field + "Key"]: key } as TLabel<F>;

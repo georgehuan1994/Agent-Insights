@@ -167,7 +167,7 @@ function merge(trace: Required<ITraceBatch>, group: IGroup) {
 		const value = begun?.attributes?.[key] ?? done?.attributes?.[key];
 		if (value !== undefined) fields[key] ??= value;
 	}
-	if (rows.length > 1) Object.assign(owner, localized("title", "contextCompaction"));
+	if (rows.length > 1) Object.assign(owner, localized("label", "contextCompaction"));
 
 	// 原始记录仍可按原 ID 和证据打开，只有主活动进入压缩轨道
 	for (const row of rows) {

@@ -182,7 +182,7 @@ function execution(entity: IEntity): TFactOf<"execution"> {
  * @param kind 已核实的业务关系
  * @param basis 原协议提供的依据
  */
-function link(from: string, to: string, kind: string, basis: string): ILink {
+function link(from: string, to: string, kind: ILink["kind"], basis: string): ILink {
 	return { from: { type: "fact", id: from }, to: { type: kind === "materializes" ? "revision" : "fact", id: to }, confidence: "confirmed", kind, basis };
 }
 

@@ -113,7 +113,7 @@ function card(entity: IEntity, part: TRecordData): void {
 	const invocation = markdown(part.invocationMessage);
 	const title = command || markdown(data.description) || invocation || markdown(part.toolId);
 	if (title) entity.label = { raw: title };
-	else Object.assign(entity, localized("title", "toolCard"));
+	else Object.assign(entity, localized("label", "toolCard"));
 
 	// 只保留卡片明确报告的时点，结束时间倒退时仍可定位开始时间
 	const start = timestamp(part.startedAt);
@@ -283,7 +283,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				}
 				break;
 			case "undoStop":
-				Object.assign(entity, localized("title", "undoBoundary"));
+				Object.assign(entity, localized("label", "undoBoundary"));
 				attrs.undoStopId = part.id;
 				attrs.track = "file";
 				Object.assign(attrs, localized("explanation", "linksEditCheckpointsInTheSame"));
@@ -323,7 +323,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				break;
 			}
 			case "questionCarousel": {
-				Object.assign(entity, localized("title", "question"));
+				Object.assign(entity, localized("label", "question"));
 				attrs.track = "event";
 				Object.assign(attrs, localized("explanation", "questionIdsAndAnswerCountsAre"));
 				// 分别展示原问题、候选项和实际答复，不把默认值当作已选值
@@ -348,7 +348,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				// 继续执行的确认卡只报告请求的轮次上限，不能由按钮或使用标记推断实际选择
 				const limit = part.data?.copilotRequestedRoundLimit;
 				const roundLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
-				Object.assign(entity, localized("title", roundLimit !== undefined ? "requestContinuation" : "confirmAction"));
+				Object.assign(entity, localized("label", roundLimit !== undefined ? "requestContinuation" : "confirmAction"));
 				attrs.track = "event";
 				Object.assign(attrs, localized("explanation", "savedConfirmationPromptTheUsedFlag"));
 				attrs.buttons = protectToolData(part.buttons);
@@ -511,7 +511,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 			const previewMessages = describeTool(info, true);
 			const name = markdown(call.name);
 			const proposal: IEntity = { scope: turn.scope, id: id + "/call/" + i + "/" + fingerprint([full, call.name]), type: "event",
-				kind: "copilot.toolCall", ...(name === undefined ? localized("title", "modelToolCall") : { label: { raw: name } }),
+				kind: "copilot.toolCall", ...(name === undefined ? localized("label", "modelToolCall") : { label: { raw: name } }),
 				attributes: displayFields(info), ...(turn.actor && { actor: turn.actor }), ...(previewMessages && { annotations: previewMessages.map(message => ({ message })) }),
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
 			if (paired) {
@@ -533,7 +533,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		localImages(images, log, id, [...root, "toolCallResults", full], record(result), "result");
 		const output = toolOutput(result);
 		const isError = record(result).isError;
-		trace.entities.push({ scope: turn.scope, id, kind: "copilot.modelResult", type: "event", ...localized("title", "toolResult"), ...(turn.actor && { actor: turn.actor }),
+		trace.entities.push({ scope: turn.scope, id, kind: "copilot.modelResult", type: "event", ...localized("label", "toolResult"), ...(turn.actor && { actor: turn.actor }),
 			attributes: displayFields({ toolCallId: full, output, sourceType: "toolCallResults", modelError: typeof isError === "boolean" ? isError : undefined }),
 			sequence: trace.entities.length, evidence: log.evidence([...root, "toolCallResults", full], { output }) });
 		trace.relations.push({ from: { type: "entity", id: turn.id }, to: { type: "entity", id },
@@ -583,7 +583,7 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		const brief = !duplicate && !origin && summaryCount === undefined && !status ? text : undefined;
 		if (brief) attrs.preview = brief;
 		const result = status ?? (outcome === "cancelled" || outcome === "canceled" ? "cancelled" : undefined);
-		const entity: IEntity = { scope: turn.scope, id, ...localized("title", "contextSummary"), type: "event", kind: "compaction", ...(turn.actor && { actor: turn.actor }), attributes: displayFields(attrs),
+		const entity: IEntity = { scope: turn.scope, id, ...localized("label", "contextSummary"), type: "event", kind: "compaction", ...(turn.actor && { actor: turn.actor }), attributes: displayFields(attrs),
 			sequence: trace.entities.length, ...(duration !== undefined && { duration }), ...(result && { status: result }),
 			...(text !== undefined && { text }), evidence: log.evidence(ref, { ...fields, durationMs: duration, text }) };
 		localizePreview(entity, brief, duplicate && phrase("possibleDuplicate"), origin && phrase(origin),
@@ -665,7 +665,7 @@ function observation(change: IQueueChange, turn?: IEntity): IEntity {
 	const data = { previousValue, currentValue, requestId: turn?.attributes?.requestId, delivery: change.delivery };
 	const event: IEntity = { scope: turn?.scope ?? { stream: "copilot", segment: ref.path, history: "current" },
 		id: (turn ? turn.id + "/" : "") + sourceType + "/" + ref.line,
-		kind: "copilot." + sourceType, ...localized("title", title), type: "observation", ...(turn?.actor && { actor: turn.actor }),
+		kind: "copilot." + sourceType, ...localized("label", title), type: "observation", ...(turn?.actor && { actor: turn.actor }),
 		// 合并前暂存所属请求和输入消息之后的最早插入位置，避免请求被整体重写后状态先于请求
 		sequence: turn ? turn.sequence + 2 : 0,
 		attributes: displayFields({ ...data, ...(displayName ? localized("displayName", displayName) : {}), sourceType, track: "event", ...localized("explanation", explanation), preview }),
@@ -792,7 +792,7 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 		// 系统发起的请求独立标注，避免统计为用户提问
 		const user = id + "/user";
 		trace.entities.push({ scope: turn.scope, id: user, type: "event", kind: isSystemInitiated ? "message.system" : "message.user",
-			...localized("title", isSystemInitiated ? "systemInitiated" : "user"), ...(input !== undefined && { text: input }), ...(start !== undefined && { start }), sequence: trace.entities.length,
+			...localized("label", isSystemInitiated ? "systemInitiated" : "user"), ...(input !== undefined && { text: input }), ...(start !== undefined && { start }), sequence: trace.entities.length,
 			attributes: displayFields({ requestId, sourceType: "message", isSystemInitiated,
 				...localized("explanation", isSystemInitiated ? "theWorkbenchInitiatedThisRequestIt" : "userMessageSubmittedWithThisRequest") }),
 			evidence: log.evidence([...root, "message"], request.message) });

@@ -298,7 +298,8 @@ export function complete(batch: Required<ITraceBatch>, entry: IEntryPoint, plugi
 		} else if (kind === "context" && attributes?.sourceType === "isCompactSummary") row.auxiliary = "boundary";
 	}
 
+	const prefix = "plugin.claude.record.";
 	for (const link of batch.relations) {
-		if (link.kind.startsWith("plugin.claude.record.")) link.kind = link.kind.replace("plugin.claude.", "plugin." + plugin + ".");
+		if (link.kind.startsWith(prefix)) link.kind = `plugin.${plugin}.record.${link.kind.slice(prefix.length)}`;
 	}
 }

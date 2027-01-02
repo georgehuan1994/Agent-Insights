@@ -539,7 +539,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 		if (["task_complete", "turn_complete", "turn_aborted"].includes(event)) {
 			if (explicit) active.delete(explicit);
 			if (!explicit || !turn || ends.get(turnKey) !== 1) {
-				emit("codex.turnEnd", localized("title", "unmatchedTurnEnd"), { evidence: [project(ref, { event, turn: explicit })] });
+				emit("codex.turnEnd", localized("label", "unmatchedTurnEnd"), { evidence: [project(ref, { event, turn: explicit })] });
 				trace.diagnostics.push({ evidence: [], ...localized("message", "noUniqueMatchForTheTurn"), entity: id });
 				return;
 			}
@@ -579,7 +579,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 			const source = item || p;
 			const evidence = sourceEvidence(ref, source);
 			evidence.masked = true;
-			const entity = emit("message.assistant", localized("title", "assistant"), {
+			const entity = emit("message.assistant", localized("label", "assistant"), {
 				evidence: [evidence], keys: keys("item", source.id), attributes: { sourceType: source.type, sourceRole: "assistant" }
 			});
 			registerImage(ctx, entity.id, ref, source);
@@ -592,7 +592,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 		if (["function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"].includes(response)) return readTool();
 		if (item) return readItem();
 		const label = string(event) ?? string(response) ?? string(value?.type);
-		emit(label && /approval|permission/i.test(label) ? "permission" : "codex.record", label ?? localized("title", "invalidRecord"), {
+		emit(label && /approval|permission/i.test(label) ? "permission" : "codex.record", label ?? localized("label", "invalidRecord"), {
 			attributes: { sourceType: label }, evidence: [sourceEvidence(ref, value)]
 		});
 
@@ -605,7 +605,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 			if (!responseId) {
 				if (!unverified.has(stream)) unverified.set(stream, first + trace.entities.length);
 				lastModel.delete(turnKey);
-				emit("codex.usage", localized("title", "usageWithoutAResponseId"), { attributes: { ...attributes, tokenIncomplete: true } });
+				emit("codex.usage", localized("label", "usageWithoutAResponseId"), { attributes: { ...attributes, tokenIncomplete: true } });
 				trace.diagnostics.push({ evidence: [], ...localized("message", "missingResponseIdUsageExcludedFrom"), entity: id });
 				return;
 			}
@@ -623,7 +623,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 				}
 				return;
 			}
-			const entity = emit("model", attributes.model ?? localized("title", "modelResponse"), { attributes });
+			const entity = emit("model", attributes.model ?? localized("label", "modelResponse"), { attributes });
 			models.set(responseKey, entity);
 			lastModel.set(turnKey, entity);
 			usage.set(responseKey, entity);
@@ -644,7 +644,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 			// 只有同轮且输入和总量都能核对的快照才补足响应自身没有记录的窗口容量
 			if (contextLimit && recent && !estimate && total !== undefined && total === responseUsage?.total_tokens &&
 				number(last.input_tokens) !== undefined && last.input_tokens === responseUsage.input_tokens) recent.contextLimit ??= contextLimit;
-			const entity = emit("context", localized("title", "contextReading"), { attributes: { sourceType: event,
+			const entity = emit("context", localized("label", "contextReading"), { attributes: { sourceType: event,
 				last, total: p.info?.total_token_usage, window: p.info?.model_context_window, contextLimit, turnId,
 				contextQuality: total === undefined ? undefined : estimate ? "estimated" : "response" } });
 			if (total !== undefined) trace.measurements.push({ id: "reading:" + (firstReading + trace.measurements.length + 1), sourceOrder: firstReading + trace.measurements.length + 1,
@@ -672,7 +672,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 				: status === "cancelled" || status === "canceled" ? "cancelled" : status === "completed" ? "success" : undefined;
 			const title = stage === "checkpoint" ? "contextCompaction" : stage === "started" ? "compactionStarted" : "compactionCompleted";
 			const stamp = stage === "started" ? started : stage === "completed" ? completed : undefined;
-			const entity = emit("compaction", localized("title", title), { attributes, ...(outcome && { status: outcome }),
+			const entity = emit("compaction", localized("label", title), { attributes, ...(outcome && { status: outcome }),
 				...(duration !== undefined && { duration }), ...(stamp !== undefined && { start: stamp }),
 				keys: keys("item", itemId), evidence: [sourceEvidence(ref, { type: event ?? value.type, item_id: itemId,
 					compaction_response_id: responseId, window_id: attributes.window, previous_window_id: attributes.previousWindow,
@@ -743,7 +743,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 			} else {
 				// 下一行未满足轮次或标识约束时，上一行的附件仍归原消息
 				if (adjacent?.images) registerMessageImages(ctx, adjacent.entity.id, adjacent.images);
-				const entity = emit("message." + role, localized("title", role === "user" ? "user" : "assistant"), {
+				const entity = emit("message." + role, localized("label", role === "user" ? "user" : "assistant"), {
 					text: body, keys: ids, attributes: { phase, human: human || undefined, sourceType, sourceRole: role }, evidence: [evidence]
 				});
 				if (fingerprint) originals.set(entity, fingerprint);
@@ -771,8 +771,8 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 				&& /image|base64|encrypted_content|signature/i.test(p.arguments);
 			const evidence = [sourceEvidence(ref, { ...value, payload: { ...p, arguments: encoded ? JSON.stringify(input) : p.arguments, output } })];
 			if (masked) evidence[0]!.masked = true;
-			const entity = result ? emit("tool.result", localized("title", "toolResult"), { attributes: { output, callId: p.call_id, protocol: response }, evidence })
-				: emit("tool", string(p.name) ?? localized("title", "toolCall"), { type: "span", status: "pending", keys: keys("tool", p.call_id), evidence,
+			const entity = result ? emit("tool.result", localized("label", "toolResult"), { attributes: { output, callId: p.call_id, protocol: response }, evidence })
+				: emit("tool", string(p.name) ?? localized("label", "toolCall"), { type: "span", status: "pending", keys: keys("tool", p.call_id), evidence,
 					attributes: { input, callId: p.call_id, protocol: response,
 						nativeName: string(p.name), retryOf: string(p.retry_of) } });
 			if (result && visibleSource(p) && visibleSource(p.output)) {
@@ -838,7 +838,7 @@ async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, f
 				const candidates = turn && pending.get(turn);
 				if (candidates?.size && !entity.attributes?.callId) trace.diagnostics.push({ evidence: [], ...localized("message", "noDirectCallKeyConcurrentCandidates"), entity: id, candidates: [...candidates], severity: "info" });
 			} else {
-				emit(/approval|permission/i.test(item.type) ? "permission" : "codex.item", string(item.type) ?? localized("title", "executionEntry"), {
+				emit(/approval|permission/i.test(item.type) ? "permission" : "codex.item", string(item.type) ?? localized("label", "executionEntry"), {
 					evidence: [sourceEvidence(ref, item)], keys: ids
 				});
 			}

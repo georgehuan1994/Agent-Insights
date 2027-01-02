@@ -358,7 +358,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		const version = versions.get(uri);
 		const file = version?.artifact ?? artifact(uri);
 		if (baseline) {
-			const entity = add(pointer, localized("title", "requestFileBaseline"), { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
+			const entity = add(pointer, localized("label", "requestFileBaseline"), { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
 				...localized("explanation", "stateBeforeEditsInThisRequest") }, "copilot.fileBaseline");
 			const text = typeof data.content === "string" ? data.content : undefined;
 			versions.set(uri, { ...(text !== undefined && { text }), artifact: file, ref: { ...ctx.evidence(path), pointer } });

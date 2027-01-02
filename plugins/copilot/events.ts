@@ -84,7 +84,7 @@ function finish(trace: TTrace, item: IEntity, end: number | undefined, outcome: 
  * 按权限决定、取消原因和实际进程退出码判定完成状态
  * @param event 工具、子代理或权限请求的结束事件
  */
-function outcome(event: IEvent): IEntity["status"] {
+function outcome(event: IEvent): NonNullable<IEntity["status"]> {
 	const { type, data } = event;
 	if (type === "permission.completed") {
 		const decision = string(data.result?.kind);
@@ -230,7 +230,7 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 
 		// 目录只看文件前缀，回放逐项保留后续改名，不将标题当作新的用户消息
 		if (type === "session.title_changed") {
-			const item = add("copilot.session.title_changed", localized("title", "sessionTitleChanged"), { title: visible(data.title) });
+			const item = add("copilot.session.title_changed", localized("label", "sessionTitleChanged"), { title: visible(data.title) });
 			item.type = "observation";
 			continue;
 		}
@@ -240,7 +240,7 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 			const newModel = visible(data.newModel);
 			const cwd = visible(data.context?.cwd);
 			model = newModel ?? selectedModel ?? model;
-			const item = add("copilot." + type, localized("title", type === "session.start" ? "sessionStarted" : type === "session.resume" ? "resumeSession" : "switchModel"),
+			const item = add("copilot." + type, localized("label", type === "session.start" ? "sessionStarted" : type === "session.resume" ? "resumeSession" : "switchModel"),
 				{ sessionId: string(data.sessionId), producer: visible(data.producer), copilotVersion: visible(data.copilotVersion),
 					version: typeof data.version === "number" ? data.version : visible(data.version),
 					context: cwd ? { cwd } : undefined, selectedModel, newModel,
@@ -271,7 +271,7 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 		if (type === "user.message") {
 			// 运行中插入的补充说明属于当前轮次，不能截断正在进行的工具及助手响应
 			const steering = data.delivery === "steering";
-			const item = add("message.user", localized("title", "user"), { content: visible(data.content), messageId: string(data.messageId),
+			const item = add("message.user", localized("label", "user"), { content: visible(data.content), messageId: string(data.messageId),
 				delivery: string(data.delivery) }, steering ? parent : agents.get(actor));
 			item.actor = "user";
 
@@ -288,7 +288,7 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 		// 同一份 VS Code 迁移日志内多次出现 turnId 为 0 的轮次，逐次匹配起止事件
 		if (type === "assistant.turn_start") {
 			const current = visible(data.model) ?? model;
-			const item = add("turn", current ?? localized("title", "assistantTurn"), { turnId, model: visible(data.model), parentToolCallId: caller }, users.get(actor) ?? agents.get(actor));
+			const item = add("turn", current ?? localized("label", "assistantTurn"), { turnId, model: visible(data.model), parentToolCallId: caller }, users.get(actor) ?? agents.get(actor));
 			item.attributes!.model = current;
 			item.type = "span";
 			item.status = "pending";
@@ -302,13 +302,13 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 				turns.delete(actor);
 			} else {
 				// 轮次号不匹配时，不能挂到碰巧仍在进行中的另一轮
-				const item = add("copilot.turnEnd", localized("title", "unmatchedTurnEnd"), { turnId }, agents.get(actor));
+				const item = add("copilot.turnEnd", localized("label", "unmatchedTurnEnd"), { turnId }, agents.get(actor));
 				trace.diagnostics.push({ ...localized("message", "noMatchingAssistantTurn"), entity: id, evidence: item.evidence });
 			}
 			continue;
 		}
 		if (type === "abort" || type === "session.error") {
-			const item = add("copilot." + type, localized("title", type === "abort" ? "abortResponse" : "sessionError"),
+			const item = add("copilot." + type, localized("label", type === "abort" ? "abortResponse" : "sessionError"),
 				{ turnId, reason: visible(data.reason), errorType: visible(data.errorType), message: visible(data.message),
 					originatingMessageId: string(data.originatingMessageId) }, turn && turnId && turnId !== turn.attributes?.turnId ? agents.get(actor) : parent);
 			const message = visible(data.message) ?? visible(data.reason);
@@ -327,7 +327,7 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 
 			// 纯图片答复也保留一条助手发言，避免归入折叠的模型活动
 			const message = !usage && sdkImages(image, images, id, location, data) || text;
-			const item = add(message ? "message.assistant" : "model", message ? "Copilot" : localized("title", usage ? "modelUsage" : requests?.length ? "requestedTools" : "modelResponse"),
+			const item = add(message ? "message.assistant" : "model", message ? "Copilot" : localized("label", usage ? "modelUsage" : requests?.length ? "requestedTools" : "modelResponse"),
 				{ content: text, toolRequests: requests, model: visible(data.model), messageId: string(data.messageId),
 					apiCallId: string(data.apiCallId), inputTokens: tokens(data.inputTokens), outputTokens: tokens(data.outputTokens),
 					cacheReadTokens: tokens(data.cacheReadTokens) }, parent);
@@ -359,7 +359,7 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 		if (!permission && !agent && type !== "tool.execution_start" && type !== "tool.execution_complete") {
 			// 未核实的事件仅在证据中展示原始字段，不能从同名参数推断工具执行关系
 			const sourceType = /^[a-z][\w.:-]{0,127}$/i.test(type) ? type : undefined;
-			trace.entities.push({ scope: { stream: "copilot", segment: entry.id, history: "current" }, id, kind: "copilot.record", type: "observation", ...localized("title", "unknownSdkEvent"),
+			trace.entities.push({ scope: { stream: "copilot", segment: entry.id, history: "current" }, id, kind: "copilot.record", type: "observation", ...localized("label", "unknownSdkEvent"),
 				sequence: line.ref.line!, attributes: displayFields({ sourceType, ...localized("explanation", "onlyTheRecognizedTypeAndLog") }),
 				evidence: [evidence(line)] });
 			continue;
@@ -376,8 +376,8 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 			const permissionKind = visible(data.permissionRequest?.kind);
 			const title = permission ? permissionKind ? {
 				label: { message: phrase("permissionKind", { kind: permissionKind }) },
-			} : localized("title", "permissionRequest")
-				: agent ? label ?? localized("title", "subagent") : (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? localized("title", "tool");
+			} : localized("label", "permissionRequest")
+				: agent ? label ?? localized("label", "subagent") : (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? localized("label", "tool");
 			const fields = permission ? { requestId, toolCallId, permissionRequest: displayFields({ kind: permissionKind,
 				path: visible(data.permissionRequest?.path), fileName: visible(data.permissionRequest?.fileName) }), commandSummary: visible(data.commandSummary) }
 				: agent ? { toolCallId, agentName: visible(data.agentName), agentDisplayName: visible(data.agentDisplayName),
@@ -443,7 +443,7 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 			if (agent && key) releaseAgent(item, key);
 		} else {
 			// 冲突结果独立保留，不能挂到另一位代理或消耗仍待配对的起点
-			item = add(kind, localized("title", permission ? "permissionResult" : agent ? "subagentResult" : "toolResult"), fields, conflict ? undefined : parent);
+			item = add(kind, localized("label", permission ? "permissionResult" : agent ? "subagentResult" : "toolResult"), fields, conflict ? undefined : parent);
 			item.status = outcome(event);
 			trace.diagnostics.push({ evidence: [], ...localized("message", conflict ? "subagentStartAndEndIdsDiffer" : "noUniqueMatchingStartEvent"), entity: item.id });
 		}

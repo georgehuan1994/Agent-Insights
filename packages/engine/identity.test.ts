@@ -106,7 +106,7 @@ function card(id: string): TFact {
  * @param to 终点 ID
  * @param type 两端共同的引用类型
  */
-function link(kind: string, from: string, to: string, type: TRef["type"] = "fact"): ILink {
+function link(kind: ILink["kind"], from: string, to: string, type: TRef["type"] = "fact"): ILink {
 	return { kind, from: { type, id: from }, to: { type, id: to }, confidence: "confirmed", basis: "protocol" };
 }
 
@@ -117,7 +117,7 @@ function link(kind: string, from: string, to: string, type: TRef["type"] = "fact
  * @param value 声明的原生键
  * @param targetRole 身份所属角色
  */
-function reference(kind: string, id: string, value: string, targetRole: TFact["role"] = "invocation"): IKeyReference {
+function reference(kind: IKeyReference["kind"], id: string, value: string, targetRole: TFact["role"] = "invocation"): IKeyReference {
 	return { kind, from: { type: "fact", id }, targetRole, key: key(value), basis: "native", confidence: "confirmed" };
 }
 

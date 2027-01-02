@@ -158,7 +158,7 @@ export async function openLocal(ctx: IPluginContext, entry: IEntryPoint): Promis
 		const attributes = { ...index, sourceType: "chat.ChatSessionStore.index", ...(status && localized("responseStatus", status)),
 			preview: preview.filter(Boolean).join(" · ") || index.title,
 			...localized("explanation", "vsCodeUsesThisIndexSnapshot") };
-		const entity: IEntity = { scope: { stream: entry.id, segment: entry.id, history: "current" }, id: "index", type: "observation" as const, kind: "copilot.index", ...localized("title", "workbenchIndex"), attributes, sequence: 0,
+		const entity: IEntity = { scope: { stream: entry.id, segment: entry.id, history: "current" }, id: "index", type: "observation" as const, kind: "copilot.index", ...localized("label", "workbenchIndex"), attributes, sequence: 0,
 			evidence: [{ ...ctx.evidence(database), logicalPointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] };
 		localizePreview(entity, undefined, status ? phrase("indexResponse", { status: { key: status } }) : undefined,
 			typeof index.hasPendingEdits === "boolean" ? phrase(index.hasPendingEdits ? "pendingEdits" : "noPendingEdits2") : undefined);
