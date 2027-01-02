@@ -1,5 +1,5 @@
-import { readConversation } from "../../tests/fixtures/claude.js";
-import { caption } from "../../tests/fixtures/source.js";
+import { replyTo } from "../../tests/fixtures/claude.js";
+import { caption, readSource } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +29,7 @@ async function fixture(t: TestContext, rows: unknown[], child?: unknown[]) {
 		writeFileSync(path + ".meta.json", JSON.stringify({ toolUseId: "delegate" }));
 		writeFileSync(path + ".jsonl", child.map(row => JSON.stringify({ sessionId, agentId, isSidechain: true, ...Object(row) })).join("\n"));
 	}
-	return (await readConversation(root)).trace;
+	return (await readSource(plugin, root)).trace;
 }
 
 /**
@@ -85,11 +85,11 @@ test("排队终态、运行快照和命令启动各有证据，后台失败不�
 	const result = trace.entities.find(item => item.kind === "tool.result")!;
 	const notice = trace.entities.find(item => item.attributes?.origin === "task-notification")!;
 	const snapshot = trace.entities.find(item => item.attributes?.attachmentType === "task_status")!;
-	assert.equal(call.status, "failed");
-	assert.equal(call.end, Date.parse("2026-01-02T00:00:01Z"));
-	assert.equal(call.attributes?.notificationStatus, "failed");
-	assert.equal(call.attributes?.notificationEntity, notice.id);
-	assert.match(String(call.attributes?.explanation), /计时截至收到启动回执/);
+	assert.equal(result.facts?.find(f => f.role === "execution")?.result?.outcome, "failed");
+	assert.equal(result.start, Date.parse("2026-01-02T00:00:01Z"));
+	assert.equal(result.attributes?.notificationStatus, "failed");
+	assert.equal(result.attributes?.notificationEntity, notice.id);
+	assert.equal(call.evidence.length, 1);
 	assert.equal(result.status, "success");
 	assert.equal(result.attributes?.status, "async_launched");
 	assert.equal(notice.attributes?.callEntity, call.id);
@@ -110,13 +110,15 @@ test("代理重复通知仅采用完整标识作为终态依据，保留两次�
 	const call = trace.entities.find(item => item.kind === "tool")!;
 	const agent = trace.entities.find(item => item.kind === "agent")!;
 	const notices = trace.entities.filter(item => item.attributes?.origin === "task-notification");
-	assert.equal(call.status, "success");
+	const receipt = replyTo(trace, call);
+	assert.equal(receipt.facts?.find(f => f.role === "execution")?.result?.outcome, "success");
 	assert.equal(agent.status, "success");
 	assert.equal(notices.length, 2);
 	assert.equal(agent.attributes?.notificationEntity, notices[1]?.id);
-	assert.equal(call.attributes?.notificationEntity, notices[1]?.id);
+	assert.equal(receipt.attributes?.notificationEntity, notices[1]?.id);
 	assert.equal(trace.relations.filter(link => link.kind === "plugin.claude.record.references" && link.to.id === agent.id).length, 2);
-	assert.deepEqual(call.evidence.map(ref => ref.line), [1, 2, 4]);
+	assert.deepEqual(call.evidence.map(ref => ref.line), [1]);
+	assert.deepEqual(receipt.evidence.map(ref => ref.line), [2, 4]);
 	assert.equal(trace.entities.filter(item => item.kind === "turn").length, 1);
 	assert.ok(notices.every(item => item.kind === "context" && item.text?.includes("private-summary")));
 });
@@ -131,10 +133,12 @@ test("子流纯文本启动提示必须同时核对来源、调用标识、任�
 		direct(body("job123", "run")),
 	]);
 	const shells = trace.entities.filter(item => item.kind === "tool" && caption(plugin, item.label) === "Bash");
-	assert.deepEqual(shells.map(item => item.status), ["pending", "success"]);
-	assert.deepEqual(shells.map(item => item.attributes?.notificationStatus), [undefined, "completed"]);
+	const receipts = shells.map(call => replyTo(trace, call));
+	assert.deepEqual(receipts.map(item => item.status), ["success", "success"]);
+	assert.deepEqual(receipts.map(item => item.attributes?.notificationStatus), [undefined, "completed"]);
 	assert.equal(trace.entities.find(item => item.kind === "agent")?.status, "cancelled");
-	assert.equal(trace.entities.find(item => caption(plugin, item.label) === "Agent")?.status, "cancelled");
+	const dispatch = trace.entities.find(item => caption(plugin, item.label) === "Agent")!;
+	assert.equal(replyTo(trace, dispatch).facts?.find(f => f.role === "execution")?.result?.outcome, "cancelled");
 	assert.equal(trace.entities.filter(item => item.attributes?.taskStatus === "failed").length, 0);
 	const notices = trace.entities.filter(item => item.kind === "context");
 	assert.ok(notices.some(item => item.text?.includes("/other/")));
@@ -154,7 +158,7 @@ test("转发内容、伪造来源、重复标签和矛盾标识不得改变后�
 		direct(body("job123", "other")), direct(body("job456", "run")), direct(body("job123")),
 		direct(content.replace("job123.output", "job456.output")),
 	]);
-	assert.ok(trace.entities.filter(item => item.kind === "tool").every(item => item.status === "pending"));
+	assert.ok(trace.entities.filter(item => item.kind === "tool").every(item => !item.status));
 	assert.ok(!trace.entities.some(item => item.attributes?.notificationEntity));
 	assert.ok(!trace.relations.some(link => link.kind === "plugin.claude.record.references"));
 });
@@ -164,8 +168,9 @@ test("终态相互冲突时分别保留交付记录，不凭顺序裁定最后�
 		...launch("Bash", "run", "job123"), direct(body("job123", "run")), direct(body("job123", "run", "failed")),
 	]);
 	const call = trace.entities.find(item => item.kind === "tool")!;
-	assert.equal(call.status, "pending");
-	assert.equal(call.attributes?.notificationEntity, undefined);
+	const receipt = replyTo(trace, call);
+	assert.equal(receipt.facts?.find(f => f.role === "execution")?.lifecycle, "started");
+	assert.equal(receipt.attributes?.notificationEntity, undefined);
 	assert.deepEqual(trace.entities.filter(item => item.attributes?.origin === "task-notification").map(item => item.status), ["success", "failed"]);
 	assert.ok(trace.diagnostics.some(item => item.candidates?.length === 2 && item.entity === call.id));
 });

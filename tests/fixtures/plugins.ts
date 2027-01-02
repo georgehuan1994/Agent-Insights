@@ -175,3 +175,26 @@ export const broken = definePlugin({
 		},
 	},
 });
+
+/** 直接交付暂存过的原始活动，覆盖宿主绑定长字段的临界长度 */
+export const staged = definePlugin({
+	...base, id: "staged",
+	source: {
+		discover,
+
+		/**
+		 * 在同一批里保存刚好达到阈值的正文以及嵌套的长字段
+		 * @param ctx 正式解析任务的可选暂存服务
+		 */
+		async *open(ctx) {
+			const entities = [2047, 2048, 2049, 65536].map((size, sequence) => {
+				const text = "文".repeat(size);
+				const row = { id: "row-" + sequence, type: "event" as const, kind: "record", sequence, scope,
+					text, attributes: { detail: text }, evidence: [] };
+				ctx.stage?.(row);
+				return row;
+			});
+			yield { entities };
+		},
+	},
+});

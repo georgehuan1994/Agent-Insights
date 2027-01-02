@@ -1,3 +1,4 @@
+import type { TBindings } from "../sdk/validation/serializable.js";
 import { createHash } from "node:crypto";
 import { ContractError, validatePlugin, validateSerializable, type IAnalysisBatch, type IEntryPoint, type IEvidenceRef, type IPlugin,
 	type IReadonlySnapshot, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
@@ -8,7 +9,7 @@ import { TraceStage, validateAnalysis, validateEntry, validateSessions } from ".
 /** 宿主绑定的本次只读资源与任务生命周期 */
 export interface IIngestOptions {
 	/** 产品解码期间可用的可选长字段暂存服务 */
-	stage?: import("@agent-insights/sdk").IPluginContext["stage"];
+	stage?: (entity: object, bindings: TBindings) => void;
 
 	/** 将校验后的私有批次交给宿主暂存 */
 	retain?: (batch: ITraceBatch) => void;
@@ -87,11 +88,13 @@ export async function ingest(plugin: IPlugin, entry: IEntryPoint, options: IInge
 		const context = createPluginContext(plugin, root, roots ?? {}, signal, stamps, options.fallbackRoot);
 		const stage = new TraceStage(plugin, signal, context.validateEvidence);
 		try {
-			if (options.stage) context.ctx.stage = options.stage;
+			const spill = options.stage;
+			let bindings: TBindings | undefined;
+			if (spill) context.ctx.stage = row => spill(row, bindings ??= new WeakMap());
 			if (entry.root && !context.ctx.root(entry.root)) throw new ContractError("root.unavailable", { root: entry.root });
 			for await (const batch of stream(plugin.source.open(context.ctx, structuredClone(entry)), "open")) {
 				signal.throwIfAborted();
-				stage.append(batch, options.retain);
+				stage.append(batch, options.retain, bindings);
 				await options.checkpoint?.("parse");
 			}
 

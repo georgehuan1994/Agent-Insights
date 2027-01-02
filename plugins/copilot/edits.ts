@@ -2,7 +2,7 @@ import { localizePreview, localized, phrase, translations } from "./translations
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { redactSecrets, type IEntity, type IEvidenceRef, type IPluginContext } from "@agent-insights/sdk";
-import type { TTrace } from "./facts.js";
+import { displayFields, type TTrace } from "./facts.js";
 import { count, list, projected, record, type TRecordData, type Replay } from "./replay.js";
 import { argumentsOf, visible } from "./sdk-display.js";
 
@@ -266,7 +266,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 	 */
 	function add(pointer: string, title: string | Pick<IEntity, "label">, attributes: TRecordData, kind = "file"): IEntity {
 		const entity: IEntity = { scope: { stream: "copilot", segment: path, history: "current" }, id: "edit" + pointer, ...(typeof title === "string" ? { label: { raw: title } } : title),
-			attributes: { track: "file", ...attributes }, kind, type: "observation", sequence: trace.entities.length,
+			attributes: displayFields({ track: "file", ...attributes }), kind, type: "observation", sequence: trace.entities.length,
 			evidence: [{ ...ctx.evidence(path), pointer, projected: true, raw: JSON.stringify(projected(attributes)) }] };
 		trace.entities.push(entity);
 
@@ -292,8 +292,8 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		});
 		const text = await content(ctx, path, pair[1], trace, entity);
 		const file = artifact(uri);
-		versions.set(uri, { text, artifact: file, ref: entity.evidence[0]! });
-		trace.revisions.push({ kind: "change", entity: entity.id, id: entity.id, artifact: file, after: text, evidence: entity.evidence });
+		versions.set(uri, { ...(text !== undefined && { text }), artifact: file, ref: entity.evidence[0]! });
+		trace.revisions.push({ kind: "change", entity: entity.id, id: entity.id, artifact: file, ...(text !== undefined && { after: text }), evidence: entity.evidence });
 	}
 
 	// 同一撤销标识可能出现在不同请求，必须同时核对请求标识
@@ -358,11 +358,11 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		const version = versions.get(uri);
 		const file = version?.artifact ?? artifact(uri);
 		if (baseline) {
-			const entity = add(pointer, localized("title", "requestFileBaseline"), { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
+			const entity = add(pointer, localized("label", "requestFileBaseline"), { sourceType: "fileBaselines", requestId: data.requestId, path: uri, epoch,
 				...localized("explanation", "stateBeforeEditsInThisRequest") }, "copilot.fileBaseline");
 			const text = typeof data.content === "string" ? data.content : undefined;
-			versions.set(uri, { text, artifact: file, ref: { ...ctx.evidence(path), pointer } });
-			trace.revisions.push({ kind: "change", id: entity.id, entity: entity.id, artifact: file, after: text, epoch, evidence: entity.evidence });
+			versions.set(uri, { ...(text !== undefined && { text }), artifact: file, ref: { ...ctx.evidence(path), pointer } });
+			trace.revisions.push({ kind: "change", id: entity.id, entity: entity.id, artifact: file, ...(text !== undefined && { after: text }), epoch, evidence: entity.evidence });
 			continue;
 		}
 
@@ -395,7 +395,7 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 
 		// 改名沿用原文件正文并切换到新地址，删除后清空该地址的可用版本
 		versions.delete(uri);
-		if (next && type !== "delete") versions.set(next, { text: after, artifact: target, ref: entity.evidence[0]! });
+		if (next && type !== "delete") versions.set(next, { ...(after !== undefined && { text: after }), artifact: target, ref: entity.evidence[0]! });
 		if (version && type !== "create") entity.evidence.push(version.ref);
 
 		// 由响应组核对撤销点，编辑数组没有原生关联标识，关系保留为推断
@@ -421,8 +421,9 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 				kind: "plugin.copilot.record.precedes", confidence: "confirmed", basis: "source.record", evidence: [] });
 		}
 		const checkpoint = groups?.groupedRequests.has(requestId) ? boundary : following;
-		trace.revisions.push({ kind: "change", id: entity.id, entity: entity.id, artifact: target, before, after, epoch, active,
-			checkpoint: checkpoint?.attributes?.checkpointId as string | undefined, evidence: entity.evidence });
+		trace.revisions.push({ kind: "change", id: entity.id, entity: entity.id, artifact: target, epoch, ...(active !== undefined && { active }),
+			...(before !== undefined && { before }), ...(after !== undefined && { after }),
+			...(typeof checkpoint?.attributes?.checkpointId === "string" && { checkpoint: checkpoint.attributes.checkpointId }), evidence: entity.evidence });
 	}
 
 	// 最近快照单独核验原文和当前文本，已删除文件不读取当前内容
@@ -442,7 +443,8 @@ export async function edits(trace: TTrace, ctx: IPluginContext, path: string, lo
 		localizePreview(entity, uri, isDeleted === true ? phrase("deleted") : undefined, status && phrase(status));
 		const before = await content(ctx, path, originalHash, trace, entity);
 		const after = isDeleted ? undefined : await content(ctx, path, currentHash, trace, entity);
-		trace.revisions.push({ kind: "change", id: entity.id, entity: entity.id, artifact: artifact(uri), before, after, evidence: entity.evidence });
+		trace.revisions.push({ kind: "change", id: entity.id, entity: entity.id, artifact: artifact(uri),
+			...(before !== undefined && { before }), ...(after !== undefined && { after }), evidence: entity.evidence });
 	}
 
 	// 必须先用原始字节和列号完成所有编辑，替换后的字符串长度不能影响后续位置

@@ -141,6 +141,17 @@ function FileHistory({ data, projection }: IView & {
 		}
 		return map;
 	}, [revisions]);
+	// 文件面板按请求跳转，行数只取同一快照中已配对的文件读取回执
+	const readTotals = useMemo(() => {
+		const totals = new Map<string, number>();
+		for (const row of data.rows) {
+			const attrs = row.attributes;
+			if (row.kind === "tool.result" && typeof attrs?.callEntity === "string" && typeof attrs.totalLines === "number") {
+				totals.set(attrs.callEntity, attrs.totalLines);
+			}
+		}
+		return totals;
+	}, [data.rows]);
 	const reads = useMemo(() => {
 		const map = new Map<string, IReadVisit[]>();
 		for (const item of projection.targets) {
@@ -249,7 +260,7 @@ function FileHistory({ data, projection }: IView & {
 				{visits.length > 0 && <div className="history" aria-label={w("reads2")}>
 					{visits.map(({ id, sequence, point }, index) => {
 						const row = data.byId.get(id);
-						const a = row?.attributes;
+						const total = readTotals.get(id) ?? row?.attributes?.totalLines;
 						const start = point.read?.range?.firstLine, count = point.read?.range?.lineCount;
 						return <button key={index} className="stretch" aria-pressed={id === at.selected}
 							onClick={() => select(id, true, { panel: "details", fact: point.ref.fact, record: point.ref.record })}>
@@ -257,7 +268,7 @@ function FileHistory({ data, projection }: IView & {
 							{point.read?.context && <span>{tr("web.statReadContext")}</span>}
 							{typeof start === "number" && <span>{tr("web.fileStartLine", { line: start })}</span>}
 							{typeof count === "number" && <span>{tr("web.readLines", { count })}</span>}
-							{typeof a?.totalLines === "number" && <span>{tr("web.totalLines", { count: a.totalLines })}</span>}
+							{typeof total === "number" && <span>{tr("web.totalLines", { count: total })}</span>}
 							<i/><small className="mono">{row && time(row)}</small>
 						</button>;
 					})}

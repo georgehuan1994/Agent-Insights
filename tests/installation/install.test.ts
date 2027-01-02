@@ -49,13 +49,25 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 	const compile = [tsc, "--module", "NodeNext", "--target", "ES2023", "--strict", "--noUncheckedIndexedAccess", "--noEmit"];
 	execFileSync(process.execPath, [...compile, "map-agent/index.ts"], options);
 
-	// 从已安装的 SDK 入口检查具名事实和旧插件在严格可选属性模式下的写法
+	// 正例与严格模式专用反例一起编译，错误预期只作用于下一行，避免其他错误掩盖缺值问题
 	copyFileSync(new URL("./sdk-contract.ts", import.meta.url), join(cwd, "sdk-contract.ts"));
-	execFileSync(process.execPath, [...compile, "--exactOptionalPropertyTypes", "sdk-contract.ts"], options);
+	writeFileSync(join(cwd, "strict.ts"), [
+		'import type { IEntity } from "@agent-insights/sdk";',
+		'import { activity } from "./sdk-contract.js";',
+		"// @ts-expect-error 未观测到状态时应省略字段",
+		"const status: IEntity = { ...activity, status: undefined };",
+		"// @ts-expect-error 没有附注时应省略字段",
+		"const annotations: IEntity = { ...activity, annotations: undefined };",
+	].join("\n"));
+	execFileSync(process.execPath, [...compile, "--exactOptionalPropertyTypes", "strict.ts", "map-agent/index.ts"], options);
 	execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
 		import assert from "node:assert/strict";
 		import { readPlugin } from "@agent-insights/testing";
 		import plugin from "./map-agent/index.ts";
+		import { activity, label, source } from "./sdk-contract.ts";
+		assert.deepEqual(label, { label: { message: { key: "task" } } });
+		const sample = await readPlugin(source, "./map-agent/fixtures");
+		assert.deepEqual(sample.trace.entities, [activity]);
 		const main = await readPlugin(plugin, "./map-agent/fixtures");
 		assert.deepEqual(main.missing, ["archive"]);
 		assert.equal(main.sessions.length, 1);
@@ -65,6 +77,10 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 		});
 		assert.equal(batch.sessions.length, 2);
 		assert.equal(batch.operations.length, 2);
+		const a = batch.operations.find(operation => operation.anchor === "call:A");
+		const b = batch.operations.find(operation => operation.anchor === "call:B");
+		assert.deepEqual([a.durationMs, a.attempts.length], [40, 0]);
+		assert.deepEqual(b.attempts.map(attempt => [attempt.executionMs, attempt.outcome]), [[18, "failed"]]);
 		assert.deepEqual(batch.issues, []);
 		assert.deepEqual(batch.unresolved, []);
 		assert.deepEqual(batch.trace.entities.map(row => row.evidence[0].pointer), ["/tasks/0", "/tasks/1", "/tasks/0", "/tasks/0"]);
@@ -151,12 +167,22 @@ test("空目录安装候选包，以公开契约接入批次快照和独立日�
 		const path = new URL(request.url()).pathname;
 		if (["/api/open", "/api/catalog"].includes(path)) loads.push(path);
 	});
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
-	await page.getByRole("menuitem", { name: "Display language" }).click();
-	await page.getByRole("menuitemradio", { name: "日本語" }).click();
-	await frame.getByText(/テストコマンド/).first().waitFor();
-	assert.equal(await search.inputValue(), "output:tiles-ready");
-	assert.equal(new URL(page.url()).hash, hash);
+
+	// 在同一份快照上切换四语，日语由安装的补译包提供，韩语缺少插件译文时显示默认英文
+	for (const [locale, name, track] of [
+		["ja", "日本語", "テストコマンド"], ["zh-CN", "简体中文", "测试命令"],
+		["ko", "한국어", "Test commands"], ["en", "English", "Test commands"],
+	] as const) {
+		await page.getByRole("button", { name: /^(设置|設定|Settings|설정)$/ }).click();
+		await page.getByRole("menuitem", { name: /^(显示语言|表示言語|Display language|표시 언어)$/ }).click();
+		await page.getByRole("menuitemradio", { name, exact: true }).click();
+		await page.locator("html[lang='" + locale + "']").waitFor();
+		await frame.locator("html[lang='" + locale + "'] canvas").waitFor();
+		await frame.getByText(track).first().waitFor();
+		await page.locator("#detail .proof").filter({ hasText: "tiles-ready" }).waitFor();
+		assert.equal(await search.inputValue(), "output:tiles-ready");
+		assert.equal(new URL(page.url()).hash, hash);
+	}
 	assert.deepEqual(loads, []);
 	assert.deepEqual(errors, []);
 });

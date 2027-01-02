@@ -114,7 +114,8 @@ export function localImages(images: TLocalImages | undefined, log: Replay, id: s
 	function add(field: (string | number)[], value: unknown, source?: "file") {
 		const ref = log.evidence([...keys, ...field])[0]!;
 		const pending = images!.get(id) ?? [];
-		pending.push({ ref, source, value: source && typeof value === "string" ? value : embedded(value) });
+		const data = source && typeof value === "string" ? value : embedded(value);
+		pending.push({ ref, ...(source && { source }), ...(data !== undefined && { value: data }) });
 		images!.set(id, pending);
 	}
 
@@ -261,7 +262,8 @@ export function sdkImages(image: IPluginContext["image"], images: ISdkImages, id
 		const target = index < contents.length ? first : second;
 		if (tool && item.type === "resource" && item.resource) {
 			const resource = record(item.resource);
-			if (imageMime(resource.mimeType) && !privateImage(resource)) target.push({ ref, value: embedded(resource.blob) });
+			const value = embedded(resource.blob);
+			if (imageMime(resource.mimeType) && !privateImage(resource)) target.push({ ref, ...(value !== undefined && { value }) });
 			continue;
 		}
 		if (tool && item.type === "resource_link" && imageMime(item.mimeType)) {
@@ -278,8 +280,8 @@ export function sdkImages(image: IPluginContext["image"], images: ISdkImages, id
 		// 本机路径只来自专用文件附件，优先使用日志保存的图片
 		const assetId = typeof item.assetId === "string" ? item.assetId : undefined;
 		const value = embedded(item.data);
-		if (!value && file && localPath(item.path)) target.push({ ref, value: item.path, source: "file", assetId });
-		else target.push({ ref, value, assetId });
+		if (!value && file && localPath(item.path)) target.push({ ref, value: item.path, source: "file", ...(assetId && { assetId }) });
+		else target.push({ ref, ...(value !== undefined && { value }), ...(assetId && { assetId }) });
 	}
 	if (!first.length && !second.length) return false;
 

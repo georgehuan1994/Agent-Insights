@@ -1,3 +1,4 @@
+import type { TBindings } from "../sdk/validation/serializable.js";
 import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { ContractError, type ITraceBatch } from "@agent-insights/sdk";
@@ -117,9 +118,10 @@ export class BuildBudget {
 	/**
 	 * 同一活动可能分几次补充输出，重复暂存只处理新写入的字段
 	 * @param row 插件已构造的可变实体
+	 * @param bindings 解析期的宿主字段登记表，校验后的私有副本无需登记
 	 */
-	stageEntity(row: object) {
-		this.spill(row);
+	stageEntity(row: object, bindings?: TBindings) {
+		this.spill(row, 0, bindings);
 		this.sample();
 	}
 
@@ -127,13 +129,14 @@ export class BuildBudget {
 	 * 只改写记录中占用较大的自有字符串，禁止触发插件的访问器或改变数组结构
 	 * @param item 当前暂存对象
 	 * @param depth 递归层级，限制异常深度和循环
+	 * @param bindings 当前解析尝试内的暂存字段
 	 */
-	private spill(item: object, depth = 0) {
+	private spill(item: object, depth = 0, bindings?: TBindings) {
 		if (depth > 12 || !Object.isExtensible(item)) return;
 		for (const key of Object.keys(item)) {
 			const field = Object.getOwnPropertyDescriptor(item, key)!;
 			const value = field.value;
-			if (typeof value === "object" && value) this.spill(value, depth + 1);
+			if (typeof value === "object" && value) this.spill(value, depth + 1, bindings);
 			if (!field.configurable || !field.writable || typeof value !== "string" || value.length < 2048) continue;
 			const fd = this.fd ??= openSync(this.path, "wx+", 0o600);
 			// 逐个 UTF-16 码元往返，原文中孤立代理项也必须保持原值
@@ -147,6 +150,11 @@ export class BuildBudget {
 			}
 			this.metrics.spilled += n;
 			bind(item, key, fd, offset, n);
+			if (bindings) {
+				const fields = bindings.get(item) ?? new Map<string, PropertyDescriptor>();
+				fields.set(key, Object.getOwnPropertyDescriptor(item, key)!);
+				bindings.set(item, fields);
+			}
 		}
 	}
 

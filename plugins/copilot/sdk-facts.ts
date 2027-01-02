@@ -1,6 +1,7 @@
+import { describe } from "./sdk-display.js";
 import type { IEntity } from "@agent-insights/sdk";
 import { action } from "./actions.js";
-import { attach, connect, identity, instant, result, type TTrace } from "./facts.js";
+import { displayFields, attach, connect, fileEffect, identity, instant, result, type TTrace } from "./facts.js";
 import { toolName } from "./local-tools.js";
 import { list, record } from "./replay.js";
 
@@ -61,18 +62,20 @@ function executionFacts(batch: TTrace, artifacts: Set<string>, row: IEntity, gro
 	let execution: string | undefined;
 	if (started) {
 		// 同键可以再次提交，身份取原生开始事件，不按同文命令或工具参数消重
-		invocation = attach(row, { role: "invocation", mode: "submit", at, action: call, identity: key,
+		invocation = attach(row, { role: "invocation", mode: "submit", ...(at && { at }), action: call, ...(key && { identity: key }),
 			response: { channel: "tool", coverage: "observable" }, evidence: [0] });
 		group?.invocations.push(invocation);
-		execution = attach(row, { role: "execution", unit: call.kind === "command.run" ? "command" : "tool", identity: key,
-			lifecycle: completed ? "ended" : "started", start: at, end, evidence,
-			result: completed ? { ...status, output: undefined } : undefined });
+		const { output: _output, ...outcome } = status;
+		execution = attach(row, { role: "execution", unit: call.kind === "command.run" ? "command" : "tool", ...(key && { identity: key }),
+			lifecycle: completed ? "ended" : "started", ...(at && { start: at }), ...(end && { end }), evidence,
+			...(completed && { result: outcome }) });
 		connect(batch, "executes", execution, invocation, "tool.execution_start");
 		if (completed && status.outcome === "success") confirmRead(batch, artifacts, row, call, execution);
 	}
 	if (completed) {
+		const source = identity(row, "copilot.sdk.event", attrs.endEventId ?? attrs.eventId);
 		const receipt = attach(row, { role: "receipt", channel: "tool", stage: "completed", finalForRequest: true,
-			at: end, identity: identity(row, "copilot.sdk.event", attrs.endEventId ?? attrs.eventId),
+			...(end && { at: end }), ...(source && { identity: source }),
 			evidence: [evidence.length - 1], result: status });
 		if (invocation) connect(batch, "respondsTo", receipt, invocation, "toolCallId+actor");
 		if (execution) connect(batch, "reports", receipt, execution, "tool.execution_complete");
@@ -98,16 +101,19 @@ function permissionFacts(batch: TTrace, row: IEntity, group?: ICall) {
 		const path = permission.path ?? permission.fileName;
 		const kind = permission.kind === "write" ? "file.write" : permission.kind === "read" ? "file.read"
 			: permission.kind === "shell" ? "command.run" : "tool.call";
-		blocked = attach(row, { role: "invocation", mode: "submit", evidence: [0, 1], at: instant(row.start),
-			identity: identity(row, "copilot.sdk.event", attrs.eventId), response: { channel: "control", coverage: "observable" },
+		const at = instant(row.start), key = identity(row, "copilot.sdk.event", attrs.eventId);
+		blocked = attach(row, { role: "invocation", mode: "submit", evidence: [0, 1], ...(at && { at }),
+			...(key && { identity: key }), response: { channel: "control", coverage: "observable" },
 			decision: row.status === "denied" ? "denied" : "cancelled",
-			action: { kind, targets: path && !path.includes("〔内容已遮盖〕") ? [{ kind: "file", value: path, basis: "argument" }] : undefined,
-				purposes: typeof attrs.commandSummary === "string" ? [{ source: "host", role: "display", text: attrs.commandSummary }] : undefined } });
+			action: { kind, ...(path && !path.includes("〔内容已遮盖〕") && { targets: [{ kind: "file", value: path, basis: "argument" }] }),
+				...(typeof attrs.commandSummary === "string" && { purposes: [{ source: "host", role: "display", text: attrs.commandSummary }] }) } });
 		group.invocations.push(blocked);
 	}
+	const at = instant(requested ? row.end : row.start);
+	const source = identity(row, "copilot.sdk.event", attrs.endEventId ?? attrs.eventId);
 	const receipt = attach(row, { role: "receipt", channel: "control", stage: "completed", finalForRequest: stopped,
-		evidence: [requested ? 1 : 0], at: instant(requested ? row.end : row.start), result: result(row),
-		identity: identity(row, "copilot.sdk.event", attrs.endEventId ?? attrs.eventId) });
+		evidence: [requested ? 1 : 0], ...(at && { at }), result: result(row),
+		...(source && { identity: source }) });
 
 	// 权限请求本身已按 requestId 成对核实，后续重用工具键不能撤销这份拒绝决定
 	if (blocked) connect(batch, "respondsTo", receipt, blocked, "permission.requestId+actor");
@@ -137,13 +143,15 @@ export function sdkFacts(batch: TTrace) {
 	}
 
 	for (const row of batch.entities) {
-		const attrs = row.attributes!;
+		const summary = describe(row);
+		const attrs = displayFields(row.attributes!);
 		const type = attrs.sourceType;
 		if (type === "assistant.message") {
 			for (const raw of list(attrs.toolRequests)) {
 				const tool = record(raw);
-				const proposal = attach(row, { role: "proposal", modelResponse: "unavailable", evidence: [0], at: instant(row.start),
-					identity: identity(row, "copilot.sdk.call", tool.toolCallId),
+				const at = instant(row.start), key = identity(row, "copilot.sdk.call", tool.toolCallId);
+				const proposal = attach(row, { role: "proposal", modelResponse: "unavailable", evidence: [0], ...(at && { at }),
+					...(key && { identity: key }),
 					action: action({ toolName: tool.name, arguments: tool.arguments }) });
 				group(row, tool.toolCallId)?.proposals.push(proposal);
 			}
@@ -153,12 +161,21 @@ export function sdkFacts(batch: TTrace) {
 			permissionFacts(batch, row, group(row, attrs.toolCallId));
 		} else if (type === "subagent.started") {
 			// 派发任务与普通工具执行的单位不同，不因子代理结束再制造一份工具回执
+			const start = instant(row.start), end = instant(row.end);
+			const key = identity(row, "copilot.sdk.event", attrs.eventId);
 			attach(row, { role: "execution", unit: "task", lifecycle: attrs.endSourceType ? "ended" : "started",
-				start: instant(row.start), end: instant(row.end), action: { kind: "agent.delegate" },
-				identity: identity(row, "copilot.sdk.event", attrs.eventId), evidence: row.evidence.map((_, index) => index),
-				result: attrs.endSourceType ? result(row, row.text) : undefined });
+				...(start && { start }), ...(end && { end }), action: { kind: "agent.delegate" },
+				...(key && { identity: key }), evidence: row.evidence.map((_, index) => index),
+				...(!!attrs.endSourceType && { result: result(row, row.text) }) });
 			if (row.actor && row.actor !== "copilot") batch.relations.push({ kind: "delegates", confidence: "confirmed",
 				basis: "subagent.started", from: { type: "entity", id: row.id }, to: { type: "actor", id: row.actor } });
+		}
+
+		// 只有单一回执能独占完成摘要，权限阻止提交时请求与决定共用活动
+		if (summary) {
+			const fact = row.facts?.length === 1 && row.facts[0];
+			if (fact && fact.role === "receipt" && fact.result) fact.result.summaries ??= [{ message: summary }];
+			else (row.annotations ??= []).push({ message: summary });
 		}
 	}
 
@@ -168,5 +185,14 @@ export function sdkFacts(batch: TTrace) {
 		const target = invocations[0]!;
 		if (proposals.length === 1) connect(batch, "submittedAs", proposals[0]!, target, "toolRequests.toolCallId+actor");
 		for (const receipt of controls) connect(batch, "respondsTo", receipt, target, "permission.toolCallId+actor");
+	}
+
+	// 只按完成事件中的原始数组下标识别文件操作，空位不参与重排
+	const rows = new Map(batch.entities.map(row => [row.id, row]));
+	for (const revision of batch.revisions) {
+		const row = rows.get(revision.entity)!;
+		const index = Number(revision.evidence?.[0]?.pointer?.split("/").at(-1));
+		const edit = list(row.attributes?.fileEdits)[index];
+		fileEffect(batch, row, revision, edit?.kind ?? edit?.type, row.evidence.length - 1, "data.fileEdits");
 	}
 }

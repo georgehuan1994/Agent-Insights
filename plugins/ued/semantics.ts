@@ -1,4 +1,4 @@
-import { analyzeCommand, type ITraceBatch, type IAction, type IEntity, type IEntryPoint, type IResourceTarget, type TFact } from "@agent-insights/sdk";
+import { analyzeCommand, type ITraceBatch, type IAction, type IEntity, type IResourceTarget, type TFact } from "@agent-insights/sdk";
 import { fields, hidden, identifier } from "./payload.js";
 
 /** ACP 工具类别只描述宿主所见操作，不能证明后端已经完成 */
@@ -62,8 +62,9 @@ function action(card: IEntity): IAction {
 		targets.push(...result.command.analysis.steps.flatMap(step => step.targets));
 	}
 	if (targets.length) result.targets = targets;
-	if (visible(args.pattern)) result.pattern = visible(args.pattern);
-	if (visible(args.glob)) result.glob = visible(args.glob);
+	const pattern = visible(args.pattern), glob = visible(args.glob);
+	if (pattern) result.pattern = pattern;
+	if (glob) result.glob = glob;
 	return result;
 }
 
@@ -87,18 +88,13 @@ function observation(row: IEntity): TFact {
 }
 
 /**
- * 保留窗口、内外层会话及观察代际，跨入口只引用有明确协议依据的目标角色
+ * 根据合并后的卡片状态生成观察事实，跨入口只引用有明确协议依据的目标角色
  * @param batch 已按交互区间归并的窗口和追踪记录
- * @param entry 按外层会话过滤的入口、独立窗口或文件追踪入口
  */
-export function describeObservations(batch: Required<ITraceBatch>, entry: IEntryPoint) {
+export function describeObservations(batch: Required<ITraceBatch>) {
 	const byId = new Map(batch.entities.map(item => [item.id, item]));
 	for (const row of batch.entities) {
 		const attrs = row.attributes!;
-		const path = row.evidence[0]?.path ?? entry.id;
-		row.scope.segment = JSON.stringify([path, attrs.innerLine, attrs.phaseStart]);
-		row.scope.stream = row.actor ? JSON.stringify([row.actor, attrs.session, attrs.inner]) : entry.id;
-		if (row.phase === "live" && attrs.phaseStart && !attrs.candidate) row.scope.turn = path + "#" + attrs.phaseStart;
 
 		// 辅助记录和发言保持独立，消息分片已在原连接的同一请求区间内拼接
 		if (row.kind === "ued.history") row.auxiliary = "metadata";
@@ -114,7 +110,7 @@ export function describeObservations(batch: Required<ITraceBatch>, entry: IEntry
 			delete row.keys;
 			continue;
 		}
-		if (parent) row.keys = row.keys?.map(key => key.namespace === "claude.tool"
+		if (parent && row.keys) row.keys = row.keys.map(key => key.namespace === "claude.tool"
 			? { ...key, scope: JSON.stringify([key.scope, "dispatch", parent]) } : key);
 
 		// Codex 命令报告使用执行项 ID，可能与同一命令的函数调用 ID 完全不同

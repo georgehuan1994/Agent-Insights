@@ -1,3 +1,4 @@
+import { localSemantics } from "./semantics.js";
 import plugin from "./index.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -21,6 +22,7 @@ function replay(response: unknown[]) {
 	const log = new Replay({ root: "default", path: "demo.json", resourceVersion: "fixture" }, JSON.stringify({ requests: [{ requestId: "r", response }] }));
 	const trace: Required<ITraceBatch> = { actors: [], entities: [], references: [], relations: [], measurements: [], artifacts: [], revisions: [], diagnostics: [] };
 	conversation(trace, log);
+	localSemantics(trace, { id: "demo" });
 	checkBatch(plugin, trace);
 	const parts = trace.entities.filter(item => item.attributes?.responseIndex !== undefined);
 	assert.deepEqual(parts.map(item => item.evidence[0]?.pointer), response.map((_, i) => "/requests/0/response/" + i));
@@ -86,4 +88,10 @@ test("显式委派冲突时不覆盖原执行者，缺少归属依据的普通�
 	assert.equal(parts[4]?.actor, parts[0]?.id);
 	assert.equal(parts[5]?.actor, parts[1]?.id);
 	assert.deepEqual(parts.filter(e => e.kind === "message.assistant").map(e => e.text), [fence.value, fence.value]);
+});
+
+test("原始批次里的非法属性不能通过夹具预处理消失", () => {
+	const batch: ITraceBatch = { entities: [{ id: "invalid", type: "event", sequence: 0, kind: "message.user",
+		scope: { stream: "demo", segment: "request", history: "current" }, evidence: [], attributes: { sourceType: undefined } }] };
+	assert.throws(() => checkBatch(plugin, batch), { code: "serialization.value" });
 });

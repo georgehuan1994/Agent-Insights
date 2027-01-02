@@ -16,9 +16,12 @@ export function isTaaDemo(session: ISessionRow) {
  */
 export function taaExcerpt(rows: readonly IRow[]): Required<Omit<IScene, "entry">> | undefined {
 	// 依靠已配对的回执确认实际读取范围，避免把前史中的其他文件或工具回执当作起点
-	const reads = rows.filter(row => row.attributes?.readPath === "/workspace/Renderer/src/TAAHistory.hlsli" &&
-		row.attributes.readStartLine === 1 && row.attributes.readLineCount === 12 &&
-		row.endpoints?.some(point => point.role === "invocation" && point.action === "file.read" && point.outcome === "success"));
+	const receipts = rows.filter(row => row.attributes?.readPath === "/workspace/Renderer/src/TAAHistory.hlsli" &&
+		row.attributes.readStartLine === 1 && row.attributes.readLineCount === 12);
+	const operation = receipts[0]?.endpoints?.find(point => point.role === "receipt")?.operation;
+	if (receipts.length !== 1 || !operation) return;
+	const reads = rows.filter(row => row.endpoints?.some(point => point.operation === operation &&
+		point.role === "invocation" && point.action === "file.read" && point.outcome === "success"));
 	const read = reads[0];
 	if (reads.length !== 1 || !read?.actor || !read.scope?.turn) return;
 

@@ -59,7 +59,8 @@ test("接收方矛盾、角色别名、未确认的派发、跨级和同名代�
 test("双向消息按派发、收发双方与完整内容唯一核对，交付记录可回到原调用", () => {
 	const call = send("go", "main", { recipient: "a" });
 	const reply = send("return", "a", { recipient: "main" });
-	call.status = reply.status = "success";
+	const receipts: IEntity[] = [call, reply].map(row => ({ ...row, id: row.id + "/response",
+		kind: "tool.result", status: "success", attributes: { callEntity: row.id } }));
 	const direct: IEntity = { id: "direct", actor: "a", type: "event", kind: "context", scope: { stream: "main", segment: "main", history: "current" }, label: { raw: "协调者消息" },
 		sequence: 4, evidence: [], attributes: { sourceType: "user", origin: "coordinator" } };
 	const queued: IEntity = { ...direct, id: "queue", actor: "main", kind: "claude.attachment",
@@ -72,7 +73,7 @@ test("双向消息按派发、收发双方与完整内容唯一核对，交付�
 	} });
 	rememberPeer(reply, { input: { message: "已经核对" } });
 	rememberPeer(queued, { origin: { kind: "peer", body: "已经核对" } });
-	const relations = links([queued, call, direct, reply]);
+	const relations = links([queued, call, direct, reply, ...receipts]);
 	assert.deepEqual(relations, [["queue", "a"], ["go", "a"], ["queue", "return"], ["direct", "go"]]);
 	assert.equal(call.attributes?.deliveryEntity, direct.id);
 	assert.equal(direct.attributes?.callEntity, call.id);

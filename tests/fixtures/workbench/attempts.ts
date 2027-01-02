@@ -5,7 +5,7 @@ import { segmented } from "../plugins.js";
 export default definePlugin({
 	...segmented,
 	source: {
-		discover: segmented.source!.discover,
+		discover: segmented.source.discover,
 		/**
 		 * 在每个提交中内联先失败后成功的尝试，主请求只依据后半段的成功回执判定
 		 * @param ctx 当前读取上下文

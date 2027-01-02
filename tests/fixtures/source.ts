@@ -63,7 +63,7 @@ export function previews(row?: IEntity) {
  */
 export function checkBatch(plugin: IPlugin, batch: ITraceBatch) {
 	const stage = new TraceStage(plugin, new AbortController().signal);
-	stage.append(JSON.parse(JSON.stringify(batch)));
+	stage.append(batch);
 	stage.finish();
 }
 

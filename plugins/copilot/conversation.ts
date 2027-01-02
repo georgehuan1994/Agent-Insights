@@ -13,7 +13,7 @@ import { toolOutput } from "./local-result.js";
 import { count, list, projected, record, type IQueueChange, type TRecordData, type Replay } from "./replay.js";
 import { argumentsOf as protectToolData, visible } from "./sdk-display.js";
 
-import type { TTrace } from "./facts.js";
+import { displayFields, type TTrace } from "./facts.js";
 
 /** 区分重复标识的候选索引 */
 type TCandidates = Map<string, IEntity[]>;
@@ -113,10 +113,11 @@ function card(entity: IEntity, part: TRecordData): void {
 	const invocation = markdown(part.invocationMessage);
 	const title = command || markdown(data.description) || invocation || markdown(part.toolId);
 	if (title) entity.label = { raw: title };
-	else Object.assign(entity, localized("title", "toolCard"));
+	else Object.assign(entity, localized("label", "toolCard"));
 
 	// 只保留卡片明确报告的时点，结束时间倒退时仍可定位开始时间
-	entity.start = timestamp(part.startedAt);
+	const start = timestamp(part.startedAt);
+	if (start !== undefined) entity.start = start;
 	const end = timestamp(part.completedAt);
 	if (end !== undefined && (entity.start === undefined || end >= entity.start)) entity.end = end;
 
@@ -151,7 +152,6 @@ function card(entity: IEntity, part: TRecordData): void {
 		...(output != null ? localized("outputSource", "workbenchCard") : {}),
 		truncated: data.terminalCommandOutput?.truncated, agentName: visible(data.agentName), model: visible(data.modelId ?? data.modelName),
 	});
-	entity.annotations = describeTool(attrs, false, entity.label && "raw" in entity.label ? entity.label.raw : "")?.map(message => ({ message }));
 }
 
 /**
@@ -228,7 +228,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 		const attrs: TRecordData = { requestId: request.requestId, responseIndex: position, responseKind: category,
 			sourceType: category, subAgentInvocationId: part.subAgentInvocationId };
 		const entity: IEntity = { scope: turn.scope,
-			id, type: "observation", kind: "copilot." + category, label: { raw: String(category) }, actor: turn.actor,
+			id, type: "observation", kind: "copilot." + category, label: { raw: String(category) }, ...(turn.actor && { actor: turn.actor }),
 			sequence: trace.entities.length, evidence: [],
 			attributes: attrs,
 		};
@@ -278,11 +278,12 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				Object.assign(attrs, localized("displayName", "thinkingFragment"));
 				Object.assign(attrs, localized("explanation", "onlyTheFragmentPositionIsRetained"));
 				if (category !== "redacted_thinking") {
-					entity.text = visible(part.value) ?? visible(part.thinking) ?? visible(part.text) ?? visible(part.content);
+					const thought = visible(part.value) ?? visible(part.thinking) ?? visible(part.text) ?? visible(part.content);
+				if (thought !== undefined) entity.text = thought;
 				}
 				break;
 			case "undoStop":
-				Object.assign(entity, localized("title", "undoBoundary"));
+				Object.assign(entity, localized("label", "undoBoundary"));
 				attrs.undoStopId = part.id;
 				attrs.track = "file";
 				Object.assign(attrs, localized("explanation", "linksEditCheckpointsInTheSame"));
@@ -322,7 +323,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				break;
 			}
 			case "questionCarousel": {
-				Object.assign(entity, localized("title", "question"));
+				Object.assign(entity, localized("label", "question"));
 				attrs.track = "event";
 				Object.assign(attrs, localized("explanation", "questionIdsAndAnswerCountsAre"));
 				// 分别展示原问题、候选项和实际答复，不把默认值当作已选值
@@ -347,7 +348,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 				// 继续执行的确认卡只报告请求的轮次上限，不能由按钮或使用标记推断实际选择
 				const limit = part.data?.copilotRequestedRoundLimit;
 				const roundLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
-				Object.assign(entity, localized("title", roundLimit !== undefined ? "requestContinuation" : "confirmAction"));
+				Object.assign(entity, localized("label", roundLimit !== undefined ? "requestContinuation" : "confirmAction"));
 				attrs.track = "event";
 				Object.assign(attrs, localized("explanation", "savedConfirmationPromptTheUsedFlag"));
 				attrs.buttons = protectToolData(part.buttons);
@@ -374,6 +375,7 @@ function response(trace: TTrace, log: Replay, request: TRecordData, row: number,
 		const reference = category === "inlineReference" || category === "codeblockUri";
 		entity.evidence = log.evidence(keys, reference ? projected(attrs) : raw);
 		if (attrs.masked) entity.evidence[0]!.masked = true;
+		displayFields(attrs);
 		trace.entities.push(entity);
 		parts.push(entity);
 	}
@@ -480,9 +482,9 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		const attrs = { roundId: round.id, model, output: markdown(round.response), roundTimestamp,
 			sourceType: "toolCallRounds", ...localized("explanation", "modelResponsesAndToolProposalsIn"),
 			preview: [model, toolCount === undefined ? undefined : toolCount + " 项工具提议"].filter(Boolean).join(" · ") };
-		const entity: IEntity = { scope: turn.scope, id, type: "span", kind: "model", actor: turn.actor,
+		const entity: IEntity = { scope: turn.scope, id, type: "span", kind: "model", ...(turn.actor && { actor: turn.actor }),
 			label: { message: { key: "numberedModelTurn", args: { index: position + 1 } } },
-			start: roundTimestamp, sequence: trace.entities.length, attributes: attrs, evidence: log.evidence(ref, projected(attrs)) };
+			...(roundTimestamp !== undefined && { start: roundTimestamp }), sequence: trace.entities.length, attributes: displayFields(attrs), evidence: log.evidence(ref, projected(attrs)) };
 		if (toolCount !== undefined) localizePreview(entity, model, phrase("toolProposalCount", { count: toolCount }));
 		trace.entities.push(entity);
 		index(rounds, round.id, entity);
@@ -509,8 +511,8 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 			const previewMessages = describeTool(info, true);
 			const name = markdown(call.name);
 			const proposal: IEntity = { scope: turn.scope, id: id + "/call/" + i + "/" + fingerprint([full, call.name]), type: "event",
-				kind: "copilot.toolCall", ...(name === undefined ? localized("title", "modelToolCall") : { label: { raw: name } }),
-				attributes: info, actor: turn.actor, annotations: previewMessages?.map(message => ({ message })),
+				kind: "copilot.toolCall", ...(name === undefined ? localized("label", "modelToolCall") : { label: { raw: name } }),
+				attributes: displayFields(info), ...(turn.actor && { actor: turn.actor }), ...(previewMessages && { annotations: previewMessages.map(message => ({ message })) }),
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
 			if (paired) {
 				localImages(images, log, proposal.id, [...root, "toolCallResults", full], record(result), "result");
@@ -531,13 +533,13 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		localImages(images, log, id, [...root, "toolCallResults", full], record(result), "result");
 		const output = toolOutput(result);
 		const isError = record(result).isError;
-		trace.entities.push({ scope: turn.scope, id, kind: "copilot.modelResult", type: "event", ...localized("title", "toolResult"), actor: turn.actor,
-			attributes: { toolCallId: full, output, sourceType: "toolCallResults", modelError: typeof isError === "boolean" ? isError : undefined },
+		trace.entities.push({ scope: turn.scope, id, kind: "copilot.modelResult", type: "event", ...localized("label", "toolResult"), ...(turn.actor && { actor: turn.actor }),
+			attributes: displayFields({ toolCallId: full, output, sourceType: "toolCallResults", modelError: typeof isError === "boolean" ? isError : undefined }),
 			sequence: trace.entities.length, evidence: log.evidence([...root, "toolCallResults", full], { output }) });
 		trace.relations.push({ from: { type: "entity", id: turn.id }, to: { type: "entity", id },
 			kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
 		const candidates = issued.get(full.replace(/__vscode-\d+$/, ""))?.filter(item => item.attributes?.toolCallId === full);
-		trace.diagnostics.push({ evidence: [], entity: id, candidates: candidates?.map(item => item.id), ...localized("message", "noUniqueMatchingStartEvent") });
+		trace.diagnostics.push({ evidence: [], entity: id, ...(candidates && { candidates: candidates.map(item => item.id) }), ...localized("message", "noUniqueMatchingStartEvent") });
 	}
 
 	// 旧版单数记录可能与数组中的同一份摘要并存，数组内同轮多次摘要仍需分别保留
@@ -581,8 +583,9 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 		const brief = !duplicate && !origin && summaryCount === undefined && !status ? text : undefined;
 		if (brief) attrs.preview = brief;
 		const result = status ?? (outcome === "cancelled" || outcome === "canceled" ? "cancelled" : undefined);
-		const entity: IEntity = { scope: turn.scope, id, ...localized("title", "contextSummary"), type: "event", kind: "compaction", actor: turn.actor, attributes: attrs,
-			sequence: trace.entities.length, duration, status: result, text, evidence: log.evidence(ref, { ...fields, durationMs: duration, text }) };
+		const entity: IEntity = { scope: turn.scope, id, ...localized("label", "contextSummary"), type: "event", kind: "compaction", ...(turn.actor && { actor: turn.actor }), attributes: displayFields(attrs),
+			sequence: trace.entities.length, ...(duration !== undefined && { duration }), ...(result && { status: result }),
+			...(text !== undefined && { text }), evidence: log.evidence(ref, { ...fields, durationMs: duration, text }) };
 		localizePreview(entity, brief, duplicate && phrase("possibleDuplicate"), origin && phrase(origin),
 			summaryCount !== undefined ? phrase("summaryRounds", { count: summaryCount }) : undefined, status && phrase(status),
 			!text && !duplicate && !origin && summaryCount === undefined && !status ? phrase("summaryLocationOnly") : undefined);
@@ -622,9 +625,9 @@ function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, tu
 	const context = record(request.contextUsage);
 	const current = count(context.currentTokens);
 	if (current !== undefined) {
-		Object.assign(turn.attributes!, { contextQuality: "measured", contextLimit: count(context.tokenLimit) || undefined });
+		Object.assign(turn.attributes!, displayFields({ contextQuality: "measured", contextLimit: count(context.tokenLimit) || undefined }));
 		trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, metric: "context.tokens", mode: "gauge", scope: turn.actor!, subject: turn.id, unit: "token",
-			value: current, at, evidence: log.evidence(["requests", row, "contextUsage"], { currentTokens: current, tokenLimit: count(context.tokenLimit) }) });
+			value: current, ...(at && { at }), evidence: log.evidence(["requests", row, "contextUsage"], { currentTokens: current, tokenLimit: count(context.tokenLimit) }) });
 	}
 	const metrics = [
 		["promptTokens", "tokens.input", "inputTokens"],
@@ -638,7 +641,7 @@ function usage(trace: TTrace, log: Replay, request: TRecordData, row: number, tu
 		const value = complete ? totals.reduce((sum, item) => sum + item[aggregate], 0) : count(request[field]);
 		if (value === undefined) continue;
 		const source = complete ? "modelTotals" : field;
-		trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, metric, subject: turn.id, value, unit: "token", at: completeRequest && complete ? at : undefined,
+		trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, metric, subject: turn.id, value, unit: "token", ...(completeRequest && complete && at && { at }),
 			mode: complete || field === "completionTokens" ? "cumulative" : "gauge", scope: turn.id,
 			evidence: log.evidence(["requests", row, source], request[source]) });
 	}
@@ -662,10 +665,10 @@ function observation(change: IQueueChange, turn?: IEntity): IEntity {
 	const data = { previousValue, currentValue, requestId: turn?.attributes?.requestId, delivery: change.delivery };
 	const event: IEntity = { scope: turn?.scope ?? { stream: "copilot", segment: ref.path, history: "current" },
 		id: (turn ? turn.id + "/" : "") + sourceType + "/" + ref.line,
-		kind: "copilot." + sourceType, ...localized("title", title), type: "observation", actor: turn?.actor,
+		kind: "copilot." + sourceType, ...localized("label", title), type: "observation", ...(turn?.actor && { actor: turn.actor }),
 		// 合并前暂存所属请求和输入消息之后的最早插入位置，避免请求被整体重写后状态先于请求
 		sequence: turn ? turn.sequence + 2 : 0,
-		attributes: { ...data, ...(displayName ? localized("displayName", displayName) : {}), sourceType, track: "event", ...localized("explanation", explanation), preview },
+		attributes: displayFields({ ...data, ...(displayName ? localized("displayName", displayName) : {}), sourceType, track: "event", ...localized("explanation", explanation), preview }),
 		evidence: [{ ...ref, projected: true, raw: JSON.stringify(data) }],
 	};
 	if (turn) localizePreview(event, undefined, phrase("statusChange", {
@@ -777,10 +780,11 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 		const input = markdown(request.message) ?? visible(list(request.message?.parts).map(markdown).join("")) ?? "";
 
 		// 超长输入只在消息中发布，避免在宿主遮盖前将凭据截成未受保护的标题片段
+		const start = timestamp(request.timestamp), end = timestamp(modelState?.completedAt), duration = count(request.elapsedMs);
 		const turn: IEntity = { scope: { stream: actor, segment: log.file.path, turn: id, history: "current" }, id, type: "span", kind: "turn", actor,
 			label: input && input.length <= 100 ? { raw: input } : { message: { key: "numberedRequest", args: { index: row + 1 } } },
-			start: timestamp(request.timestamp), end: timestamp(modelState?.completedAt), duration: count(request.elapsedMs),
-			sequence: trace.entities.length, status: statuses[modelState?.value as number] ?? "unknown", attributes: attrs,
+			...(start !== undefined && { start }), ...(end !== undefined && { end }), ...(duration !== undefined && { duration }),
+			sequence: trace.entities.length, status: statuses[modelState?.value as number] ?? "unknown", attributes: displayFields(attrs),
 			evidence: log.evidence(root, projected(attrs)) };
 		localizePreview(turn, [modelId, modeInfo?.kind].filter(Boolean).join(" · "), isSystemInitiated ? phrase("systemInitiated") : undefined, status && phrase(status));
 		trace.entities.push(turn);
@@ -788,9 +792,9 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 		// 系统发起的请求独立标注，避免统计为用户提问
 		const user = id + "/user";
 		trace.entities.push({ scope: turn.scope, id: user, type: "event", kind: isSystemInitiated ? "message.system" : "message.user",
-			...localized("title", isSystemInitiated ? "systemInitiated" : "user"), text: input, start: turn.start, sequence: trace.entities.length,
-			attributes: { requestId, sourceType: "message", isSystemInitiated,
-				...localized("explanation", isSystemInitiated ? "theWorkbenchInitiatedThisRequestIt" : "userMessageSubmittedWithThisRequest") },
+			...localized("label", isSystemInitiated ? "systemInitiated" : "user"), ...(input !== undefined && { text: input }), ...(start !== undefined && { start }), sequence: trace.entities.length,
+			attributes: displayFields({ requestId, sourceType: "message", isSystemInitiated,
+				...localized("explanation", isSystemInitiated ? "theWorkbenchInitiatedThisRequestIt" : "userMessageSubmittedWithThisRequest") }),
 			evidence: log.evidence([...root, "message"], request.message) });
 		trace.relations.push({ from: { type: "entity", id }, to: { type: "entity", id: user },
 			kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
@@ -816,7 +820,7 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 					localImages(images, log, user, [...root, ...keys, i], record(item), "attachment");
 				}
 				const data = contextFields(record(item), field === "variables");
-				const entity: IEntity = { scope: turn.scope, id: child, type: "event", kind: "context", label: { raw: data.name ?? data.displayName }, attributes: data,
+				const entity: IEntity = { scope: turn.scope, id: child, type: "event", kind: "context", label: { raw: data.name ?? data.displayName }, attributes: displayFields(data),
 					sequence: trace.entities.length, evidence: log.evidence([...root, ...keys, i], projected(data)) };
 				if ("availabilityKey" in data && data.availabilityKey) localizePreview(entity, data.previewOriginal, phrase(data.availabilityKey));
 				trace.entities.push(entity);
@@ -831,7 +835,7 @@ export function conversation(trace: TTrace, log: Replay, image?: IPluginContext[
 		const prompt = last?.kind === "copilot.confirmation" && last.attributes?.requestedRoundLimit ? last : undefined;
 		const hidden = privateImage(request) || privateImage(record(request.result)) || privateImage(metadata);
 		const issued = models(trace, log, metadata, row, turn, rounds, hidden, hidden ? undefined : images);
-		requests.set(row, { turn, cards, issued, prompt });
+		requests.set(row, { turn, cards, issued, ...(prompt && { prompt }) });
 		usage(trace, log, request, row, turn);
 	}
 

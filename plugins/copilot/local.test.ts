@@ -66,7 +66,7 @@ test("工作台图片跟随最后一次字段写入，卡片与模型回执只�
 	const seen: [string, number | undefined, string | undefined][] = [];
 	ctx.image = (id, ref, value) => seen.push([id, ref.line, value]);
 	const kinds = new Map<string, string>();
-	for await (const batch of plugin.source!.open(ctx, sessions[0]!.entries[0]!)) {
+	for await (const batch of plugin.source.open(ctx, sessions[0]!.entries[0]!)) {
 		for (const item of batch.entities ?? []) kinds.set(item.id, item.kind);
 		assert.doesNotMatch(JSON.stringify(batch), /iVBORw0K|private\.png|stale/);
 	}
@@ -97,7 +97,7 @@ test("单文件工作台快照只登记本机附件的原始路径，排除远�
 	const ctx = sourceContext(t, plugin, root);
 	const seen: unknown[] = [];
 	ctx.image = (_, ref, value, source) => seen.push([ref.line, value, source]);
-	for await (const batch of plugin.source!.open(ctx, sessions[0]!.entries[0]!)) {
+	for await (const batch of plugin.source.open(ctx, sessions[0]!.entries[0]!)) {
 		assert.doesNotMatch(JSON.stringify(batch), /first\.png|second\.png|private\.png|remote\.png|iVBORw0K/);
 	}
 	assert.deepEqual(seen, [
@@ -163,7 +163,7 @@ test("索引损坏时从操作日志补标题，截断预览不能当成空对�
 	// 用户选择后文件被替换时，不得把原编辑记录接到新会话上
 	writeFileSync(path, lines([{ kind: 0, v: { ...initial.v, sessionId: "other", requests: [request] } }]));
 	writeFileSync(join(edit, "state.json"), JSON.stringify({ version: 2, recentSnapshot: { entries: [{ resource: "demo.txt" }] } }));
-	for await (const batch of plugin.source!.open(sourceContext(t, plugin, root), sessions[0]!.entries[0]!)) {
+	for await (const batch of plugin.source.open(sourceContext(t, plugin, root), sessions[0]!.entries[0]!)) {
 		assert.equal(batch.entities?.length, 0);
 		assert.equal(batch.artifacts?.length, 0);
 		assert.equal(batch.diagnostics?.[0]?.severity, "error");

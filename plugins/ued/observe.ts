@@ -1,7 +1,7 @@
 import { localized } from "./translations.js";
 import type { IEntity, IEvidenceRef, IPluginContext, ITraceBatch } from "@agent-insights/sdk";
 import { patch } from "./changes.js";
-import { fields, identifier, type TFields } from "./payload.js";
+import { attributes, fields, identifier, type TFields } from "./payload.js";
 import { parseProtocol, type TFrame, type TFrameImages } from "./protocol.js";
 
 /** 包含可检查协议正文的帧 */
@@ -24,7 +24,7 @@ function evidence(file: IEvidenceRef, frame: TFrame): IEvidenceRef {
  * 根据明确区间区分历史重放、恢复和实时交互
  * @param frame 有效协议帧
  */
-function phase(frame: TMessage): IEntity["phase"] {
+function phase(frame: TMessage): NonNullable<IEntity["phase"]> {
 	switch (frame.phase) {
 		case "load": return "replay";
 		case "resume": return "restore";
@@ -38,7 +38,7 @@ function phase(frame: TMessage): IEntity["phase"] {
  * @param status 工具状态
  * @param reply 反向应答
  */
-function outcome(status: unknown, reply?: TFrame): IEntity["status"] {
+function outcome(status: unknown, reply?: TFrame): NonNullable<IEntity["status"]> {
 	if (reply?.type === "Response") {
 		if (reply.kind === "error") return "failed";
 		const selected = fields(reply.data.outcome);
@@ -74,23 +74,23 @@ function updateTool(entity: IEntity, update: TFields): void {
 	const title = update.title ?? meta.toolName ?? update.name;
 	if (typeof title === "string") entity.label = { raw: title };
 	if (update.status) entity.status = outcome(update.status);
-	attrs.status = update.status ?? attrs.status;
-	attrs.input = update.rawInput ?? attrs.input;
-	attrs.output = update.rawOutput ?? meta.toolResponse ?? text(update.content) ?? attrs.output;
-	attrs.toolName = meta.toolName ?? update.name ?? attrs.toolName;
-	attrs.toolKind = update.kind ?? attrs.toolKind;
-	attrs.toolTitle = update.title ?? attrs.toolTitle;
+	// 更新只覆盖本帧明确提供的值，缺失字段沿用之前的卡片内容
+	Object.assign(attrs, attributes({
+		status: update.status ?? undefined, input: update.rawInput ?? undefined,
+		output: update.rawOutput ?? meta.toolResponse ?? text(update.content),
+		toolName: meta.toolName ?? update.name ?? undefined, toolKind: update.kind ?? undefined,
+		toolTitle: update.title ?? undefined, command: fields(update.rawInput).command ?? undefined,
+		path: fields(meta.toolResponse).filePath ?? fields(update.rawInput).file_path ?? undefined,
+	}));
 	if (Array.isArray(update.locations)) attrs.locations = update.locations.map(location => {
 		const { path, line } = fields(location);
-		return { path, line };
+		return attributes({ path, line });
 	});
 
 	// 子工具借助父派发标识区分执行流，先后声明冲突时不能按最后一条覆盖
 	const parent = identifier(meta.parentToolUseId);
 	if (parent && attrs.parentToolUseId && attrs.parentToolUseId !== parent) attrs.parentConflict = true;
 	if (parent) attrs.parentToolUseId = parent;
-	attrs.command = fields(update.rawInput).command ?? attrs.command;
-	attrs.path = fields(meta.toolResponse).filePath ?? fields(update.rawInput).file_path ?? attrs.path;
 }
 
 /**
@@ -114,8 +114,10 @@ function report(trace: Required<ITraceBatch>, entity: IEntity, update: TFields, 
 		const before = meta ? item.originalFile : item.oldText;
 		const after = meta ? item.content : item.newText;
 		const id = entity.id + "/report/" + ref.line + "/" + i;
-		trace.revisions.push({ kind: "change", id, entity: entity.id, artifact, patch: patch(item.structuredPatch), evidence: [ref],
-			before: typeof before === "string" ? before : undefined, after: typeof after === "string" ? after : undefined });
+		const diff = patch(item.structuredPatch);
+		trace.revisions.push({ kind: "change", id, entity: entity.id, artifact, evidence: [ref],
+			...(diff !== undefined && { patch: diff }), ...(typeof before === "string" && { before }),
+			...(typeof after === "string" && { after }) });
 	}
 }
 
@@ -199,15 +201,22 @@ export function observe(trace: Required<ITraceBatch>, file: IEvidenceRef, raw: s
 		}
 
 		// 每个观察以首帧为锚点，保留外层身份和原生身份，关联键只绑定有明确值的对象
-		const entity: IEntity = { scope: { stream: actor, segment: path, history: "current" },
+		const duration = reply && reply.type !== "Gap" ? reply.duration : frame.duration;
+		const content = event === "session/prompt" ? text(frame.data.prompt) : chunk;
+		const entity: IEntity = {
+			scope: {
+				stream: JSON.stringify([actor, frame.session, frame.inner]),
+				segment: JSON.stringify([path, frame.innerLine, frame.phaseStart]), history: "current",
+				...(frame.phase === "prompt" && frame.phaseStart && !frame.phaseCandidate && { turn: idAt(frame.phaseStart) }),
+			},
 			id, type: "observation", actor, phase: phase(frame), kind, label: { raw: event }, sequence: trace.entities.length,
-			start: frame.time === undefined ? undefined : day + frame.time, clock: "ued:" + path,
-			duration: reply && reply.type !== "Gap" ? reply.duration : frame.duration, status: outcome(update.status, reply),
-			text: event === "session/prompt" ? text(frame.data.prompt) : chunk,
-			attributes: { method: frame.method, session: frame.session, inner: frame.inner, toolCallId: frame.tool, messageId,
+			clock: "ued:" + path, ...(frame.time !== undefined && { start: day + frame.time }),
+			...(duration !== undefined && { duration }), status: outcome(update.status, reply),
+			...(content !== undefined && { text: content }),
+			attributes: attributes({ method: frame.method, session: frame.session, inner: frame.inner, toolCallId: frame.tool, messageId,
 				phaseStart: frame.phaseStart, innerLine: frame.innerLine,
 				channel: frame.channel, direction: frame.direction, input: permission ? frame.data.toolCall : undefined,
-				output: reply?.data, options: frame.data.options, used: update.used, size: update.size, candidate: frame.phaseCandidate },
+				output: reply?.data, options: frame.data.options, used: update.used, size: update.size, candidate: frame.phaseCandidate }),
 			evidence: reply ? [ref, evidence(file, reply)] : [ref],
 		};
 		trace.entities.push(entity);

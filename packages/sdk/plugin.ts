@@ -34,8 +34,8 @@ export interface ISourceProvider {
 	open(ctx: IPluginContext, entry: IEntryPoint): AsyncIterable<ITraceBatch>;
 }
 
-/** 插件声明及实现，至少提供一种来源或分析能力 */
-export interface IPlugin {
+/** 插件的清单、贡献项与可选能力 */
+interface IDeclaration {
 	/** 插件唯一标识 */
 	id: string;
 
@@ -77,11 +77,16 @@ export interface IPlugin {
 	diagnostic?: boolean;
 }
 
+/** 至少提供一个可读取的来源或一个独立分析器，也可同时提供两者 */
+type TPlugin = IDeclaration & (Required<Pick<IDeclaration, "source">> | Required<Pick<IDeclaration, "analyze">>);
+
+export type { TPlugin as IPlugin };
+
 /**
  * 声明符合插件契约的数据源或独立分析器
  * @param plugin 插件清单与实现
  */
-export function definePlugin(plugin: IPlugin): IPlugin {
+export function definePlugin<T extends TPlugin>(plugin: T & Record<Exclude<keyof T, keyof TPlugin>, never>): T & IDeclaration {
 	validatePlugin(plugin);
 	return plugin;
 }

@@ -1,7 +1,7 @@
 import { localized } from "./translations.js";
 import { createHash } from "node:crypto";
 import { redactSecrets, type IEntity, type IPluginContext, type IResource, type ITraceBatch } from "@agent-insights/sdk";
-import { fields, identifier, protectLine, type TFields } from "./payload.js";
+import { attributes, checkRead, fields, identifier, protectLine, type TFields } from "./payload.js";
 
 /**
  * 计算 UED 会话或文件索引使用的前 128 位摘要
@@ -37,8 +37,8 @@ export async function indexes(ctx: IPluginContext): Promise<Map<string, IResourc
 				declared.set(key, session);
 				if (!paths.has(key)) paths.set(key, file);
 			}
-		} catch {
-			ctx.signal.throwIfAborted();
+		} catch (error) {
+			checkRead(ctx.signal, error);
 		}
 	}
 
@@ -48,8 +48,8 @@ export async function indexes(ctx: IPluginContext): Promise<Map<string, IResourc
 			const session = declared.get(key) ?? identifier((await ctx.json(file.key))?.data?.sessionId);
 			if (!session || !key.endsWith("/" + digest(session))) continue;
 			bySession.set(session, [...bySession.get(session) ?? [], file]);
-		} catch {
-			ctx.signal.throwIfAborted();
+		} catch (error) {
+			checkRead(ctx.signal, error);
 		}
 	}
 	return bySession;
@@ -78,8 +78,9 @@ export function patch(hunks: unknown): string | undefined {
  * @param ctx 资源服务
  * @param path 索引路径
  * @param session 外层会话 ID
+ * @param stream 当前历史或文件入口 ID
  */
-export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext, path: string, session: string): Promise<void> {
+export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext, path: string, session: string, stream: string): Promise<void> {
 	if (path.endsWith("/manifest.json")) {
 		// 打开时重新读取清单，证据只对本次读取的版本有效
 		await ctx.json(path);
@@ -108,12 +109,12 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 		const { origin, batchCount, baselineSource, created, ignored } = file;
 		const baseline = sharded ? file.baseline === "text" || file.baseline === "null" ? file.baseline : undefined
 			: typeof file.baseline === "string" ? "text" : file.baseline === null ? "null" : undefined;
-		const attrs = { path: redactSecrets(file.path), origin, batchCount, baselineSource, baseline, created, ignored };
+		const attrs = { path: redactSecrets(file.path), ...attributes({ origin, batchCount, baselineSource, baseline, created, ignored }) };
 
 		// 旧版索引直接保存基线正文，只在文件证据中保留一次，避免复制到每个变更批次
 		const baselineText = !sharded && typeof file.baseline === "string" ? file.baseline : undefined;
 		const ref = { ...ctx.evidence(path), pointer: "/data/files/" + index, projected: true, ...protectLine(JSON.stringify({ ...attrs, baselineText })) };
-		const entity: IEntity = { scope: { stream: session, segment: path, history: "current" }, id, type: "observation", kind: "file", label: { raw: attrs.path }, sequence: trace.entities.length,
+		const entity: IEntity = { scope: { stream, segment: JSON.stringify([path, null, null]), history: "current" }, id, type: "observation", kind: "file", label: { raw: attrs.path }, sequence: trace.entities.length,
 			attributes: attrs, evidence: [ref] };
 		trace.entities.push(entity);
 		trace.artifacts.push({ id, path: attrs.path });
@@ -132,8 +133,8 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 					throw new Error("分片已更换");
 				}
 				batches = shard.batches;
-			} catch {
-				ctx.signal.throwIfAborted();
+			} catch (error) {
+				checkRead(ctx.signal, error);
 				trace.diagnostics.push({ evidence: [], entity: id, ...localized("message", "missingOrMismatchedFileChangeShard") });
 				continue;
 			}
@@ -148,18 +149,18 @@ export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext,
 			const diff = original === undefined ? undefined : redactSecrets(original);
 			const evidence = [{ ...ctx.evidence(source), pointer: (sharded ? "/data" : ref.pointer) + "/batches/" + batchIndex,
 				projected: true, raw: JSON.stringify({ toolCallId: tool, patch: diff }), masked: original !== diff }];
-			const item: IEntity = { scope: { stream: session, segment: path, history: "current" }, id: child, type: "observation", kind: "file", label: { raw: attrs.path + " · " + (batchIndex + 1) },
-				sequence: trace.entities.length, attributes: { ...attrs, toolCallId: tool }, evidence };
+			const item: IEntity = { scope: { stream, segment: JSON.stringify([source, null, null]), history: "current" }, id: child, type: "observation", kind: "file", label: { raw: attrs.path + " · " + (batchIndex + 1) },
+				sequence: trace.entities.length, attributes: { ...attrs, ...(tool && { toolCallId: tool }) }, evidence };
 			trace.entities.push(item);
 			trace.relations.push({ from: { type: "entity", id }, to: { type: "entity", id: child },
 				kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
-			trace.revisions.push({ kind: "change", id: child, entity: child, artifact: id, patch: diff, evidence });
+			trace.revisions.push({ kind: "change", id: child, entity: child, artifact: id, ...(diff !== undefined && { patch: diff }), evidence });
 
 			// 监听到的变更不推定为智能体写入，多个匹配也不任取一个
 			if (!tool || origin !== "agent") continue;
 			const candidates = tools.get(tool) ?? [];
 			if (candidates.length === 1) {
-				item.keys = candidates[0]!.keys;
+				if (candidates[0]!.keys) item.keys = candidates[0]!.keys;
 				trace.relations.push({ from: { type: "entity", id: candidates[0]!.id }, to: { type: "entity", id: child },
 					kind: "plugin.ued.record.writes", confidence: "confirmed", basis: "source.record", evidence: [] });
 			} else if (candidates.length) {

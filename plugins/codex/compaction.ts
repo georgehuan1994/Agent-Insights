@@ -80,9 +80,11 @@ export function checkpoint(entity: IEntity, payload: any): IRetained[] | undefin
 		const { body, human } = messageParts({ ...item, internal_chat_message_metadata_passthrough: passthrough }, item.role);
 		if (!body.trim() || body.trim() === raw?.trim()) continue;
 		const text = redactSecrets(body);
-		candidates.push({ role: item.role, key: string(item.id), text, human, masked: text.includes(redactionMarker) || undefined,
-			fingerprint: body === text ? undefined : createHash("sha256").update(body).digest("hex"),
-			partial: !!item.truncated || blocks.some(block => block?.truncated) || /…\d+ tokens truncated…/.test(text) || undefined });
+		const key = string(item.id);
+		const partial = !!item.truncated || blocks.some(block => block?.truncated) || /…\d+ tokens truncated…/.test(text);
+		candidates.push({ role: item.role, ...(key && { key }), text, human, ...(text.includes(redactionMarker) && { masked: true }),
+			...(body !== text && { fingerprint: createHash("sha256").update(body).digest("hex") }),
+			...(partial && { partial }) });
 	}
 	return candidates.length || !history.length ? candidates : undefined;
 }
@@ -121,8 +123,8 @@ function linkMessages(trace: Required<ITraceBatch>, retained: Map<IEntity, IReta
 				trace.relations.push({ from: { type: "entity", id: row.id }, to: { type: "entity", id: target.id },
 					kind: "plugin.codex.record.retains", confidence: "confirmed", basis: "source.record", evidence: [] });
 			}
-			confirmed.push({ role: item.role, entity: target?.id, partial: item.partial, masked: item.masked,
-				text: !target || item.partial || item.masked ? item.text : undefined });
+			confirmed.push({ role: item.role, ...(target && { entity: target.id }), ...(item.partial && { partial: true }),
+				...(item.masked && { masked: true }), ...((!target || item.partial || item.masked) && { text: item.text }) });
 		}
 		row.attributes!.retainedUnresolved = items.length - confirmed.length;
 		if (confirmed.length || !items.length) Object.assign(row.attributes!, { retainedMessages: confirmed, retainedCount: confirmed.length });
@@ -158,18 +160,20 @@ function merge(trace: Required<ITraceBatch>, group: IGroup) {
 	} else if (done && !checkpoint) {
 		fields.compactionStage = "completed";
 	}
-	owner.duration ??= done?.duration;
+	if (done?.duration !== undefined) owner.duration ??= done.duration;
 	if (owner.start === undefined && owner.duration !== undefined && checkpoint) fields.compactionStage = "duration";
 	if (done?.status) owner.status = done.status;
-	fields.trigger ??= begun?.attributes?.trigger ?? done?.attributes?.trigger;
-	fields.itemId ??= begun?.attributes?.itemId ?? done?.attributes?.itemId;
-	if (rows.length > 1) Object.assign(owner, localized("title", "contextCompaction"));
+	for (const key of ["trigger", "itemId"]) {
+		const value = begun?.attributes?.[key] ?? done?.attributes?.[key];
+		if (value !== undefined) fields[key] ??= value;
+	}
+	if (rows.length > 1) Object.assign(owner, localized("label", "contextCompaction"));
 
 	// 原始记录仍可按原 ID 和证据打开，只有主活动进入压缩轨道
 	for (const row of rows) {
 		if (row === owner) continue;
 		row.kind = "codex.compactionNotice";
-		row.status = undefined;
+		delete row.status;
 		row.attributes!.compactionEntity = owner.id;
 		owner.evidence.push(...row.evidence);
 		trace.relations.push({ from: { type: "entity", id: owner.id }, to: { type: "entity", id: row.id },
@@ -221,8 +225,8 @@ export function resolveCompactions(trace: Required<ITraceBatch>, retained: Map<I
 			latest.set(stream, row);
 			const boundary = previous?.rows.find(entry => entry.attributes?.compactionStage === "checkpoint");
 			if (boundary && previous?.turn === attrs.turnId && attrs.contextQuality === "estimated" && boundary.attributes!.contextAfter === undefined) {
-				Object.assign(boundary.attributes!, { contextAfter: last.total_tokens, contextAfterQuality: attrs.contextQuality,
-					contextLimit: attrs.contextLimit ?? boundary.attributes!.contextLimit });
+				Object.assign(boundary.attributes!, { contextAfter: last.total_tokens, contextAfterQuality: attrs.contextQuality });
+				if (attrs.contextLimit !== undefined) boundary.attributes!.contextLimit = attrs.contextLimit;
 				boundary.evidence.push(...row.evidence);
 			} else pending.delete(stream);
 			continue;
@@ -249,7 +253,7 @@ export function resolveCompactions(trace: Required<ITraceBatch>, retained: Map<I
 		if (duplicate && group && (duplicate.start !== row.start || duplicate.status !== row.status)) {
 			// 相同条目标识却给出多个时刻时保留独立记录，之后不能任取一条组成区间
 			group.conflict = true;
-			group = { rows: [], turn, conflict: true };
+			group = { rows: [], ...(turn !== undefined && { turn }), conflict: true };
 		}
 
 		// 无共同原生键的旧格式只接受完整写入序列，已打开的开始通知必须唯一且与完成属于同一条目
@@ -265,7 +269,7 @@ export function resolveCompactions(trace: Required<ITraceBatch>, retained: Map<I
 				if (boundary.attributes?.responseId) byResponse.set(JSON.stringify([stream, turn, boundary.attributes.responseId]), group);
 			} else if (!group && !active.size && boundary.attributes?.contextAfterQuality === "estimated") group = previous;
 		}
-		group ??= { rows: [], turn };
+		group ??= { rows: [], ...(turn !== undefined && { turn }) };
 		group.rows.push(row);
 		groups.add(group);
 		if (phase === "started") {
@@ -281,8 +285,8 @@ export function resolveCompactions(trace: Required<ITraceBatch>, retained: Map<I
 		const prior = latest.get(stream);
 		if (prior && prior.attributes?.turnId === turn) {
 			const last = prior.attributes?.last as Record<string, unknown>;
-			Object.assign(attrs, { contextBefore: last.total_tokens, contextBeforeQuality: prior.attributes?.contextQuality,
-				contextLimit: prior.attributes?.contextLimit ?? attrs.contextLimit });
+			Object.assign(attrs, { contextBefore: last.total_tokens, contextBeforeQuality: prior.attributes?.contextQuality });
+			if (prior.attributes?.contextLimit !== undefined) attrs.contextLimit = prior.attributes.contextLimit;
 			row.evidence.push(...prior.evidence);
 			latest.delete(stream);
 		}

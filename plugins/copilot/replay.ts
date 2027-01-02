@@ -152,7 +152,7 @@ export class Replay {
 				} else this.apply(op, ref);
 			} catch {
 				this.issue = { code: "invalidOperationOnThisLineOnly",
-					message: phrase("invalidOperationOnThisLineOnly", { line }), evidence: [{ ...file, line, offset: ref.offset }] };
+					message: phrase("invalidOperationOnThisLineOnly", { line }), evidence: [{ ...file, line, ...(ref.offset !== undefined && { offset: ref.offset }) }] };
 				break;
 			}
 		}
@@ -350,7 +350,7 @@ export class Replay {
 	public evidence(keys: TKey[], projection?: unknown): IEvidenceRef[] {
 		// 标记局部替换，仍可按原始行和指针查看其余字段
 		const raw = JSON.stringify(argumentsOf(projection));
-		const body = { raw, masked: raw?.includes("〔内容已遮盖〕") || undefined, projected: true };
+		const body = { ...(raw !== undefined && { raw }), ...(raw?.includes("〔内容已遮盖〕") && { masked: true }), projected: true };
 
 		// 逐层进入最终对象，遇到单独写入的字段时切换到该操作的来源
 		let node: any = this.state;
@@ -358,8 +358,9 @@ export class Replay {
 		for (const key of keys) {
 			// 消息等可选字段可能未写入，物理证据只能停留在已存在的父对象
 			if (node == null || !Object.hasOwn(node, key)) {
-				const logicalPointer = keys.reduce<IEvidenceRef>(child, { ...ref, pointer: undefined }).pointer;
-				return [{ ...ref, logicalPointer, ...body }];
+				const { pointer: _pointer, ...base } = ref;
+				const logicalPointer = keys.reduce<IEvidenceRef>(child, base).pointer;
+				return [{ ...ref, ...(logicalPointer !== undefined && { logicalPointer }), ...body }];
 			}
 			ref = this.locations.get(node)?.get(key) ?? child(ref, key);
 			node = node?.[key];

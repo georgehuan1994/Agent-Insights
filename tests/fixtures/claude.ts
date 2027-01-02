@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
-import { withSourceRoot } from "./source.js";
-import { discoverSessions } from "../../packages/engine/ingest.js";
-import claude from "../../plugins/claude-code/index.js";
-import { readStreams } from "../../plugins/claude-code/streams.js";
+import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
 
 /**
- * 核对 Claude 原生调用跨度、通知和备份，保留拆分为独立请求与回执前的协议状态
- * @param root 合成项目目录
- * @param entryId 需核验的主会话 ID，省略时使用第一份合成样本
+ * 沿唯一的 respondsTo 关系取回该请求的原生返回块
+ * @param trace 插件交付并经宿主核验的追踪
+ * @param call 原生工具调用
  */
-export async function readConversation(root: string, entryId?: string) {
-	const signal = new AbortController().signal;
-	const { sessions } = await discoverSessions(claude, { root, signal });
-	const entry = sessions.flatMap(session => session.entries).find(item => !entryId || item.id === entryId);
-	assert.ok(entry);
-	const trace = await withSourceRoot(claude, root, ctx => readStreams(ctx, entry));
-	return { sessions, trace };
+export function replyTo(trace: Required<ITraceBatch>, call: IEntity) {
+	const request = call.facts?.find(fact => fact.role === "invocation");
+	assert.ok(request);
+	const links = trace.relations.filter(link => link.kind === "respondsTo" && link.to.id === request.id);
+	assert.equal(links.length, 1);
+	const row = trace.entities.find(item => item.facts?.some(fact => fact.id === links[0]!.from.id));
+	assert.ok(row);
+	return row;
 }

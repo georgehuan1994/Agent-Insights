@@ -56,7 +56,7 @@ test("命令会话的部分更新保留同级字段，批量变更汇总到一�
 	const remove = world.read({ full: false, state: { command_sessions: { sessions: { 101: null } } } });
 	assert.deepEqual(remove.fields?.state, { "command_sessions.sessions.101": null });
 	assert.deepEqual(remove.fields?.stateDelta, [{
-		action: "remove", label: "命令会话 #101", path: "command_sessions.sessions.101", before: "Exited · 占用中", after: undefined,
+		action: "remove", label: "命令会话 #101", path: "command_sessions.sessions.101", before: "Exited · 占用中",
 		labelKey: "sessionNumber", labelArgs: { id: "101" },
 		beforeMessage: { key: "sessionStatus", args: { status: "Exited", use: { key: "busy" } } }
 	}]);
@@ -90,7 +90,7 @@ test("缺少完整快照时分别标明写入与请求删除，独立线程和�
 	assert.deepEqual(parent.read(patch).fields?.stateDelta, partial.fields?.stateDelta);
 	parent.read({ full: true, state: { model: "demo" } });
 	const added = parent.read({ full: false, state: { cwd: "D:\\demo" } });
-	assert.deepEqual(added.fields?.stateDelta, [{ path: "cwd", label: "工作目录", labelKey: "workingDirectory", before: undefined, after: "D:\\demo", action: "add" }]);
+	assert.deepEqual(added.fields?.stateDelta, [{ path: "cwd", label: "工作目录", labelKey: "workingDirectory", after: "D:\\demo", action: "add" }]);
 });
 
 test("多代理使用提示仅在写入时展示脱敏正文，摘要保留等长变化和删除记录", () => {

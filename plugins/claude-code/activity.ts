@@ -115,7 +115,7 @@ function queuedAttachment(attachment: any) {
 		const notificationDuration = count(attachment.usage?.durationMs);
 		return { ...localized("displayName", "queuedTaskNotification"), ...localized("explanation", "theBackgroundTaskSentAQueued"),
 			previewMessages: phrases(tally("toolCalls", notificationTools), tally("notificationTokens", notificationTokens)),
-			facts: { notificationTokens, notificationTools, notificationDuration } };
+			metadata: { notificationTokens, notificationTools, notificationDuration } };
 	}
 	if (attachment.origin?.kind === "peer") {
 		// 交回消息只表示代理发起交接，不据此判断后台任务已经结束
@@ -123,7 +123,7 @@ function queuedAttachment(attachment: any) {
 		const senderTaskId = taskKey(attachment.origin.senderTaskId);
 		return { ...localized("displayName", handback ? "subagentHandoff" : "queuedPeerMessage"), track: "agent",
 			...localized("explanation", handback ? "aSubagentReturnedWorkViaThe" : "aPeerMessageArrivedViaThe"),
-			facts: { handback, senderTaskId } };
+			metadata: { handback, senderTaskId } };
 	}
 	if (attachment.origin?.kind === "coordinator") {
 		return { ...localized("displayName", "coordinatorMessage"), track: "agent", ...localized("explanation", "theCoordinatorAddedAnInternalMessage") };
@@ -142,7 +142,7 @@ function taskStatus(attachment: any) {
 	const taskId = taskType ? taskKey(attachment.taskId) : undefined;
 	return { ...localized("displayName", "backgroundTaskStatus"), ...localized("explanation", "statusReportedAtThisInstantThe"),
 		previewMessages: phrases(taskType ? phrase(taskType === "local_agent" ? "localAgent" : "localCommand") : undefined,
-			taskStatus ? phrase(taskStatus) : undefined), facts: { taskId, taskType, taskStatus } };
+			taskStatus ? phrase(taskStatus) : undefined), metadata: { taskId, taskType, taskStatus } };
 }
 
 /** 附件可展示的简短说明与独立写入证据的事实 */
@@ -160,7 +160,7 @@ interface IAttachmentActivity extends IPreview {
 	preview?: string;
 
 	/** 允许写入证据的附件元数据 */
-	facts?: Record<string, unknown>;
+	metadata?: Record<string, unknown>;
 }
 
 /**
@@ -175,9 +175,9 @@ export function attachmentActivity(attachment: any): IAttachmentActivity {
 			const isGitRepo = flag(snapshot?.isGitRepo);
 			const environmentChanges = size(attachment.changes);
 			return { ...localized("displayName", environmentChanges ? "environmentUpdate" : "environment"), ...localized("explanation", "theClientRecordedWorkspaceDetailsPaths"),
-				preview: platform, previewMessages: phrases(isGitRepo === undefined ? undefined : phrase(isGitRepo ? "gitRepository" : "outsideGit"),
+				...(platform && { preview: platform }), previewMessages: phrases(isGitRepo === undefined ? undefined : phrase(isGitRepo ? "gitRepository" : "outsideGit"),
 					tally("environmentChangeCount", environmentChanges)),
-				facts: { platform, isGitRepo, environmentChanges, isWorktree: flag(snapshot?.isWorktree), extraDirectoryCount: size(snapshot?.additionalWorkingDirectories) } };
+				metadata: { platform, isGitRepo, environmentChanges, isWorktree: flag(snapshot?.isWorktree), extraDirectoryCount: size(snapshot?.additionalWorkingDirectories) } };
 		}
 		case "model": {
 			// 兼容客户端配置的其他模型及上下文长度后缀，不把附件说明或自定义别名作为型号
@@ -185,61 +185,61 @@ export function attachmentActivity(attachment: any): IAttachmentActivity {
 			const model = id && /^(?:claude-[\w.-]{1,80}|gpt-\d[\w.-]{0,64}|deepseek-v\d[\w.-]{0,64})(?:\[\d{1,4}[km]\])?$/i.test(id)
 				&& toolInput(id) !== hidden ? id : undefined;
 			return { ...localized("displayName", "modelInformation"), ...localized("explanation", "sessionContextDescribesTheModelCheck"),
-				preview: model, facts: { model } };
+				...(model && { preview: model }), metadata: { model } };
 		}
 		case "agent_listing_delta": {
 			const addedTypes = size(attachment.addedTypes);
 			const removedTypes = size(attachment.removedTypes);
 			return { ...localized("displayName", "agentListUpdate"), ...localized("explanation", "availableAgentTypesChangedCheckAgent"),
 				previewMessages: phrases(tally("addedTypes", addedTypes), tally("removedTypes", removedTypes)),
-				facts: { addedTypes, removedTypes, builtInTypes: size(attachment.builtInTypes), isInitial: flag(attachment.isInitial) } };
+				metadata: { addedTypes, removedTypes, builtInTypes: size(attachment.builtInTypes), isInitial: flag(attachment.isInitial) } };
 		}
 		case "skill_listing": {
 			const skillCount = count(attachment.skillCount) ?? size(attachment.names);
 			return { ...localized("displayName", "skills"), ...localized("explanation", "availableSkillCountUsageIsUnknown"),
-				previewMessages: phrases(tally("skillTotal", skillCount)), facts: { skillCount, isInitial: flag(attachment.isInitial) } };
+				previewMessages: phrases(tally("skillTotal", skillCount)), metadata: { skillCount, isInitial: flag(attachment.isInitial) } };
 		}
 		case "total_tokens_reminder": {
 			// 仅识别完整协议行，剩余数独立于模型回执中的消耗量，不从其他提醒文字中抽取数字
 			const match = /^<total_tokens>(\d+) tokens left<\/total_tokens>$/.exec(string(attachment.text) ?? "");
 			const remainingTokens = match ? count(Number(match[1])) : undefined;
 			return { ...localized("displayName", "tokenUsageReminder"), ...localized("explanation", "remainingTokensAreForReferenceAnd"),
-				previewMessages: phrases(tally("tokenBalance", remainingTokens)), facts: { remainingTokens } };
+				previewMessages: phrases(tally("tokenBalance", remainingTokens)), metadata: { remainingTokens } };
 		}
 		case "instructions": {
 			const instructionFiles = size(attachment.files);
 			const changed = flag(attachment.changed);
 			return { ...localized("displayName", changed ? "instructionFileUpdate" : "instructionFiles"), ...localized("explanation", "numberOfInstructionFilesAddedTo"),
-				previewMessages: phrases(tally("fileCount", instructionFiles)), facts: { instructionFiles, changed } };
+				previewMessages: phrases(tally("fileCount", instructionFiles)), metadata: { instructionFiles, changed } };
 		}
 		case "session_context": {
 			const hasGitStatus = attachment.context?.gitStatus != null ? true : undefined;
 			return { ...localized("displayName", "sessionContext"), ...localized("explanation", "theClientAddedSessionContextWorkspace"),
-				previewMessages: hasGitStatus ? [phrase("includesGitStatus")] : undefined, facts: { hasGitStatus } };
+				previewMessages: hasGitStatus ? [phrase("includesGitStatus")] : [], metadata: { hasGitStatus } };
 		}
 		case "date": {
 			const raw = string(attachment.date);
 			const date = raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : undefined;
 			const changed = flag(attachment.changed);
-			return { ...localized("displayName", changed ? "dateUpdate" : "dateReminder"), ...localized("explanation", "dateSuppliedToTheModelSee"), preview: date, facts: { date, changed } };
+			return { ...localized("displayName", changed ? "dateUpdate" : "dateReminder"), ...localized("explanation", "dateSuppliedToTheModelSee"), ...(date && { preview: date }), metadata: { date, changed } };
 		}
 		case "remote_session_change": {
 			const managedCommit = flag(attachment.managedCommit);
 			const managedPr = flag(attachment.managedPr);
 			return { ...localized("displayName", "remoteSessionSettings"), ...localized("explanation", "clientSettingsForManagingCommitsAnd"),
 				previewMessages: phrases(managedCommit === undefined ? undefined : phrase(managedCommit ? "managedCommits" : "unmanagedCommits"),
-					managedPr === undefined ? undefined : phrase(managedPr ? "managedPullRequests" : "unmanagedPullRequests")), facts: { managedCommit, managedPr } };
+					managedPr === undefined ? undefined : phrase(managedPr ? "managedPullRequests" : "unmanagedPullRequests")), metadata: { managedCommit, managedPr } };
 		}
 		case "prompt_snapshot": {
 			const promptParts = size(attachment.systemPrompt);
 			const promptTools = size(attachment.tools);
 			return { ...localized("displayName", "promptSnapshot"), ...localized("explanation", "systemPromptComponentCountsOnlyInternal"),
-				previewMessages: phrases(tally("fragments", promptParts), tally("tools", promptTools)), facts: { promptParts, promptTools } };
+				previewMessages: phrases(tally("fragments", promptParts), tally("tools", promptTools)), metadata: { promptParts, promptTools } };
 		}
 		case "task_reminder": {
 			const itemCount = count(attachment.itemCount) ?? size(attachment.content);
 			return { ...localized("displayName", "taskReminder"), ...localized("explanation", "numberOfTasksInThisReminder"),
-				previewMessages: phrases(tally("taskCount", itemCount)), facts: { itemCount } };
+				previewMessages: phrases(tally("taskCount", itemCount)), metadata: { itemCount } };
 		}
 		case "queued_command":
 			return queuedAttachment(attachment);
@@ -248,15 +248,15 @@ export function attachmentActivity(attachment: any): IAttachmentActivity {
 		case "command_permissions": {
 			const allowedToolCount = size(attachment.allowedTools);
 			return { ...localized("displayName", "commandPermissions"), ...localized("explanation", "permissionsAddedByTheClientVerify"),
-				previewMessages: phrases(tally("permissions", allowedToolCount)), facts: { allowedToolCount } };
+				previewMessages: phrases(tally("permissions", allowedToolCount)), metadata: { allowedToolCount } };
 		}
 		case "hook_permission_decision": {
 			const callId = string(attachment.toolUseID);
 			const hookEvent = attachment.hookEvent === "PermissionRequest" ? "PermissionRequest" : undefined;
 			const decision = ["allow", "deny", "ask"].includes(attachment.decision) ? string(attachment.decision) : undefined;
 			return { ...localized("displayName", "permissionHookDecision"), ...localized("explanation", "theHookAdvisedOnAPermission"),
-				previewMessages: decision ? [phrase(decision === "deny" ? "deny" : decision === "allow" ? "allow" : "askForConfirmation")] : undefined,
-				facts: { hookEvent, callId, decision } };
+				previewMessages: decision ? [phrase(decision === "deny" ? "deny" : decision === "allow" ? "allow" : "askForConfirmation")] : [],
+				metadata: { hookEvent, callId, decision } };
 		}
 		case "plan_mode":
 		case "plan_mode_exit": {
@@ -266,25 +266,25 @@ export function attachmentActivity(attachment: any): IAttachmentActivity {
 			return { ...localized("displayName", exit ? "exitPlanMode" : "planModeReminder"), ...localized("explanation", exit
 				? "theClientRecordedTheEndOf" : "guidanceForTheCurrentPlanRepeated"),
 				previewMessages: phrases(isSubAgent === undefined ? undefined : phrase(isSubAgent ? "subagent" : "mainSession"),
-					planExists === undefined ? undefined : phrase(planExists ? "planExists" : "noPlanYet")), facts: { planExists, isSubAgent } };
+					planExists === undefined ? undefined : phrase(planExists ? "planExists" : "noPlanYet")), metadata: { planExists, isSubAgent } };
 		}
 		case "auto_mode": {
 			const bypass = flag(attachment.bypass);
 			const autoModeConsentFlow = flag(attachment.autoModeConsentFlow);
 			return { ...localized("displayName", "autoModeSettings"), ...localized("explanation", "autoModeConfigurationIndividualPermissionDecisions"),
-				previewMessages: bypass === undefined ? undefined : [phrase(bypass ? "skipPermissionChecks" : "keepPermissionChecks")],
-				facts: { bypass, autoModeConsentFlow, bashFirst: flag(attachment.bashFirst), steerOnly: flag(attachment.steerOnly) } };
+				previewMessages: bypass === undefined ? [] : [phrase(bypass ? "skipPermissionChecks" : "keepPermissionChecks")],
+				metadata: { bypass, autoModeConsentFlow, bashFirst: flag(attachment.bashFirst), steerOnly: flag(attachment.steerOnly) } };
 		}
 		case "read_truncation_notice":
 			return { ...localized("displayName", "truncatedRead"), ...localized("explanation", "theClientTruncatedThisReadThe"),
-				facts: { callId: string(attachment.toolUseID) } };
+				metadata: { callId: string(attachment.toolUseID) } };
 		case "thinking_drop": {
 			// 丢弃记录中的哈希、首尾块和客户端请求都可能携带内部信息，只公开显式计数
 			const droppedBlocks = count(attachment.newlyDropped?.blockCount);
 			const droppedTurns = count(attachment.newlyDropped?.turnCount);
 			return { ...localized("displayName", "droppedThinkingBlocks"), ...localized("explanation", "numberOfDroppedThinkingBlocksAnd"),
 				previewMessages: phrases(tally("droppedBlockCount", droppedBlocks), tally("affectedTurnCount", droppedTurns)),
-				facts: { droppedBlocks, droppedTurns, sentThinkingBlocks: count(attachment.thinkingBlocksSent),
+				metadata: { droppedBlocks, droppedTurns, sentThinkingBlocks: count(attachment.thinkingBlocksSent),
 					sentThinkingTurns: count(attachment.thinkingTurnsSent) } };
 		}
 		case "plan_file_reference":
@@ -297,7 +297,7 @@ export function attachmentActivity(attachment: any): IAttachmentActivity {
 			const attachedTotalLines = count(attachment.content?.file?.totalLines);
 			return { ...localized("displayName", "fileAttachment"), ...localized("explanation", "theClientAddedFileContentTo"),
 				previewMessages: phrases(attachedStartLine && attachedStartLine > 1 ? phrase("readStart", { start: attachedStartLine }) : undefined,
-					tally("lineCount", attachedLines)), facts: { attachedLines, attachedStartLine, attachedTotalLines } };
+					tally("lineCount", attachedLines)), metadata: { attachedLines, attachedStartLine, attachedTotalLines } };
 		}
 		case "edited_text_file":
 			return { ...localized("displayName", "fileChangeHint"), ...localized("explanation", "theClientProvidedAChangeSnippet") };
@@ -305,12 +305,12 @@ export function attachmentActivity(attachment: any): IAttachmentActivity {
 			const memoryDiffers = flag(attachment.content?.contentDiffersFromDisk);
 			return { ...localized("displayName", "directoryMemory"), ...localized("explanation", "additionalMemoryLoadedForTheWorking"),
 				previewMessages: phrases(attachment.content?.type === "Project" ? phrase("projectMemory") : undefined, memoryDiffers ? phrase("differsFromDisk") : undefined),
-				facts: { memoryDiffers } };
+				metadata: { memoryDiffers } };
 		}
 		case "invoked_skills": {
 			const invokedSkills = size(attachment.skills);
 			return { ...localized("displayName", "invokedSkills"), ...localized("explanation", "skillsPreviouslyInvokedByTheClient"),
-				previewMessages: phrases(tally("skillTotal", invokedSkills)), facts: { invokedSkills } };
+				previewMessages: phrases(tally("skillTotal", invokedSkills)), metadata: { invokedSkills } };
 		}
 		case "silent_turn_reminder":
 			return { ...localized("displayName", "silentTurnHint"), ...localized("explanation", "theClientAddedAHintFor") };
@@ -318,7 +318,7 @@ export function attachmentActivity(attachment: any): IAttachmentActivity {
 			// 部分工具提示具有独立的附件类型，只保留其显式关联的调用和原始类型
 			const callId = string(attachment?.toolUseID);
 			if (callId && typeof attachment.banner === "string") {
-				return { ...localized("displayName", "toolHint"), ...localized("explanation", "theClientAddedGuidanceForThis"), facts: { callId } };
+				return { ...localized("displayName", "toolHint"), ...localized("explanation", "theClientAddedGuidanceForThis"), metadata: { callId } };
 			}
 			return { ...localized("displayName", "sessionAttachment"), ...localized("explanation", "thePurposeOfThisAttachmentIs") };
 		}
@@ -401,7 +401,7 @@ export function toolActivity(name: string, input: any): Record<string, unknown> 
 			const command = string(input?.command);
 			const requestBackground = flag(input?.run_in_background);
 			return { ...localized("displayName", "runCommand"), track: "command", command, requestBackground,
-				preview: command ?? string(input?.description), previewMessages: requestBackground ? [phrase("requestedBackgroundExecution")] : undefined,
+				preview: command ?? string(input?.description), previewMessages: requestBackground ? [phrase("requestedBackgroundExecution")] : [],
 				...localized("explanation", "commandSentToTheTerminalExit") };
 		}
 		case "Skill": {
@@ -444,7 +444,7 @@ export function toolActivity(name: string, input: any): Record<string, unknown> 
 			const description = string(input?.description);
 			const requestBackground = flag(input?.run_in_background);
 			return { ...localized("displayName", "delegateToSubagent"), track: "agent", agentType, description, requestBackground,
-				preview: preview(agentType, description), previewMessages: requestBackground ? [phrase("requestedBackgroundExecution")] : undefined,
+				preview: preview(agentType, description), previewMessages: requestBackground ? [phrase("requestedBackgroundExecution")] : [],
 				...localized("explanation", "requestedASubagentTaskABackground") };
 		}
 		default:

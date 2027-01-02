@@ -67,7 +67,7 @@ function ref(id: string, type: TRef["type"] = "fact"): TRef {
  * @param from 起点
  * @param to 终点
  */
-function link(kind: string, from: TRef, to: TRef): ILink {
+function link(kind: ILink["kind"], from: TRef, to: TRef): ILink {
 	return { kind, from, to, confidence: "confirmed", basis: "nativeReference", evidence: [evidence] };
 }
 
@@ -272,4 +272,39 @@ test("拒绝夹带公开目录和实体协议以外的字段", () => {
 	reject({ entities: [withOperations] }, "stage.invalidEntity");
 	const extra = { id: "s", label: { raw: "demo" }, entries: [], path: "private" };
 	assert.throws(() => validateSessions(plugin, [extra]), { code: "stage.invalidSession" });
+});
+
+test("标准关系逐项核对端点方向、回执通道与插件命名空间", () => {
+	const facts: TFact[] = [
+		request("request"), request("prior"), receipt("reply"),
+		{ id: "model", role: "receipt", channel: "model", stage: "completed", finalForRequest: true, evidence: [0] },
+		{ id: "proposal", role: "proposal", modelResponse: "observable", evidence: [0] },
+		{ id: "job", role: "execution", unit: "command", lifecycle: "started", evidence: [0] },
+		{ id: "card", role: "observation", observer: "host", progress: "pending", evidence: [0] },
+		{ id: "edit", role: "effect", change: "modify", artifact: "file", evidence: [0] },
+	];
+	const data: ITraceBatch = { entities: [entity(...facts)], artifacts: [{ id: "file", path: "demo.ts" }],
+		revisions: [{ id: "version", kind: "change", entity: "row", artifact: "file", evidence: [evidence] }] };
+
+	// 每次只验证一条边，避免重试、续接与同一身份的判定互相影响
+	for (const edge of [
+		link("submittedAs", ref("proposal"), ref("request")), link("executes", ref("job"), ref("request")),
+		link("respondsTo", ref("reply"), ref("request")), link("respondsTo", ref("model"), ref("proposal")),
+		link("reports", ref("reply"), ref("job")), link("observes", ref("card"), ref("job")),
+		link("produces", ref("request"), ref("edit")), link("materializes", ref("edit"), ref("version", "revision")),
+		link("delegates", ref("request"), ref("job")), link("contains", ref("row", "entity"), ref("job")),
+		link("continues", ref("request"), ref("prior")), link("retries", ref("request"), ref("prior")),
+		link("sameAs", ref("request"), ref("prior")), link("plugin.sample.detail", ref("card"), ref("job")),
+	]) {
+		const stage = new TraceStage(plugin, new AbortController().signal);
+		stage.append({ ...data, relations: [edge] });
+		assert.equal(stage.finish().relations[0]?.kind, edge.kind);
+	}
+
+	for (const edge of [link("respondsTo", ref("reply"), ref("proposal")), link("submittedAs", ref("request"), ref("proposal")),
+		link("executes", ref("request"), ref("job")), link("reports", ref("job"), ref("reply")),
+		link("observes", ref("job"), ref("card")), link("produces", ref("edit"), ref("request")),
+		link("materializes", ref("version", "revision"), ref("edit")), link("plugin.other.detail", ref("card"), ref("job"))]) {
+		reject({ ...data, relations: [edge] }, "stage.invalidRelation");
+	}
 });
