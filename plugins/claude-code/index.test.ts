@@ -578,7 +578,7 @@ test("用户、工具和助手图片各归属出现的消息或回执，内部�
 		 * @param entry 本次测试的主会话入口
 		 */
 		open(ctx: IPluginContext, entry: IEntryPoint) {
-			return plugin.source!.open({ ...ctx,
+			return plugin.source.open({ ...ctx,
 				image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
 			}, entry);
 		},

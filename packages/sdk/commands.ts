@@ -304,14 +304,16 @@ function search(program: string, args: string[], pipe: boolean, display = false)
 		scope.include = globs.length - scope.exclude;
 	}
 
+	const location = path === undefined ? scope : { ...scope, path };
+
 	// 文件名包含匹配仅适用于两端为星号的普通字面量，其余保留原始 glob
 	if (files && !pattern) {
 		const contains = /^\*([^*?{}[\]\\/]+)\*$/.exec(glob ?? "")?.[1];
-		if (contains) return { kind: "contains", path, pattern: contains, ...scope };
-		return { kind: "files", path, pattern: glob, ...scope };
+		if (contains) return { kind: "contains", pattern: contains, ...location };
+		return { kind: "files", ...location, ...(glob !== undefined && { pattern: glob }) };
 	}
 	if (files || !pattern) return;
-	return { kind: "search", pattern, path, pipe, glob, lines, ...scope };
+	return { kind: "search", pattern, pipe, lines, ...location, ...(glob !== undefined && { glob }) };
 }
 
 /**
@@ -420,8 +422,9 @@ function selection(program: string, args: string[], file?: string): TAction | un
 	if (!skip && first === undefined) return;
 
 	// Select-Object 的 Skip 从零开始计数，用户看到的文件行号从 1 开始
-	if (file) return { kind: "readFrom", file, start: skip + 1, count: first };
-	return { kind: "select", skip, count: first };
+	const limit = first === undefined ? {} : { count: first };
+	if (file) return { kind: "readFrom", file, start: skip + 1, ...limit };
+	return { kind: "select", skip, ...limit };
 }
 
 /**

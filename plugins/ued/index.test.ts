@@ -59,7 +59,7 @@ test("ACP 图片归并到当前会话的发言和工具，保留图片分片的�
 	const seen: unknown[] = [];
 	ctx.image = (id, ref, value) => seen.push([id.slice(ref.path.length), ref.line, value]);
 	const entry = sessions.find(item => item.id === "claude~demo")!.entries[0]!;
-	for await (const batch of plugin.source!.open(ctx, entry)) assert.doesNotMatch(JSON.stringify(batch), /iVBORw0K/);
+	for await (const batch of plugin.source.open(ctx, entry)) assert.doesNotMatch(JSON.stringify(batch), /iVBORw0K/);
 	assert.deepEqual(seen, [["#1", 1, data], ["#2", 3, data], ["#4", 5, data], ["#4", 5, undefined]]);
 });
 

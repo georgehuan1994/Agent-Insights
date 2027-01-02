@@ -70,7 +70,7 @@ test("SDK 附件逐张引用原始资产，配对后的工具只登记一次相�
 	const ctx = sourceContext(t, plugin, root);
 	const seen: [string, number | undefined, string | undefined, string | undefined][] = [];
 	ctx.image = (id, ref, value, source) => seen.push([id, ref.line, value, source]);
-	for await (const batch of plugin.source!.open(ctx, sessions[0]!.entries[0]!)) {
+	for await (const batch of plugin.source.open(ctx, sessions[0]!.entries[0]!)) {
 		assert.equal(batch.entities?.find(item => item.id === "e5")?.kind, "message.assistant");
 		assert.doesNotMatch(JSON.stringify(batch), /iVBORw0K|private\.png/);
 	}
@@ -262,7 +262,7 @@ test("忽略空白聊天与无正文的 SDK 目录，拒绝身份冲突并在打
 	// 模拟选择之后日志被替换，不能使用旧描述符继续读取另一会话
 	writeFileSync(path, JSON.stringify({ type: "session.start", id: "other", data: { sessionId: "different" } }));
 	const entry = sessions[0]!.entries[0]!;
-	for await (const batch of plugin.source!.open(sourceContext(t, plugin, root), entry)) {
+	for await (const batch of plugin.source.open(sourceContext(t, plugin, root), entry)) {
 		assert.equal(batch.entities?.length, 0);
 		assert.equal(batch.diagnostics?.[0]?.severity, "error");
 	}

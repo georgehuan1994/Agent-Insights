@@ -1,6 +1,7 @@
-import type {
-	IEntity, IExecutionFact, IInvocationFact, IObservationFact, IProposalFact, IReceiptFact, IEffectFact,
-	IMeasurement, IMetric, IResultSummary, TEntityStatus, TFact, TFactOf, TMeasurementMode, TOutcome,
+import {
+	definePlugin, type IPlugin, type ISourceProvider,
+	type IEntity, type IExecutionFact, type IInvocationFact, type IObservationFact, type IProposalFact, type IReceiptFact, type IEffectFact,
+	type IMeasurement, type IMetric, type IResultSummary, type TEntityStatus, type TFact, type TFactOf, type TMeasurementMode, type TOutcome,
 } from "@agent-insights/sdk";
 
 // 旧插件可直接传递解码阶段尚未填入的可选值，启用严格可选属性后仍应通过类型检查
@@ -37,4 +38,61 @@ export function execution(fact: TNamedFact): IExecutionFact | undefined {
 	if (item.role !== "execution") return undefined;
 	const attempt: TFactOf<"execution"> = item;
 	return attempt;
+}
+
+// 这些样例同时由仓库、候选包和独立安装后的声明编译，负例不参与实际插件注册
+/** 核对来源、分析器和双能力插件均可直接使用已声明的能力 */
+export function pluginCapabilities() {
+	const manifest = { id: "demo", name: "Demo", apiVersion: 2, version: "1.0.0" } as const;
+	const source = definePlugin({
+		...manifest,
+		source: {
+			/**
+			 * 枚举默认根的合成日志，校验上下文的类型推断
+			 * @param ctx 发现任务
+			 */
+			async *discover(ctx) {
+				for await (const file of ctx.files.glob("*.log")) yield ctx.session.fromFile(file);
+			},
+
+			/**
+			 * 打开声明的入口
+			 * @param ctx 读取上下文
+			 * @param entry 发现任务给出的资源定位
+			 */
+			async *open(ctx, entry) {
+				await ctx.files.resolve(entry);
+				yield { entities: [] };
+			},
+		},
+	});
+	const analyzer = definePlugin({
+		...manifest,
+		/**
+		 * 在独立分析任务中读取已经发布的活动
+		 * @param view 当前快照
+		 * @param signal 任务取消信号
+		 */
+		async *analyze(view, signal) {
+			signal.throwIfAborted();
+			await view.page("entities", 0, 1);
+			yield { diagnostics: [] };
+		},
+	});
+	const combined = definePlugin({ ...source, analyze: analyzer.analyze });
+	const open: ISourceProvider["open"] = source.source.open;
+	const analyze: NonNullable<IPlugin["analyze"]> = analyzer.analyze;
+
+	// @ts-expect-error 插件至少提供一项能力
+	definePlugin(manifest);
+
+	// @ts-expect-error 来源同时需要发现和打开入口的能力
+	definePlugin({ ...manifest, source: { discover: source.source.discover } });
+
+	// @ts-expect-error 必须提供异步批次流
+	definePlugin({ ...manifest, analyze: async () => [] });
+
+	// @ts-expect-error 不能将拼错的清单字段作为扩展能力接受
+	definePlugin({ ...source, unexpected: true });
+	return [open, analyze, combined.source.open, combined.analyze] as const;
 }

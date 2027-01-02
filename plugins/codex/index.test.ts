@@ -644,7 +644,7 @@ function observed(hooks: {
 		 * @param entry 合成主线程入口
 		 */
 		async *open(ctx: IPluginContext, entry: IEntryPoint) {
-			for await (const batch of plugin.source!.open({
+			for await (const batch of plugin.source.open({
 				...ctx, stage: hooks.stage, image: hooks.image, signal: hooks.signal ?? ctx.signal,
 				/**
 				 * 跟踪物理文件的读取顺序
