@@ -1,6 +1,4 @@
-import type { IDecoderContext } from "./decoder/context.js";
-import type { IDecodedEvidenceRef } from "./decoder/trace.js";
-import type { IMessageRole } from "./entity.js";
+import type { IEntity, IMessageRole } from "./entity.js";
 import type { IEvidenceRef } from "./evidence.js";
 import type { IFileReader, IResource, ISQLite } from "./resource.js";
 import type { IScope } from "./scope.js";
@@ -106,13 +104,16 @@ export interface IPluginRoot {
 	 * @param value 图片字段原值，支持图片数据 URL、Base64 和本机附件绝对路径，缺省表示只剩图片标记
 	 * @param source 仅当协议明确声明为本机附件时传入 `file`，缺省按内嵌数据处理
 	 */
-	image?: (entity: string, ref: IDecodedEvidenceRef, value?: string, source?: "file") => void;
+	image?: (entity: string, ref: Pick<IEvidenceRef, "path" | "line">, value?: string, source?: "file") => void;
 }
 
 /** 来源任务共享默认根和可选的其他授权根 */
 export interface IPluginContext extends IPluginRoot {
-	/** 暂存构造中的 `IDecodedEntity`，提交标准批次时仍须通过完整校验 */
-	stage?: IDecoderContext["stage"];
+	/**
+	 * 暂存构造中的活动长字段，提交批次时仍须通过完整校验
+	 * @param entity 尚未交付的活动，允许继续补充事实和关系
+	 */
+	stage?: (entity: Pick<IEntity, "id" | "text">) => void;
 
 	/** 宿主本次任务的取消信号 */
 	signal: AbortSignal;

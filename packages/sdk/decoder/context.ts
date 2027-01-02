@@ -11,7 +11,7 @@ export interface IDecoderContext {
 	 * @param value 图片字段原值，支持图片数据 URL、Base64 和本机附件绝对路径，缺省表示只剩图片标记
 	 * @param source 仅当协议明确声明为本机附件时传入 `file`，缺省按内嵌数据处理
 	 */
-	image?: (entity: string, ref: IDecodedEvidenceRef, value?: string, source?: "file") => void;
+	image?: (entity: string, ref: Pick<IDecodedEvidenceRef, "path" | "line">, value?: string, source?: "file") => void;
 
 	/**
 	 * 将仍需补充关联的可变活动交给宿主暂存，长正文可延迟读取，后续赋值仍有效

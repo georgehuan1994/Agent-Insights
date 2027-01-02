@@ -1,5 +1,5 @@
 import type { IColumn, IField, IInspector, IMetric, ITrack } from "../contribution.js";
-import type { ILocalizedMessage, TTranslations } from "../localization.js";
+import type { ILocalizedMessage, IMessageDefinition } from "../localization.js";
 import type { ICorrelationKey } from "../scope.js";
 import type { IDecoderContext } from "./context.js";
 import type { IDecodedTraceBatch } from "./trace.js";
@@ -22,7 +22,7 @@ export interface ISourceDecoder {
 	contributes?: IDecodedContributions;
 
 	/** 随插件版本发布的语言资源，消息标识仅在当前插件内生效 */
-	translations: TTranslations;
+	messages: Record<string, IMessageDefinition>;
 
 	/** 插件提供的关联键命名空间，如 `["claude.tool"]` */
 	provides?: string[];

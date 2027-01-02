@@ -229,17 +229,3 @@ export interface IDecodedDiagnostic {
 	/** 诊断依据在原始记录中的位置 */
 	evidence?: IDecodedEvidenceRef[];
 }
-
-/**
- * 把解码器提供的可翻译短语与原文预览分开，固定索引文本不重复拼进展示结果
- * @param item 已建立属性的活动
- * @param original 不进入翻译模板的原生名称、命令或用户输入
- * @param parts 来自已核对的枚举和读数，保留缺失值与零值的差别
- */
-export function localizePreview(item: IDecodedEntity, original: unknown, ...parts: (IPreviewMessage | undefined)[]) {
-	const messages = parts.filter(p => p !== undefined);
-	if (!messages.length || !item.attributes) return;
-	item.previewMessages = messages;
-	item.attributes.previewGenerated = true;
-	if (typeof original === "string" && original) item.attributes.previewOriginal = original;
-}

@@ -1,5 +1,5 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { localized, translations } from "./translations.js";
+import { localized, messages } from "./translations.js";
 import { semantics } from "./semantics.js";
 import { defineProduct, type ISourceDecoder, type IDecodedEntryPoint, type IDecoderContext, type IDecodedSessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
@@ -66,7 +66,7 @@ function open(ctx: IDecoderContext, entry: IDecodedEntryPoint) {
 export const decoder = {
 	provides: ["copilot.vscode.call", "copilot.vscode.card", "copilot.sdk.call", "copilot.sdk.event"],
 	id: "copilot", name: "GitHub Copilot", version: pluginPackage.version, source: { discover, open },
-	translations,
+	messages,
 	contributes: {
 		fields: Object.entries({
 			toolName: "toolName", toolCallId: "toolCallId", model: "model", turnId: "turnId", requestId: "requestId",
@@ -99,8 +99,4 @@ export const decoder = {
 	},
 } satisfies ISourceDecoder;
 
-export default defineProduct(decoder, semantics, {
-	statusChange: ["before", "after"], relatedQuestion: ["summary"], relatedEdit: ["summary"],
-	proposalInPreviousRequest: ["summary"], cardInNextRequest: ["summary"], requiresExecutionEvidence: ["summary"],
-	missingStart: ["summary"], indexResponse: ["status"],
-}, [{ id: "vscode", required: false, purpose: { key: "vsCodeWorkbench" } }]);
+export default defineProduct(decoder, semantics, [{ id: "vscode", required: false, purpose: { key: "vsCodeWorkbench" } }]);

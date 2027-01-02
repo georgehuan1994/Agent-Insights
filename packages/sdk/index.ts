@@ -1,6 +1,5 @@
 export { definePlugin } from "./plugin.js";
-export { pluginTranslations, pluginLabels } from "./localization.js";
-export { localizePreview } from "./decoder/trace.js";
+export { pluginTranslations, pluginLabels, localizePreview } from "./localization.js";
 export { defineProduct } from "./product.js";
 export { ContractError } from "./validation/contract.js";
 export { validateSerializable } from "./validation/serializable.js";

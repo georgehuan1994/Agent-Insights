@@ -2,10 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-	ContractError, type IAnalysisBatch, type IEvidenceRef, type ISourceDecoder, type IPlugin, type IReadonlySnapshot,
+	ContractError, type IAnalysisBatch, type IEvidenceRef, type IDecoderContext, type ISourceDecoder, type IPlugin, type IReadonlySnapshot,
 	type IDecodedSessionDescriptor, type ISessionDescriptor, type ITraceBatch, type IOperation, type IIdentityIssue, type IKeyReference,
 } from "@agent-insights/sdk";
-import { context } from "../engine/resources.js";
+import { context as resources } from "../engine/resources.js";
 import { emptyTrace, merge, validateDecodedSessions, validateTrace } from "../engine/contract.js";
 import { analyzeSnapshot, discoverSessions, ingest } from "../engine/ingest.js";
 import { project } from "../engine/projection.js";
@@ -88,6 +88,24 @@ export async function readPlugin(plugin: IPlugin, root: string, options: IReadOp
  */
 export function readAnalysis(plugin: IPlugin, view: IReadonlySnapshot, signal = new AbortController().signal): Promise<Required<IAnalysisBatch>> {
 	return analyzeSnapshot(plugin, view, signal);
+}
+
+/**
+ * 为尚未迁移的协议测试补上旧版工具
+ * @param root 测试根目录
+ */
+function context(root: string): IDecoderContext {
+	let sequence = 0;
+	return {
+		...resources(root),
+		session: { fromFile: file => ({
+			id: file.key, title: file.name, updatedAt: file.mtime, entries: [{ id: file.key, resource: file.key }],
+		}) },
+		events: { message: m => ({ entities: [{
+			type: "event", id: JSON.stringify([m.evidence.path, m.evidence.line, m.evidence.block, m.evidence.pointer]),
+			sequence: sequence++, title: m.role, kind: "message." + m.role, start: m.time, text: m.text, evidence: [m.evidence],
+		}] }) },
+	};
 }
 
 /**

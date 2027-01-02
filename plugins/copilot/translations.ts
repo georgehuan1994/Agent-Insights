@@ -5,8 +5,12 @@ import zh from "./locales/zh-CN.json" with { type: "json" };
 import ja from "./locales/ja.json" with { type: "json" };
 import ko from "./locales/ko.json" with { type: "json" };
 
-// 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
-export const translations = pluginTranslations(en, { zh, ja, ko });
+/** 固定索引文本与随插件发布的消息定义 */
+export const { translations, messages } = pluginTranslations("copilot", en, { zh, ja, ko }, {
+	statusChange: ["before", "after"], relatedQuestion: ["summary"], relatedEdit: ["summary"],
+	proposalInPreviousRequest: ["summary"], cardInNextRequest: ["summary"], requiresExecutionEvidence: ["summary"],
+	missingStart: ["summary"], indexResponse: ["status"],
+});
 
 /**
  * 从同一份语义引用生成固定检索字段，用户切换语言只重新求值展示字段

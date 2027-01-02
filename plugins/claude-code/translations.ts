@@ -4,8 +4,19 @@ import zh from "./locales/zh-CN.json" with { type: "json" };
 import ja from "./locales/ja.json" with { type: "json" };
 import ko from "./locales/ko.json" with { type: "json" };
 
-// 展示标题与诊断词典随插件版本发布，原始记录和索引继续使用解析时的值
-export const translations = pluginTranslations(en, { zh, ja, ko });
+/**
+ * 用实际来源标识生成词典，演示插件也保留独立的翻译上下文
+ * @param id 来源插件标识
+ */
+export function dictionary(id: string) {
+	return pluginTranslations(id, en, { zh, ja, ko }, {
+		turnInterrupted: ["reason"], turnStopped: ["reason"], queueMatched: ["kind"], taskNoticeSummary: ["subject", "state"],
+		taskEndSummary: ["state"], taskReceiptSummary: ["state"], subagentStartTime: ["reason"],
+	});
+}
+
+/** 固定索引文本与默认来源的消息定义 */
+export const { translations, messages } = dictionary("claude");
 
 /** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");

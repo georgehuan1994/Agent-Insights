@@ -2,7 +2,7 @@ import { analyzeCommand } from "../commands.js";
 import type { IPluginRoot } from "../context.js";
 import type { IField } from "../contribution.js";
 import type { IEvidenceRef } from "../evidence.js";
-import type { ILocalizedMessage, IMessageDefinition, IMessageRef, TDisplayText } from "../localization.js";
+import type { ILocalizedMessage, IMessageRef, TDisplayText } from "../localization.js";
 import { definePlugin, type IPlugin, type IRootDeclaration } from "../plugin.js";
 import type { IEntryPoint } from "../session.js";
 import type { ITraceBatch } from "../trace.js";
@@ -25,27 +25,6 @@ function compact<T>(value: T): T {
 			.map(([key, item]) => [key, compact(item)])) as T;
 	}
 	return value;
-}
-
-/**
- * 由词典与产品声明的嵌套消息参数生成可独立分发的消息定义
- * @param decoder 产品声明与默认词典
- * @param nested 每个消息中可引用其他消息的参数名
- */
-function catalog(decoder: ISourceDecoder, nested: Record<string, string[]>) {
-	const messages: Record<string, IMessageDefinition> = {};
-	for (const [key, translations] of Object.entries({ ...decoder.translations, verbatim: { en: "{text}", zh: "{text}" } })) {
-		const defaultMessage = translations.en!;
-		const args: IMessageDefinition["args"] = {};
-		for (const match of defaultMessage.matchAll(/\{(\w+)\}/g)) {
-			const name = match[1]!;
-			args[name] = nested[key]?.includes(name) ? "message"
-				: /^(count|index|start|end|line|ms)$/.test(name) ? "integer" : "raw";
-		}
-		messages[key] = { defaultMessage, translations, args, context: "plugin." + decoder.id + " / " + key,
-			...(args.count === "integer" && { pluralBy: "count" }) };
-	}
-	return messages;
 }
 
 /**
@@ -79,13 +58,11 @@ function reader(root: IPluginRoot, signal: AbortSignal): IDecoderContext {
  * 为每次打开创建独立的产品映射器，保留同批记录的对象身份供协议解码器查表
  * @param decoder 产品内部的记录解码器
  * @param semantics 按入口构造的业务语义映射器
- * @param nested 各消息允许嵌套消息的参数
  * @param roots 可选的独立数据根
  */
 export function defineProduct(decoder: ISourceDecoder, semantics: (entry: IEntryPoint) => TSemanticMapper,
-	nested: Record<string, string[]> = {}, roots: IRootDeclaration[] = []): IPlugin {
-	const { source, translations, contributes, ...manifest } = decoder;
-	const messages = catalog(decoder, nested);
+	roots: IRootDeclaration[] = []): IPlugin {
+	const { source, messages, contributes, ...manifest } = decoder;
 
 	/**
 	 * 只携带已声明的消息数据，混合原文和翻译的参数用原文消息保留语义边界

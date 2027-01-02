@@ -57,11 +57,14 @@ export type TTranslations = Record<string, Record<string, string>>;
 
 /**
  * 将插件独立维护的语言文件按消息键合并，供索引和展示共用
+ * @param id 插件标识，用于生成译者上下文
  * @param en 定义可用键和默认模板的英语词典
  * @param locales 其他语言的完整译文，如 `{ zh, ja, ko }`
+ * @param nested 各模板中允许嵌套局部消息的参数名
+ * @returns 清单使用的消息定义和产品用于固定索引的文本
  */
-export function pluginTranslations<K extends string, L extends string>(en: Record<K, string>,
-	locales: Record<L, Record<NoInfer<K>, string>>) {
+export function pluginTranslations<K extends string, L extends string>(id: string, en: Record<K, string>,
+	locales: Record<L, Record<NoInfer<K>, string>>, nested: Record<string, string[]> = {}) {
 	// 将语言文件转置一次，避免解析每条活动时重建同一份消息目录
 	const tags = Object.keys(locales) as L[];
 	const result = Object.create(null) as Record<K, Record<L | "en", string>>;
@@ -71,7 +74,21 @@ export function pluginTranslations<K extends string, L extends string>(en: Recor
 		entry.en = en[key];
 		result[key] = entry;
 	}
-	return result;
+
+	// 在清单生成时确定参数类型，保留原文参数和嵌套消息的边界
+	const messages: Record<string, IMessageDefinition> = {};
+	for (const [key, translations] of Object.entries({ ...result as TTranslations, verbatim: { en: "{text}", zh: "{text}" } })) {
+		const defaultMessage = translations.en!;
+		const args: IMessageDefinition["args"] = {};
+		for (const match of defaultMessage.matchAll(/\{(\w+)\}/g)) {
+			const name = match[1]!;
+			args[name] = nested[key]?.includes(name) ? "message"
+				: /^(count|index|start|end|line|ms)$/.test(name) ? "integer" : "raw";
+		}
+		messages[key] = { defaultMessage, translations, args, context: "plugin." + id + " / " + key,
+			...(args.count === "integer" && { pluralBy: "count" }) };
+	}
+	return { translations: result, messages };
 }
 
 /** 产品解码时使用的固定索引字符串与显示时使用的局部消息标识，属性摘要仅保留标量 */
@@ -98,4 +115,27 @@ export function pluginLabels<T extends TTranslations>(translations: T, indexLoca
 		const message = field === "message" ? "messageRef" : ["title", "notice", "name", "label"].includes(field) ? field + "Message" : undefined;
 		return { [field]: value, [message ?? field + "Key"]: message ? { key } : key } as TLabel<F>;
 	};
+}
+
+/** 可按原文和短语分别建立索引的预览 */
+interface IPreviewTarget {
+	/** 用于检索的属性 */
+	attributes?: Record<string, unknown>;
+
+	/** 保留来源顺序的本地化短语 */
+	previewMessages?: IPreviewMessage[];
+}
+
+/**
+ * 把来源提供的可翻译短语与原文预览分开，固定索引文本不重复拼进展示结果
+ * @param item 已建立属性的活动
+ * @param original 不进入翻译模板的原生名称、命令或用户输入
+ * @param parts 来自已核对的枚举和读数，保留缺失值与零值的差别
+ */
+export function localizePreview(item: IPreviewTarget, original: unknown, ...parts: (IPreviewMessage | undefined)[]) {
+	const messages = parts.filter(p => p !== undefined);
+	if (!messages.length || !item.attributes) return;
+	item.previewMessages = messages;
+	item.attributes.previewGenerated = true;
+	if (typeof original === "string" && original) item.attributes.previewOriginal = original;
 }

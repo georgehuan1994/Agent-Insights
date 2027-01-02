@@ -1,5 +1,5 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { localized, phrase, phrases, tally, translations } from "./translations.js";
+import { localized, phrase, phrases, tally, dictionary, messages, translations } from "./translations.js";
 import { semantics } from "./semantics.js";
 import { defineProduct, redactSecrets, type ISourceDecoder, localizePreview, type IDecodedEntity, type IDecodedEntryPoint, type IDecodedEvidenceRef, type IDecoderContext, type IPluginContext, type IPreviewMessage, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import { linkNotifications, rememberNotification } from "./notifications.js";
@@ -1417,7 +1417,7 @@ export const decoder = {
 	id: "claude", name: "Claude Code", version: pluginPackage.version,
 	provides: ["claude.session", "claude.message", "claude.tool", "claude.task"],
 	source: { discover, open },
-	translations,
+	messages,
 	contributes: {
 		fields, inspectors,
 		tracks: [{ id: "agents", type: "event", kind: "agent", ...localized("title", "subagentLog") }],
@@ -1439,10 +1439,7 @@ export const decoder = {
  * @param id 来源标识，缺省使用官方插件名
  */
 export function createSource(id = decoder.id) {
-	return defineProduct({ ...decoder, id }, semantics, {
-		turnInterrupted: ["reason"], turnStopped: ["reason"], queueMatched: ["kind"], taskNoticeSummary: ["subject", "state"],
-		taskEndSummary: ["state"], taskReceiptSummary: ["state"], subagentStartTime: ["reason"],
-	});
+	return defineProduct({ ...decoder, id, messages: dictionary(id).messages }, semantics);
 }
 
 export default createSource();

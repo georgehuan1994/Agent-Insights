@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import pluginPackage from "./package.json" with { type: "json" };
-import { localized, translations } from "./translations.js";
+import { localized, messages, translations } from "./translations.js";
 import { defineProduct, type ISourceDecoder, localizePreview, redactSecrets, redactValues, type IDecodedEntity, type IDecodedEntryPoint, type IDecodedEvidenceRef, type IDecoderContext, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, HistoryError, string, type IHistoryLine, type ISegment } from "./catalog.js";
 import { prepare, register, semantics } from "./semantics.js";
@@ -1023,7 +1023,7 @@ export const decoder = {
 		},
 		open
 	},
-	translations,
+	messages,
 	contributes: {
 		fields: [
 			{ id: "model", type: "string", ...localized("title", "model"), searchable: true },
@@ -1046,9 +1046,4 @@ export const decoder = {
 	}
 } satisfies ISourceDecoder;
 
-export default defineProduct(decoder, semantics, {
-	recordSummary: ["actor"], partialTools: ["summary"], unknownTools: ["summary"], missingConfiguration: ["summary"],
-	worldWithHint: ["summary"], subagentActivity: ["kind"], fileSystemSummary: ["roots"], sessionStatus: ["use"],
-	worldValue: ["label", "value"], worldAdd: ["label", "value"], worldChange: ["label", "before", "after"],
-	worldRemove: ["label"], worldDelete: ["label"], changedValue: ["value"],
-});
+export default defineProduct(decoder, semantics);

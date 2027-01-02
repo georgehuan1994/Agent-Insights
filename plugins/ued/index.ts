@@ -1,5 +1,5 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { localized, translations } from "./translations.js";
+import { localized, messages } from "./translations.js";
 import { semantics } from "./semantics.js";
 import { defineProduct, redactSecrets, type ISourceDecoder, type IDecodedEntryPoint, type IDecoderContext, type IDecodedSessionDescriptor, type IDecodedTraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
@@ -203,7 +203,7 @@ async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGene
 export const decoder = {
 	id: "ued", name: "UED", version: pluginPackage.version, diagnostic: true, source: { discover, open },
 	consumes: ["claude.session", "claude.tool", "claude.message", "codex.session", "codex.tool", "codex.message", "codex.item"],
-	translations,
+	messages,
 	contributes: {
 		fields: (["method", "channel", "session", "inner", "toolCallId", "messageId", "origin"] as const)
 			.map(id => ({ id, ...localized("title", id), type: "string", searchable: true })),
