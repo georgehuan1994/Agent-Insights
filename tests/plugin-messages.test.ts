@@ -1,3 +1,4 @@
+import { previews } from "./fixtures/source.js";
 import type { IDiagnosticView } from "../packages/engine/view.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -116,7 +117,7 @@ test("四款官方插件离线切换四语时保留命令编号、模型原文�
 	const world = new WorldState();
 	world.read({ full: true, state: { command_sessions: { sessions: { 101: { status: "Running", in_use: false } } } } });
 	const change = world.read({ full: false, state: { command_sessions: { sessions: { 101: { in_use: true } } } } });
-	const usage = { id: "row", title: "demo", kind: "model", type: "event" as const, sequence: 0, evidence: [],
+	const usage = { id: "row", label: { raw: "demo" }, scope: { stream: "demo", segment: "demo", history: "current" as const }, kind: "model", type: "event" as const, sequence: 0, evidence: [],
 		attributes: { sourceType: "assistant.usage", model: "读取文件", inputTokens: 12, outputTokens: 0 } };
 	describe(usage);
 	const followUp = { key: "queueMatched", args: { kind: { key: "userFollowUp" } } };
@@ -144,7 +145,7 @@ test("四款官方插件离线切换四语时保留命令编号、模型原文�
 		selectPlugin(codex);
 		assert.equal(receiptText(change), status);
 		selectPlugin(copilot);
-		assert.equal(receiptText(usage), tokens);
+		assert.equal(receiptText({ ...usage, previewMessages: previews(usage) }), tokens);
 		selectPlugin(claude);
 		assert.equal(pluginText("", followUp), match);
 		assert.equal(sessionTitle(session, [info]), title);

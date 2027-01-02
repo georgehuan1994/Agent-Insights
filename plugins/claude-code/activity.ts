@@ -1,4 +1,4 @@
-import { redactSecrets, redactValues, type IDecodedEntity, type IField, type IInspector } from "@agent-insights/sdk";
+import { redactSecrets, redactValues, type IEntity, type IField, type IContributions, type IPreviewMessage } from "@agent-insights/sdk";
 import { localized, type translations, phrase, phrases, tally } from "./translations.js";
 
 /**
@@ -146,7 +146,7 @@ function taskStatus(attachment: any) {
 }
 
 /** 附件可展示的简短说明与独立写入证据的事实 */
-interface IAttachmentActivity extends Pick<IDecodedEntity, "previewMessages"> {
+interface IAttachmentActivity extends IPreview {
 	/** 附件的展示用途 */
 	displayName: string;
 
@@ -366,7 +366,7 @@ function taskActivity(name: string, input: any) {
  * @param name 工具原名，如 `Read` 或 `Agent`
  * @param input 当前调用的参数
  */
-export function toolActivity(name: string, input: any): Record<string, unknown> & Pick<IDecodedEntity, "previewMessages"> {
+export function toolActivity(name: string, input: any): Record<string, unknown> & IPreview {
 	const path = string(input?.file_path);
 	switch (name) {
 		case "Read": {
@@ -514,12 +514,12 @@ export function recordActivity(row: any) {
 }
 
 // 详情字段和分组共用一份定义，避免字段名与插件声明不一致
-const fields: IField[] = [
-	{ id: "model", type: "string", ...localized("title", "model"), searchable: true },
-	{ id: "path", type: "string", ...localized("title", "filePath"), searchable: true },
-	{ id: "samples", type: "string", ...localized("title", "usageSample") }
+const fields: NonNullable<IContributions["fields"]> = [
+	{ id: "model", type: "string", label: { key: "model" }, searchable: true },
+	{ id: "path", type: "string", label: { key: "filePath" }, searchable: true },
+	{ id: "samples", type: "string", label: { key: "usageSample" } }
 ];
-const inspectors: IInspector[] = [];
+const inspectors: NonNullable<IContributions["inspectors"]> = [];
 
 /**
  * 注册同组的标量字段和对应的属性面板
@@ -528,8 +528,8 @@ const inspectors: IInspector[] = [];
  * @param items 依次给出属性键、中文名和可选类型，缺省为字符串
  */
 function group(id: string, title: keyof typeof translations, items: [string, keyof typeof translations, IField["type"]?][]) {
-	for (const [id, title, type = "string"] of items) fields.push({ id, ...localized("title", title), type });
-	inspectors.push({ id, ...localized("title", title), type: "properties", fields: items.map(([key]) => key) });
+	for (const [id, title, type = "string"] of items) fields.push({ id, label: { key: title }, type });
+	inspectors.push({ id, label: { key: title }, type: "properties", fields: items.map(([key]) => key) });
 }
 
 group("origin", "recordSource", [
@@ -629,6 +629,20 @@ group("cost", "clientCosts", [
 group("retry", "requestRetry", [
 	["retry", "retryNumber", "integer"], ["retries", "maximumRetries", "integer"], ["retryAfter", "retryDelayMs", "integer"]
 ]);
-inspectors.push({ id: "usage", ...localized("title", "responseReadings"), type: "json", fields: ["samples"] });
+inspectors.push({ id: "usage", label: { key: "responseReadings" }, type: "json", fields: ["samples"] });
 
 export { fields, inspectors };
+
+/** 原生附件与工具说明中可供展示的短语 */
+interface IPreview {
+	/** 已核实的计量和状态短语，顺序与产品记录一致 */
+	previewMessages?: IPreviewMessage[];
+}
+
+/**
+ * 只按原生工具名判断协议语义，缺失名称的占位标题不参与匹配
+ * @param call 候选工具请求
+ */
+export function toolName(call?: IEntity) {
+	return call?.label && "raw" in call.label ? call.label.raw : "";
+}

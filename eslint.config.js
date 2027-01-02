@@ -53,9 +53,20 @@ export default [
 	},
 	{
 		files: ["plugins/**/*.ts", "examples/**/*.ts"],
+		ignores: ["plugins/**/*.test.ts"],
 		rules: {
 			"no-restricted-imports": ["error", { patterns: [
 				{ regex: "^(?:\\.\\./|@agent-insights/(?!sdk$|testing$))", message: "插件仅通过公开 SDK 和测试包接入" },
+			] }],
+		},
+	},
+	{
+		// 仓库集成测试可复用合成材料，仍禁止直接导入引擎或其他产品
+		files: ["plugins/**/*.test.ts"],
+		rules: {
+			"no-restricted-imports": ["error", { patterns: [
+				{ regex: "^(?!\\.\\./\\.\\./tests/fixtures/(?:source|claude|files)\\.js$)(?:\\.\\./|@agent-insights/(?!sdk$|testing$))",
+					message: "插件测试仅通过公开 SDK、测试包和仓库合成材料接入" },
 			] }],
 		},
 	},

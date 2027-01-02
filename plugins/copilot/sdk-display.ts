@@ -1,4 +1,4 @@
-import { redactSecrets, redactValues, type IDecodedEntity, type ILocalizedMessage } from "@agent-insights/sdk";
+import { redactSecrets, redactValues, type IEntity, type ILocalizedMessage } from "@agent-insights/sdk";
 import { type translations, extendExplanation, localized, localizePreview, phrase } from "./translations.js";
 
 const hidden = "〔内容已遮盖〕";
@@ -83,7 +83,7 @@ export function readRange(start?: number, end?: number) {
  * 根据原生工具和输入字段说明操作，保留工具原名用于查询与统计
  * @param item 已核对执行结果和文件变化的工具活动
  */
-function tool(item: IDecodedEntity) {
+function tool(item: IEntity) {
 	const a = item.attributes!;
 	const input = a.arguments as Record<string, unknown> | undefined;
 	const name = String(a.toolName ?? "").toLowerCase();
@@ -109,10 +109,11 @@ function tool(item: IDecodedEntity) {
 	a.path = path ?? changes[0]?.path;
 	a.cwd = visible(input?.cwd ?? input?.workingDirectory);
 	Object.assign(a, localized("displayName", item.kind === "command" ? "runCommand" : tools.get(name) ?? "invokeTool"));
-	a.preview = preview(item.kind === "command" ? a.command ?? item.title : a.toolName ?? item.title, search, a.path);
+	const title = item.label && "raw" in item.label ? item.label.raw : "";
+	a.preview = preview((item.kind === "command" ? a.command : a.toolName) ?? title, search, a.path);
 	if (typeof a.exitCode === "number") messages.push(phrase("commandExit", { code: String(a.exitCode) }));
 	if (changes.length) messages.push(phrase("fileChanges", { count: changes.length }));
-	if (messages.length) item.previewMessages = messages;
+	if (messages.length) item.annotations = messages.map(message => ({ message }));
 	Object.assign(a, localized("explanation", item.kind === "command" ? "commandFromTheToolCallA" :
 		"theSdkRecordedAToolRequest"));
 }
@@ -121,7 +122,7 @@ function tool(item: IDecodedEntity) {
  * 在配对完成后生成工作台说明，派生的用途和概括不写入原始证据
  * @param item 已还原的 SDK 活动，同一执行区间保留开始和结束两份证据
  */
-export function describe(item: IDecodedEntity): void {
+export function describe(item: IEntity): void {
 	const a = item.attributes!;
 	switch (a.sourceType) {
 		case "session.start":
@@ -184,8 +185,8 @@ export function describe(item: IDecodedEntity): void {
 			break;
 		case "permission.requested":
 		case "permission.completed": {
-			const result = item.outcome === "success" ? "approved" : item.outcome === "denied" ? "rejected" :
-				item.outcome === "cancelled" ? "canceled" : item.outcome === "pending" ? "awaitingDecision" : "decisionUnknown";
+			const result = item.status === "success" ? "approved" : item.status === "denied" ? "rejected" :
+				item.status === "cancelled" ? "canceled" : item.status === "pending" ? "awaitingDecision" : "decisionUnknown";
 			Object.assign(a, localized("displayName", item.type === "span" ? "permissionRequest" : "permissionResult"));
 			a.preview = preview(a.permissionKind, localized("preview", result).preview, a.commandSummary);
 			localizePreview(item, preview(a.permissionKind, a.commandSummary), phrase(result));
@@ -204,7 +205,7 @@ export function describe(item: IDecodedEntity): void {
 			break;
 		case "tool.execution_complete":
 			a.preview = preview(a.toolCallId);
-			if (typeof a.exitCode === "number") item.previewMessages = [phrase("commandExit", { code: String(a.exitCode) })];
+			if (typeof a.exitCode === "number") item.annotations = [{ message: phrase("commandExit", { code: String(a.exitCode) }) }];
 			Object.assign(a, localized("explanation", "toolResult2"));
 			break;
 	}

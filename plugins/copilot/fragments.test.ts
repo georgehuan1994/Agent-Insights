@@ -1,6 +1,8 @@
+import plugin from "./index.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { emptyTrace, validateTrace } from "@agent-insights/testing";
+import type { ITraceBatch } from "@agent-insights/sdk";
+import { checkBatch } from "../../tests/fixtures/source.js";
 import { conversation } from "./conversation.js";
 import { Replay } from "./replay.js";
 
@@ -16,10 +18,10 @@ const shared = { value: "\n```\n\n```\n" };
  * @param response 合成的工作台片段，委派卡片可早于或晚于编辑块出现
  */
 function replay(response: unknown[]) {
-	const log = new Replay("demo.json", JSON.stringify({ requests: [{ requestId: "r", response }] }));
-	const trace = emptyTrace();
+	const log = new Replay({ root: "default", path: "demo.json", resourceVersion: "fixture" }, JSON.stringify({ requests: [{ requestId: "r", response }] }));
+	const trace: Required<ITraceBatch> = { actors: [], entities: [], references: [], relations: [], measurements: [], artifacts: [], revisions: [], diagnostics: [] };
 	conversation(trace, log);
-	validateTrace(trace);
+	checkBatch(plugin, trace);
 	const parts = trace.entities.filter(item => item.attributes?.responseIndex !== undefined);
 	assert.deepEqual(parts.map(item => item.evidence[0]?.pointer), response.map((_, i) => "/requests/0/response/" + i));
 	return { parts, trace };
@@ -34,7 +36,7 @@ test("仅编辑地址带委派标识，连续同代理编辑的撤销边界和�
 	const agent = parts.find(item => item.kind === "agent")!;
 	const children = parts.slice(1, 10);
 	assert.ok(children.every(item => item.actor === agent.id && item.attributes?.subAgentInvocationId === "a"));
-	assert.deepEqual(trace.relations.filter(r => r.kind === "delegates").map(r => r.to), children.map(item => item.id));
+	assert.deepEqual(trace.relations.filter(r => r.kind === "delegates").map(r => r.to.id), children.map(item => item.id));
 	assert.deepEqual(parts.filter(item => item.kind === "message.assistant").map(item => item.text), ["开始检查", "检查完成"]);
 	assert.equal(parts.filter(item => item.kind === "copilot.editBoundary").length, 3);
 

@@ -21,7 +21,7 @@ export function indexed(key: keyof typeof translations, args: Record<string, str
 	return translations[key].zh.replace(/\{(\w+)\}/g, (_, name: string) => String(args[name]));
 }
 
-/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
+/** 固定来源的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");
 
 /**

@@ -1,3 +1,5 @@
+import { caption } from "../../tests/fixtures/source.js";
+import plugin from "./index.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { messageParts, toolContext } from "./context.js";
@@ -71,7 +73,7 @@ test("开发者消息按块保留指令正文，列表摘要仍按来源说明�
 		internal_chat_message_metadata_passthrough: { content_item_kinds: kinds }
 	}, "developer");
 	assert.equal(parts.body, "");
-	assert.deepEqual(parts.contexts.map(row => row.title),
+	assert.deepEqual(parts.contexts.map(row => caption(plugin, row.label)),
 		["模型基础指令", "开发者指令", "宿主技能说明", "权限说明", "按需加载的工具", "代理角色说明", "多代理协作模式"]);
 	assert.deepEqual(parts.contexts.map(row => row.fields?.contentKind), kinds);
 	assert.equal(new Set(parts.contexts.map(row => row.preview)).size, kinds.length);
@@ -88,13 +90,13 @@ test("开发者消息按块保留指令正文，列表摘要仍按来源说明�
 		internal_chat_message_metadata_passthrough: { content_item_kinds: ["host_skills.instructions", "user.text"] }
 	}, "user");
 	assert.equal(mixed.body, "列出测试名称");
-	assert.equal(mixed.contexts[0]?.title, "宿主技能说明");
+	assert.equal(caption(plugin, mixed.contexts[0]?.label), "宿主技能说明");
 	assert.equal(mixed.contexts[0]?.text, "按需加载技能");
 	const fallback = messageParts({
 		content: "<developer_instructions>检查配置\nsecret=hidden-key\n汇总结果</developer_instructions>",
 		internal_chat_message_metadata_passthrough: { content_item_kinds: ["ghp_" + "x".repeat(30)] }
 	}, "developer");
-	assert.equal(fallback.contexts[0]?.title, "开发者指令");
+	assert.equal(caption(plugin, fallback.contexts[0]?.label), "开发者指令");
 	assert.equal(fallback.contexts[0]?.text, "检查配置\nsecret=〔内容已遮盖〕\n汇总结果");
 	assert.equal(fallback.contexts[0]?.masked, true);
 	assert.doesNotMatch(JSON.stringify([mixed, fallback]), /hidden-|ghp_/);
@@ -113,6 +115,6 @@ test("指令缺少正文时区分空文本和非文本块，不把附件或推�
 	}, "developer");
 	assert.equal(parts.contexts[0]?.preview, "未记录指令正文");
 	assert.deepEqual(parts.contexts.slice(1).map(row => row.text), ["hidden-reasoning", "hidden-attachment", "hidden-thinking"]);
-	assert.ok(parts.contexts.slice(1).every(row => row.title === "非指令上下文" && !row.masked));
+	assert.ok(parts.contexts.slice(1).every(row => caption(plugin, row.label) === "非指令上下文" && !row.masked));
 	assert.equal(parts.body, "");
 });

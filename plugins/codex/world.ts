@@ -13,7 +13,7 @@ type TLabel = string | Pick<IFact, "label" | "labelKey" | "labelArgs">;
  * @param key 状态标签在插件词典中的局部键
  */
 function field(key: keyof typeof translations) {
-	return { label: localized("label", key).label, labelKey: key };
+	return { label: translations[key].zh, labelKey: key };
 }
 
 /**
@@ -295,7 +295,7 @@ function compare(prior: Map<string, IFact>, current: Map<string, IFact>): IDelta
 		let before = old?.value, after = next?.value;
 		let beforeMessage = old?.valueMessage, afterMessage = next?.valueMessage;
 		if (old && next && before === after) {
-			afterMessage = { key: "changedValue", args: { value: afterMessage ?? String(after) } };
+			afterMessage = { key: "changedValue", args: { value: afterMessage ?? { key: "verbatim", args: { text: String(after) } } } };
 			after += "（内容已变更）";
 		}
 		if (old && next && path.startsWith("command_sessions.sessions.")) {
@@ -344,13 +344,15 @@ function summary(rows: IDelta[], full: boolean) {
 	 * @param label 单项或合并后的命令会话标题
 	 */
 	function describe(row: IDelta, label: IMessageRef | string): IMessageRef {
+		if (typeof label === "string") label = { key: "verbatim", args: { text: label } };
 		const { before, after, action, path } = row;
 		if (action === "remove" || after === undefined) return { key: action === "remove" ? "worldRemove" : "worldDelete", args: { label } };
 		if (action === "change") return { key: "worldChange", args: {
-			label, before: row.beforeMessage ?? String(before), after: row.afterMessage ?? String(after)
+			label, before: row.beforeMessage ?? { key: "verbatim", args: { text: String(before) } },
+			after: row.afterMessage ?? { key: "verbatim", args: { text: String(after) } }
 		} };
 		const value = path === "agents_md.directory" || path.endsWith(".cwd") ? String(after).split(/[\\/]/).filter(Boolean).at(-1) ?? "" : String(after);
-		return { key: action === "add" ? "worldAdd" : "worldValue", args: { label, value: row.afterMessage ?? value } };
+		return { key: action === "add" ? "worldAdd" : "worldValue", args: { label, value: row.afterMessage ?? { key: "verbatim", args: { text: value } } } };
 	}
 	for (const row of rows) {
 		const { path, label, before, after, action } = row;

@@ -1,6 +1,9 @@
+import plugin from "./index.js";
+import { caption, previews } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversation, type TTrace } from "./conversation.js";
+import { conversation } from "./conversation.js";
+import type { TTrace } from "./facts.js";
 import { toolOutput } from "./local-result.js";
 import { Replay, type TRecordData } from "./replay.js";
 
@@ -13,8 +16,8 @@ import { Replay, type TRecordData } from "./replay.js";
 function replay(response: TRecordData[], toolCalls: TRecordData[], toolCallResults: TRecordData = {}): TTrace {
 	const metadata = { toolCallRounds: [{ id: "round", toolCalls }], toolCallResults };
 	const requests = [{ requestId: "r", response, result: { metadata } }];
-	const log = new Replay("chatSessions/demo.json", JSON.stringify({ version: 3, requests }));
-	const trace: TTrace = { actors: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
+	const log = new Replay({ root: "default", path: "chatSessions/demo.json", resourceVersion: "fixture" }, JSON.stringify({ version: 3, requests }));
+	const trace: TTrace = { actors: [], references: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
 	conversation(trace, log);
 	return trace;
 }
@@ -50,9 +53,9 @@ test("终端只用原始命令核对提议，不按编辑后命令或展示文�
 	]);
 	const calls = trace.entities.filter(item => item.kind === "copilot.toolCall");
 	assert.deepEqual(calls.map(item => item.start), [undefined, undefined]);
-	assert.deepEqual(trace.relations.filter(item => item.kind === "observes").map(item => item.to), [calls[0]!.id]);
-	assert.deepEqual(trace.entities.filter(item => item.kind === "command").map(item => item.outcome), ["failed", "failed"]);
-	assert.match(trace.diagnostics[0]!.message, /参数冲突/);
+	assert.deepEqual(trace.relations.filter(item => item.kind === "plugin.copilot.record.observes").map(item => item.to.id), [calls[0]!.id]);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "command").map(item => item.status), ["failed", "failed"]);
+	assert.match(caption(plugin, trace.diagnostics[0]!.message), /参数冲突/);
 });
 
 test("结构化返回只取可见叶子，布尔错误标记不会占用工具输出", () => {
@@ -69,7 +72,7 @@ test("结构化返回只取可见叶子，布尔错误标记不会占用工具�
 	const proposal = trace.entities.find(item => item.kind === "copilot.toolCall")!;
 	assert.equal(proposal.attributes?.output, "开始\n完成修改");
 	assert.equal(proposal.attributes?.outputSource, "模型工具结果");
-	assert.equal(patch.title, "copilot_applyPatch");
+	assert.equal(caption(plugin, patch.label), "copilot_applyPatch");
 	assert.doesNotMatch(patch.evidence[0]!.raw!, /完成修改/);
 });
 
@@ -106,9 +109,9 @@ test("遮盖和孤立错误文本分别提示，不能生成命令执行及计�
 		{ id: "search", name: "grep_search", arguments: { query: "token=private-example" } },
 		{ id: "read", name: "read_file" },
 	], { read: { content: [{ $mid: 21, value: "Error: file not found" }] } });
-	assert.match(trace.diagnostics[0]!.message, /已遮盖/);
-	assert.match(trace.diagnostics[1]!.message, /错误文本.*未找到/);
-	assert.ok(trace.entities.filter(item => item.kind === "copilot.toolCall").every(item => item.start === undefined && !item.outcome));
+	assert.match(caption(plugin, trace.diagnostics[0]!.message), /已遮盖/);
+	assert.match(caption(plugin, trace.diagnostics[1]!.message), /错误文本.*未找到/);
+	assert.ok(trace.entities.filter(item => item.kind === "copilot.toolCall").every(item => item.start === undefined && !item.status));
 	assert.doesNotMatch(JSON.stringify(trace), /private-example/);
 });
 
@@ -137,12 +140,12 @@ test("任务、诊断、待办、图片和记忆保留提议对象和独立卡�
 	assert.deepEqual(proposals.map(item => item.displayName), tools.map(item => item.displayName));
 
 	// 计数只在提供输入的模型侧展示，待办明细不进入预览
-	const messages = trace.entities.filter(e => e.kind === "copilot.toolCall").map(item => item.previewMessages?.map(ref => [ref.key, ref.args?.count]));
+	const messages = trace.entities.filter(e => e.kind === "copilot.toolCall").map(item => previews(item)?.map(ref => [ref.key, ref.args?.count]));
 	assert.deepEqual(messages, [undefined, [["fileCount", 3]], [
 		["todoCount", 3], ["todoCompleted", 1], ["todoInProgress", 1], ["todoNotStarted", 1]
 	], undefined, [["insert", undefined]]]);
 	assert.ok(proposals.every(item => item.inputSource === "模型工具提议"));
-	assert.equal(trace.relations.filter(link => link.kind === "observes").length, 5);
+	assert.equal(trace.relations.filter(link => link.kind === "plugin.copilot.record.observes").length, 5);
 });
 
 test("补丁只摘要目标文件，已遮盖的补丁不借用模型参数或输出", () => {
@@ -158,7 +161,7 @@ test("补丁只摘要目标文件，已遮盖的补丁不借用模型参数或�
 	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
 	assert.equal(tools[0]!.attributes!.preview, undefined);
 	assert.equal(proposals[0]!.attributes!.preview, "price.ts、test.ts");
-	assert.equal(tools[1]!.previewMessages?.[0]?.key, "redactedArgumentsPreventVerification");
+	assert.equal(previews(tools[1]!)?.[0]?.key, "redactedArgumentsPreventVerification");
 	assert.equal(proposals[1]!.attributes!.preview, "price.ts、test.ts");
 	assert.equal(tools[1]!.attributes!.input, undefined);
 	assert.equal(tools[1]!.attributes!.output, undefined);
@@ -177,8 +180,8 @@ test("参数来源与输入独立标记，卡片提示不携带行内代码及�
 	assert.equal(tools[0]!.attributes!.inputSource, undefined);
 	assert.equal(tools[0]!.attributes!.parameterSource, "工作台卡片");
 	assert.equal(tools[0]!.attributes!.preview, "price.ts");
-	assert.deepEqual(trace.entities.find(e => e.kind === "copilot.toolCall")?.previewMessages?.[0]?.args, { start: 1, end: 12 });
-	assert.equal(tools[0]!.previewMessages?.[0]?.args, undefined);
+	assert.deepEqual(previews(trace.entities.find(e => e.kind === "copilot.toolCall"))?.[0]?.args, { start: 1, end: 12 });
+	assert.equal(previews(tools[0]!)?.[0]?.args, undefined);
 	assert.doesNotMatch(tools[0]!.evidence[0]!.raw!, /parameterSource|模型工具提议|startLine/);
 	assert.equal(tools[1]!.attributes!.parameterSource, "工作台卡片");
 	assert.equal(tools[2]!.attributes!.preview, "Running build demo");

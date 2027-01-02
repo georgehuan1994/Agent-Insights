@@ -1,22 +1,31 @@
+import { withFiles } from "../../tests/fixtures/files.js";
+import { semantics } from "./semantics.js";
+import plugin from "./index.js";
+import { caption, checkBatch, previews, withSourceRoot } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { context, emptyTrace, validateTrace } from "@agent-insights/testing";
+import type { ITraceBatch } from "@agent-insights/sdk";
 import { conversation } from "./conversation.js";
 import { applyText, edits } from "./edits.js";
 import { projected, Replay } from "./replay.js";
 
 /**
- * 在内存中按物理行还原请求和编辑时间线，不访问本机聊天或工作区文件
+ * 按合成日志的物理行还原请求和编辑时间线，不访问本机聊天或工作区文件
  * @param operations 合成的工作台操作，首项为初始快照
  * @param timeline 仅由请求基线和操作组成的编辑时间线
  */
 async function replay(operations: unknown[], timeline?: unknown) {
-	const log = new Replay("demo.jsonl", operations.map(item => JSON.stringify(item)).join("\r\n"));
+	const log = new Replay({ root: "default", path: "demo.jsonl", resourceVersion: "fixture" }, operations.map(item => JSON.stringify(item)).join("\r\n"));
 	assert.equal(log.issue, undefined);
-	const trace = emptyTrace();
+	const trace: Required<ITraceBatch> = { actors: [], entities: [], references: [], relations: [], measurements: [], artifacts: [], revisions: [], diagnostics: [] };
 	conversation(trace, log);
-	if (timeline) await edits(trace, { ...context("."), json: async () => ({ version: 2, timeline }) }, "state.json", log);
-	validateTrace(trace);
+	if (timeline) await withFiles({ "state.json": JSON.stringify({ version: 2, timeline }) }, root =>
+		withSourceRoot(plugin, root, ctx => edits(trace, ctx, "state.json", log)));
+
+	// 按发布路径核验归属和计量，同时保留协议层对原生用量的断言
+	const batch = structuredClone(trace);
+	semantics(batch, { id: "demo" }, false);
+	checkBatch(plugin, batch);
 	return trace;
 }
 
@@ -67,11 +76,11 @@ test("重新保存提问后按首次出现排序，原位写入完成与取消�
 		{ kind: 1, k: state, v: { value: 2 } },
 	]);
 	const parts = trace.entities.slice(2);
-	assert.deepEqual(parts.map(e => e.attributes?.displayName ?? e.title), ["等待输入", "Copilot", "向用户提问", "提问", "恢复执行", "等待输入", "等待结束"]);
+	assert.deepEqual(parts.map(e => e.attributes?.displayName ?? caption(plugin, e.label)), ["等待输入", "Copilot", "向用户提问", "提问", "恢复执行", "等待输入", "等待结束"]);
 	assert.equal(parts.at(-1)?.attributes?.preview, "等待输入 → 已取消");
 	assert.deepEqual(parts[3]!.evidence.map(ref => ref.line), [5, 3]);
 	assert.equal(parts[3]!.attributes?.responseCount, 1);
-	assert.ok(trace.relations.some(r => r.from === parts[3]!.id && r.to === parts[2]!.id && r.kind === "references"));
+	assert.ok(trace.relations.some(r => r.from.id === parts[3]!.id && r.to.id === parts[2]!.id && r.kind === "plugin.copilot.record.references"));
 	assert.deepEqual(parts[3]!.attributes?.answers, { q: { freeformValue: "private-answer" } });
 	assert.match(parts[3]!.evidence[0]!.raw!, /private-answer/);
 });
@@ -126,8 +135,8 @@ test("提问工具的唯一标识可补充子代理归属，重复标识或跨�
 	const items = trace.entities.filter(e => e.kind === "copilot.questionCarousel");
 	assert.equal(items[0]!.actor, trace.entities.find(e => e.kind === "agent")!.id);
 	assert.deepEqual(items.slice(1).map(item => item.actor), ["Copilot", "Copilot"]);
-	assert.equal(trace.relations.filter(r => r.kind === "references").length, 1);
-	assert.equal(items[0]!.evidence[1]?.label, "子代理归属 · 提问工具");
+	assert.equal(trace.relations.filter(r => r.kind === "plugin.copilot.record.references").length, 1);
+	assert.equal(caption(plugin, items[0]!.evidence[1]?.label), "子代理归属 · 提问工具");
 });
 
 test("摘要耗时与本轮完成时刻分开，窗口读数和完整请求用量各自标明覆盖范围", async () => {
@@ -147,7 +156,7 @@ test("摘要耗时与本轮完成时刻分开，窗口读数和完整请求用�
 		[["context.tokens", 143, 42], ["tokens.input", 120, 42], ["tokens.output", 28, 42]]);
 	assert.ok(trace.measurements.filter(m => m.subject === turns[1]?.id).every(m => m.at === undefined));
 	const [summary, hidden] = trace.entities.filter(row => row.kind === "compaction");
-	assert.deepEqual([summary?.attributes?.compactionStage, summary?.duration, summary?.start, summary?.end, summary?.outcome],
+	assert.deepEqual([summary?.attributes?.compactionStage, summary?.duration, summary?.start, summary?.end, summary?.status],
 		["duration", 23, undefined, undefined, "success"]);
 	assert.deepEqual([summary?.attributes?.contextBefore, summary?.attributes?.contextAfter, summary?.attributes?.retainedCount],
 		[1600, undefined, undefined]);
@@ -163,12 +172,12 @@ test("同轮摘要仅在正文、用量和耗时均相同的情况下标记疑�
 	const trace = await replay([{ kind: 0, v: { requests } }]);
 	const items = trace.entities.filter(e => e.kind === "compaction");
 	assert.deepEqual(items.map(e => e.attributes?.preview), ["后台 · 成功", "疑似重复记录", "private-new"]);
-	assert.deepEqual(items.map(e => e.previewMessages?.map(ref => ref.key)), [
+	assert.deepEqual(items.map(e => previews(e)?.map(ref => ref.key)), [
 		["background", "success"], ["possibleDuplicate"], undefined,
 	]);
 	assert.equal(JSON.parse(items[0]!.evidence[0]!.raw!).durationMs, 500);
-	assert.equal(trace.relations.filter(r => r.kind === "summarizes").length, 3);
-	assert.equal(trace.relations.filter(r => r.kind === "references" && r.confidence === "inferred").length, 1);
+	assert.equal(trace.relations.filter(r => r.kind === "plugin.copilot.record.summarizes").length, 3);
+	assert.equal(trace.relations.filter(r => r.kind === "plugin.copilot.record.references" && r.confidence === "inferred").length, 1);
 	assert.deepEqual(items.map(item => item.text), ["private-body", "private-body", "private-new"]);
 });
 
@@ -192,8 +201,9 @@ test("轮次上限确认后的下一请求可承接末轮卡片，计时证据�
 	assert.equal(proposal.attributes?.path, "price.ts");
 	assert.equal(target.evidence.at(-1)?.pointer, "/v/0/response/0");
 	assert.deepEqual([target.start, target.end, target.attributes?.path], [100, 150, undefined]);
-	assert.deepEqual(trace.relations.filter(r => r.kind === "observes"),
-		[{ from: target.id, to: proposal.id, kind: "observes", confidence: "inferred" }]);
+	assert.deepEqual(trace.relations.filter(r => r.kind === "plugin.copilot.record.observes"),
+		[{ from: { type: "entity", id: target.id }, to: { type: "entity", id: proposal.id },
+			kind: "plugin.copilot.record.observes", confidence: "inferred", basis: "source.record", evidence: [] }]);
 	assert.equal(trace.diagnostics.length, 0);
 
 	// 缺少确认、会话不符、调用被复用或属于子流时，禁止沿用上一请求的参数
@@ -205,7 +215,7 @@ test("轮次上限确认后的下一请求可承接末轮卡片，计时证据�
 		const other = await replay([{ kind: 0, v: { requests: [first, replacement] } }]);
 		const original = other.entities.find(e => e.kind === "copilot.toolCall")!;
 		assert.equal(original.attributes?.timingEntity, undefined);
-		assert.equal(other.relations.some(r => r.kind === "observes" && r.to === original.id), false);
+		assert.equal(other.relations.some(r => r.kind === "plugin.copilot.record.observes" && r.to.id === original.id), false);
 	}
 });
 
@@ -221,7 +231,7 @@ test("仅按最终请求报告文件事件，重试次数只属于所在模型�
 	const events = trace.entities.filter(e => e.kind === "copilot.editedFileEvents");
 	assert.deepEqual(events.map(e => [e.attributes?.requestId, e.attributes?.eventKind, e.attributes?.path]),
 		[["new", 1, "file:///d:/books/demo.ts"], ["new", 9, undefined]]);
-	assert.ok(events.every(e => e.attributes?.reviewStatus === undefined && e.outcome === undefined));
+	assert.ok(events.every(e => e.attributes?.reviewStatus === undefined && e.status === undefined));
 	assert.equal(events[1]?.evidence[0]?.pointer, "/v/0/editedFileEvents/1");
 
 	// 一条轮次内的三次重试没有各自的时间或调用标识，不能重复生成三个工具执行
@@ -231,8 +241,8 @@ test("仅按最终请求报告文件事件，重试次数只属于所在模型�
 	assert.equal(retry.attributes?.toolInputRetry, 3);
 	assert.equal(retry.start, undefined);
 	assert.equal(retry.evidence[0]?.pointer, "/v/metadata/toolCallRounds/1/toolInputRetry");
-	assert.ok(trace.relations.some(r => r.from === trace.entities.find(e => e.kind === "model" && e.attributes?.roundId === "round-1")?.id
-		&& r.to === retry.id && r.kind === "contains"));
+	assert.ok(trace.relations.some(r => r.from.id === trace.entities.find(e => e.kind === "model" && e.attributes?.roundId === "round-1")?.id
+		&& r.to.id === retry.id && r.kind === "contains"));
 	assert.equal(trace.measurements.length, 0);
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
 });
@@ -292,8 +302,8 @@ test("按同请求、同文件、同修改核对撤销点，后续点保留时�
 	assert.equal(edit.attributes?.undoCheckpointId, "cp-1");
 	assert.equal(edit.attributes?.nextCheckpointId, "cp-2");
 	assert.equal(source.attributes?.undoStopId, "before");
-	assert.ok(trace.relations.some(r => r.from === source.id && r.to === edit.id && r.kind === "observes"));
-	assert.ok(trace.relations.some(r => r.from === edit.id && r.to === next.id && r.kind === "precedes"));
+	assert.ok(trace.relations.some(r => r.from.id === source.id && r.to.id === edit.id && r.kind === "plugin.copilot.record.observes"));
+	assert.ok(trace.relations.some(r => r.from.id === edit.id && r.to.id === next.id && r.kind === "plugin.copilot.record.precedes"));
 
 	// 推断出的检查点和编辑数量不能冒充原始响应或操作字段
 	assert.doesNotMatch(source.evidence[0]!.raw!, /editCount|editGroups|undoStopId/);
@@ -308,7 +318,7 @@ test("多个编辑组争用操作、多个操作吻合同组或请求不同均�
 	] as const) {
 		const trace = await replay([{ kind: 0, v: { requests: [{ requestId, response: groups }] } }], { ...timeline, operations });
 		assert.ok(trace.entities.every(e => !e.attributes?.undoCheckpointId));
-		assert.ok(trace.relations.every(r => r.kind !== "observes"));
+		assert.ok(trace.relations.every(r => r.kind !== "plugin.copilot.record.observes"));
 		assert.ok(trace.revisions.every(r => r.checkpoint === undefined));
 	}
 });
@@ -320,6 +330,6 @@ test("重复的撤销检查点不按顺序补配，仍保留编辑组与后续�
 	assert.equal(trace.revisions.find(row => row.entity === edit.id)?.checkpoint, undefined);
 	assert.equal(edit.attributes?.undoCheckpointId, undefined);
 	assert.equal(edit.attributes?.nextCheckpointId, "cp-2");
-	assert.ok(trace.relations.some(r => r.to === edit.id && r.kind === "observes"));
-	assert.equal(trace.diagnostics.filter(d => d.message.includes("不唯一")).length, 2);
+	assert.ok(trace.relations.some(r => r.to.id === edit.id && r.kind === "plugin.copilot.record.observes"));
+	assert.equal(trace.diagnostics.filter(d => caption(plugin, d.message).includes("不唯一")).length, 2);
 });

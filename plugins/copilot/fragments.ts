@@ -1,6 +1,6 @@
 import { extendExplanation, localized } from "./translations.js";
-import type { IDecodedEntity } from "@agent-insights/sdk";
-import type { TTrace } from "./conversation.js";
+import type { IEntity } from "@agent-insights/sdk";
+import type { TTrace } from "./facts.js";
 
 const editGroups = new Set(["copilot.textEditGroup", "copilot.notebookEditGroup"]);
 
@@ -9,7 +9,7 @@ const editGroups = new Set(["copilot.textEditGroup", "copilot.notebookEditGroup"
  * @param item 撤销边界、编辑组或纯围栏
  * @param marker 已核实为同组且带有明确委派标识的文件地址
  */
-function inheritAgent(item: IDecodedEntity, marker: IDecodedEntity) {
+function inheritAgent(item: IEntity, marker: IEntity) {
 	if (item.attributes?.subAgentInvocationId !== undefined) return;
 	item.attributes!.subAgentInvocationId = marker.attributes!.subAgentInvocationId;
 	extendExplanation(item.attributes!, "relatedEdit");
@@ -21,7 +21,7 @@ function inheritAgent(item: IDecodedEntity, marker: IDecodedEntity) {
  * @param parts 单次请求中的原始响应片段
  * @returns 已确认的编辑组及其委派来源，供两侧的纯围栏核对
  */
-function delegatedEdits(parts: IDecodedEntity[]): Map<IDecodedEntity, IDecodedEntity> {
+function delegatedEdits(parts: IEntity[]): Map<IEntity, IEntity> {
 	// 委派卡片可能晚于响应片段出现，必须先确认本次请求只有一个同标识的子代理
 	const counts = new Map<string, number>();
 	for (const part of parts) {
@@ -29,7 +29,7 @@ function delegatedEdits(parts: IDecodedEntity[]): Map<IDecodedEntity, IDecodedEn
 		if (part.kind === "agent" && typeof key === "string") counts.set(key, (counts.get(key) ?? 0) + 1);
 	}
 
-	const markers = new Map<IDecodedEntity, IDecodedEntity>();
+	const markers = new Map<IEntity, IEntity>();
 	if (!counts.size) return markers;
 	for (const [index, marker] of parts.entries()) {
 		if (marker.kind !== "copilot.codeblockUri" || marker.attributes?.isEdit !== true) continue;
@@ -58,7 +58,7 @@ function delegatedEdits(parts: IDecodedEntity[]): Map<IDecodedEntity, IDecodedEn
  * @param markers 已与同资源编辑组核对的子代理地址
  * @returns 已核实的归属来源、普通编辑边界标记或非边界标记
  */
-function editBoundary(parts: IDecodedEntity[], position: number, markers: Map<IDecodedEntity, IDecodedEntity>): IDecodedEntity | boolean {
+function editBoundary(parts: IEntity[], position: number, markers: Map<IEntity, IEntity>): IEntity | boolean {
 	const text = parts[position]?.text?.trim();
 	if (!text || !/^```(?:\s+```)?$/.test(text)) return false;
 
@@ -89,7 +89,7 @@ function editBoundary(parts: IDecodedEntity[], position: number, markers: Map<ID
  * 用已公开的符号名或文件名标记行内引用，防止把引用文字当作可执行的 Markdown 链接
  * @param ref 响应中的行内引用，未提供可读名称时仅显示引用标记
  */
-function referenceText(ref: IDecodedEntity): string {
+function referenceText(ref: IEntity): string {
 	const resource = ref.attributes?.resource;
 	const name = ref.attributes?.referenceName ?? (typeof resource === "string" ? resource.split(/[\\/]/).at(-1) : undefined);
 	if (typeof name !== "string" || !name.trim() || name.includes("〔内容已遮盖〕")) return "〔行内引用〕";
@@ -101,7 +101,7 @@ function referenceText(ref: IDecodedEntity): string {
  * @param trace 当前工作台会话
  * @param parts 同一请求按保存顺序生成的响应活动
  */
-export function connectFragments(trace: TTrace, parts: IDecodedEntity[]): void {
+export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 	// 先核对编辑组的委派来源，再将纯围栏与助手发言分开
 	const markers = delegatedEdits(parts);
 	for (const [position, item] of parts.entries()) {
@@ -134,7 +134,8 @@ export function connectFragments(trace: TTrace, parts: IDecodedEntity[]): void {
 			Object.assign(tail.attributes!, { track: "message", ...localized("explanation", "originalTextFollowingAnInlineReference") });
 			for (const fragment of [ref, tail]) {
 				first.evidence.push(...fragment.evidence);
-				trace.relations.push({ from: first.id, to: fragment.id, kind: "references", confidence: "confirmed" });
+				trace.relations.push({ from: { type: "entity", id: first.id }, to: { type: "entity", id: fragment.id },
+					kind: "plugin.copilot.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 			}
 			i += 2;
 		}

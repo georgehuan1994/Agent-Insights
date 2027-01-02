@@ -113,7 +113,7 @@ export interface IPluginContext extends IPluginRoot {
 	 * 暂存构造中的活动长字段，提交批次时仍须通过完整校验
 	 * @param entity 尚未交付的活动，允许继续补充事实和关系
 	 */
-	stage?: (entity: Pick<IEntity, "id" | "text">) => void;
+	stage?: (entity: IEntity) => void;
 
 	/** 宿主本次任务的取消信号 */
 	signal: AbortSignal;

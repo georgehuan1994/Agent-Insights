@@ -1,11 +1,13 @@
+import { readConversation } from "../../tests/fixtures/claude.js";
+import { caption, previews, readSource } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { IDecodedEntryPoint, IDecoderContext } from "@agent-insights/sdk";
-import { readDecoder, readPlugin } from "@agent-insights/testing";
-import source, { decoder as plugin } from "./index.js";
+import type { IEntryPoint, IPluginContext } from "@agent-insights/sdk";
+import { readPlugin } from "@agent-insights/testing";
+import plugin from "./index.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174010";
 const prompt = { type: "user", uuid: "u1", cwd: "D:\\demo", entrypoint: "universe-editor", message: { content: "检查库存" } };
@@ -54,16 +56,16 @@ test("同一行的四个并行工具以原始块下标和调用 ID 配对乱序�
 	const calls = ["a", "b", "c", "d"].map(id => ({ type: "tool_use", id, name: "Bash", input: { command: id } }));
 	const { root } = fixture(t, [prompt, assistant("a1", "msg", [{ type: "thinking", thinking: "核对输入" }, ...calls]),
 		...["a", "c", "d", "b"].map(id => result(id, { exitCode: id === "b" ? 1 : 0 }))]);
-	const { trace, sessions } = await readDecoder(plugin, root);
+	const { trace, sessions } = await readConversation(root);
 	assert.equal(sessions[0]?.client, "UED");
-	assert.equal(sessions[0]?.title, "检查库存");
+	assert.equal(caption(plugin, sessions[0]?.label), "检查库存");
 	assert.equal(sessions[0]?.keys?.[0]?.value, sessionId);
 	assert.equal(trace.entities.filter(e => e.kind === "turn").length, 1);
 	const tools = trace.entities.filter(e => e.kind === "tool");
 	assert.deepEqual(tools.map(e => e.evidence[0]?.block), [1, 2, 3, 4]);
 	assert.deepEqual(tools.map(e => e.evidence[1]?.line), [3, 6, 4, 5]);
 	assert.deepEqual(tools.map(e => e.attributes?.output), ["output-a", "output-b", "output-c", "output-d"]);
-	assert.equal(tools[1]?.outcome, "failed");
+	assert.equal(tools[1]?.status, "failed");
 	assert.equal(tools[1]?.attributes?.track, "command");
 	assert.equal(tools[1]?.attributes?.exitCode, 1);
 	assert.equal(tools[1]?.keys?.[0]?.scope, sessionId);
@@ -74,7 +76,7 @@ test("六份相同读数只计一次，变化组保留 0 到 353 的全部来源
 	const { root } = fixture(t, [prompt,
 		...Array.from({ length: 6 }, (_, i) => assistant("a" + i, "first", [], 727)),
 		...Array.from({ length: 5 }, (_, i) => assistant("b" + i, "second", [], i === 4 ? 353 : 0, i === 4))]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	assert.deepEqual(trace.measurements.filter(m => m.metric === "tokens.output").map(m => m.value), [727, 353]);
 	assert.deepEqual(trace.measurements.filter(m => m.metric === "tokens.input").map(m => m.value), [9520, 9520]);
 	const models = trace.entities.filter(e => e.kind === "model");
@@ -92,10 +94,10 @@ test("独立子流复用调用 ID，元数据与回执核对派发关系", async
 	const recorded = "2026-01-02T03:04:05.000Z";
 	writeFileSync(child + ".jsonl", [assistant("a1", "first", [{ ...call, name: "Read" }], 7), { ...result("k"), timestamp: recorded }]
 		.map(row => JSON.stringify({ ...row, agentId, sessionId, isSidechain: true })).join("\n"));
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	assert.equal(trace.actors.length, 2);
 	const tools = trace.entities.filter(e => e.kind === "tool");
-	assert.deepEqual(tools.map(e => e.outcome), ["success", "success"]);
+	assert.deepEqual(tools.map(e => e.status), ["success", "success"]);
 	assert.notEqual(tools[0]?.id, tools[1]?.id);
 	assert.deepEqual(trace.entities.filter(e => e.kind === "tool.result").map(e => e.attributes?.callEntity), tools.map(e => e.id));
 	assert.equal(tools[0]?.attributes?.track, "agent");
@@ -107,10 +109,10 @@ test("独立子流复用调用 ID，元数据与回执核对派发关系", async
 	// 首行无时间，代理仅定位到实际有时间的记录，不能据此推算运行时长
 	assert.equal(agent.start, Date.parse(recorded));
 	assert.equal(agent.attributes?.firstRecordTime, agent.start);
-	assert.equal(agent.evidence.find(e => e.label === "首条带时间的记录")?.line, 2);
+	assert.equal(agent.evidence.find(e => caption(plugin, e.label) === "首条带时间的记录")?.line, 2);
 	assert.equal(agent.duration, undefined);
 	assert.equal(agent.end, undefined);
-	assert.ok(trace.relations.some(r => r.from === tools[0]?.id && r.to === agentId && r.kind === "contains"));
+	assert.ok(trace.relations.some(r => r.from.id === tools[0]?.id && r.to.id === agentId && r.kind === "contains"));
 	assert.deepEqual(trace.measurements.filter(m => m.metric === "tokens.output").map(m => m.value), [0, 7]);
 });
 
@@ -127,7 +129,7 @@ test("文件历史读取保存的备份，压缩摘要作为独立上下文保�
 	const dir = join(root, "file-history", sessionId);
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, name), "A");
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	assert.equal(trace.revisions[0]?.before, "A");
 	assert.equal(trace.revisions[1]?.patch, "@@ -1,1 +1,1 @@\n-A\n+B");
 	const files = trace.entities.filter(e => e.kind === "file");
@@ -139,8 +141,8 @@ test("文件历史读取保存的备份，压缩摘要作为独立上下文保�
 	const boundary = trace.entities.find(e => e.kind === "compaction")!;
 	assert.equal(boundary.duration, 200);
 	assert.equal(boundary.attributes?.preview, "auto · 压缩前 300 Token · 压缩后 21 Token");
-	assert.ok(trace.relations.some(r => r.from === boundary.id && r.kind === "references"));
-	assert.ok(trace.relations.some(r => r.kind === "checkpoint"));
+	assert.ok(trace.relations.some(r => r.from.id === boundary.id && r.kind === "plugin.claude.record.references"));
+	assert.ok(trace.relations.some(r => r.kind === "plugin.claude.record.checkpoint"));
 	assert.equal(trace.measurements.find(m => m.metric === "context.tokens")?.value, 21);
 	assert.equal(trace.entities.find(e => e.kind === "context")?.text, "私有摘要");
 });
@@ -149,9 +151,9 @@ test("重复声明和不符的来源 UUID 都保留为诊断", async t => {
 	const tool = { type: "tool_use", name: "Bash", id: "k" };
 	const { root } = fixture(t, [prompt, assistant("a1", "first", [tool, tool, { ...tool, id: "other" }]),
 		{ ...result("k"), toolDenialKind: "user-rejected" }, result("other", {}, "unknown")]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	assert.deepEqual(trace.diagnostics.map(d => d.candidates?.length), [2, 1]);
-	assert.ok(trace.entities.filter(e => e.kind === "tool").every(e => e.outcome === "pending"));
+	assert.ok(trace.entities.filter(e => e.kind === "tool").every(e => e.status === "pending"));
 	assert.ok(trace.entities.filter(e => e.kind === "tool.result").every(e => !e.attributes?.callEntity));
 	assert.equal(trace.entities.find(e => e.kind === "permission")!.attributes?.callEntity, undefined);
 });
@@ -167,7 +169,7 @@ test("回执耗时独立于调用至返回的时间跨度，保留秒的小数�
 		{ ...result("id0", { durationMs: 817, totalDurationMs: 830, durationSeconds: 2 }), timestamp: end },
 		result("id2", { totalDurationMs: 0 }), { ...result("id3", { durationSeconds: Number.MAX_VALUE }), timestamp: "2026-01-15T01:00:00.000Z" },
 		{ ...result("id4", { durationMs: -1 }), timestamp: at }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	const tools = trace.entities.filter(e => e.kind === "tool");
 	assert.deepEqual(tools.map(e => e.duration), [817, 1062.5, 0, undefined, undefined]);
 	assert.deepEqual(tools.map(e => e.attributes?.reportedDuration), tools.map(e => e.duration));
@@ -192,7 +194,7 @@ test("读取范围取自回执，多次读取仅关联文件，只有真实修�
 		result("0", { file: { ...file, startLine: 3, numLines: 3 } }),
 		result("1", { file: { ...file, startLine: 6, numLines: 0 } }),
 		result("2", { status: "failed" }), result("3")]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	const tools = trace.entities.filter(e => e.kind === "tool");
 	const results = trace.entities.filter(e => e.kind === "tool.result");
 	assert.equal(tools[0]?.attributes?.limit, 10);
@@ -204,13 +206,13 @@ test("读取范围取自回执，多次读取仅关联文件，只有真实修�
 	}
 
 	// 请求上限和实际读取分别留在各自的记录中，空读也要保留文件总行数
-	assert.deepEqual(tools[0]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readStart", { start: 3 }], ["readLimit", { count: 10 }]]);
-	assert.deepEqual(results[0]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readRange", { start: 3, end: 5 }], ["fileTotalLines", { count: 5 }]]);
-	assert.deepEqual(results[1]?.previewMessages?.map(ref => [ref.key, ref.args]), [["readCount", { count: 0 }], ["fileTotalLines", { count: 5 }]]);
+	assert.deepEqual(previews(tools[0])?.map(ref => [ref.key, ref.args]), [["readStart", { start: 3 }], ["readLimit", { count: 10 }]]);
+	assert.deepEqual(previews(results[0])?.map(ref => [ref.key, ref.args]), [["readRange", { start: 3, end: 5 }], ["fileTotalLines", { count: 5 }]]);
+	assert.deepEqual(previews(results[1])?.map(ref => [ref.key, ref.args]), [["readCount", { count: 0 }], ["fileTotalLines", { count: 5 }]]);
 	assert.equal(JSON.parse(results[0]!.evidence[0]!.raw!).details.fileContent, "private-file");
 	assert.doesNotMatch(JSON.stringify(tools[0]?.attributes), /private-file/);
 	assert.equal(trace.artifacts.length, 1);
-	assert.deepEqual(trace.relations.filter(r => r.kind === "reads").map(r => [r.from, r.to]),
+	assert.deepEqual(trace.relations.filter(r => r.kind === "plugin.claude.record.reads").map(r => [r.from.id, r.to.id]),
 		tools.slice(0, 2).map(e => [e.id, trace.artifacts[0]?.id]));
 	assert.deepEqual(trace.revisions.map(r => [r.entity, r.after]), [[tools[3]?.id, "OK"]]);
 });
@@ -222,7 +224,7 @@ test("检索和网络回执只补充可核实的计数、截断标记和 HTTP �
 		result("1", { numFiles: 0, numLines: 8, totalLines: 10, content: "private-grep" }),
 		result("2", { code: 200, bytes: 128, result: "private-page" }), result("3", { searchCount: 0, results: ["private-web"] }),
 		result("4", { code: 700, bytes: -1 })]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	for (const kind of ["tool", "tool.result"]) {
 		const fields = trace.entities.filter(e => e.kind === kind).map(e => e.attributes);
 		assert.deepEqual([fields[0]?.numFiles, fields[0]?.totalMatches, fields[0]?.truncated, fields[0]?.countIsComplete], [2, 7, true, false]);
@@ -233,7 +235,7 @@ test("检索和网络回执只补充可核实的计数、截断标记和 HTTP �
 
 	// 截断时不把局部计数当成完整结果，内容搜索优先返回行数，缺少可靠读数时不补造摘要
 	const results = trace.entities.filter(e => e.kind === "tool.result");
-	assert.deepEqual(results.map(e => e.previewMessages?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
+	assert.deepEqual(results.map(e => previews(e)?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
 		[["truncated"], ["returnedLineCount"], ["httpCode"], ["searchCount"], []]);
 	for (const [index, word] of ["path", "grep", "page", "web"].entries()) {
 		assert.ok(results[index]?.evidence[0]?.raw?.includes("private-" + word));
@@ -250,9 +252,9 @@ test("队列的入队、出队、移除和未知操作都有独立原始位置�
 		{ type: "attachment", attachment }, remove, { ...remove, deliveryId: "delivery-2" },
 		{ type: "attachment", attachment: { ...attachment, delivery_id: "delivery-2" } }, { ...queue, operation: "future" },
 		{ type: "queue-operation" }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const events = trace.entities.filter(e => e.kind === "claude.queue");
-	assert.deepEqual(events.map(e => e.title), ["输入入队", "输入出队", "从队列移除", "从队列移除", "输入队列操作", "输入队列操作"]);
+	assert.deepEqual(events.map(e => caption(plugin, e.label)), ["输入入队", "输入出队", "从队列移除", "从队列移除", "输入队列操作", "输入队列操作"]);
 	assert.equal(events[0]?.attributes?.sourceType, "queue-operation");
 	assert.equal(events[0]?.evidence[0]?.line, 1);
 	assert.equal(JSON.parse(events[1]!.evidence[0]!.raw!).operation, "dequeue");
@@ -260,9 +262,9 @@ test("队列的入队、出队、移除和未知操作都有独立原始位置�
 	assert.equal(events[4]?.attributes?.preview, "future");
 	assert.equal(events[5]?.attributes?.preview, undefined);
 	assert.equal(trace.entities.filter(e => e.kind === "turn").length, 1);
-	const supplements = trace.entities.filter(e => e.title === "用户补充");
+	const supplements = trace.entities.filter(e => caption(plugin, e.label) === "用户补充");
 	assert.equal(supplements.length, 2);
-	assert.deepEqual(trace.relations.filter(r => r.kind === "references").map(r => [r.from, r.to]),
+	assert.deepEqual(trace.relations.filter(r => r.kind === "plugin.claude.record.references").map(r => [r.from.id, r.to.id]),
 		[[supplements[0]?.id, events[2]?.id], [supplements[1]?.id, events[3]?.id]]);
 });
 
@@ -281,8 +283,8 @@ test("队列任一键不同、缺失或任一侧出现重复候选时不补配�
 		...[{ isMeta: true }, { origin: { kind: "system" } }, { humanTurn: false }].map(fields => ({
 			type: "attachment", attachment: { ...attachment, ...fields, prompt: "内部附件正文" }
 		}))]);
-	const { trace } = await readDecoder(plugin, root);
-	assert.ok(!trace.relations.some(r => r.kind === "references"));
+	const { trace } = await readSource(plugin, root);
+	assert.ok(!trace.relations.some(r => r.kind === "plugin.claude.record.references"));
 	assert.equal(trace.diagnostics.length, 2);
 	assert.equal(trace.entities.filter(e => e.kind === "claude.attachment").length, 3);
 	assert.equal(trace.entities.filter(e => e.kind === "turn").length, 1);
@@ -309,21 +311,21 @@ test("仅为核验过的子代理关联上级移除的任务通知，交付键�
 	writeFileSync(child + ".meta.json", JSON.stringify({ toolUseId: "work" }));
 	writeFileSync(child + ".jsonl", [delivery, { ...delivery, delivery_id: "human", origin: { kind: "human" }, humanTurn: true, prompt: "补充核对" },
 		{ ...delivery, delivery_id: "duplicate" }].map(attachment => JSON.stringify({ type: "attachment", attachment, agentId, sessionId })).join("\n"));
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	const notifications = trace.entities.filter(e => e.kind === "claude.attachment" && e.attributes?.attachmentType === "queued_command");
 	const childNotice = notifications.find(e => e.actor === agentId && e.attributes?.deliveryId === "batch")!;
 	const peer = notifications.find(e => e.attributes?.origin === "peer")!;
 	const queue = trace.entities.filter(e => e.kind === "claude.queue");
-	const references = trace.relations.filter(r => r.kind === "references");
+	const references = trace.relations.filter(r => r.kind === "plugin.claude.record.references");
 	assert.equal(references.length, 3);
-	assert.ok(references.some(r => r.from === childNotice.id && r.to === queue[0]?.id));
-	assert.ok(references.some(r => r.from === peer.id && r.to === queue[1]?.id));
-	assert.equal(references.filter(r => r.to === agentId).length, 1);
+	assert.ok(references.some(r => r.from.id === childNotice.id && r.to.id === queue[0]?.id));
+	assert.ok(references.some(r => r.from.id === peer.id && r.to.id === queue[1]?.id));
+	assert.equal(references.filter(r => r.to.id === agentId).length, 1);
 	assert.deepEqual(childNotice.evidence.map(r => r.line), [1, 4]);
 	assert.equal(childNotice.attributes?.notificationTools, 0);
 	assert.equal(childNotice.attributes?.notificationDuration, 60);
 	assert.equal(childNotice.attributes?.notificationTokens, 87);
-	assert.equal(trace.entities.find(e => e.kind === "tool")?.outcome, "pending");
+	assert.equal(trace.entities.find(e => e.kind === "tool")?.status, "pending");
 	assert.ok(trace.diagnostics.some(d => d.candidates?.length === 3));
 	assert.ok(!trace.measurements.some(m => m.subject === childNotice.id));
 	assert.match(childNotice.evidence[0]!.raw!, /private-notification/);
@@ -339,19 +341,19 @@ test("权限钩子与唯一调用和规则拒绝共用异常标识，用户中�
 		{ ...result("1"), toolDenialKind: "interrupted" }, result("2", { questions: ["private-question"], answers: { "private-question": "private-answer" } }),
 		hook, { type: "attachment", attachment: { type: "command_permissions", allowedTools: ["private-pattern"] } },
 		{ type: "attachment", attachment: { type: "extra_hint", banner: "private-banner", toolUseID: "0" } }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	const turn = trace.entities.find(e => e.kind === "turn")!;
 	assert.deepEqual([turn.attributes?.permissionMode, turn.attributes?.promptIndex, turn.attributes?.turnIndex], ["plan", 1, 3]);
 	const tools = trace.entities.filter(e => e.kind === "tool");
-	assert.deepEqual(tools.map(e => e.outcome), ["denied", "cancelled", "success"]);
+	assert.deepEqual(tools.map(e => e.status), ["denied", "cancelled", "success"]);
 	const permissions = trace.entities.filter(e => e.kind === "permission");
 	assert.deepEqual(permissions.map(e => e.attributes?.callEntity), [tools[0]?.id, tools[0]?.id, undefined, undefined]);
 	assert.equal(permissions[0]?.attributes?.decision, "deny");
 	assert.equal(permissions[1]?.attributes?.denialKind, "permission-rule");
 	assert.equal(permissions[3]?.attributes?.allowedToolCount, 1);
-	assert.ok(trace.relations.some(r => r.from === tools[0]?.id && r.to === permissions[0]?.id && r.kind === "contains"));
-	const hint = trace.entities.find(e => e.title === "工具提示");
-	assert.ok(trace.relations.some(r => r.from === hint?.id && r.to === tools[0]?.id && r.kind === "references"));
+	assert.ok(trace.relations.some(r => r.from.id === tools[0]?.id && r.to.id === permissions[0]?.id && r.kind === "contains"));
+	const hint = trace.entities.find(e => caption(plugin, e.label) === "工具提示");
+	assert.ok(trace.relations.some(r => r.from.id === hint?.id && r.to.id === tools[0]?.id && r.kind === "plugin.claude.record.references"));
 	assert.equal(tools[1]?.attributes?.interrupted, true);
 	assert.equal(tools[2]?.attributes?.answerCount, 1);
 	assert.equal(tools[2]?.attributes?.questionCount, 1);
@@ -374,7 +376,7 @@ test("压缩摘要按锚点定位，保留消息只引用已核实的发言，�
 		{ type: "user", uuid: "summary", timestamp: stamp, isCompactSummary: true, message: { content: [
 			{ type: "text", text: "核实完毕" }, { type: "text", text: "private-rule", hidden: true }
 		] } }]);
-	const { trace } = await readPlugin(source, root);
+	const { trace } = await readPlugin(plugin, root);
 	assert.ok(trace);
 	const mark = trace.entities.find(row => row.kind === "compaction")!;
 	const attrs = mark.attributes!;
@@ -402,7 +404,7 @@ test("人工排队输入和同一原始行的多段助手发言可以保留，�
 		assistant("repeat", "second", [{ type: "text", text: "重复标识一" }]),
 		assistant("repeat", "third", [{ type: "text", text: "重复标识二" }]),
 		{ type: "system", subtype: "compact_boundary", compactMetadata: { preservedMessages: { uuids: ["q", "internal", "a", "repeat"] } } }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const attrs = trace.entities.find(row => row.kind === "compaction")!.attributes!;
 	assert.deepEqual([attrs.retainedCount, attrs.retainedUnresolved], [2, 2]);
 	const retained = attrs.retainedMessages as Record<string, unknown>[];
@@ -418,7 +420,7 @@ test("重复锚点、隐藏摘要和不含读数的压缩独立标记，不能�
 		{ ...boundary, compactMetadata: { preservedSegment: { anchorUuid: "hidden" } } },
 		{ ...summary, uuid: "hidden", isPrivate: true, message: { content: "private-hidden" } },
 		{ ...boundary, compactMetadata: {} }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const marks = trace.entities.filter(row => row.kind === "compaction");
 	assert.deepEqual(marks.map(row => row.attributes?.summaryState), ["ambiguous", "masked", "missing"]);
 	assert.ok(marks.every(row => !row.text && row.start === undefined && row.end === undefined && row.attributes?.retainedCount === undefined));
@@ -441,13 +443,13 @@ test("压缩保留段和文件引用保留原有说明，前向摘要关联不�
 		preservedMessages: { uuids: ["u1"], allUuids: ["u1", "unresolved"] }
 	} }, ...attachments.map(attachment => ({ type: "attachment", attachment })),
 	{ type: "user", uuid: "summary", isCompactSummary: true, message: { content: "private-summary" } }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const boundary = trace.entities.find(e => e.kind === "compaction")!;
 	assert.deepEqual([boundary.attributes?.headUuid, boundary.attributes?.tailUuid], ["u1", "u1"]);
 	assert.deepEqual([boundary.attributes?.preservedCount, boundary.attributes?.referenceCount], [1, 2]);
-	assert.equal(trace.relations.filter(r => r.kind === "references" && r.from === boundary.id).length, 1);
+	assert.equal(trace.relations.filter(r => r.kind === "plugin.claude.record.references" && r.from.id === boundary.id).length, 1);
 	const contexts = trace.entities.filter(e => e.kind === "claude.attachment");
-	assert.ok(contexts.every(e => e.title !== "会话附件"));
+	assert.ok(contexts.every(e => caption(plugin, e.label) !== "会话附件"));
 	assert.equal(contexts[0]?.attributes?.planExists, false);
 	assert.equal(contexts[2]?.attributes?.bypass, false);
 	assert.equal(contexts[5]?.attributes?.attachedLines, 4);
@@ -474,12 +476,12 @@ test("上下文附件在证据中保留普通字段，只遮盖凭据值，提�
 		{ type: "model", identity: { modelId: "private-alias" } }, { type: "date", date: "private-date" }, { type: "task_reminder" }
 	];
 	const { root } = fixture(t, [prompt, ...attachments.map(item => ({ type: "attachment", attachment: { text: "private-body", ...item } }))]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const contexts = trace.entities.filter(e => e.kind === "claude.attachment");
 	assert.deepEqual(contexts.map(e => e.attributes?.sourceType), attachments.map(item => item.type));
-	assert.equal(new Set(contexts.slice(0, 11).map(e => e.title)).size, 11);
-	assert.ok(contexts.every(e => e.title !== "会话附件" && e.attributes?.explanation && e.evidence[0]?.projected));
-	assert.deepEqual(contexts.filter(e => e.attributes?.masked).map(e => e.title), [contexts[0]!.title]);
+	assert.equal(new Set(contexts.slice(0, 11).map(e => caption(plugin, e.label))).size, 11);
+	assert.ok(contexts.every(e => caption(plugin, e.label) !== "会话附件" && e.attributes?.explanation && e.evidence[0]?.projected));
+	assert.deepEqual(contexts.filter(e => e.attributes?.masked).map(e => caption(plugin, e.label)), [caption(plugin, contexts[0]!.label)]);
 	const fields = contexts.map(e => e.attributes);
 	assert.deepEqual([fields[0]?.platform, fields[0]?.extraDirectoryCount, fields[0]?.isWorktree, fields[1]?.model], ["win32", 1, false, "claude-example"]);
 	assert.deepEqual([fields[2]?.addedTypes, fields[2]?.removedTypes, fields[2]?.builtInTypes, fields[3]?.skillCount], [1, 0, 1, 0]);
@@ -504,22 +506,22 @@ test("草稿和内部记录保留原有类型，附件二进制不进入文本�
 		{ ...prompt, origin: { kind: "task-notification" }, message: { content: "保密任务" } },
 		assistant("a1", "m", [{ type: "thinking", thinking: "保密思考" }]),
 		{ ...prompt, message: { content: "[Request interrupted by user]" } }]);
-	const { trace, sessions } = await readDecoder(plugin, root);
-	assert.equal(sessions[0]?.title, "人工标题");
+	const { trace, sessions } = await readSource(plugin, root);
+	assert.equal(caption(plugin, sessions[0]?.label), "人工标题");
 	assert.deepEqual(trace.entities.filter(e => String(e.attributes?.sourceType).endsWith("-title")).map(e => e.attributes?.preview),
 		["人工标题", "旧标题"]);
-	assert.equal(trace.entities.find(e => e.title === "atis-latch")?.attributes?.uuid, "internal");
+	assert.equal(trace.entities.find(e => caption(plugin, e.label) === "atis-latch")?.attributes?.uuid, "internal");
 	assert.equal(trace.entities.find(e => e.kind === "permission")?.attributes?.decision, "ask");
-	assert.equal(trace.entities.find(e => e.title === "progress")?.attributes?.preview, "bash_progress");
-	assert.equal(trace.entities.find(e => e.title === "会话附件")?.attributes?.attachmentType, "future_attachment");
-	const document = trace.entities.find(e => e.title === "文档输入")!;
+	assert.equal(trace.entities.find(e => caption(plugin, e.label) === "progress")?.attributes?.preview, "bash_progress");
+	assert.equal(trace.entities.find(e => caption(plugin, e.label) === "会话附件")?.attributes?.attachmentType, "future_attachment");
+	const document = trace.entities.find(e => caption(plugin, e.label) === "文档输入")!;
 	assert.equal(document.evidence[0]?.pointer, "/message/content/2");
 	const turns = trace.entities.filter(e => e.kind === "turn");
 	assert.equal(turns.length, 1);
-	assert.equal(turns[0]?.outcome, "cancelled");
+	assert.equal(turns[0]?.status, "cancelled");
 	assert.equal(turns[0]?.attributes?.turnEndReason, "user_interrupt");
 	assert.equal(turns[0]?.attributes?.observedEnd, undefined);
-	assert.ok(trace.relations.some(r => r.from === turns[0]?.id && r.to === document.id && r.kind === "contains"));
+	assert.ok(trace.relations.some(r => r.from.id === turns[0]?.id && r.to.id === document.id && r.kind === "contains"));
 	assert.match(trace.entities.find(e => e.attributes?.sourceType === "last-prompt")!.evidence[0]!.raw!, /保密草稿/);
 	assert.ok(!trace.entities.some(e => e.kind === "message.user" && e.text?.includes("保密草稿")));
 	assert.equal(trace.entities.find(e => e.kind === "claude.thinking")?.text, "保密思考");
@@ -533,17 +535,17 @@ test("图文混排只登记一次提问，保留所有原始块和快照引用�
 		{ type: "file-history-snapshot", messageId: "u1", snapshot: { trackedFileBackups: {} } },
 		{ ...prompt, uuid: "u2", message: { content: [image, image] } }
 	]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const messages = trace.entities.filter(e => e.kind === "message.user");
-	assert.deepEqual(messages.map(e => e.title), ["用户", "图片输入"]);
+	assert.deepEqual(messages.map(e => caption(plugin, e.label)), ["用户", "图片输入"]);
 	assert.equal(messages[0]?.text, "比较\n价格");
 	assert.equal(messages[0]?.attributes?.textBlockCount, 2);
 	assert.deepEqual(messages.map(e => e.attributes?.imageCount), [2, 2]);
 	assert.deepEqual(messages[0]?.evidence.map(ev => ev.block), [0, 1, 2, 3]);
-	assert.equal(trace.entities.filter(e => e.kind === "claude.attachment" && e.title === "图片输入").length, 4);
+	assert.equal(trace.entities.filter(e => e.kind === "claude.attachment" && caption(plugin, e.label) === "图片输入").length, 4);
 	assert.equal(trace.diagnostics.length, 0);
-	assert.ok(trace.relations.some(r => r.from === trace.entities.find(e => e.kind === "file")?.id
-		&& r.to === messages[0]?.id && r.kind === "references"));
+	assert.ok(trace.relations.some(r => r.from.id === trace.entities.find(e => e.kind === "file")?.id
+		&& r.to.id === messages[0]?.id && r.kind === "plugin.claude.record.references"));
 	assert.ok(!JSON.stringify(trace).includes("保密"));
 });
 
@@ -568,15 +570,15 @@ test("用户、工具和助手图片各归属出现的消息或回执，内部�
 
 	// 通过只读上下文观察登记值，原文证据仍只允许包含类型和同级文本
 	const seen: unknown[] = [];
-	const { trace } = await readDecoder({ ...plugin, source: {
-		...plugin.source,
+	const { trace } = await readSource({ ...plugin, source: {
+		...plugin.source!,
 		/**
 		 * 以实际入口和原始行号记录回调
 		 * @param ctx 合成来源的只读服务
 		 * @param entry 本次测试的主会话入口
 		 */
-		open(ctx: IDecoderContext, entry: IDecodedEntryPoint) {
-			return plugin.source.open({ ...ctx,
+		open(ctx: IPluginContext, entry: IEntryPoint) {
+			return plugin.source!.open({ ...ctx,
 				image: (id, ref, value, source) => seen.push([id, ref.line, value, source])
 			}, entry);
 		},
@@ -606,8 +608,8 @@ test("大图截断目录前缀时仍可找到标题，累计成本保留零值�
 		{ type: "cost-state", totalCostUSD: 0, startTime: 123, totalAPIDuration: 800, totalAPIDurationWithoutRetries: 500,
 			totalDuration: 900, totalToolDuration: 0, totalLinesAdded: 0, totalLinesRemoved: -1 }
 	]);
-	const { sessions, trace } = await readDecoder(plugin, root);
-	assert.equal(sessions[0]?.title, "图片检查");
+	const { sessions, trace } = await readSource(plugin, root);
+	assert.equal(caption(plugin, sessions[0]?.label), "图片检查");
 	assert.equal(sessions[0]?.client, "UED");
 	const attrs = trace.entities.find(e => e.kind === "claude.cost")!.attributes!;
 	assert.deepEqual([attrs.costStartTime, attrs.totalAPIDuration, attrs.totalAPIDurationWithoutRetries, attrs.totalDuration,
@@ -624,19 +626,19 @@ test("模型观察显示已记录的明文，签名和密文除外，内部上�
 		{ ...prompt, uuid: "n", turnCompanion: true, isMeta: true, sourceToolUseID: "k",
 			message: { content: [{ type: "text", text: "保密补充" }, { type: "text", text: "保密说明" }] } }
 	]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const parts = trace.entities.filter(e => e.kind === "claude.thinking");
 	const model = trace.entities.find(e => e.kind === "model")!;
 	assert.deepEqual(parts.map(e => e.evidence[0]?.block), [0, 2]);
 	assert.deepEqual(parts.map(e => e.text), ["保密文本", undefined]);
 	assert.deepEqual(parts.map(e => e.attributes?.masked), [false, true]);
 	assert.ok(parts.every(e => e.attributes?.track === "model"
-		&& trace.relations.some(r => r.kind === "contains" && r.from === model.id && r.to === e.id)));
+		&& trace.relations.some(r => r.kind === "contains" && r.from.id === model.id && r.to.id === e.id)));
 	assert.equal(trace.entities.find(e => e.kind === "message.assistant")?.attributes?.phase, "commentary");
 	const companion = trace.entities.find(e => e.attributes?.turnCompanion)!;
 	assert.deepEqual(companion.evidence.map(r => r.pointer), ["/message/content/0", "/message/content/1"]);
-	assert.ok(trace.relations.some(r => r.kind === "references" && r.from === companion.id
-		&& r.to === trace.entities.find(e => e.kind === "tool")?.id));
+	assert.ok(trace.relations.some(r => r.kind === "plugin.claude.record.references" && r.from.id === companion.id
+		&& r.to.id === trace.entities.find(e => e.kind === "tool")?.id));
 	assert.equal(companion.text, "保密补充\n保密说明");
 	assert.doesNotMatch(JSON.stringify(trace), /保密(?:签名|密文)/);
 });
@@ -650,12 +652,12 @@ test("同一响应的后续有效停止时刻替代较早分块，其他响应�
 		{ ...assistant("a3", "other", [], 0, true), timestamp: "2026-01-02T03:04:10.000Z" },
 		{ ...prompt, uuid: "u2" }, { type: "assistant", message: { id: "m2", stop_reason: "stop_sequence", stop_sequence: "保密序列" } }
 	]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const turns = trace.entities.filter(e => e.kind === "turn");
 	assert.equal(turns[0]?.attributes?.observedEnd, Date.parse(last));
 	assert.deepEqual(turns[0]?.evidence.map(e => e.line), [1, 3]);
 	assert.equal(turns[1]?.attributes?.turnEndReason, "stop_sequence");
-	assert.equal(turns[1]?.outcome, undefined);
+	assert.equal(turns[1]?.status, undefined);
 	assert.ok(trace.entities.some(e => e.kind === "model" && e.evidence.some(ref => ref.raw?.includes("保密序列"))));
 });
 
@@ -675,12 +677,12 @@ test("工具按用途展示范围、搜索和命令，区分拒绝、取消、�
 		{ type: "user", toolUseResult: { exitCode: 2, durationMs: 100 }, toolDenialKind: "user-rejected",
 			message: { content: ["4", "5"].map(id => ({ type: "tool_result", tool_use_id: id, content: "返回 " + id })) } },
 		result("missing", { exitCode: 1 })]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	const calls = trace.entities.filter(e => e.kind === "tool");
 	assert.deepEqual(calls.map(e => e.attributes?.preview),
 		["demo.ts", "runTests · src · *.ts", "pnpm check", "核对配置", "*.ts", "测试框架"]);
-	assert.deepEqual(calls[0]?.previewMessages?.map(ref => ref.args), [{ start: 3 }, { count: 40 }]);
-	assert.deepEqual(calls.map(e => e.outcome), ["success", "denied", "cancelled", "pending", "success", "success"]);
+	assert.deepEqual(previews(calls[0])?.map(ref => ref.args), [{ start: 3 }, { count: 40 }]);
+	assert.deepEqual(calls.map(e => e.status), ["success", "denied", "cancelled", "pending", "success", "success"]);
 	assert.equal(calls[1]?.attributes?.denialKind, "user-rejected");
 	assert.equal(calls[2]?.attributes?.interrupted, true);
 	assert.equal(calls[2]?.attributes?.stdout, "检查已停止");
@@ -710,13 +712,13 @@ test("仅以本轮的明确停止标记记录结束依据，迟到记录、工�
 	const { root } = fixture(t, [{ ...prompt, timestamp: start }, completed, { ...completed, uuid: "a2" },
 		{ ...prompt, uuid: "u2", timestamp: end }, { type: "assistant", message: { id: "second", stop_reason: "tool_use" } }, completed,
 		{ ...prompt, uuid: "u3", timestamp: end }, { ...assistant("a3", "third", [], 1, true), timestamp: start }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const turns = trace.entities.filter(e => e.kind === "turn");
 	assert.deepEqual(turns.map(e => e.attributes?.turnEndReason), ["end_turn", undefined, "end_turn"]);
 	assert.deepEqual(turns.map(e => e.attributes?.observedEnd), [Date.parse(end), undefined, undefined]);
 	assert.deepEqual(turns.map(e => e.evidence.map(item => item.line)), [[1, 2], [4], [7, 8]]);
 	assert.equal(JSON.parse(turns[0]!.evidence[1]!.raw!).stop_reason, "end_turn");
-	assert.ok(turns.every(e => e.duration === undefined && e.end === undefined && e.outcome === undefined));
+	assert.ok(turns.every(e => e.duration === undefined && e.end === undefined && e.status === undefined));
 });
 
 test("停止原因可晚于用量，费用和重试保留零值，缺少备份不从工作目录补全", async t => {
@@ -725,7 +727,7 @@ test("停止原因可晚于用量，费用和重试保留零值，缺少备份�
 		{ type: "system", subtype: "api_error", error: { status: 429, body: "私有错误" }, retryAttempt: 0, maxRetries: 3, retryInMs: 0 },
 		{ type: "cost-state", totalCostUSD: 0, hasUnknownModelCost: false }, { type: "cost-state", totalCostUSD: 1, hasUnknownModelCost: true },
 		{ type: "cost-state" }, { type: "file-history-delta", trackingPath: "a.ts", backup: { backupFileName: "sample@v1" } }]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	assert.equal(trace.entities.find(e => e.kind === "model")?.attributes?.stopReason, "end_turn");
 	assert.deepEqual(trace.measurements.filter(m => m.metric === "tokens.output").map(m => m.value), [10]);
 	const error = trace.entities.find(e => e.kind === "claude.apiError")!;
@@ -739,7 +741,7 @@ test("停止原因可晚于用量，费用和重试保留零值，缺少备份�
 	assert.deepEqual(values.map(m => m.value), [0, 1]);
 	assert.ok(values.every(m => m.mode === "estimate" && m.deduplicationKey === sessionId));
 	assert.equal(trace.revisions[0]?.before, undefined);
-	assert.ok(trace.diagnostics.some(d => d.message.includes("缺少对应备份")));
+	assert.ok(trace.diagnostics.some(d => caption(plugin, d.message).includes("缺少对应备份")));
 });
 
 test("目录和回放都排除缺少旁支标记的子代理记录，时间异常仍可按原行定位", async t => {
@@ -748,8 +750,8 @@ test("目录和回放都排除缺少旁支标记的子代理记录，时间异�
 	const { root } = fixture(t, [child, { ...prompt, timestamp: { toString: 0 } },
 		{ type: "file-history-snapshot", snapshot: { timestamp: { toString: 0 } } },
 		{ type: "queue-operation", operation: "enqueue", timestamp: "2026-01-15T01:00:00.000Z" }]);
-	const { sessions, trace } = await readDecoder(plugin, root);
-	assert.equal(sessions[0]?.title, "检查库存");
+	const { sessions, trace } = await readSource(plugin, root);
+	assert.equal(caption(plugin, sessions[0]?.label), "检查库存");
 	assert.equal(sessions[0]?.workspace, prompt.cwd);
 	assert.equal(sessions[0]?.client, "UED");
 	assert.equal(trace.diagnostics[0]?.evidence?.[0]?.line, 1);
@@ -768,8 +770,8 @@ test("标题、用户正文和回执保留非敏感部分，草稿证据不得�
 		assistant("a1", "m", [{ type: "tool_use", name: "Bash", id: "tool", input: { command: "pwd" } }]),
 		result("tool", { stdout: "ok token=private-out 结束", stderr: "提示 api_key=private-error 完成" })
 	]);
-	const { trace, sessions } = await readDecoder(plugin, root);
-	assert.equal(sessions[0]?.title, "检查 token=〔内容已遮盖〕 后重试");
+	const { trace, sessions } = await readSource(plugin, root);
+	assert.equal(caption(plugin, sessions[0]?.label), "检查 token=〔内容已遮盖〕 后重试");
 	assert.deepEqual(trace.entities.filter(row => row.kind === "message.user").map(row => row.text), ["HOME=/demo password=〔内容已遮盖〕 --retry"]);
 	assert.equal(trace.entities.find(row => row.kind === "tool")?.attributes?.stdout, "ok token=〔内容已遮盖〕 结束");
 	assert.match(trace.entities.find(row => row.attributes?.sourceType === "last-prompt")!.evidence[0]!.raw!, /未发送 password=〔内容已遮盖〕/);
@@ -785,7 +787,7 @@ test("工具参数和命令仅替换敏感值，草稿和附件文本保留在�
 		{ name: "Agent", input: { description: JSON.stringify({ attachments: [{ text: "private-text" }] }) } },
 	].map((item, i) => ({ type: "tool_use", id: "call-" + i, ...item }));
 	const { root } = fixture(t, [prompt, assistant("a1", "m", calls)]);
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readSource(plugin, root);
 	const tools = trace.entities.filter(e => e.kind === "tool");
 	assert.doesNotMatch(JSON.stringify(trace), /private-key|private-command/);
 	assert.deepEqual(tools[0]?.attributes?.input, { pattern: "timeout", path: "src", draft: "private-draft", attachments: [{ text: "private-attachment" }],

@@ -2,19 +2,30 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, messages, translations } from "./translations.js";
-import { defineProduct, type ISourceDecoder, localizePreview, redactSecrets, redactValues, type IDecodedEntity, type IDecodedEntryPoint, type IDecodedEvidenceRef, type IDecoderContext, type IDecodedTraceBatch } from "@agent-insights/sdk";
+import { definePlugin, localizePreview, redactSecrets, redactValues, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type ITraceBatch } from "@agent-insights/sdk";
 import { activeChild, catalog, history, HistoryError, string, type IHistoryLine, type ISegment } from "./catalog.js";
-import { prepare, register, semantics } from "./semantics.js";
+import { prepare } from "./semantics.js";
 import { messageParts, settingsContext, toolContext, type IContext } from "./context.js";
 import { imageBlock, registerImage, registerMessageImages, toolImages, toolImageSignature, visibleSource, type TMessageImages } from "./images.js";
 import { WorldState } from "./world.js";
 import { checkpoint, resolveCompactions, type IRetained } from "./compaction.js";
 
 /** 单个线程已完成本地核验、尚未交付的追踪 */
-type TTrace = Required<IDecodedTraceBatch>;
+type TTrace = Required<ITraceBatch>;
+
+/**
+ * 只在交付当前批次时读取宿主暂存的长字段，并省略缺失的可选值
+ * @param value 当前批次或目录项，保持空串和零值
+ */
+function materialize<T>(value: T): T {
+	if (Array.isArray(value)) return value.map(materialize) as T;
+	if (!value || typeof value !== "object") return value;
+	return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)
+		.map(([key, field]) => [key, materialize(field)])) as T;
+}
 
 /** 单线程关联索引，每个键保留所有候选 */
-type TCandidates = Map<string, IDecodedEntity[]>;
+type TCandidates = Map<string, IEntity[]>;
 
 /**
  * 将一个对象加入关联候选集合
@@ -22,7 +33,7 @@ type TCandidates = Map<string, IDecodedEntity[]>;
  * @param key 原生关联键
  * @param entity 具有该键的活动
  */
-function add(index: TCandidates, key: string, entity: IDecodedEntity) {
+function add(index: TCandidates, key: string, entity: IEntity) {
 	const values = index.get(key) ?? [];
 	values.push(entity);
 	index.set(key, values);
@@ -33,7 +44,7 @@ function add(index: TCandidates, key: string, entity: IDecodedEntity) {
  * @param ref 原始行
  * @param projection 可公开的结构字段
  */
-function project(ref: IDecodedEvidenceRef, projection: unknown): IDecodedEvidenceRef {
+function project(ref: IEvidenceRef, projection: unknown): IEvidenceRef {
 	return { ...ref, raw: JSON.stringify(projection), projected: true };
 }
 
@@ -61,7 +72,7 @@ function readable(value: any): any {
  * @param ref 记录的物理位置
  * @param value 原始记录或对应的单个条目
  */
-function sourceEvidence(ref: IDecodedEvidenceRef, value: unknown): IDecodedEvidenceRef {
+function sourceEvidence(ref: IEvidenceRef, value: unknown): IEvidenceRef {
 	const evidence = project(ref, redactValues(readable(value)));
 	if (evidence.raw?.includes("〔内容已遮盖〕")) evidence.masked = true;
 	return evidence;
@@ -78,7 +89,7 @@ function number(value: unknown) {
 /** 两类用户消息的相邻双写候选，遇到任意其他记录即失效 */
 interface INearbyMessage {
 	/** 已写入的用户消息 */
-	entity: IDecodedEntity;
+	entity: IEntity;
 
 	/** 是否来自已完成的条目 */
 	item: boolean;
@@ -277,7 +288,7 @@ function args(input: unknown) {
  * 解析执行条目的结果及原生计时，起点未知时不以日志写入时间补齐
  * @param payload 条目完成通知
  */
-function execution(payload: any): Partial<IDecodedEntity> {
+function execution(payload: any): Partial<IEntity> {
 	const item = payload.item;
 	const start = number(payload.started_at_ms);
 	const end = number(payload.completed_at_ms);
@@ -288,7 +299,7 @@ function execution(payload: any): Partial<IDecodedEntity> {
 	const outcome = status === "declined" || status === "denied" ? "denied" : status === "cancelled" ? "cancelled"
 		: status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0) ? "failed"
 		: status === "completed" || item.exit_code === 0 ? "success" : "unknown";
-	return { type: "span", start, end, duration, outcome };
+	return { type: "span", start, end, duration, status: outcome };
 }
 
 /**
@@ -298,7 +309,7 @@ function execution(payload: any): Partial<IDecodedEntity> {
  * @param changes 按路径组织的变更映射
  * @param artifacts 已登记文件路径
  */
-function revisions(trace: TTrace, entity: IDecodedEntity, changes: any, artifacts: Set<string>) {
+function revisions(trace: TTrace, entity: IEntity, changes: any, artifacts: Set<string>) {
 	if (!changes || typeof changes !== "object") return;
 	for (const [path, change] of Object.entries<any>(changes)) {
 		if (!path || !["add", "update", "delete"].includes(change?.type)) continue;
@@ -308,11 +319,11 @@ function revisions(trace: TTrace, entity: IDecodedEntity, changes: any, artifact
 			trace.artifacts.push({ id: name, path: name });
 		}
 		const pointer = "/payload/item/changes/" + path.replace(/~/g, "~0").replace(/\//g, "~1");
-		trace.revisions.push({
+		trace.revisions.push({ kind: "change",
 			id: entity.id + ":" + path, artifact, entity: entity.id, epoch: entity.sequence,
 			before: change.type === "delete" ? change.content : undefined,
 			after: change.type === "add" ? change.content : undefined,
-			patch: string(change.unified_diff), active: entity.outcome === "success" ? true : undefined,
+			patch: string(change.unified_diff), active: entity.status === "success" ? true : undefined,
 			evidence: [{ ...entity.evidence[0]!, pointer }]
 		});
 	}
@@ -322,6 +333,7 @@ function revisions(trace: TTrace, entity: IDecodedEntity, changes: any, artifact
  * 独立解析一条有效历史或一段已被替换的旧尾
  * @param ctx 当前入口只读服务和取消信号
  * @param trace 当前线程的追踪
+ * @param firstReading 先前线程已交付的读数总量
  * @param first 当前线程在入口内的首个序号，从 0 开始
  * @param segment 选定的物理日志
  * @param data 已核验的元数据和历史
@@ -329,8 +341,8 @@ function revisions(trace: TTrace, entity: IDecodedEntity, changes: any, artifact
  * @param parent 已核实的直属父代理活动
  * @param superseded 是否为当前逻辑线程已回退的物理尾段
  */
-async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment: ISegment,
-	data: Pick<Awaited<ReturnType<typeof history>>, "rows" | "header">, artifacts: Set<string>, parent?: IDecodedEntity, superseded = false) {
+async function parse(ctx: IPluginContext, trace: TTrace, firstReading: number, first: number, segment: ISegment,
+	data: Pick<Awaited<ReturnType<typeof history>>, "rows" | "header">, artifacts: Set<string>, parent?: IEntity, superseded = false) {
 	const { rows, header } = data;
 	const thread = segment.thread;
 	const branch = superseded ? "superseded/" + segment.physical : thread;
@@ -350,18 +362,18 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 		fork: meta.forked_from_id, history: meta.history_base, inheritedUntil: meta.subagent_history_start_ordinal,
 		workspace: meta.cwd, version: meta.cli_version, originator: meta.originator, agent: actor
 	};
-	const root: IDecodedEntity = {
+	const root: IEntity = { scope: { stream: thread, segment: segment.physical, history: "current" },
 		id: thread, actor: thread, type: "event", kind: parent ? "agent" : "session",
-		title: actor + " · " + count + " 条记录", sequence: first,
-		titleMessage: { key: "recordSummary",
-			args: { actor: parent && !string(meta.agent_path) ? { key: "subagent" } : actor, count } },
+		sequence: first,
+		label: { message: { key: "recordSummary",
+			args: { actor: parent && !string(meta.agent_path) ? { key: "subagent" } : { key: "verbatim", args: { text: actor } }, count } } },
 		attributes, evidence: [project(header.ref, attributes)]
 	};
 	if (!superseded) {
-		register(root, { stream: thread, segment: segment.physical, history: "current" });
 		trace.entities.push(root);
 	}
-	if (parent) trace.relations.push({ from: parent.id, to: root.id, kind: "contains", confidence: "confirmed" });
+	if (parent) trace.relations.push({ from: { type: "entity", id: parent.id }, to: { type: "entity", id: root.id },
+		kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
 
 	// 旧子代理可能把边界写到文件末尾之后，遇到明确的本线程活动时保留冲突提示
 	if (scan.conflict) {
@@ -370,24 +382,25 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 
 	const calls: TCandidates = new Map();
 	const results: TCandidates = new Map();
-	const explicitOnly = new Set<IDecodedEntity>();
-	const pending = new Map<IDecodedEntity, Set<string>>();
+	const explicitOnly = new Set<IEntity>();
+	const pending = new Map<IEntity, Set<string>>();
 	const children: TCandidates = new Map();
 	const turns: TCandidates = new Map();
 	const open = new Map<string, Set<string>>();
 	const actors = new Set([thread]);
-	const roots = new Map<IDecodedEntity, Set<string>>();
-	const models = new Map<string, IDecodedEntity>();
-	const messages = new Map<string, IDecodedEntity>();
-	const originals = new WeakMap<IDecodedEntity, string>();
-	const pictured = new WeakSet<IDecodedEntity>();
-	const owners = new Map<IDecodedEntity, IDecodedEntity>();
-	const usage = new Map<string, IDecodedEntity>();
-	const lastModel = new Map<string, IDecodedEntity>();
+	const roots = new Map<IEntity, Set<string>>();
+	const models = new Map<string, IEntity>();
+	const messages = new Map<string, IEntity>();
+	const originals = new WeakMap<IEntity, string>();
+	const pictured = new WeakSet<IEntity>();
+	const owners = new Map<IEntity, IEntity>();
+	const written = new Map<IEntity, number>();
+	const usage = new Map<string, IEntity>();
+	const lastModel = new Map<string, IEntity>();
 	const unverified = new Map<string, number>();
-	const retained = new Map<IDecodedEntity, IRetained[]>();
-	const compactions: IDecodedEntity[] = [];
-	const excludedEstimates = new Set<IDecodedEntity>();
+	const retained = new Map<IEntity, IRetained[]>();
+	const compactions: IEntity[] = [];
+	const excludedEstimates = new Set<IEntity>();
 
 	// 第二遍按原始位置还原实体，同一行被重新解码后不能再用对象引用判断是否为入口首行
 	let previous: INearbyMessage | undefined;
@@ -439,10 +452,14 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 		 * @param extra 来源提供的可见内容、关联键与证据
 		 * @param owner 已确认的上级，缺省使用当前轮次或线程
 		 */
-		function emit(kind: string, title: string | Pick<IDecodedEntity, "title" | "titleMessage">, extra: Partial<IDecodedEntity> = {}, owner = turn ?? root): IDecodedEntity {
-			const entity: IDecodedEntity = { id, sequence: first + trace.entities.length, actor: stream, type: "event", kind, ...(typeof title === "string" ? { title } : title), start: time, evidence: [ref], ...extra };
-			register(entity, { stream, segment: row.segment.physical, turn: turnId,
-				history: superseded ? "superseded" : stream === thread ? "current" : stream.startsWith("unknown/") ? "unknown" : "inherited" }, time, !!parent && stream === thread);
+		function emit(kind: string, title: string | Pick<IEntity, "label">, extra: Partial<IEntity> = {}, owner = turn ?? root): IEntity {
+			const entity: IEntity = {
+				id, sequence: first + trace.entities.length, actor: stream, type: "event", kind,
+				scope: { stream, segment: row.segment.physical, turn: turnId,
+					history: superseded ? "superseded" : stream === thread ? "current" : stream.startsWith("unknown/") ? "unknown" : "inherited" },
+				...(typeof title === "string" ? { label: { raw: title } } : title), start: time, evidence: [ref], ...extra,
+			};
+			if (time !== undefined) written.set(entity, time);
 			ctx.stage?.(entity);
 			trace.entities.push(entity);
 			owners.set(entity, owner);
@@ -474,20 +491,19 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 			const attributes = { ...fields, explanation: entry.explanation, explanationKey: entry.explanationKey, explanationArgs: entry.explanationArgs,
 				preview: entry.preview, previewKey: entry.previewKey, masked: evidence.masked || undefined };
 			if (entry.index !== undefined) evidence.pointer = (item ? "/payload/item/content/" : "/payload/content/") + entry.index;
-			const entity = emit("context", entry.title, { id: separate ? id + "/context/" + (entry.index ?? 0) : id, titleMessage: entry.titleMessage,
-				previewMessages: typeof entry.fields?.toolCount === "number" ? [{ key: "toolCount", args: { count: entry.fields.toolCount } }] : undefined,
+			const entity = emit("context", { label: entry.label }, { id: separate ? id + "/context/" + (entry.index ?? 0) : id,
+				annotations: typeof entry.fields?.toolCount === "number" ? [{ message: { key: "toolCount", args: { count: entry.fields.toolCount } } }] : undefined,
 				text: entry.text, attributes, evidence: [evidence] });
 			if (entry.previewMessages) localizePreview(entity, undefined, ...entry.previewMessages);
 		}
 
 		if (event === "task_started" || event === "turn_started") {
 			const seconds = number(p.started_at);
-			const entity = emit("turn", "轮次 " + (turns.size + 1), {
-				titleMessage: { key: "numberedTurn", args: { index: turns.size + 1 } },
-				type: "span", start: seconds === undefined ? time : seconds * 1000, outcome: "pending",
+			const entity = emit("turn", { label: { message: { key: "numberedTurn", args: { index: turns.size + 1 } } } }, {
+				type: "span", start: seconds === undefined ? time : seconds * 1000, status: "pending",
 				attributes: { turn: explicit, rootTurn: p.root_turn_id, contextWindow: p.model_context_window }
 			}, root);
-			if (!explicit || starts.get(turnKey) !== 1) trace.diagnostics.push({ entity: id, ...localized("message", "missingOrDuplicateTurnStartId") });
+			if (!explicit || starts.get(turnKey) !== 1) trace.diagnostics.push({ evidence: [], entity: id, ...localized("message", "missingOrDuplicateTurnStartId") });
 			if (explicit) {
 				add(turns, turnKey, entity);
 				active.add(explicit);
@@ -504,13 +520,13 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 			if (explicit) active.delete(explicit);
 			if (!explicit || !turn || ends.get(turnKey) !== 1) {
 				emit("codex.turnEnd", localized("title", "unmatchedTurnEnd"), { evidence: [project(ref, { event, turn: explicit })] });
-				trace.diagnostics.push({ ...localized("message", "noUniqueMatchForTheTurn"), entity: id });
+				trace.diagnostics.push({ evidence: [], ...localized("message", "noUniqueMatchForTheTurn"), entity: id });
 				continue;
 			}
 			const seconds = number(p.completed_at);
 			turn.end = seconds === undefined ? time : seconds * 1000;
 			turn.duration = number(p.duration_ms) ?? (turn.start !== undefined && turn.end !== undefined ? number(turn.end - turn.start) : undefined);
-			turn.outcome = event === "turn_aborted" ? "cancelled" : p.error ? "failed" : "success";
+			turn.status = event === "turn_aborted" ? "cancelled" : p.error ? "failed" : "success";
 			turn.evidence.push(ref);
 			continue;
 		}
@@ -542,7 +558,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 				if (!unverified.has(stream)) unverified.set(stream, first + trace.entities.length);
 				lastModel.delete(turnKey);
 				emit("codex.usage", localized("title", "usageWithoutAResponseId"), { attributes: { ...attributes, tokenIncomplete: true } });
-				trace.diagnostics.push({ ...localized("message", "missingResponseIdUsageExcludedFrom"), entity: id });
+				trace.diagnostics.push({ evidence: [], ...localized("message", "missingResponseIdUsageExcludedFrom"), entity: id });
 				continue;
 			}
 			const responseKey = JSON.stringify([stream, responseId]);
@@ -554,7 +570,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 					model.attributes!.tokenIncomplete = true;
 					unverified.set(stream, Math.min(unverified.get(stream) ?? Infinity, model.sequence));
 					lastModel.delete(turnKey);
-					trace.diagnostics.push({ entity: model.id, ...localized("message", "conflictingUsageForOneResponseReadings") });
+					trace.diagnostics.push({ evidence: [], entity: model.id, ...localized("message", "conflictingUsageForOneResponseReadings") });
 					usage.delete(responseKey);
 				}
 				continue;
@@ -582,7 +598,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 			const entity = emit("context", localized("title", "contextReading"), { attributes: { sourceType: event,
 				last, total: p.info?.total_token_usage, window: p.info?.model_context_window, contextLimit, turnId,
 				contextQuality: total === undefined ? undefined : estimate ? "estimated" : "response" } });
-			if (total !== undefined) trace.measurements.push({
+			if (total !== undefined) trace.measurements.push({ id: "reading:" + (firstReading + trace.measurements.length + 1), sourceOrder: firstReading + trace.measurements.length + 1,
 				metric: "context.tokens", mode: "gauge", subject: entity.id, scope: stream, unit: "token", value: total,
 				at: time === undefined ? undefined : { clock: "unix", ms: time }, evidence: [ref]
 			});
@@ -606,7 +622,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 				: status === "cancelled" || status === "canceled" ? "cancelled" : status === "completed" ? "success" : undefined;
 			const title = stage === "checkpoint" ? "contextCompaction" : stage === "started" ? "compactionStarted" : "compactionCompleted";
 			const stamp = stage === "started" ? started : stage === "completed" ? completed : undefined;
-			const entity = emit("compaction", localized("title", title), { attributes, outcome, duration, start: stamp ?? time,
+			const entity = emit("compaction", localized("title", title), { attributes, status: outcome, duration, start: stamp ?? time,
 				keys: keys("item", itemId), evidence: [sourceEvidence(ref, { type: event ?? value.type, item_id: itemId,
 					compaction_response_id: responseId, window_id: attributes.window, previous_window_id: attributes.previousWindow,
 					started_at_ms: started, completed_at_ms: completed, duration_ms: duration, status, trigger: attributes.trigger })] });
@@ -646,7 +662,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 			const fingerprint = original === body ? undefined : createHash("sha256").update(original).digest("hex");
 			const image = images.length > 0;
 			const current: TMessageImages | undefined = image && ctx.image ?
-				[{ path: ref.path, line: ref.line, offset: ref.offset }, images.map(index => source.content?.[index])] : undefined;
+				[{ ...ref, raw: undefined }, images.map(index => source.content?.[index])] : undefined;
 			contexts.forEach((entry, index) => context(entry, !!body || image || index > 0));
 			if (!body && !image) continue;
 
@@ -714,7 +730,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 			const evidence = [sourceEvidence(ref, { ...value, payload: { ...p, arguments: encoded ? JSON.stringify(input) : p.arguments, output } })];
 			if (masked) evidence[0]!.masked = true;
 			const entity = result ? emit("tool.result", localized("title", "toolResult"), { attributes: { output, callId: p.call_id, protocol: response }, evidence })
-				: emit("tool", string(p.name) ?? localized("title", "toolCall"), { type: "span", outcome: "pending", keys: keys("tool", p.call_id), evidence,
+				: emit("tool", string(p.name) ?? localized("title", "toolCall"), { type: "span", status: "pending", keys: keys("tool", p.call_id), evidence,
 					attributes: { input, callId: p.call_id, protocol: response,
 						nativeName: string(p.name), retryOf: string(p.retry_of) } });
 			if (result && visibleSource(p) && visibleSource(p.output)) {
@@ -732,7 +748,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 					else active.add(id);
 					pending.set(turn, active);
 				}
-			} else trace.diagnostics.push({ ...localized("message", "toolRecordLacksACallId"), entity: id });
+			} else trace.diagnostics.push({ evidence: [], ...localized("message", "toolRecordLacksACallId"), entity: id });
 			continue;
 		}
 		if (item) {
@@ -742,8 +758,8 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 				const path = string(item.agent_path);
 				const activity = string(item.kind);
 				const title = [path ?? translations.subagent.zh, activity].filter(Boolean).join(" · ");
-				const entity = emit("agent", title, {
-					titleMessage: path ? undefined : activity ? { key: "subagentActivity", args: { kind: activity } } : { key: "subagent" },
+				const entity = emit("agent", path ? title : { label: { message: activity
+					? { key: "subagentActivity", args: { kind: { key: "verbatim", args: { text: activity } } } } : { key: "subagent" } } }, {
 					keys: ids, attributes: { thread: item.agent_thread_id, activity: item.kind }
 				});
 				if (stream === thread && string(item.agent_thread_id)) add(children, item.agent_thread_id, entity);
@@ -758,9 +774,9 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 				// 文件名作为原文单独展示，数量交给语言包处理，避免把整条路径拼入动作名称
 				const title = command ? (Array.isArray(instruction) ? instruction.join(" ") : string(instruction)) :
 					file ? translations.fileChanges.zh : item.tool ?? item.type;
-				const entity = emit(file ? "file" : command ? "command" : "codex.execution", String(title || item.type).slice(0, 180), {
-					titleMessage: file && paths.length > 1 ? { key: "filesChanged", args: { count: paths.length } }
-						: file ? { key: "fileChanges" } : undefined,
+				const entity = emit(file ? "file" : command ? "command" : "codex.execution", file
+					? { label: { message: paths.length > 1 ? { key: "filesChanged", args: { count: paths.length } } : { key: "fileChanges" } } }
+					: String(title || item.type).slice(0, 180), {
 					...execution(p), keys: ids,
 					evidence: masked ? [{ ...project(ref, { type: item.type, id: item.id, status: item.status, output }), masked: true }] : [sourceEvidence(ref, value)],
 					attributes: {
@@ -773,11 +789,11 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 				if (event === "item_completed" && !repeated.has(i) && visibleSource(p) && visibleSource(item) && visibleSource(item.result)) {
 					for (const block of images) registerImage(ctx, entity.id, ref, block);
 				}
-				if (file && event === "item_completed" && entity.outcome === "success") revisions(trace, entity, item.changes, artifacts);
+				if (file && event === "item_completed" && entity.status === "success") revisions(trace, entity, item.changes, artifacts);
 
 				// 执行项 ID 与调用 ID 是不同标识，不能按时间重叠或命令文本配对
 				const candidates = turn && pending.get(turn);
-				if (candidates?.size && !entity.attributes?.callId) trace.diagnostics.push({ ...localized("message", "noDirectCallKeyConcurrentCandidates"), entity: id, candidates: [...candidates], severity: "info" });
+				if (candidates?.size && !entity.attributes?.callId) trace.diagnostics.push({ evidence: [], ...localized("message", "noDirectCallKeyConcurrentCandidates"), entity: id, candidates: [...candidates], severity: "info" });
 			} else {
 				emit(/approval|permission/i.test(item.type) ? "permission" : "codex.item", string(item.type) ?? localized("title", "executionEntry"), {
 					evidence: [sourceEvidence(ref, item)], keys: ids
@@ -799,26 +815,27 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 		const owner = call && owners.get(call);
 		if (!call || candidates.length !== 1 || owner === root && !explicitOnly.has(call)
 			|| outputs.some(output => output.sequence <= call.sequence || owners.get(output) !== owner || owner === root && !explicitOnly.has(output))) {
-			for (const output of outputs) trace.diagnostics.push({ entity: output.id, ...localized("message", "noUniqueCallInThisTurn"), candidates: candidates.map(e => e.id) });
+			for (const output of outputs) trace.diagnostics.push({ evidence: [], entity: output.id, ...localized("message", "noUniqueCallInThisTurn"), candidates: candidates.map(e => e.id) });
 			continue;
 		}
 		for (const output of outputs) {
 			owners.set(output, call);
-			trace.relations.push({ from: output.id, to: call.id, kind: "respondsTo", confidence: "confirmed" });
+
 			call.evidence.push(...output.evidence);
 			call.end = output.start;
 		}
 		call.attributes!.output = outputs.length === 1 ? outputs[0]!.attributes?.output : outputs.map(output => output.attributes?.output);
-		call.outcome = "unknown";
+		call.status = "unknown";
 		ctx.stage?.(call);
 	}
 	for (const [entity, owner] of owners) {
 		if (superseded && owner === root) continue;
-		trace.relations.push({ from: owner.id, to: entity.id, kind: "contains", confidence: "confirmed" });
+		trace.relations.push({ from: { type: "entity", id: owner.id }, to: { type: "entity", id: entity.id },
+			kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
 	}
 	for (const [turn, ids] of roots) {
 		if (ids.size === 1) turn.attributes!.rootTurn = ids.values().next().value;
-		else trace.diagnostics.push({ ...localized("message", "multipleRootTurnsInOneTurn"), entity: turn.id });
+		else trace.diagnostics.push({ evidence: [], ...localized("message", "multipleRootTurnsInOneTurn"), entity: turn.id });
 	}
 
 	// 压缩请求的输入只计入消耗，不能作为压缩后的窗口估值，响应明细允许晚于检查点写入
@@ -827,7 +844,8 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 		const model = responseId && models.get(JSON.stringify([entity.actor, responseId]));
 		if (!model) continue;
 		excludedEstimates.add(model);
-		trace.relations.push({ from: entity.id, to: model.id, kind: "uses", confidence: "confirmed" });
+		trace.relations.push({ from: { type: "entity", id: entity.id }, to: { type: "entity", id: model.id },
+			kind: "plugin.codex.record.uses", confidence: "confirmed", basis: "source.record", evidence: [] });
 	}
 	if (compactions.length) resolveCompactions(trace, retained, originals, excludedEstimates);
 	const priorTotals = new Map<string, number | undefined>();
@@ -862,7 +880,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 		if (total !== undefined && input === undefined && output === undefined) metrics.push(["total_tokens", "tokens.total"]);
 		for (const [key, metric] of metrics) {
 			const value = number(tokens?.[key]);
-			if (value !== undefined) trace.measurements.push({ metric, subject: model.id, value, mode: "delta", unit: "token", scope: actor,
+			if (value !== undefined) trace.measurements.push({ id: "reading:" + (firstReading + trace.measurements.length + 1), sourceOrder: firstReading + trace.measurements.length + 1, metric, subject: model.id, value, mode: "delta", unit: "token", scope: actor,
 				at: model.start === undefined ? undefined : { clock: "unix", ms: model.start },
 				deduplicationKey: model.actor + "/" + model.attributes!.responseId + "/" + metric, evidence: model.evidence });
 		}
@@ -875,7 +893,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
 			if (reading.deduplicationKey) reading.deduplicationKey = branch + "/" + reading.deduplicationKey;
 		}
 	}
-	prepare(trace, owners, ctx.signal);
+	prepare(trace, owners, ctx.signal, written, !!parent);
 	return { children, root, turns };
 }
 
@@ -884,7 +902,7 @@ async function parse(ctx: IDecoderContext, trace: TTrace, first: number, segment
  * @param trace 已完成本线程消歧的追踪
  * @param signal 交付间隙可响应的取消信号
  */
-async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<IDecodedTraceBatch> {
+async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<ITraceBatch> {
 	const size = 512;
 	const keys = Object.keys(trace) as (keyof TTrace)[];
 	const count = Math.max(...keys.map(key => trace[key].length));
@@ -892,7 +910,7 @@ async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<IDec
 		// 向父进程让出事件循环，避免只在异步生成器的微任务之间切换
 		if (start && start % 8192 === 0) await new Promise<void>(resolve => setImmediate(resolve));
 		signal.throwIfAborted();
-		const batch: IDecodedTraceBatch = {};
+		const batch: ITraceBatch = {};
 		for (const key of keys) {
 			const rows = trace[key];
 			if (start < rows.length) Object.assign(batch, { [key]: rows.slice(start, start + size) });
@@ -900,7 +918,7 @@ async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<IDec
 			if (start + size >= rows.length) rows.length = 0;
 			else for (let i = start; i < start + size; i++) delete rows[i];
 		}
-		yield batch;
+		yield materialize(batch);
 	}
 }
 
@@ -909,16 +927,17 @@ async function* batches(trace: TTrace, signal: AbortSignal): AsyncGenerator<IDec
  * @param ctx 插件资源服务
  * @param entry 用户选择的物理日志
  */
-async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGenerator<IDecodedTraceBatch> {
+async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
 	const index = await catalog(ctx, false);
 	const segment = index.files.get(entry.id);
 	if (!segment || segment.key !== entry.resource) throw new Error("入口已失效或存在多个物理候选");
 	const artifacts = new Set<string>();
 	const actors = new Set<string>();
-	const visited = new Map<string, IDecodedEntity>();
+	const visited = new Map<string, IEntity>();
 	const top: TCandidates = new Map();
 	const tails: Awaited<ReturnType<typeof history>>["tails"] = [];
 	let sequence = 0;
+	let readings = 0;
 
 	/**
 	 * 将一个线程及可验证的子线程附加到追踪
@@ -926,16 +945,16 @@ async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGene
 	 * @param parent 上级线程的执行主体
 	 * @param activity 上级线程中的派发活动
 	 */
-	async function* visit(file: ISegment, parent?: IDecodedEntity, activity?: IDecodedEntity): AsyncGenerator<IDecodedTraceBatch> {
+	async function* visit(file: ISegment, parent?: IEntity, activity?: IEntity): AsyncGenerator<ITraceBatch> {
 		ctx.signal.throwIfAborted();
 
 		// 一个子线程的无效历史不得在入口中留下半份活动或占用文件身份
-		const trace: TTrace = { actors: [], entities: [], relations: [], diagnostics: [], measurements: [], artifacts: [], revisions: [] };
+		const trace: TTrace = { actors: [], entities: [], references: [], relations: [], diagnostics: [], measurements: [], artifacts: [], revisions: [] };
 		let parsed;
 		try {
 			const data = await history(ctx, index.files, file);
 			if (parent && data.header.payload.parent_thread_id !== parent.id) return;
-			parsed = await parse(ctx, trace, sequence, file, data, new Set<string>(), activity);
+			parsed = await parse(ctx, trace, readings, sequence, file, data, new Set<string>(), activity);
 			tails.push(...data.tails);
 		} catch (error) {
 			// 仅可选子线程的历史缺口与声明冲突降级为派发诊断，实际读取、解码或暂存故障终止构建
@@ -945,6 +964,7 @@ async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGene
 		}
 		const { children, root, turns } = parsed;
 		sequence += trace.entities.length;
+		readings += trace.measurements.length;
 		trace.artifacts = trace.artifacts.filter(row => !artifacts.has(row.id));
 		for (const row of trace.artifacts) artifacts.add(row.id);
 		trace.actors = trace.actors.filter(row => !actors.has(row.id));
@@ -960,7 +980,8 @@ async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGene
 				if (turn.actor !== file.thread) continue;
 				const key = string(turn.attributes?.rootTurn);
 				const sources = key ? top.get(key) : undefined;
-				if (sources?.length === 1) trace.relations.push({ from: sources[0]!.id, to: turn.id, kind: "delegates", confidence: "confirmed" });
+				if (sources?.length === 1) trace.relations.push({ from: { type: "entity", id: sources[0]!.id }, to: { type: "entity", id: turn.id },
+					kind: "delegates", confidence: "confirmed", basis: "source.record", evidence: [] });
 			}
 		}
 		visited.set(file.thread, root);
@@ -980,11 +1001,12 @@ async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGene
 					ctx.signal.throwIfAborted();
 				}
 				if (child) yield* visit(child, root, start);
-				if (!visited.has(peer)) yield { diagnostics: [{ ...localized("message", "subagentLogMissingConflictingOrLinked"), entity: start.id }] };
+				if (!visited.has(peer)) yield { diagnostics: [{ evidence: [], ...localized("message", "subagentLogMissingConflictingOrLinked"), entity: start.id }] };
 			}
 			const target = visited.get(peer);
 			if (target) {
-				for (const event of events) trace.relations.push({ from: event.id, to: target.id, kind: "references", confidence: "confirmed" });
+				for (const event of events) trace.relations.push({ from: { type: "entity", id: event.id }, to: { type: "entity", id: target.id },
+					kind: "plugin.codex.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 				yield* batches(trace, ctx.signal);
 			}
 		}
@@ -994,23 +1016,25 @@ async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGene
 	// 所有当前分支交付后才逐段还原失效历史，既不改变活动序号也不再打开旧派发的子线程
 	for (const tail of tails) {
 		ctx.signal.throwIfAborted();
-		const trace: TTrace = { actors: [], entities: [], relations: [], diagnostics: [], measurements: [], artifacts: [], revisions: [] };
+		const trace: TTrace = { actors: [], entities: [], references: [], relations: [], diagnostics: [], measurements: [], artifacts: [], revisions: [] };
 		try {
-			await parse(ctx, trace, sequence, tail.file, tail, new Set<string>(), undefined, true);
+			await parse(ctx, trace, readings, sequence, tail.file, tail, new Set<string>(), undefined, true);
 		} catch (error) {
 			ctx.signal.throwIfAborted();
 			if (!(error instanceof HistoryError)) throw error;
-			yield { diagnostics: [{ ...localized("message", "invalidHistoryBoundary"), entity: tail.file.thread, severity: "info" }] };
+			yield { diagnostics: [{ evidence: [], ...localized("message", "invalidHistoryBoundary"), entity: tail.file.thread, severity: "info" }] };
 			continue;
 		}
 		sequence += trace.entities.length;
+		readings += trace.measurements.length;
 		trace.artifacts = trace.artifacts.filter(row => !artifacts.has(row.id));
 		for (const row of trace.artifacts) artifacts.add(row.id);
 		yield* batches(trace, ctx.signal);
 	}
 }
 
-export const decoder = {
+export default definePlugin({
+	apiVersion: 2, roots: [],
 	id: "codex", name: "Codex", version: pluginPackage.version,
 	provides: ["codex.session", "codex.tool", "codex.item", "codex.message", "codex.record", "codex.receipt"],
 	source: {
@@ -1019,31 +1043,29 @@ export const decoder = {
 		 * @param ctx 插件资源服务
 		 */
 		async *discover(ctx) {
-			yield* (await catalog(ctx, true)).sessions.values();
+			for (const session of (await catalog(ctx, true)).sessions.values()) yield materialize(session);
 		},
 		open
 	},
 	messages,
 	contributes: {
 		fields: [
-			{ id: "model", type: "string", ...localized("title", "model"), searchable: true },
-			{ id: "exitCode", type: "integer", ...localized("title", "exitCode"), sortable: true },
-			{ id: "command", type: "string", ...localized("title", "command"), searchable: true },
-			{ id: "rootTurn", type: "string", ...localized("title", "rootTurn") },
-			{ id: "approval", type: "string", ...localized("title", "approvalPolicy") },
-			{ id: "sandbox", type: "string", ...localized("title", "sandbox") }
+			{ id: "model", type: "string", label: { key: "model" }, searchable: true },
+			{ id: "exitCode", type: "integer", label: { key: "exitCode" }, sortable: true },
+			{ id: "command", type: "string", label: { key: "command" }, searchable: true },
+			{ id: "rootTurn", type: "string", label: { key: "rootTurn" } },
+			{ id: "approval", type: "string", label: { key: "approvalPolicy" } },
+			{ id: "sandbox", type: "string", label: { key: "sandbox" } }
 		],
-		tracks: [{ id: "commands", ...localized("title", "runCommand"), type: "span", kind: "command" }],
-		columns: [{ id: "exit", field: "exitCode", ...localized("title", "exitCode") }],
-		inspectors: [{ id: "policy", type: "properties", ...localized("title", "executionEnvironment"), fields: ["rootTurn", "approval", "sandbox"] }],
+		tracks: [{ id: "commands", label: { key: "runCommand" }, type: "span", kind: "command" }],
+		columns: [{ id: "exit", field: "exitCode", label: { key: "exitCode" } }],
+		inspectors: [{ id: "policy", type: "properties", label: { key: "executionEnvironment" }, fields: ["rootTurn", "approval", "sandbox"] }],
 		metrics: [
-			{ id: "tokens.input", ...localized("title", "input"), unit: "token", aggregation: "sum", mode: "delta" },
-			{ id: "tokens.output", ...localized("title", "output"), unit: "token", aggregation: "sum", mode: "delta" },
-			{ id: "tokens.total", ...localized("title", "totalTokens"), unit: "token", aggregation: "sum", mode: "delta" },
-			{ id: "tokens.cached", ...localized("title", "cacheHits"), unit: "token", aggregation: "sum", mode: "delta" },
-			{ id: "context.tokens", ...localized("title", "contextReading"), unit: "token", aggregation: "last", mode: "gauge" }
+			{ id: "tokens.input", label: { key: "input" }, unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "tokens.output", label: { key: "output" }, unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "tokens.total", label: { key: "totalTokens" }, unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "tokens.cached", label: { key: "cacheHits" }, unit: "token", aggregation: "sum", mode: "delta" },
+			{ id: "context.tokens", label: { key: "contextReading" }, unit: "token", aggregation: "last", mode: "gauge" }
 		]
 	}
-} satisfies ISourceDecoder;
-
-export default defineProduct(decoder, semantics);
+});

@@ -1,17 +1,19 @@
+import { readSource } from "./fixtures/source.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readDecoder } from "@agent-insights/testing";
 import { activityLabel, activityParts, activityTitle } from "../apps/workbench/conversation.ts";
 import { previewValue } from "../apps/workbench/inspector-code.tsx";
 import { selectPlugin } from "../apps/workbench/messages.ts";
-import { IndexStore, publish } from "../packages/engine/index-store.ts";
+import { TraceStage } from "../packages/engine/staging.js";
+import { publishSnapshot } from "../packages/engine/snapshot.js";
+import { IndexStore } from "../packages/engine/index-store.ts";
 import type { IRow } from "../packages/engine/protocol.ts";
 import { Workspace } from "../packages/engine/workspace.ts";
 import { getLocale, setLocale } from "../packages/i18n/index.ts";
-import claude, { decoder } from "../plugins/claude-code/index.ts";
+import claude from "../plugins/claude-code/index.ts";
 import { localized } from "../plugins/claude-code/translations.ts";
 
 test("单列和分栏标题各显示一次工具名，翻译操作用途时保留专属回执标题", t => {
@@ -63,10 +65,12 @@ test("UED 并行请求只在对应结果详情补齐已脱敏的完整输入，�
 	];
 	mkdirSync(project, { recursive: true });
 	writeFileSync(join(project, sessionId + ".jsonl"), rows.map(row => JSON.stringify({ sessionId, ...row })).join("\n") + "\n");
-	const { trace, sessions } = await readDecoder(decoder, root);
+	const { trace, sessions } = await readSource(claude, root);
 	assert.equal(sessions[0]?.client, "UED");
 	const file = join(root, "trace.sqlite");
-	publish(file, trace);
+	const stage = new TraceStage(claude, new AbortController().signal);
+	stage.append(trace);
+	publishSnapshot(file, "test", claude, stage.finish(), []);
 	store = new IndexStore(file);
 
 	// 使用同一只读索引模拟检查器，无需构建插件或读取本机目录

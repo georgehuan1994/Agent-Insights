@@ -1,3 +1,4 @@
+import { caption, previews, readSource, sourceContext } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,8 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { context, readDecoder } from "@agent-insights/testing";
-import { decoder as plugin } from "./index.js";
+import plugin from "./index.js";
 import { applyText } from "./edits.js";
 import { Replay } from "./replay.js";
 
@@ -61,8 +61,8 @@ test("工作台图片跟随最后一次字段写入，卡片与模型回执只�
 	]));
 
 	// 图片标记仍有入口，工作台 URI 不用于读取本地文件，孤立回执独立保留
-	const { sessions } = await readDecoder(plugin, root, entry);
-	const ctx = context(root);
+	const { sessions } = await readSource(plugin, root, entry);
+	const ctx = sourceContext(t, plugin, root);
 	const seen: [string, number | undefined, string | undefined][] = [];
 	ctx.image = (id, ref, value) => seen.push([id, ref.line, value]);
 	const kinds = new Map<string, string>();
@@ -93,8 +93,8 @@ test("单文件工作台快照只登记本机附件的原始路径，排除远�
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }, null, 2));
 
 	// 旧格式按整个文件定位，不能把 JSON Pointer 当作物理行
-	const { sessions } = await readDecoder(plugin, root, entry);
-	const ctx = context(root);
+	const { sessions } = await readSource(plugin, root, entry);
+	const ctx = sourceContext(t, plugin, root);
 	const seen: unknown[] = [];
 	ctx.image = (_, ref, value, source) => seen.push([ref.line, value, source]);
 	for await (const batch of plugin.source!.open(ctx, sessions[0]!.entries[0]!)) {
@@ -134,8 +134,8 @@ test("工作台按窗口匹配会话索引，忽略空白聊天、外部来源�
 	} finally {
 		db.close();
 	}
-	const { sessions, trace } = await readDecoder(plugin, root, entry);
-	assert.deepEqual(sessions.map(s => [s.id, s.workspace, s.title, s.client]), [
+	const { sessions, trace } = await readSource(plugin, root, entry);
+	assert.deepEqual(sessions.map(s => [s.id, s.workspace, caption(plugin, s.label), s.client]), [
 		[entry, scope, "书店结算", "VS Code"], ["workspaceStorage/bookshop/sent", scope, "已发送", "VS Code"],
 		["globalStorage/demo", "空窗口", "核对运费", "VS Code"],
 	]);
@@ -156,14 +156,14 @@ test("索引损坏时从操作日志补标题，截断预览不能当成空对�
 	// 第一条请求跨过目录前缀，预览中只有初始对象和后写入的标题
 	const request = { message: { text: "检查书店" }, response: [{ value: "a".repeat(140 * 1024) }] };
 	writeFileSync(path, lines([initial, { kind: 1, k: ["customTitle"], v: "书店\n 项目" }, { kind: 2, k: ["requests"], v: [request] }]));
-	const { sessions, trace } = await readDecoder(plugin, root, entry);
-	assert.equal(sessions[0]?.title, "书店 项目");
+	const { sessions, trace } = await readSource(plugin, root, entry);
+	assert.equal(caption(plugin, sessions[0]?.label), "书店 项目");
 	assert.equal(trace.entities.find(e => e.kind === "message.user")?.text, "检查书店");
 
 	// 用户选择后文件被替换时，不得把原编辑记录接到新会话上
 	writeFileSync(path, lines([{ kind: 0, v: { ...initial.v, sessionId: "other", requests: [request] } }]));
 	writeFileSync(join(edit, "state.json"), JSON.stringify({ version: 2, recentSnapshot: { entries: [{ resource: "demo.txt" }] } }));
-	for await (const batch of plugin.source!.open(context(root), sessions[0]!.entries[0]!)) {
+	for await (const batch of plugin.source!.open(sourceContext(t, plugin, root), sessions[0]!.entries[0]!)) {
 		assert.equal(batch.entities?.length, 0);
 		assert.equal(batch.artifacts?.length, 0);
 		assert.equal(batch.diagnostics?.[0]?.severity, "error");
@@ -177,10 +177,10 @@ test("模型工具别名与工作台卡片按名称和调用标识匹配，内�
 		.map((toolId, i) => ({ kind: "toolInvocationSerialized", toolId, toolCallId: "c" + Math.min(i, 3) }));
 	const request = { response: cards, result: { metadata: { toolCallRounds: [{ toolCalls }] } } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const cardsInTrace = trace.entities.filter(e => e.kind === "tool");
 	assert.equal(cardsInTrace.length, 5);
-	assert.deepEqual(trace.relations.filter(r => r.kind === "observes").map(r => r.from), cardsInTrace.slice(0, 4).map(e => e.id));
+	assert.deepEqual(trace.relations.filter(r => r.kind === "plugin.copilot.record.observes").map(r => r.from.id), cardsInTrace.slice(0, 4).map(e => e.id));
 	assert.deepEqual(trace.diagnostics, []);
 });
 
@@ -199,7 +199,7 @@ test("模型轮次只定位记录时点，读取提议与唯一卡片分别保�
 		initial, { kind: 2, k: ["requests"], v: [request] },
 		{ kind: 1, k: [...response, 0, "completedAt"], v: 12345 },
 	]));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const rounds = trace.entities.filter(item => item.kind === "model");
 	assert.deepEqual(rounds.map(item => [item.attributes?.roundTimestamp, item.start, item.end, item.duration]), [
 		[11000, 11000, undefined, undefined], [17000, 17000, undefined, undefined],
@@ -233,7 +233,7 @@ test("卡片缺失或时间无效时不借用请求时长，开始和完成同�
 	const metadata = { toolCallRounds: [{ id: "round-1", timestamp: -1, toolCalls }, { id: "round-2", timestamp: "70" }] };
 	const request = { timestamp: 10, elapsedMs: 120, response: cards, result: { metadata, timings: { totalElapsed: 110 } } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const expected = [[undefined, undefined], [15, undefined], [undefined, 25], [40, undefined],
 		[undefined, undefined], [undefined, undefined], [60, 60]];
 	assert.deepEqual(trace.entities.filter(item => item.kind === "tool").map(item => [item.start, item.end]), expected);
@@ -261,12 +261,12 @@ test("卡片和提议有歧义、命令冲突或跨请求复用标识时不共�
 		{ result: { metadata: { toolCallRounds: [{ toolCalls: [{ id: "e", name: "read_file" }] }] } } },
 	];
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
 	assert.equal(proposals.length, 6);
 	assert.ok(proposals.every(item => item.start === undefined && item.end === undefined && item.evidence.length === 1
 		&& !item.attributes?.timingSource && !item.attributes?.timingEntity));
-	assert.ok(!trace.relations.some(item => item.kind === "observes"));
+	assert.ok(!trace.relations.some(item => item.kind === "plugin.copilot.record.observes"));
 });
 
 test("同号委派任务不一致或搜索参数已遮盖时，卡片不能借用提议结果和计时", async t => {
@@ -289,14 +289,14 @@ test("同号委派任务不一致或搜索参数已遮盖时，卡片不能借�
 	const toolCallResults = Object.fromEntries(toolCalls.map(call => [call.id, { content: [{ value: "结果 " + call.id }] }]));
 	const request = { response: cards, result: { metadata: { toolCallRounds: [{ toolCalls }], toolCallResults } } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const actual = trace.entities.filter(item => item.kind === "agent" || item.kind === "tool");
 	const proposals = trace.entities.filter(item => item.kind === "copilot.toolCall");
 	assert.ok(actual.every(item => item.attributes?.output === undefined));
 	assert.equal(proposals[1]!.attributes?.output, "结果 same");
 	assert.ok(proposals.every(item => item.start === undefined && item.attributes?.timingEntity === undefined));
-	assert.equal(trace.relations.find(item => item.kind === "observes")?.from, actual[1]!.id);
-	assert.equal(trace.relations.filter(item => item.kind === "observes").length, 1);
+	assert.equal(trace.relations.find(item => item.kind === "plugin.copilot.record.observes")?.from.id, actual[1]!.id);
+	assert.equal(trace.relations.filter(item => item.kind === "plugin.copilot.record.observes").length, 1);
 	assert.equal(trace.diagnostics.length, 3);
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
 });
@@ -318,11 +318,11 @@ test("操作重放按最终数组计数，910 个响应片段、463 张卡片和
 		{ kind: 2, k: response, v: cards },
 		{ kind: 2, k: response, i: 0, v: [...cards, ...prose] },
 	]));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.equal(trace.entities.filter(item => item.attributes?.responseIndex !== undefined).length, 910);
 	assert.equal(trace.entities.filter(item => item.kind === "tool").length, 463);
 	assert.equal(trace.entities.filter(item => item.kind === "copilot.toolCall").length, 169);
-	assert.equal(trace.relations.filter(item => item.kind === "observes").length, 169);
+	assert.equal(trace.relations.filter(item => item.kind === "plugin.copilot.record.observes").length, 169);
 
 	// 同一张卡片保留新旧两行证据，参数与结果仅存在于唯一匹配的模型调用
 	const first = trace.entities.find(item => item.kind === "tool")!;
@@ -359,9 +359,9 @@ test("同一命令两次运行，按重写后卡片保留先失败后成功及�
 		{ kind: 1, k: ["requests", 0, "modelState"], v: { value: 1, completedAt: 35000 } },
 		{ kind: 1, k: ["inputState"], v: { text: "private-draft" } },
 	]));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const commands = trace.entities.filter(item => item.kind === "command");
-	assert.deepEqual(commands.map(item => item.outcome), ["failed", "success"]);
+	assert.deepEqual(commands.map(item => item.status), ["failed", "success"]);
 	assert.equal(trace.relations.filter(item => item.kind === "delegates").length, 2);
 	assert.equal(commands.every(item => item.actor === "Copilot"), true);
 	const turn = trace.entities.find(item => item.kind === "turn")!;
@@ -394,7 +394,7 @@ test("请求基线、两次游标边界及撤销停止点，内容按原始字�
 	for (const cursor of [3, 5]) {
 		timeline.currentEpoch = cursor;
 		writeFileSync(join(edit, "state.json"), JSON.stringify(state));
-		const { trace } = await readDecoder(plugin, root, entry);
+		const { trace } = await readSource(plugin, root, entry);
 		assert.equal(trace.diagnostics.length, 0);
 		assert.equal(trace.artifacts.length, 1);
 		assert.equal(trace.entities.find(item => item.kind === "copilot.fileBaseline")?.attributes?.epoch, 2);
@@ -404,14 +404,14 @@ test("请求基线、两次游标边界及撤销停止点，内容按原始字�
 		const change = trace.revisions.find(item => item.epoch === 3)!;
 		assert.deepEqual([change.before, change.after, change.active, change.checkpoint], [before, after, cursor === 5, "cp-2"]);
 		assert.equal(trace.revisions.at(-1)?.after, after);
-		assert.equal(trace.relations.filter(item => item.kind === "references").length, 1);
+		assert.equal(trace.relations.filter(item => item.kind === "plugin.copilot.record.references").length, 1);
 	}
 
 	// 有同名文件但摘要错误时不能展示为修改后的版本
 	writeFileSync(join(edit, "contents", "010e1aa"), "wrong hash");
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.equal(trace.revisions.at(-1)?.after, undefined);
-	assert.match(trace.diagnostics[0]!.message, /摘要/);
+	assert.match(caption(plugin, trace.diagnostics[0]!.message), /摘要/);
 });
 
 test("无效后缀终止回放，拒绝原型路径和稀疏数组，Delete 保持原数组长度", () => {
@@ -420,7 +420,7 @@ test("无效后缀终止回放，拒绝原型路径和稀疏数组，Delete 保�
 		{ kind: 3, k: ["requests", 0] }, { kind: 1, k: ["title"], v: "valid" }, { kind: 3, k: ["title"] }];
 	for (const bad of [initial, { kind: 2, k: ["requests"], i: 8 }, { kind: 1, k: ["__proto__", "unsafe"], v: true },
 		{ kind: 1, k: ["requests", 8], v: {} }, { kind: 1, k: ["missing", "path"], v: 1 }]) {
-		const result = new Replay("a.jsonl", lines([...prefix, bad, { kind: 1, k: ["requests"], v: [] }]));
+		const result = new Replay({ root: "default", path: "a.jsonl", resourceVersion: "fixture" }, lines([...prefix, bad, { kind: 1, k: ["requests"], v: [] }]));
 		assert.deepEqual(result.state?.requests, [null, {}]);
 		assert.equal(result.issue?.evidence?.[0]?.line, 7);
 		assert.equal(Object.hasOwn(result.state!, "title"), false);
@@ -428,11 +428,11 @@ test("无效后缀终止回放，拒绝原型路径和稀疏数组，Delete 保�
 
 	// 中文和 CRLF 使 UTF-8 字节偏移与字符下标不同，诊断应指向坏行开头
 	const start = lines(prefix).replace("valid", "书店").replaceAll("\n", "\r\n") + "\r\n";
-	const partial = new Replay("a.jsonl", start + "{");
-	assert.deepEqual(partial.issue?.evidence?.[0], { path: "a.jsonl", line: 7, offset: Buffer.byteLength(start) });
+	const partial = new Replay({ root: "default", path: "a.jsonl", resourceVersion: "fixture" }, start + "{");
+	assert.deepEqual(partial.issue?.evidence?.[0], { path: "a.jsonl", root: "default", resourceVersion: "fixture", line: 7, offset: Buffer.byteLength(start) });
 
 	// 空白行计入物理行号，却不改变操作顺序
-	const spaced = new Replay("a.jsonl", "\r\n" + lines(prefix).replaceAll("\n", "\r\n\r\n"));
+	const spaced = new Replay({ root: "default", path: "a.jsonl", resourceVersion: "fixture" }, "\r\n" + lines(prefix).replaceAll("\n", "\r\n\r\n"));
 	assert.equal(spaced.issue, undefined);
 	assert.equal(spaced.evidence(["requests", 1])[0]?.line, 4);
 	assert.equal(Object.hasOwn(Object.prototype, "unsafe"), false);
@@ -473,10 +473,10 @@ test("跨请求摘要定位原轮次，重复卡片保留候选，模型汇总�
 			modelTotals: [{ inputTokens: 27600, outputTokens: 520, cachedTokens: 6000 }, { inputTokens: 3200, outputTokens: 110, cachedTokens: 500 }] },
 	];
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests }));
-	const { trace } = await readDecoder(plugin, root, entry);
-	assert.equal(trace.relations.filter(item => item.kind === "summarizes").length, 1);
+	const { trace } = await readSource(plugin, root, entry);
+	assert.equal(trace.relations.filter(item => item.kind === "plugin.copilot.record.summarizes").length, 1);
 	assert.equal(trace.diagnostics[0]?.candidates?.length, 2);
-	assert.deepEqual(trace.entities.filter(item => item.kind === "tool").map(item => item.outcome), ["denied", "unknown"]);
+	assert.deepEqual(trace.entities.filter(item => item.kind === "tool").map(item => item.status), ["denied", "unknown"]);
 	assert.deepEqual(trace.measurements.map(item => item.value), [30800, 630, 6500]);
 	assert.equal(trace.entities.find(item => item.kind === "compaction")?.text, "private-summary");
 });
@@ -494,10 +494,10 @@ test("循环委派停止展开，未出现的调用不会成为默认父工具",
 	});
 	const requests = [{ requestId: "r", response: [task("a", "b"), task("b", "a"), task("c", "missing")] }];
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.equal(trace.relations.filter(item => item.kind === "delegates").length, 1);
-	assert.ok(trace.diagnostics.some(item => item.message.includes("循环")));
-	assert.ok(trace.diagnostics.some(item => item.message.includes("缺失")));
+	assert.ok(trace.diagnostics.some(item => caption(plugin, item.message).includes("循环")));
+	assert.ok(trace.diagnostics.some(item => caption(plugin, item.message).includes("缺失")));
 });
 
 test("等待、恢复和队列变化按写入顺序独立定位，重写与损坏后缀不重复产生历史", async t => {
@@ -522,21 +522,21 @@ test("等待、恢复和队列变化按写入顺序独立定位，重写与损�
 		{ kind: 2, k: pending, v: [{ message: "private-invalid" }] },
 	];
 	writeFileSync(join(chat, "demo.jsonl"), lines(ops));
-	const { trace } = await readDecoder(plugin, root, entry);
-	assert.deepEqual(trace.entities.map(item => item.title), ["检查文件", "用户", "提问", "等待输入", "待处理请求", "恢复执行", "待处理请求", "Copilot"]);
+	const { trace } = await readSource(plugin, root, entry);
+	assert.deepEqual(trace.entities.map(item => caption(plugin, item.label)), ["检查文件", "用户", "提问", "等待输入", "待处理请求", "恢复执行", "待处理请求", "Copilot"]);
 	const history = trace.entities.slice(3, 7);
 	assert.deepEqual(history.map(item => [item.evidence[0]!.line, item.evidence[0]!.pointer, item.attributes?.preview]), [
 		[3, "/v/value", "进行中 → 等待输入"], [5, "/v", "0 → 1"], [7, "/v", "等待输入 → 进行中"], [8, "/i", "1 → 0"],
 	]);
 	assert.equal(trace.diagnostics[0]?.evidence?.[0]?.line, 11);
-	assert.equal(trace.entities[0]!.outcome, "success");
+	assert.equal(trace.entities[0]!.status, "success");
 	assert.ok(trace.entities.every((item, i) => item.sequence === i));
 	assert.ok(history.every(item => item.start === undefined && item.duration === undefined && item.attributes?.track === "event"));
-	assert.deepEqual(history.map(item => trace.relations.some(r => r.to === item.id)), [true, false, true, false]);
+	assert.deepEqual(history.map(item => trace.relations.some(r => r.to.id === item.id)), [true, false, true, false]);
 	assert.doesNotMatch(JSON.stringify(trace), /private-/);
 
 	// 再次打开同一份日志应能使用完全相同的定位标识
-	const again = await readDecoder(plugin, root, entry);
+	const again = await readSource(plugin, root, entry);
 	assert.deepEqual(again.trace.entities.map(item => item.id), trace.entities.map(item => item.id));
 });
 
@@ -554,18 +554,18 @@ test("请求整体替换时核对身份，旧槽位和单份快照都不能补�
 		{ kind: 1, k: ["requests"], v: [second] },
 	];
 	writeFileSync(join(chat, "demo.jsonl"), lines(ops));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const history = trace.entities.filter(e => e.kind === "copilot.modelState");
-	assert.deepEqual(history.map(item => [item.title, item.attributes?.requestId, item.evidence[0]!.line]),
+	assert.deepEqual(history.map(item => [caption(plugin, item.label), item.attributes?.requestId, item.evidence[0]!.line]),
 		[["等待输入", "second", 4], ["恢复执行", "second", 5]]);
 	assert.equal(trace.entities[0]!.kind, "turn");
 	assert.equal(trace.entities[1]!.kind, "message.user");
-	const snapshot = new Replay("demo.json", JSON.stringify({ requests: [{ ...first, modelState: waiting }], pendingRequests: [{}] }));
+	const snapshot = new Replay({ root: "default", path: "demo.json", resourceVersion: "fixture" }, JSON.stringify({ requests: [{ ...first, modelState: waiting }], pendingRequests: [{}] }));
 	assert.deepEqual(snapshot.queue, []);
 	assert.equal(snapshot.transitions.get(snapshot.state?.requests[0]), undefined);
 
 	// 同一对象若原地改写请求标识，之后的第一次状态赋值也不能和上一请求配对
-	const switched = new Replay("demo.jsonl", lines([...ops.slice(0, 2),
+	const switched = new Replay({ root: "default", path: "demo.jsonl", resourceVersion: "fixture" }, lines([...ops.slice(0, 2),
 		{ kind: 1, k: ["requests", 0, "requestId"], v: "replacement" },
 		{ kind: 1, k: state, v: { value: 0 } },
 	]));
@@ -585,7 +585,7 @@ test("附件、变量引用、MCP 和未知响应保留各自正文与来源", a
 			{ kind: "thinking", value: "private-thought" }],
 	};
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const contexts = trace.entities.filter(item => item.kind === "context");
 	assert.equal(contexts.length, 4);
 	assert.deepEqual(contexts[0]?.attributes?.range, range);
@@ -595,7 +595,7 @@ test("附件、变量引用、MCP 和未知响应保留各自正文与来源", a
 	assert.equal(contexts[2]?.attributes?.availability, undefined);
 	const mcp = trace.entities.find(item => item.kind === "copilot.mcpServersStarting")!;
 	assert.equal(mcp.attributes?.displayName, "正在启动 MCP 服务器");
-	assert.equal(mcp.outcome, undefined);
+	assert.equal(mcp.status, undefined);
 	assert.equal(trace.entities.find(item => item.kind === "copilot.textEditGroup")!.attributes?.editGroups, 2);
 	assert.equal(contexts[1]!.attributes?.value, "private-pasted");
 	assert.equal(trace.entities.at(-1)?.text, "private-thought");
@@ -617,7 +617,7 @@ test("编辑围栏只保留为事件，嵌套引用两侧的正文按原顺序�
 	const request = { requestId: "r1", response, message: { text: "展开单价" },
 		variableData: { variables: [{ kind: "image", isPasted: true, name: "private-image-name", value: "private-image" }] } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const parts = trace.entities.filter(item => item.attributes?.responseIndex !== undefined);
 	assert.equal(parts.length, response.length);
 	assert.deepEqual(parts.map(item => item.attributes?.responseIndex), response.map((_, i) => i));
@@ -644,7 +644,7 @@ test("行内引用不能跨请求、子代理或执行活动连接助手正文",
 		ref, { kind: "mcpServersStarting" }, { value: "下文" }, ref] };
 	const next = { requestId: "next", response: [{ value: "下一轮" }] };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [main, next] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["上文", "其他执行者", "下文", "下一轮"]);
 });
 
@@ -656,7 +656,7 @@ test("引用名称的编码查询不进入合并正文，外部代理的编辑�
 		{ value: "```" }, { kind: "textEditGroup", subAgentInvocationId: "job", edits: [] }, { value: "```" }
 	];
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [{ requestId: "main", response }] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.doesNotMatch(JSON.stringify(trace), /private-synthetic/);
 	assert.deepEqual(trace.entities.filter(e => e.kind === "message.assistant").map(e => e.text), ["开始〔行内引用〕结束", "```", "```"]);
 });
@@ -671,7 +671,7 @@ test("不同角色的 Markdown 单独保留在证据里，不通过行内引用�
 		{ kind: "markdownContent", type: "image", value: "private-image" }
 	];
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [{ requestId: "main", response }] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.doesNotMatch(JSON.stringify(trace), /private-image/);
 	for (const label of ["private-thinking", "private-system", "private-developer"]) {
 		assert.ok(trace.entities.some(item => item.evidence[0]?.raw?.includes(label)));
@@ -696,26 +696,26 @@ test("模型提议仅关联一致的卡片，分别保留参数、确认、命�
 		result: { metadata: { toolCallRounds: [{ toolCalls: ["read", "conflict"].map(id => ({ id, name: "read_file", arguments: file })) }] } },
 	};
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	const [matched, conflict, hint] = trace.entities.filter(item => item.kind === "tool");
 	assert.equal(matched!.attributes?.displayName, "读取文件");
 	const proposal = trace.entities.find(item => item.kind === "copilot.toolCall")!;
 	assert.equal(matched!.attributes?.preview, undefined);
 	assert.equal(matched!.attributes?.inputSource, undefined);
 	assert.equal(proposal.attributes?.preview, "src/price.ts");
-	assert.deepEqual(proposal.previewMessages?.[0]?.args, { start: 1, end: 40 });
+	assert.deepEqual(previews(proposal)?.[0]?.args, { start: 1, end: 40 });
 	assert.equal(proposal.attributes?.inputSource, "模型工具提议");
-	assert.equal(matched!.outcome, "unknown");
+	assert.equal(matched!.status, "unknown");
 	assert.equal(conflict!.attributes?.preview, "src/price.ts");
-	assert.deepEqual(conflict!.previewMessages?.[0]?.args, { start: 1, end: 30 });
+	assert.deepEqual(previews(conflict!)?.[0]?.args, { start: 1, end: 30 });
 	assert.equal(hint!.attributes?.preview, "file:///d:/src/price.ts");
-	assert.equal(trace.relations.filter(r => r.kind === "observes").length, 1);
+	assert.equal(trace.relations.filter(r => r.kind === "plugin.copilot.record.observes").length, 1);
 	const command = trace.entities.find(item => item.kind === "command")!;
 	assert.equal(command.attributes?.track, "command");
 	assert.equal(command.attributes?.confirmationLabel, "用户操作");
 	assert.equal(command.attributes?.preview, "npm test");
 	assert.equal(command.attributes?.truncated, true);
-	assert.equal(command.outcome, "failed");
+	assert.equal(command.status, "failed");
 	assert.ok(trace.entities.every(item => item.evidence.every(ref => !/"(preview|displayName|explanation|track)"/.test(ref.raw ?? ""))));
 });
 
@@ -727,10 +727,10 @@ test("旧版摘要只补独立记录，同轮摘要不按轮次标识合并", as
 		{ result: { metadata: { summary: legacy, summaries: [{ ...legacy, durationMs: 12 }, { ...legacy, text: "private-new" }] } } },
 	];
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.deepEqual(trace.entities.filter(item => item.kind === "compaction").map(item => item.attributes?.sourceType),
 		["metadata.summary", "metadata.summaries", "metadata.summaries"]);
-	assert.equal(trace.relations.filter(r => r.kind === "summarizes").length, 3);
+	assert.equal(trace.relations.filter(r => r.kind === "plugin.copilot.record.summarizes").length, 3);
 	assert.deepEqual(trace.entities.filter(item => item.kind === "compaction").map(item => item.text),
 		["private-legacy", "private-legacy", "private-new"]);
 });
@@ -749,7 +749,7 @@ test("超长凭据跨越标题截断位置，普通环境变量与附件仍可�
 	const metadata = { toolCallRounds: [{ toolCalls: [call] }], toolCallResults: { grep: result } };
 	const request = { message: secret, response: [command, search], result: { metadata } };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.doesNotMatch(JSON.stringify(trace), /private-aaa/);
 	assert.match(JSON.stringify(trace), /private-env/);
 	assert.match(JSON.stringify(trace), /private-file/);
@@ -780,7 +780,7 @@ test("保留粘贴正文，非法地址不作为资源，工具参数只隐藏�
 			toolSpecificData: { query: "token=synthetic-test", includePattern: "password=synthetic-pattern", filePath: uri + "?token=synthetic-path" } },
 	] };
 	writeFileSync(join(chat, "demo.json"), JSON.stringify({ ...initial.v, requests: [request] }));
-	const { trace } = await readDecoder(plugin, root, entry);
+	const { trace } = await readSource(plugin, root, entry);
 	assert.match(JSON.stringify(trace), /synthetic-pasted-text/);
 	assert.doesNotMatch(JSON.stringify(trace), /synthetic-(?:image|line|encoded|null|secret|test|pattern|path)/);
 	assert.deepEqual(trace.entities.filter(item => item.kind === "context").map(item => item.attributes?.resource).filter(Boolean),

@@ -1,3 +1,5 @@
+import type { IEntity } from "./entity.js";
+
 /** 模板参数的语义类型，时间与时长以毫秒计 */
 export type TArgKind = "raw" | "number" | "integer" | "durationMs" | "instantMs" | "bytes" | "list" | "message";
 
@@ -91,15 +93,16 @@ export function pluginTranslations<K extends string, L extends string>(id: strin
 	return { translations: result, messages };
 }
 
-/** 产品解码时使用的固定索引字符串与显示时使用的局部消息标识，属性摘要仅保留标量 */
-type TLabel<F extends string> = Record<F, string> & (F extends "message"
-	? Record<"messageRef", ILocalizedMessage>
-	: F extends "title" | "notice" | "name" | "label"
-		? Record<`${F}Message`, ILocalizedMessage>
-		: Record<`${F}Key`, string>);
+/** 静态展示字段直接引用词典，检索属性另存原文和消息键 */
+type TLabel<F extends string> = F extends "message"
+	? Record<"message", IMessageRef> & Record<"code", string>
+	: F extends "title" | "label" ? Record<"label", TDisplayText>
+	: F extends "notice" ? Record<"notice", TDisplayText>
+	: F extends "name" ? Record<"name", string> & Record<"nameMessage", IMessageRef>
+	: Record<F, string> & Record<`${F}Key`, string>;
 
 /**
- * 将解码器中的静态标签绑定到词典键，索引文本固定使用声明的语言，展示语言由宿主选择
+ * 将来源中的静态标签绑定到词典键，索引文本固定使用声明的语言，展示语言由宿主选择
  * @param translations 随插件发布的词典，每项应提供英文默认模板
  * @param indexLocale 与浏览器无关的固定索引语言
  */
@@ -112,18 +115,13 @@ export function pluginLabels<T extends TTranslations>(translations: T, indexLoca
 	return function label<F extends string>(field: F, key: keyof T & string): TLabel<F> {
 		const entry = translations[key]!;
 		const value = entry[indexLocale] ?? entry.en ?? key;
-		const message = field === "message" ? "messageRef" : ["title", "notice", "name", "label"].includes(field) ? field + "Message" : undefined;
-		return { [field]: value, [message ?? field + "Key"]: message ? { key } : key } as TLabel<F>;
+		const message = { key };
+		if (field === "message") return { code: key, message } as TLabel<F>;
+		if (field === "title" || field === "label") return { label: { message } } as TLabel<F>;
+		if (field === "notice") return { notice: { message } } as TLabel<F>;
+		if (field === "name") return { name: value, nameMessage: message } as TLabel<F>;
+		return { [field]: value, [field + "Key"]: key } as TLabel<F>;
 	};
-}
-
-/** 可按原文和短语分别建立索引的预览 */
-interface IPreviewTarget {
-	/** 用于检索的属性 */
-	attributes?: Record<string, unknown>;
-
-	/** 保留来源顺序的本地化短语 */
-	previewMessages?: IPreviewMessage[];
 }
 
 /**
@@ -132,10 +130,10 @@ interface IPreviewTarget {
  * @param original 不进入翻译模板的原生名称、命令或用户输入
  * @param parts 来自已核对的枚举和读数，保留缺失值与零值的差别
  */
-export function localizePreview(item: IPreviewTarget, original: unknown, ...parts: (IPreviewMessage | undefined)[]) {
+export function localizePreview(item: Pick<IEntity, "annotations" | "attributes">, original: unknown, ...parts: (IPreviewMessage | undefined)[]) {
 	const messages = parts.filter(p => p !== undefined);
 	if (!messages.length || !item.attributes) return;
-	item.previewMessages = messages;
+	item.annotations = messages.map(({ primary, ...message }) => ({ message, ...(primary !== undefined && { primary }) }));
 	item.attributes.previewGenerated = true;
 	if (typeof original === "string" && original) item.attributes.previewOriginal = original;
 }

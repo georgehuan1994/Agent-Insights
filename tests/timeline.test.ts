@@ -1,3 +1,4 @@
+import { pluginManifest } from "../packages/engine/snapshot.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import { IndexStore } from "../packages/engine/index-store.ts";
 import { publishSnapshot } from "../packages/engine/snapshot.ts";
 import { TraceStage } from "../packages/engine/staging.ts";
 import type { IOverview, IRow, IRowEndpoint } from "../packages/engine/protocol.ts";
-import claude, { decoder } from "../plugins/claude-code/index.ts";
+import claude from "../plugins/claude-code/index.ts";
 import timed from "./fixtures/workbench/timeline.ts";
 
 /**
@@ -74,7 +75,7 @@ test("TAA 长会话保留前史和压缩区间，关键片段还原两条指令�
 	const links = info.relations.filter(link => link.kind === "contains" && link.confidence === "confirmed");
 	const data = snapshot(rows, new Map(links.map(link => [link.to, link.from])), info);
 	const axis = axisFor(data);
-	const result = tracks(data, axis, decoder.contributes);
+	const result = tracks(data, axis, pluginManifest(claude).contributes);
 	const zero = axis.full[0];
 
 	// 轮次结束标记决定输入区间，子代理派发输入单独保留在消息轨
@@ -100,7 +101,7 @@ test("TAA 长会话保留前史和压缩区间，关键片段还原两条指令�
 	const commands = result.find(track => track.visual === "command")!.entries.filter(e => e.start >= excerpt);
 	assert.deepEqual(commands.map(e => e.label), ["CaptureProbe", "python3", "ctest", "ctest", "git diff"]);
 	assert.deepEqual(commands.filter(e => e.label === "ctest").map(e => e.outcome), ["failed", "success"]);
-	assert.equal(result.find(track => track.key === "ext.agents")?.title, "子代理日志");
+	assert.equal(result.find(track => track.key === "ext.agents")?.title, "Subagent log");
 	const chart = layout({ tracks: result, full: axis.full, sequence: false });
 	const child = agent[0]!.children![0]!;
 	assert.equal(chart.locations.get(child.id)?.root.id, agent[0]!.id);

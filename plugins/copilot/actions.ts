@@ -1,4 +1,4 @@
-import type { IAction, IResourceTarget, TAction } from "@agent-insights/sdk";
+import { analyzeCommand, type IAction, type IResourceTarget, type TAction } from "@agent-insights/sdk";
 import { resource } from "./edits.js";
 import { parameters, patchTargets, toolName } from "./local-tools.js";
 import { list, record, type TRecordData } from "./replay.js";
@@ -100,6 +100,11 @@ export function action(attrs: TRecordData, host = false): IAction {
 		}
 	}
 	for (const value of list(attrs.uriHints)) targets.push({ kind: "uri", basis: "hint", value });
+	if (result.command) {
+		const { raw, cwd, argv } = result.command;
+		result.command.analysis = analyzeCommand(raw, cwd, argv);
+		targets.push(...result.command.analysis.steps.flatMap(step => step.targets));
+	}
 	if (targets.length) result.targets = targets;
 	return result;
 }

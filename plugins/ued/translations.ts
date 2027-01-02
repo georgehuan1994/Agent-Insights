@@ -7,5 +7,5 @@ import ko from "./locales/ko.json" with { type: "json" };
 /** 固定索引文本与随插件发布的消息定义 */
 export const { translations, messages } = pluginTranslations("ued", en, { zh, ja, ko });
 
-/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
+/** 固定来源的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");

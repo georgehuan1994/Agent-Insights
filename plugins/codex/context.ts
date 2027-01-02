@@ -1,7 +1,7 @@
 import { type translations, localized } from "./translations.js";
 import { string } from "./catalog.js";
 import { imageBlock, visibleSource } from "./images.js";
-import { redactSecrets, type ILocalizedMessage } from "@agent-insights/sdk";
+import { redactSecrets, type TDisplayText, type ILocalizedMessage } from "@agent-insights/sdk";
 
 /** 本插件声明的上下文及工具用途消息 */
 type TKey = keyof typeof translations;
@@ -9,10 +9,7 @@ type TKey = keyof typeof translations;
 /** 上下文中可独立定位的内容，正文只来自当时写入日志的可见部分 */
 export interface IContext {
 	/** 用于分组的稳定名称 */
-	title: string;
-
-	/** 标题对应的消息，原生标题不声明 */
-	titleMessage?: ILocalizedMessage;
+	label: TDisplayText;
 
 	/** 记录对会话的作用，缺少正文时说明原因 */
 	explanation: string;

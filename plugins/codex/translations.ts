@@ -12,5 +12,5 @@ export const { translations, messages } = pluginTranslations("codex", en, { zh, 
 	worldRemove: ["label"], worldDelete: ["label"], changedValue: ["value"],
 });
 
-/** 固定解码器的索引语言，工作台按显式消息键重新渲染 */
+/** 固定来源的索引语言，工作台按显式消息键重新渲染 */
 export const localized = pluginLabels(translations, "zh");
