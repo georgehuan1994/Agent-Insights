@@ -49,6 +49,23 @@ test("批次任务快照的扩展字段与结构条件在发布后仍能联合�
 	}
 });
 
+test("教学来源保留第 0 片，只有布尔值 true 才结束请求", async t => {
+	const root = mkdtempSync(join(tmpdir(), "ainsights-receipts-"));
+	t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+
+	// 每个请求的首片独立返回，最后一项模拟日志将布尔值写成字符串
+	const tasks = [true, false, undefined, "false"].map((final, i) => ({
+		id: "check-" + i, title: "Check", kind: "command", time: i, submit: "B" + i, part: 0, final,
+	}));
+	writeFileSync(join(root, "batch.log"), JSON.stringify({ session: "Demo", tasks }));
+	const { trace } = await readPlugin(sample, root);
+	assert.ok(trace);
+	const receipts = trace.entities.flatMap(row => row.facts ?? []).filter(fact => fact.role === "receipt");
+	assert.deepEqual(receipts.map(fact => [fact.part, fact.stage, fact.finalForRequest]), [
+		[0, "completed", true], [0, "partial", false], [0, "partial", false], [0, "partial", false],
+	]);
+});
+
 test("教学来源逐行检查任务并只报告安全定位", async t => {
 	const root = mkdtempSync(join(tmpdir(), "ainsights-tasks-"));
 	t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));

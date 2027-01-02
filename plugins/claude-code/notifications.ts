@@ -163,8 +163,12 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
 		agent.attributes!.callEntity = call.id;
 	}
 
-	// 子代理流有时只能通过文本启动回执与后续通知核实后台执行
-	result.attributes!.backgroundTask = true;
+	// 子流的纯文本 Bash 启动在通知核实后才成立，保留原始回执的证据和摘要
+	if (!result.attributes!.backgroundTask) {
+		result.attributes!.backgroundTask = true;
+		const receipt = result.facts?.find(fact => fact.role === "receipt");
+		if (receipt) receipt.stage = "accepted";
+	}
 	Object.assign(result.attributes!, localized("displayName", agent ? "subagentLaunchReceipt" : "backgroundCommandLaunchReceipt"));
 	result.attributes!.explanation = "回执确认后台任务已启动，后续通知报告任务" + labels.get(status);
 	Object.assign(result.attributes!, { explanationKey: "taskReceiptSummary", explanationArgs: { state } });

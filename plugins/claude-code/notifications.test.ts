@@ -85,6 +85,11 @@ test("排队终态、运行快照和命令启动各有证据，后台失败不�
 	const result = trace.entities.find(item => item.kind === "tool.result")!;
 	const notice = trace.entities.find(item => item.attributes?.origin === "task-notification")!;
 	const snapshot = trace.entities.find(item => item.attributes?.attachmentType === "task_status")!;
+	// 启动成功和后台任务失败由不同证据证明
+	const launchReceipt = result.facts?.find(f => f.role === "receipt");
+	assert.equal(launchReceipt?.stage, "accepted");
+	assert.equal(launchReceipt?.result?.outcome, "success");
+	assert.deepEqual(launchReceipt?.evidence, [0]);
 	assert.equal(result.facts?.find(f => f.role === "execution")?.result?.outcome, "failed");
 	assert.equal(result.start, Date.parse("2026-01-02T00:00:01Z"));
 	assert.equal(result.attributes?.notificationStatus, "failed");
@@ -136,6 +141,15 @@ test("子流纯文本启动提示必须同时核对来源、调用标识、任�
 	const receipts = shells.map(call => replyTo(trace, call));
 	assert.deepEqual(receipts.map(item => item.status), ["success", "success"]);
 	assert.deepEqual(receipts.map(item => item.attributes?.notificationStatus), [undefined, "completed"]);
+
+	// 文本启动只能由同源通知补证，不能倒补结构化摘要或凭空创建任务
+	const textLaunch = receipts[1]!;
+	const receipt = textLaunch.facts?.find(f => f.role === "receipt");
+	assert.equal(receipt?.stage, "accepted");
+	assert.equal(receipt?.result?.outcome, "success");
+	assert.equal(receipt?.result?.summaries, undefined);
+	assert.deepEqual(receipt?.evidence, [0]);
+	assert.equal(textLaunch.facts?.length, 1);
 	assert.equal(trace.entities.find(item => item.kind === "agent")?.status, "cancelled");
 	const dispatch = trace.entities.find(item => caption(plugin, item.label) === "Agent")!;
 	assert.equal(replyTo(trace, dispatch).facts?.find(f => f.role === "execution")?.result?.outcome, "cancelled");

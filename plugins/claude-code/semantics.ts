@@ -189,20 +189,14 @@ export function receiptFact(row: IEntity): IReceiptFact & Required<Pick<IReceipt
  * @param read 经读取回执与资源目录核对的文件 ID
  * @param revisions 同一请求明确报告的写入与编辑版本
  */
-function response(row: IEntity, call: IEntity | undefined, links: ILink[], read?: string, revisions?: IRevision[]) {
+function response(row: IEntity, call: IEntity, links: ILink[], read?: string, revisions?: IRevision[]) {
 	const attrs = row.attributes!;
-	const accepted = attrs.backgroundTask === true;
-	const existing = row.facts?.[0];
-	const receipt = existing?.role === "receipt" ? existing : receiptFact(row);
-	if (accepted) receipt.stage = "accepted";
-	row.facts = [receipt];
-	if (!call) return;
 	const request = call.id + "/invocation";
-	links.push({ kind: "respondsTo", from: { type: "fact", id: receipt.id }, to: { type: "fact", id: request },
+	links.push({ kind: "respondsTo", from: { type: "fact", id: row.id + "/receipt" }, to: { type: "fact", id: request },
 		confidence: "confirmed", basis: "nativeReference", evidence: [row.evidence[0]!] });
 
 	// 不将授权、仅有路径参数的成功回执、缓存未变化或搜索命中算作确认访问
-	if (accepted) return background(row, call, request, links);
+	if (attrs.backgroundTask) return background(row, call, request, links);
 	if (row.status !== "success") return;
 	if (read && visible(attrs.readPath) && attrs.fileOperation !== "file_unchanged") effect(row, request, read, links);
 	for (const revision of revisions ?? []) effect(row, request, revision.artifact, links, revision);
@@ -282,12 +276,17 @@ export function complete(batch: Required<ITraceBatch>, entry: IEntryPoint, plugi
 			}];
 		} else if (kind === "tool.result") {
 			const call = byId.get(string(attributes?.callEntity) ?? "");
-			response(row, call, batch.relations, call && reads.get(call.id), call && writes.get(call.id));
+			if (call) {
+				response(row, call, batch.relations, reads.get(call.id), writes.get(call.id));
+				continue;
+			}
 
-			// 仅缺失声明时保留原生目标引用，冲突、倒序和来源相斥时不能绕过流内校验
+			// 未配对的回执独立保留，只有缺失声明才能引用未决目标，不能绕过流内反证
+			const receipt = receiptFact(row);
+			row.facts = [receipt];
 			const value = visible(attributes?.callId);
-			if (!call && value && !declarations.has(JSON.stringify([actor, value]))) {
-				batch.references.push({ from: { type: "fact", id: id + "/receipt" }, targetRole: "invocation",
+			if (value && !declarations.has(JSON.stringify([actor, value]))) {
+				batch.references.push({ from: { type: "fact", id: receipt.id }, targetRole: "invocation",
 					key: { namespace: "claude.tool", scope, value }, kind: "respondsTo", confidence: "confirmed",
 					basis: "nativeReference", evidence: row.evidence });
 			}

@@ -149,6 +149,28 @@ test("权限拒绝、部分失败的文件编辑和未完成的工具调用各�
 	assert.equal(trace.diagnostics[0]?.entity, orphan?.id);
 });
 
+test("权限与工具同号时各自配对，只有工具完成能登记文件和退出码", async t => {
+	const root = workspace(t);
+	// 同一执行者同时等待两种事件，权限结果中夹带的工具字段不代表实际执行
+	write(root, [
+		["tool.execution_start", { toolCallId: "x", toolName: "bash", arguments: { command: "pnpm test" } }],
+		["permission.requested", { requestId: "x", toolCallId: "x", permissionRequest: { kind: "shell" } }],
+		["permission.completed", { requestId: "x", result: { kind: "approved-once" }, shellExecution: { exitCode: 9 },
+			fileEdits: [{ kind: "edit", path: "ignored.txt" }] }],
+		["tool.execution_complete", { toolCallId: "x", result: { content: "摘要", detailedContent: "完整输出" },
+			success: true, shellExecution: { exitCode: 0 }, fileEdits: [{ kind: "edit", path: "report.txt" }] }],
+	]);
+	const { trace } = await readSource(plugin, root);
+	const [command, permission] = trace.entities.slice(1);
+	assert.deepEqual(permission?.evidence.map(ref => ref.line), [3, 4]);
+	assert.equal(permission?.attributes?.decision, "approved-once");
+	assert.equal(permission?.attributes?.exitCode, undefined);
+	assert.deepEqual(command?.evidence.map(ref => ref.line), [2, 5]);
+	assert.equal(command?.attributes?.exitCode, 0);
+	assert.equal(command?.text, "完整输出");
+	assert.deepEqual(trace.artifacts.map(file => file.path), ["report.txt"]);
+});
+
 test("插话不重置主轮次，嵌套代理使用派发关系，同名工具按执行者隔离", async t => {
 	const root = workspace(t);
 	write(root, [
