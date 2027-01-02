@@ -354,9 +354,11 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 		}
 
 		// 分别以执行、权限和子代理的原生标识配对，不能按最近出现的活动或行号配对
-		const permission = type === "permission.requested" || type === "permission.completed";
-		const agent = type === "subagent.started" || type === "subagent.completed" || type === "subagent.failed";
-		if (!permission && !agent && type !== "tool.execution_start" && type !== "tool.execution_complete") {
+		let kind: "permission" | "agent" | "tool";
+		if (type === "permission.requested" || type === "permission.completed") kind = "permission";
+		else if (type === "subagent.started" || type === "subagent.completed" || type === "subagent.failed") kind = "agent";
+		else if (type === "tool.execution_start" || type === "tool.execution_complete") kind = "tool";
+		else {
 			// 未核实的事件仅在证据中展示原始字段，不能从同名参数推断工具执行关系
 			const sourceType = /^[a-z][\w.:-]{0,127}$/i.test(type) ? type : undefined;
 			trace.entities.push({ scope: { stream: "copilot", segment: entry.id, history: "current" }, id, kind: "copilot.record", type: "observation", ...localized("label", "unknownSdkEvent"),
@@ -364,31 +366,35 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 				evidence: [evidence(line)] });
 			continue;
 		}
-		const key = permission ? requestId : toolCallId;
-		const kind = permission ? "permission" : agent ? "agent" : "tool";
-		const token = JSON.stringify([kind, agent ? "" : actor, key]);
+		const key = kind === "permission" ? requestId : toolCallId;
+		const token = JSON.stringify([kind, kind === "agent" ? "" : actor, key]);
 		if (type === "tool.execution_start" || type === "permission.requested" || type === "subagent.started") {
-			const name = visible(data.toolName);
-			const displayCommand = visible(data.shellToolInfo?.displayCommand);
-			const command = visible(data.arguments?.command) ?? displayCommand;
-			const shell = !!data.shellToolInfo || /^(bash|powershell|shell|run_in_terminal|execute_command)$/i.test(name ?? "");
-			const label = visible(data.agentDisplayName) ?? visible(data.agentName);
-			const permissionKind = visible(data.permissionRequest?.kind);
-			const title = permission ? permissionKind ? {
-				label: { message: phrase("permissionKind", { kind: permissionKind }) },
-			} : localized("label", "permissionRequest")
-				: agent ? label ?? localized("label", "subagent") : (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? localized("label", "tool");
-			const fields = permission ? { requestId, toolCallId, permissionRequest: displayFields({ kind: permissionKind,
-				path: visible(data.permissionRequest?.path), fileName: visible(data.permissionRequest?.fileName) }), commandSummary: visible(data.commandSummary) }
-				: agent ? { toolCallId, agentName: visible(data.agentName), agentDisplayName: visible(data.agentDisplayName),
-					model: visible(data.model), parentId: string(data.parentId) }
-				: { toolName: name, toolCallId, arguments: argumentsOf(data.arguments), command, displayCommand, turnId };
-
-			// 子代理启动数据中的 parentId 指向派发者，与外层事件前驱的含义不同
-			const owner = string(data.parentId) ? "agent:" + data.parentId : "copilot";
-			const source = agent ? turns.get(owner) ?? agents.get(owner) ?? users.get(owner) : parent;
-			const item = add(!permission && !agent && shell ? "command" : kind, title, fields, source);
-			if (permission) item.attributes!.permissionKind = permissionKind;
+			let item: IEntity;
+			let agentLabel: string | undefined;
+			if (kind === "permission") {
+				const request = data.permissionRequest;
+				const permissionKind = visible(request?.kind);
+				const title = permissionKind ? { label: { message: phrase("permissionKind", { kind: permissionKind }) } }
+					: localized("label", "permissionRequest");
+				item = add(kind, title, { requestId, toolCallId, permissionKind, commandSummary: visible(data.commandSummary),
+					permissionRequest: displayFields({ kind: permissionKind, path: visible(request?.path), fileName: visible(request?.fileName) }) }, parent);
+			} else if (kind === "agent") {
+				// 子代理启动数据中的 parentId 指向派发者，与外层事件前驱的含义不同
+				const parentId = string(data.parentId);
+				const owner = parentId ? "agent:" + parentId : "copilot";
+				const agentName = visible(data.agentName), agentDisplayName = visible(data.agentDisplayName);
+				agentLabel = agentDisplayName ?? agentName;
+				item = add(kind, agentLabel ?? localized("label", "subagent"), { toolCallId, agentName, agentDisplayName,
+					model: visible(data.model), parentId }, turns.get(owner) ?? agents.get(owner) ?? users.get(owner));
+			} else {
+				const name = visible(data.toolName);
+				const displayCommand = visible(data.shellToolInfo?.displayCommand);
+				const command = visible(data.arguments?.command) ?? displayCommand;
+				const shell = !!data.shellToolInfo || /^(bash|powershell|shell|run_in_terminal|execute_command)$/i.test(name ?? "");
+				const title = (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? localized("label", "tool");
+				item = add(shell ? "command" : kind, title, { toolName: name, toolCallId, arguments: argumentsOf(data.arguments),
+					command, displayCommand, turnId }, parent);
+			}
 			item.type = "span";
 			item.status = "pending";
 
@@ -397,15 +403,15 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 				trace.diagnostics.push({ evidence: [], ...localized("message", "missingExecutionIdOrMultiplePending"), entity: id });
 				const previous = pending.get(token);
 				if (previous) previous.status = "unknown";
-				if (agent && previous && key) releaseAgent(previous, key);
+				if (kind === "agent" && previous && key) releaseAgent(previous, key);
 				item.status = "unknown";
 				if (key) pending.set(token, null);
 			} else {
 				pending.set(token, item);
-				if (agent) {
+				if (kind === "agent") {
 					agents.set("call:" + key, item);
 					if (agentId) {
-						actors.set(actor, label ?? agentId);
+						actors.set(actor, agentLabel ?? agentId);
 						agents.set(actor, item);
 					}
 				}
@@ -413,49 +419,58 @@ export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTr
 			continue;
 		}
 
-		// 优先显示面向界面的完整结果，保留模型摘要的原字段名以便核对
-		const decision = permission ? visible(data.result?.kind) : undefined;
+		// 两端都给出代理标识时必须一致，冲突结果单列并保留待配对的起点
+		const candidate = pending.get(token);
+		const startedBy = string(candidate?.attributes?.agentId);
+		const conflict = kind === "agent" && agentId && startedBy && agentId !== startedBy;
+		const matched = conflict ? undefined : candidate;
+		const ref = evidence(line);
 		const error = visible(data.error?.message) ?? visible(data.error);
 		const errorCode = visible(data.error?.code);
-		const content = !permission && !agent ? visible(data.result?.content) : undefined;
-		const detailedContent = !permission && !agent ? visible(data.result?.detailedContent) : undefined;
-		const exitCode = !permission && !agent && Number.isSafeInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : undefined;
-
-		// 数组保留原始位置，防止路径缺失时其余文件的证据错位
-		const fileEdits = !permission && !agent && Array.isArray(data.fileEdits) ? data.fileEdits.map(edit => displayFields({
-			path: visible(edit?.path), kind: visible(edit?.kind), type: visible(edit?.type)
-		})) : undefined;
 		const cancelled = typeof data.cancelled === "boolean" ? data.cancelled : undefined;
-		const fields = permission ? { requestId, toolCallId, result: displayFields({ kind: decision }) }
-			: agent ? { toolCallId, cancelled, error }
-			: { toolCallId, cancelled, success: typeof data.success === "boolean" ? data.success : undefined,
-				result: data.result && displayFields({ content, detailedContent }), error: data.error && displayFields({ message: error, code: errorCode }),
-				shellExecution: data.shellExecution && displayFields({ exitCode }), fileEdits };
-		const ref = evidence(line);
-		let item = pending.get(token);
-
-		// 兼容只写派发调用标识的旧记录，两端都给出代理标识时必须一致
-		const startedBy = string(item?.attributes?.agentId);
-		const conflict = agent && agentId && startedBy && agentId !== startedBy;
-		if (item && !conflict) {
-			finish(trace, item, start, outcome(event), event, ref);
-			pending.delete(token);
-			if (agent && key) releaseAgent(item, key);
+		let item: IEntity;
+		let output = error;
+		if (kind === "permission") {
+			const decision = visible(data.result?.kind);
+			item = matched ?? add(kind, localized("label", "permissionResult"), { requestId, toolCallId,
+				result: displayFields({ kind: decision }) }, parent);
+			item.attributes!.decision = decision;
+			item.attributes!.toolCallId ??= toolCallId;
+		} else if (kind === "agent") {
+			item = matched ?? add(kind, localized("label", "subagentResult"), { toolCallId, cancelled, error }, conflict ? undefined : parent);
 		} else {
-			// 冲突结果独立保留，不能挂到另一位代理或消耗仍待配对的起点
-			item = add(kind, localized("label", permission ? "permissionResult" : agent ? "subagentResult" : "toolResult"), fields, conflict ? undefined : parent);
-			item.status = outcome(event);
-			trace.diagnostics.push({ evidence: [], ...localized("message", conflict ? "subagentStartAndEndIdsDiffer" : "noUniqueMatchingStartEvent"), entity: item.id });
-		}
-		const output = [error, detailedContent ?? content].filter(Boolean).join("\n");
-		if (output) item.text = output;
-		else delete item.text;
-		Object.assign(item.attributes!, { decision, exitCode, fileEdits, errorCode, cancelled });
-		if (permission) item.attributes!.toolCallId ??= toolCallId;
-		if (type === "tool.execution_complete") {
+			// 仅工具完成事件能报告进程退出、文件修改和输出图片
+			const content = visible(data.result?.content);
+			const detailedContent = visible(data.result?.detailedContent);
+			const exitCode = Number.isSafeInteger(data.shellExecution?.exitCode) ? data.shellExecution.exitCode : undefined;
+			output = [error, detailedContent ?? content].filter(Boolean).join("\n");
+
+			// 数组保留原始位置，防止路径缺失时其余文件的证据错位
+			const fileEdits = Array.isArray(data.fileEdits) ? data.fileEdits.map(edit => displayFields({
+				path: visible(edit?.path), kind: visible(edit?.kind), type: visible(edit?.type)
+			})) : undefined;
+			item = matched ?? add(kind, localized("label", "toolResult"), { toolCallId,
+				success: typeof data.success === "boolean" ? data.success : undefined, result: data.result && displayFields({ content, detailedContent }),
+				error: data.error && displayFields({ message: error, code: errorCode }),
+				shellExecution: data.shellExecution && displayFields({ exitCode }) }, parent);
+			Object.assign(item.attributes!, { exitCode, fileEdits });
 			recordEdits(trace, files, item, fileEdits, ref);
 			if (data.result) sdkImages(image, images, item.id, location, data.result, true);
 		}
+
+		// 只有唯一配对才关闭区间，单列的结果仍保留状态和来源
+		const status = outcome(event);
+		if (matched) {
+			finish(trace, item, start, status, event, ref);
+			pending.delete(token);
+			if (kind === "agent" && key) releaseAgent(item, key);
+		} else {
+			item.status = status;
+			trace.diagnostics.push({ evidence: [], ...localized("message", conflict ? "subagentStartAndEndIdsDiffer" : "noUniqueMatchingStartEvent"), entity: item.id });
+		}
+		if (output) item.text = output;
+		else delete item.text;
+		Object.assign(item.attributes!, { errorCode, cancelled });
 	}
 
 	// 资产可能晚于使用它的消息写入，读取完整事件流后再逐条登记
