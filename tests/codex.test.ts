@@ -251,6 +251,19 @@ test("Codex 独立进程缺少直接键时保留两项，补齐句柄后同一�
 	assert.equal(reused.links.filter(link => link.kind === "continues").length, 0);
 });
 
+test("Codex 一次轮询收到不同进程句柄时保留两份回执，只断开该次续接", async () => {
+	// 第二份交付改变了句柄，不能仅依据第一份输出建立续接
+	const result = await replay(variant(codexPolling, rows => {
+		const reply = rows[5];
+		rows.splice(6, 0, { ...reply, payload: { ...reply.payload, output: "Process running with session ID 43\nOutput:\nother" } });
+	}));
+	const replies = result.trace.entities.filter(row => row.kind === "tool.result" && row.attributes?.callId === "first");
+	assert.deepEqual(replies.map(row => row.evidence[0]?.line), [6, 7]);
+	assert.deepEqual(replies.map(row => row.facts?.[0]?.identity?.namespace), ["codex.record", "codex.record"]);
+	assert.equal(result.links.filter(link => link.kind === "respondsTo").length, 5);
+	assert.equal(result.links.filter(link => link.kind === "continues").length, 2);
+});
+
 test("Codex 跨批次同轮冲突不能抢占回执，跨轮复用原生调用键仍能独立配对", async () => {
 	const late = await replay(variant(codexRead, rows => {
 		rows.splice(-1, 0, ...Array.from({ length: 514 }, () => ({ type: "event_msg", payload: { type: "sample" } })), rows[2]);

@@ -259,7 +259,7 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 	const runs: TIndex = new Map();
 	const byCall: TIndex = new Map();
 	const requests = new Map<IEntity, TFactOf<"invocation">>();
-	const responses = new Map<IEntity, IEntity[]>();
+	const responses = new Map<IEntity, ReturnType<typeof receipt>[]>();
 
 	// 调用键按原始线程与轮次核验，命令项的独立 ID 永不替代调用键
 	for (const row of trace.entities) {
@@ -302,7 +302,7 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 			row.facts = [result.fact];
 			if (!request) continue;
 			const replies = responses.get(owner) ?? [];
-			replies.push(row);
+			replies.push(result);
 			responses.set(owner, replies);
 			if (request.mode === "submit" && result.handle) unique(launches, JSON.stringify([scope.stream, result.handle]), owner);
 		}
@@ -332,13 +332,15 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 			if (direct) trace.relations.push(link(row.id, direct.id, "executes", "item.call_id"));
 		} else if (row.kind === "tool.result") {
 			const owner = owners.get(row)!;
-			const fact = row.facts![0] as TFactOf<"receipt">;
 			const request = requests.get(owner);
-			if (request) trace.relations.push(link(row.id, owner.id, "respondsTo", "response_item.call_id"));
-			if (!request || !call || declared !== owner || responses.get(owner)?.length !== 1) continue;
+			if (!request) continue;
+			trace.relations.push(link(row.id, owner.id, "respondsTo", "response_item.call_id"));
 
 			// 仅为同流、同轮、同协议、单请求单交付的回执建立原始身份
 			// 复制前缀据此指回原交付，多回执或重复键仍保留各物理行
+			const replies = responses.get(owner);
+			if (!call || declared !== owner || replies?.length !== 1) continue;
+			const { fact, handle: process } = replies[0]!;
 			fact.identity = { namespace: "codex.receipt", scope: JSON.stringify([scope.stream, scope.turn, fields?.protocol]), value: call };
 			const controlled = pending.get(owner);
 			if (controlled && fact.result?.exitCode !== undefined) {
@@ -347,7 +349,6 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 				active.delete(controlled);
 			}
 			if (request.action?.nativeName !== "exec_command") continue;
-			const process = envelope("exec_command", fields?.output)?.handle;
 			const processKey = JSON.stringify([scope.stream, process]);
 			const run = process ? runs.get(processKey) : byCall.get(key);
 			if (process && (launches.get(processKey) !== owner || run === null)) continue;
@@ -371,11 +372,7 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 			const launch = active.get(processKey);
 			if (!launch || declared !== row) continue;
 			const run = runs.get(processKey);
-			const replies = responses.get(row) ?? [];
-			if (replies.some(reply => {
-				const current = envelope("write_stdin", reply.attributes?.output)?.handle;
-				return current && current !== process;
-			})) continue;
+			if (responses.get(row)?.some(reply => reply.handle && reply.handle !== process)) continue;
 			trace.relations.push(link(row.id, run?.id ?? launch.id, "continues", "session_id"));
 			pending.set(row, processKey);
 		}
