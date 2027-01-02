@@ -164,6 +164,8 @@ export default definePlugin({
 
 响应模型把提交、交付与结果分开。A 的提交声明 `response: { channel: "tool", coverage: "observable" }`。第一个分片使用 `stage: "partial"`、`part: 0`，最后一片声明 `stage: "completed"`、`finalForRequest: true`。部分回执不改变终回执覆盖率分子。命令实际运行时间取同钟有序的 `start` 与 `end`，来源提供的耗时原值和单位另存 `reported`。
 
+例如，Claude Code 的 Bash 回执给出后台任务号并确认启动，后续通知报告任务失败。启动活动的 `status` 仍为 `"success"`。它携带的 `IReceiptFact` 只引用启动回执，阶段为 `"accepted"`，结果为 `"success"`。同一活动的 `IExecutionFact` 同时引用启动回执和失败通知，生命周期为 `"ended"`，结果为 `"failed"`。通知送达时间不能用来推算进程耗时。
+
 `result.output` 保存原始输出，`result.outcome` 表示可核实状态。若需要简短说明，`result.summaries` 使用命名消息引用，其中至多一个短语可标为 `primary: true`。原始数据中的长文本、路径和代码按原文呈现，不能通过翻译文本推断成功或失败。
 
 原文很长时，可以在组装活动时调用 `ctx.stage?.(row)` 暂存长字段。直接交付同一个活动，保留输出在回执上。宿主只识别本次解析中自己安装的访问器，插件不能自定义 getter 或把访问器移到其他对象。普通消息无需手工暂存。

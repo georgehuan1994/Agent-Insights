@@ -56,6 +56,14 @@ export default definePlugin({
 
 这条消息只生成一条活动。点开它可以回查第 1 行，操作和执行次数均为 0。先在上面修改发言角色和正文提取规则，再尝试下面的任务日志。
 
+如果一行是 `{"messages":["one","two"]}`，把循环中处理 `value.text` 的分支换成下面的代码。宿主用原始位置生成稳定的消息 ID。同一行复用同一个 `ref` 会触发 `stage.duplicateId`，分别指向 `/messages/0` 和 `/messages/1` 就能得到两条消息，操作数仍为 0。
+
+```ts
+for (const [i, text] of value.messages.entries()) {
+    yield ctx.events.message({ role: "user", text, evidence: { ...ref, pointer: "/messages/" + i } });
+}
+```
+
 ## 追踪一条带回执的任务
 
 从[教学插件](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/index.ts)的 `discover`、`open` 和 `decode` 开始。四款官方插件也通过 `definePlugin` 声明来源。使用早期产品解码接口的项目请对照[源码迁移表](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/sdk-interface-refactoring.md#从旧源码迁移)更新类型和读取逻辑。

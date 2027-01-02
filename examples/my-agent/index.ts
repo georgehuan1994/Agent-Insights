@@ -115,8 +115,9 @@ function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceR
 	// 每个分片保留独立证据，只有原生终止标记能结束请求
 	if (request && task.part !== undefined) {
 		const receipt = "reply:" + id;
+		const final = task.final === true;
 		facts.push({ id: receipt, role: "receipt", channel: "tool", at: end, evidence: [0], part: task.part,
-			stage: task.final ? "completed" : "partial", finalForRequest: !!task.final, result });
+			stage: final ? "completed" : "partial", finalForRequest: final, result });
 		relations.push({ ...link, kind: "respondsTo", from: fact(receipt), to: fact("call:" + request) });
 	}
 
