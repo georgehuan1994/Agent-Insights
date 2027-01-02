@@ -10,8 +10,9 @@ import { onCleanup, startCliServer } from "./cli-server.js";
 /**
  * 同一插件提供一个多页入口和一个小入口，用真实 HTTP 请求检验按需读取
  * @param t 测试结束时先停浏览器和服务，再释放临时输入
+ * @param paired 是否为首条请求在最后一页补充独立回执
  */
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, paired = false) {
 	const folder = mkdtempSync(join(tmpdir(), "ainsights-ui-"));
 	onCleanup(t, () => rmSync(folder, { recursive: true, force: true, maxRetries: 4 }));
 	const root = join(folder, "fixtures");
@@ -38,8 +39,22 @@ async function fixture(t: TestContext) {
 				async *open(ctx, entry) {
 					for await (const { ref, value } of ctx.jsonl(entry.resource)) {
 						const id = entry.id + "-" + ref.line;
+
+						// 独立回执在首屏之外，只有展开请求详情后才需要加载输出
+						if (value.reply) {
+							yield { entities: [{
+								id, sequence: ref.line, type: "event", kind: "tool.result", evidence: [ref],
+								scope: { stream: entry.id, segment: "one", history: "current" },
+								attributes: { callEntity: value.reply, output: value.body },
+								facts: [{ id, role: "receipt", channel: "tool", stage: "completed", finalForRequest: true,
+									evidence: [0], result: { outcome: "success", output: value.body } }],
+							}], relations: [{ kind: "respondsTo", confidence: "confirmed", basis: "nativeReference",
+								from: { type: "fact", id }, to: { type: "fact", id: value.reply } }] };
+							continue;
+						}
+
 						yield { entities: [{
-							id, sequence: ref.line, start: 1000 + ref.line * 10, type: "event", kind: "command",
+							id, sequence: ref.line, start: 1000 + ref.line * 10, type: "event", kind: value.tool ? "tool" : "command",
 							label: { raw: value.name }, text: value.body, evidence: [ref],
 							scope: { stream: entry.id, segment: "one", history: "current" },
 							facts: [{ id, role: "invocation", mode: "submit", evidence: [0],
@@ -54,9 +69,11 @@ async function fixture(t: TestContext) {
 		};
 	`);
 	const input = Array.from({ length: 2401 }, (_, i) => JSON.stringify({
+		...(paired && i === 0 && { tool: true }),
 		name: i === 2400 ? "needle-end" : "common-" + i,
 		body: i ? "text" : "L".repeat(125_000) + "long-trailer",
 	}));
+	if (paired) input.push(JSON.stringify({ reply: "large-1", body: "paired-output" }));
 	writeFileSync(join(root, "large.jsonl"), input.join("\n") + "\n");
 	writeFileSync(join(root, "small.jsonl"), '{"name":"secondary","body":"small body"}\n');
 	const url = await startCliServer(t, ["plugin", "dev", folder], undefined, {
@@ -272,5 +289,17 @@ test("故障提示仅来自稳定错误码，未知退出不误报内存不足�
 	await page.unroute("**/api/open?*");
 	await retry.click();
 	await page.locator('#detail[data-ready-entity="large-1"]').waitFor();
+	assert.deepEqual(errors, []);
+});
+
+test("分页首屏只读工具请求摘要，展开详情才加载唯一回执", { timeout: 40_000 }, async t => {
+	const { page, requests, errors, url } = await fixture(t, true);
+	await page.goto(url);
+	await page.locator('#detail[data-ready-entity="large-1"][data-compact] [data-load-full]').click();
+	await page.locator("#detail").getByText("paired-output", { exact: true }).first().waitFor();
+
+	// 即使首屏结果已给出回执 ID，也必须先收到用户展开请求的操作
+	const full = requests.filter(item => item.pathname === "/api/inspect" && !item.searchParams.has("compact"));
+	assert.deepEqual(full.map(item => item.searchParams.get("entity")), ["large-1", "large-2402"]);
 	assert.deepEqual(errors, []);
 });

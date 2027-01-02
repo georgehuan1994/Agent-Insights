@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "exactOptionalPropertyTypes": true
+  },
+  "include": [
+    "packages/sdk/index.ts",
+    "plugins/*/index.ts",
+    "examples/my-agent/index.ts"
+  ]
+}

@@ -99,7 +99,7 @@ function environment(body: string): IContext {
 	const fields = /<(cwd|shell|current_date|timezone|os|platform|workspace_root|working_directory)>([^<>]*)<\/\1>/gi;
 	const parts = Array.from(text.matchAll(fields));
 	return {
-		...localized("title", "environmentDetails"), text, masked: text !== body,
+		...localized("label", "environmentDetails"), text, masked: text !== body,
 		...localized("explanation", "workingEnvironmentSuppliedToTheModel"),
 		preview: (parts.length ? parts.map(match => match[2]).join(" · ") : text).slice(0, 200)
 	};
@@ -142,8 +142,8 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 	// 有明文的附件与推理保留在独立上下文，不能按消息角色当作系统指令或助手发言
 	if (/(?:reasoning|thinking|attachment|input_image)/i.test(kind)) {
 		const content = visible(text);
-		return { ...localized("title", "otherContext"), ...localized("explanation", "thisBlockRecordsAnAttachmentOr"),
-			text: content || undefined, masked: content !== text,
+		return { ...localized("label", "otherContext"), ...localized("explanation", "thisBlockRecordsAnAttachmentOr"),
+			...(content && { text: content }), masked: content !== text,
 			...(content ? { preview: content.slice(0, 200) } : localized("preview", "noTextRecorded")) };
 	}
 
@@ -162,10 +162,10 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 		// 仅剥离包住整个指令块的协议标签，内层说明和普通变量均保留
 		const wrapped = body.match(/^<(system(?:-reminder)?|developer(?:_instructions)?|permissions(?: instructions)?)\b[^>]*>([\s\S]*?)<\/\1\s*>\s*$/i);
 		const content = visible(wrapped?.[2] ?? text);
-		if (!content.trim()) return { ...localized("title", title), ...localized("explanation", explanation), ...localized("preview", "noInstructionTextRecorded") };
-		return { ...localized("title", title), ...localized("preview", preview), ...localized("explanation", explanation), text: content, masked: content.includes(hidden) };
+		if (!content.trim()) return { ...localized("label", title), ...localized("explanation", explanation), ...localized("preview", "noInstructionTextRecorded") };
+		return { ...localized("label", title), ...localized("preview", preview), ...localized("explanation", explanation), text: content, masked: content.includes(hidden) };
 	}
-	if (!body) return { ...localized("title", "nonTextContext"), ...localized("explanation", "noReadableTextInThisRecord"), ...localized("preview", "noTextRecorded") };
+	if (!body) return { ...localized("label", "nonTextContext"), ...localized("explanation", "noReadableTextInThisRecord"), ...localized("preview", "noTextRecorded") };
 
 	// 稳定标记优先于包装中的具体路径，不把指令误认作一轮新的用户提问
 	if (role === "user") {
@@ -174,7 +174,7 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 		if (agents || kind === "user.instructions" || /^<(?:user_instructions|INSTRUCTIONS)\b/i.test(body) || /(?:^|\.)(?:user_instructions|project_instructions)$/.test(kind)) {
 			const content = visible(text);
 			return {
-				...localized("title", agents ? "agentsMdInstructions" : "userProjectConventions"), text: content,
+				...localized("label", agents ? "agentsMdInstructions" : "userProjectConventions"), text: content,
 				preview: instructionPreview(content), masked: content.includes(hidden),
 				...localized("explanation", "projectConventionsProvidedWithTheOriginal")
 			};
@@ -183,7 +183,7 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 	}
 	if (role === "assistant") return;
 	const content = visible(text);
-	return { ...localized("title", "unknownContext"), ...localized("explanation", "unverifiedSourceExcludedFromUserAnd"),
+	return { ...localized("label", "unknownContext"), ...localized("explanation", "unverifiedSourceExcludedFromUserAnd"),
 		...localized("preview", "unknownSource"), text: content, masked: content !== text };
 }
 
@@ -216,7 +216,7 @@ export function messageParts(payload: any, role: string): IMessageParts {
 				if (kind === "user.image") human = true;
 			}
 			contexts.push({
-				...localized("title", "imageAttachment"), ...localized("preview", "protectedContent"), masked: true, index,
+				...localized("label", "imageAttachment"), ...localized("preview", "protectedContent"), masked: true, index,
 				...localized("explanation", "anImageOrImageMarkerAppears")
 			});
 			continue;
@@ -333,7 +333,7 @@ export function toolContext(tools: unknown, dynamic: boolean): IContext {
 	const count = list?.length;
 	const summary = dynamic ? "dynamicToolsAvailableToSubsequentSteps" : "additionalToolsDeclaredToTheModel";
 	return {
-		...localized("title", dynamic ? "dynamicToolUpdate" : "additionalToolDeclarations"),
+		...localized("label", dynamic ? "dynamicToolUpdate" : "additionalToolDeclarations"),
 		explanationKey: names ? names.length === count ? summary : "partialTools" : "unknownTools",
 		explanationArgs: names && names.length === count ? undefined : { summary: { key: summary } },
 		explanation: (dynamic ? "记录后续步骤可用的动态工具清单" : "向模型声明附加工具，不代表已调用或执行") +
@@ -359,7 +359,7 @@ export function settingsContext(payload: any, sourceType: string): IContext {
 	const preview = [model, cwd, approval, sandbox, effort].filter(Boolean).join(" · ");
 	const summary = sourceType === "turn_context" ? "turnConfiguration" : "threadConfiguration";
 	return {
-		...localized("title", title), ...(preview ? { preview: preview.slice(0, 200) } : localized("preview", "noVisibleSettings")),
+		...localized("label", title), ...(preview ? { preview: preview.slice(0, 200) } : localized("preview", "noVisibleSettings")),
 		explanationKey: preview ? summary : "missingConfiguration", explanationArgs: preview ? undefined : { summary: { key: summary } },
 		explanation: "记录" + (sourceType === "turn_context" ? "本轮采用的模型和运行环境" : "当前线程的运行设置") +
 			(preview ? "" : "，此条未提供可识别的公开配置"),

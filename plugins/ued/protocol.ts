@@ -207,7 +207,8 @@ function decode(raw: string, line: number, offset: number, images?: TFrameImages
 	const hour = Number(head?.[1]), minute = Number(head?.[2]), second = Number(head?.[3]);
 	const time = hour < 24 && minute < 60 && second < 60
 		? ((hour * 60 + minute) * 60 + second) * 1000 + Number((head?.[4] ?? "").padEnd(3, "0")) : undefined;
-	const gap: IGap = { ...meta, type: "Gap", method: "", data: {}, masked: true, gap: "invalid", time };
+	const timing = time === undefined ? {} : { time };
+	const gap: IGap = { ...meta, type: "Gap", method: "", data: {}, masked: true, gap: "invalid", ...timing };
 	if (!head) return gap;
 
 	// 单独标记宿主主动省略的大帧，避免与损坏记录混淆
@@ -224,11 +225,11 @@ function decode(raw: string, line: number, offset: number, images?: TFrameImages
 	let frame: TFrame;
 	try {
 		if (type === "Response" && id && (kind === "result" || kind === "error")) {
-			frame = { ...meta, type, method, ...payload(rawData), time, kind, id };
+			frame = { ...meta, type, method, ...payload(rawData), ...timing, kind, id };
 		} else if (type === "Request" && id && kind === "params") {
-			frame = { ...meta, type, method, ...payload(rawData), time, kind, id };
+			frame = { ...meta, type, method, ...payload(rawData), ...timing, kind, id };
 		} else if (type === "Notification" && kind === "params") {
-			frame = { ...meta, type, method, ...payload(rawData), time, kind, id };
+			frame = { ...meta, type, method, ...payload(rawData), ...timing, kind, ...(id && { id }) };
 		} else return gap;
 	} catch {
 		// 解码失败的行不泄漏 JSON 错误片段，也不参与配对
@@ -237,9 +238,11 @@ function decode(raw: string, line: number, offset: number, images?: TFrameImages
 	if (duration && Number.isSafeInteger(Number(duration))) frame.duration = Number(duration);
 
 	// 从正文提取完整会话 ID 和工具调用 ID，忽略日志头的会话缩写
-	frame.session = identifier(frame.data.sessionId);
-	frame.tool = identifier(fields(frame.data.update).toolCallId) ?? identifier(fields(frame.data.toolCall).toolCallId)
+	const session = identifier(frame.data.sessionId);
+	const tool = identifier(fields(frame.data.update).toolCallId) ?? identifier(fields(frame.data.toolCall).toolCallId)
 		?? identifier(frame.data.toolCallId);
+	if (session) frame.session = session;
+	if (tool) frame.tool = tool;
 	if (images) readImages(frame, rawData, images);
 	return frame;
 }
@@ -309,6 +312,11 @@ function pairFrames(frames: TFrame[]): void {
 		if (!start || !compatible(start, frame)) continue;
 		entries.delete(key);
 
+		// 只在唯一配对后补全会话和工具标识
+		if (start.method === "session/new" && frame.kind === "result" && frame.session) start.session ??= frame.session;
+		if (start.session) frame.session ??= start.session;
+		if (start.tool) frame.tool ??= start.tool;
+
 		// 保留原始响应标签，并用已核验的请求方法标注配对结果
 		if (start.method !== frame.method) {
 			frame.originalMethod = frame.method;
@@ -318,9 +326,6 @@ function pairFrames(frames: TFrame[]): void {
 		// 双向保存物理行号，新建会话还需将响应分配的会话 ID 补回请求
 		start.pair = frame.line;
 		frame.pair = start.line;
-		if (start.method === "session/new" && frame.kind === "result") start.session ??= frame.session;
-		frame.session ??= start.session;
-		frame.tool ??= start.tool;
 	}
 }
 
@@ -373,7 +378,7 @@ function segments(frames: TFrame[]): void {
 
 		// 会话新建、加载、恢复或关闭时，先清除旧的 SDK 映射
 		if (frame.type === "Request" && ["session/new", "session/load", "session/resume", "session/close"].includes(frame.method)) {
-			scope.init = undefined;
+			delete scope.init;
 		}
 
 		// 只接受 Claude Code 返回的 SDK 系统初始化通知作为内层会话依据
@@ -381,14 +386,19 @@ function segments(frames: TFrame[]): void {
 			&& frame.method === "_claude/sdkMessage") {
 			const info = fields(frame.data.message);
 			if (info.type === "system" && info.subtype === "init") {
-				frame.inner = identifier(info.session_id);
-				scope.init = frame.inner ? frame : undefined;
+				const inner = identifier(info.session_id);
+				if (inner) {
+					frame.inner = inner;
+					scope.init = frame;
+				} else delete scope.init;
 			}
 		}
 
 		// 沿用最近一次有效初始化，并保留用于复核的物理行号
-		frame.inner = scope.init?.inner;
-		frame.innerLine = scope.init?.line;
+		if (scope.init?.inner) {
+			frame.inner = scope.init.inner;
+			frame.innerLine = scope.init.line;
+		}
 
 		// 通过预先配对的行号找到完整区间，使晚到的响应也能界定此前的事件
 		const peer = frame.type !== "Notification" && frame.pair ? frames[frame.pair - 1] : undefined;
@@ -400,7 +410,7 @@ function segments(frames: TFrame[]): void {
 		if (phase) {
 			frame.phase = phase;
 			frame.phaseStart = start.line;
-			frame.phaseCandidate = end.originalMethod ? true : undefined;
+			if (end.originalMethod) frame.phaseCandidate = true;
 			if (start === frame) scope.active.add(start);
 			else scope.active.delete(start);
 		} else if (scope.active.size > 1) {
@@ -411,9 +421,9 @@ function segments(frames: TFrame[]): void {
 			// 区间内的普通帧继承唯一活动请求的阶段和起始位置
 			const only = scope.active.values().next().value;
 			if (!only) continue;
-			frame.phase = only.phase;
+			if (only.phase) frame.phase = only.phase;
 			frame.phaseStart = only.line;
-			frame.phaseCandidate = only.phaseCandidate;
+			if (only.phaseCandidate) frame.phaseCandidate = true;
 		}
 	}
 }
@@ -473,7 +483,8 @@ export function catalogFrames(text: string): TFrame[] {
 			const info = fields(frame.data.message);
 			if (frame.type === "Notification" && frame.direction === "receive" && frame.backend === "claude"
 				&& method === "_claude/sdkMessage" && info.type === "system" && info.subtype === "init") {
-				frame.inner = identifier(info.session_id);
+				const inner = identifier(info.session_id);
+				if (inner) frame.inner = inner;
 			}
 			const { sessionId, stopReason, action, outcome, options } = frame.data;
 			frame.data = { sessionId, stopReason, action, outcome, options };

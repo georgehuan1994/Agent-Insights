@@ -35,7 +35,7 @@
     "test:web": "pnpm build && node --import tsx --test --test-concurrency=4 tests/*.browser.ts tests/scale/*.browser.ts",
     "test:web:built": "node --import tsx --test --test-concurrency=2 tests/*.browser.ts && node --import tsx --test tests/scale/*.browser.ts",
     "i18n:check": "node scripts/check-locales.mjs",
-    "check": "pnpm i18n:check && tsc --noEmit && eslint apps packages plugins examples tests scripts --max-warnings 0"
+    "check": "pnpm i18n:check && tsc --noEmit && tsc -p tsconfig.plugins.json && eslint apps packages plugins examples tests scripts --max-warnings 0"
   },
   "devDependencies": {
     "@agent-insights/sdk": "workspace:*",

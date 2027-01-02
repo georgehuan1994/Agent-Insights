@@ -48,8 +48,8 @@ export interface IEntity {
 	/** 来源记录的非负耗时，单位为毫秒 */
 	duration?: number;
 
-	/** 记录自身的状态，不能替代操作事实的结论 */
-	status?: TEntityStatus | undefined;
+	/** 记录自身的状态，未提供时省略，不能替代操作事实的结论 */
+	status?: TEntityStatus;
 
 	/** 宿主记录此次观察的阶段 */
 	phase?: "live" | "replay" | "restore" | "unknown";
@@ -60,8 +60,8 @@ export interface IEntity {
 	/** 按原始顺序提交的事实 */
 	facts?: TFact[];
 
-	/** 不属于操作结果的记录附注 */
-	annotations?: IResultSummary[] | undefined;
+	/** 独立于操作结果的活动附注，没有附注时省略 */
+	annotations?: IResultSummary[];
 
 	/** 产品扩展属性，如 `{ stage: "validation" }` */
 	attributes?: Record<string, unknown>;

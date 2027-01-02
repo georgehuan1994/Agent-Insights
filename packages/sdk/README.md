@@ -16,7 +16,7 @@ ainsights plugin dev ./map-agent --bind archive=./map-agent/archive --port 0
 
 脚手架包含负坐标拾取的主样本、批次快照样本和独立日语词典。默认只发现一个入口和 16 条实体。显式绑定 `archive` 后共两个入口和 20 条实体。打开第二个入口可以看到两个交错请求，其中一个请求在同一条记录内失败，另一个请求分两次交付结果。
 
-## 最小声明
+## 先读一条消息
 
 在 `package.json` 中显式声明包名、版本、插件标识、入口及协议。下面的例子使用包内的 TypeScript 入口。
 
@@ -54,12 +54,19 @@ export default definePlugin({
 });
 ```
 
-## 从记录到操作
+这条消息只生成一条活动。点开它可以回查第 1 行，操作和执行次数均为 0。先在上面修改发言角色和正文提取规则，再尝试下面的任务日志。
+
+## 追踪一条带回执的任务
 
 从[教学插件](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/index.ts)的 `discover`、`open` 和 `decode` 开始。四款官方插件也通过 `definePlugin` 声明来源。使用早期产品解码接口的项目请对照[源码迁移表](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/sdk-interface-refactoring.md#从旧源码迁移)更新类型和读取逻辑。
 
-- `source.discover` 枚举轻量目录，`source.open` 读取一个入口，交付一个或多个 `ITraceBatch`。一次提交完整活动和它的事实。宿主收齐整个入口后统一核验并发布。原始记录按稳定 ID 定位，证据使用读取上下文签发的根与版本。只在实际需要时申请附加根，缺少可选根时保留其余来源。
+在生成项目的 [archive/batch.log](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/archive/batch.log) 第 1 行找到第二个任务。`submit: "B"` 证明请求，`run: "runner-9"` 证明一次执行，`part: 0` 和 `final: true` 证明首片就是终回执。三项事实都用 `evidence: [0]` 指向活动的第一份证据，位置是 `/tasks/1`。先读这三个判断，再看文件修订、用量和翻译。
+
+## 扩展完整项目
+
+- `source.discover` 枚举轻量目录，`source.open` 读取一个入口，交付一个或多个 `ITraceBatch`。一次提交完整活动和它的事实。宿主收齐整个入口后统一核验并发布。若读取期间来源版本变化，宿主可重试一次。将序号、配对表和文件集合放在 `open` 内，每次从头开始。原始记录按稳定 ID 定位，证据使用读取上下文签发的根与版本。只在实际需要时申请附加根，缺少可选根时保留其余来源。
 - 通过 `IEntity.facts` 表达提议、请求、执行尝试、观察、回执和影响。保留每个角色自身的 ID，用有方向的 `ILink` 或原生键引用连接记录。关联、去重、统计和投影交由宿主完成。
+- 开启 `exactOptionalPropertyTypes` 检查。没有状态或附注就省略字段，保留有效的 0、空串和 `false`。普通活动可用空证据数组，每条事实至少引用一份活动证据。
 - `messages` 提供组件内的默认文案与参数声明。用 `{ raw: text }` 保留原文，用 `{ message: { key, args } }` 引用生成的标题。扩展动作使用 `plugin.<id>.` 命名空间。
 - `analyze(view, signal)` 可独立提供，或随来源一起声明。它读取已发布的 `IReadonlySnapshot`，只能分批追加独立读数和诊断。来源与分析器至少提供一项。
 

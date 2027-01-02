@@ -117,25 +117,16 @@ function verifyModules(read, directory, extension) {
 	}
 }
 
-/** 从已核对过归档内容的 SDK 声明入口解析公开符号，允许声明与导出位于不同文件 */
+/** 直接编译公共声明的调用样例，校验能力推断和负例，允许契约由联合类型表达 */
 function verifySdkExports() {
 	const entry = join(root, "packages/sdk/dist/index.d.ts");
-	const program = ts.createProgram([entry], {
+	const sample = join(root, "tests/installation/sdk-contract.ts");
+	const program = ts.createProgram([entry, sample], {
 		module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2023, types: [], strict: true, noEmit: true,
+		paths: { "@agent-insights/sdk": [entry] },
 	});
-	const checker = program.getTypeChecker();
-	const source = program.getSourceFile(entry);
-	const api = checker.getExportsOfModule(checker.getSymbolAtLocation(source));
-	const plugin = api.find(item => item.name === "IPlugin");
-	const define = api.find(item => item.name === "definePlugin");
-	assert.ok(plugin && define, "SDK 入口缺少 IPlugin 或 definePlugin");
-
-	// 参数和返回值都必须指向公开的插件契约
-	const type = checker.getDeclaredTypeOfSymbol(plugin);
-	const [signature] = checker.getTypeOfSymbolAtLocation(define, source).getCallSignatures();
-	assert.ok(type.isClassOrInterface() && signature?.parameters.length === 1
-		&& checker.getTypeOfSymbolAtLocation(signature.parameters[0], source) === type
-		&& signature.getReturnType() === type, "definePlugin 应接收并返回 IPlugin");
+	const errors = ts.getPreEmitDiagnostics(program);
+	assert.equal(errors.length, 0, errors.map(item => ts.flattenDiagnosticMessageText(item.messageText, "\n")).join("\n"));
 }
 
 /**

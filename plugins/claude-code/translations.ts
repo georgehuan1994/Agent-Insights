@@ -27,7 +27,7 @@ export const localized = pluginLabels(translations, "zh");
  * @param args 与源模板占位符对应的可公开参数
  */
 export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
-	return { key, args };
+	return { key, ...(args && { args }) };
 }
 
 /**
@@ -44,6 +44,5 @@ export function tally(key: keyof typeof translations, count?: number) {
  * @param parts 按展示顺序排列的消息，未观测到的字段留空
  */
 export function phrases(...parts: (ILocalizedMessage | undefined)[]) {
-	const refs = parts.filter(part => part !== undefined);
-	return refs.length ? refs : undefined;
+	return parts.filter(part => part !== undefined);
 }

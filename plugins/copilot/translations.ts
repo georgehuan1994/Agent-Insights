@@ -30,7 +30,7 @@ export const localized = pluginLabels(translations, "zh");
  * @param args 经过校验的工具读数或范围
  */
 export function phrase(key: keyof typeof translations, args?: ILocalizedMessage["args"]): ILocalizedMessage {
-	return { key, args };
+	return { key, ...(args && { args }) };
 }
 
 /**
@@ -40,7 +40,7 @@ export function phrase(key: keyof typeof translations, args?: ILocalizedMessage[
  */
 export function extendExplanation(fields: Record<string, unknown>, key: keyof typeof translations) {
 	if (typeof fields.explanationKey !== "string") return;
-	const summary = { key: fields.explanationKey, args: fields.explanationArgs };
+	const summary = { key: fields.explanationKey, ...(fields.explanationArgs !== undefined && { args: fields.explanationArgs }) };
 	fields.explanationArgs = { summary };
 	fields.explanationKey = key;
 	fields.explanation = translations[key].zh.replace("{summary}", () => String(fields.explanation));

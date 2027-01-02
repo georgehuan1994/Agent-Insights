@@ -48,7 +48,8 @@ function invocation(entity: IEntity): TFactOf<"invocation"> {
 	const fields = entity.attributes!;
 	const input = fields.input as any;
 	const name = string(fields.nativeName);
-	const action: IAction = { kind: "tool.call", nativeName: name, input: raw(input) };
+	const payload = raw(input);
+	const action: IAction = { kind: "tool.call", ...(name && { nativeName: name }), ...(payload !== undefined && { input: payload }) };
 	let mode: TFactOf<"invocation">["mode"] = "submit";
 	if (name === "exec" && typeof input === "string") {
 		action.script = { raw: input, language: "javascript" };
@@ -60,7 +61,8 @@ function invocation(entity: IEntity): TFactOf<"invocation"> {
 		const argv = Array.isArray(text) && text.every(arg => typeof arg === "string") ? text : undefined;
 		if (typeof text === "string" || argv) {
 			action.kind = "command.run";
-			action.command = { raw: argv ? argv.join(" ") : text, argv, shell: string(input.shell), cwd: string(input.workdir) };
+			const shell = string(input.shell), cwd = string(input.workdir);
+			action.command = { raw: argv ? argv.join(" ") : text, ...(argv && { argv }), ...(shell && { shell }), ...(cwd && { cwd }) };
 			action.command.analysis = analyzeCommand(action.command.raw, action.command.cwd, argv);
 			const targets = action.command.analysis.steps.flatMap(step => step.targets);
 			if (targets.length) action.targets = targets;
@@ -122,10 +124,11 @@ function receipt(entity: IEntity, request?: TFactOf<"invocation">) {
 	const exitCode = header?.code;
 	const control = request?.response.channel === "control";
 	const outcome = !header ? "unknown" : control ? "success" : exitCode === undefined ? "unknown" : exitCode === 0 ? "success" : "failed";
+	const content = raw(output);
 	const fact: TFactOf<"receipt"> = {
 		...base(entity), role: "receipt", channel: control ? "control" : "tool",
 		stage: header?.handle ? control ? "progress" : "accepted" : "completed", finalForRequest: true,
-		result: { outcome, exitCode, output: raw(output) },
+		result: { outcome, ...(exitCode !== undefined && { exitCode }), ...(content !== undefined && { output: content }) },
 	};
 	if (header && Number.isFinite(header.seconds * 1000)) {
 		fact.reported = [{ source: "wall_time", unit: "s", value: header.seconds, ms: header.seconds * 1000 }];
@@ -140,21 +143,25 @@ function receipt(entity: IEntity, request?: TFactOf<"invocation">) {
 function execution(entity: IEntity): TFactOf<"execution"> {
 	const fields = entity.attributes!;
 	const command = entity.kind === "command";
+	const nativeName = string(fields.nativeName), input = raw(fields.input);
 	const action: IAction = { kind: command ? "command.run" : fields.nativeName === "CollabAgentToolCall" ? "agent.delegate" : "tool.call",
-		nativeName: string(fields.nativeName), input: raw(fields.input) };
+		...(nativeName && { nativeName }), ...(input !== undefined && { input }) };
 	const argv = Array.isArray(fields.argv) && fields.argv.every(value => typeof value === "string") ? fields.argv : undefined;
 	if (command && typeof fields.command === "string") {
-		action.command = { raw: fields.command, argv, cwd: string(fields.cwd) };
+		const cwd = string(fields.cwd);
+		action.command = { raw: fields.command, ...(argv && { argv }), ...(cwd && { cwd }) };
 		action.command.analysis = analyzeCommand(action.command.raw, action.command.cwd, argv);
 		const targets = action.command.analysis.steps.flatMap(step => step.targets);
 		if (targets.length) action.targets = targets;
 	}
 	const ended = fields.lifecycle === "item_completed" && !["in_progress", "running"].includes(String(fields.status));
+	const start = clock(entity.start), end = ended && clock(entity.end);
+	const output = raw(fields.output);
 	const fact: TFactOf<"execution"> = { ...base(entity), role: "execution", unit: command ? "command" : "tool", action,
 		lifecycle: ended ? "ended" : fields.lifecycle === "item_started" ? "started" : "running",
-		start: clock(entity.start), end: ended ? clock(entity.end) : undefined };
+		...(start && { start }), ...(end && { end }) };
 	if (ended) fact.result = { outcome: !entity.status || entity.status === "pending" ? "unknown" : entity.status,
-		exitCode: Number.isSafeInteger(fields.exitCode) ? Number(fields.exitCode) : undefined, output: raw(fields.output) };
+		...(Number.isSafeInteger(fields.exitCode) && { exitCode: Number(fields.exitCode) }), ...(output !== undefined && { output }) };
 
 	// 时钟跨度和产品上报的计时分开保存，未提供的值不从跨度补齐
 	const duration = fields.duration as any;
@@ -175,7 +182,7 @@ function execution(entity: IEntity): TFactOf<"execution"> {
  * @param kind 已核实的业务关系
  * @param basis 原协议提供的依据
  */
-function link(from: string, to: string, kind: string, basis: string): ILink {
+function link(from: string, to: string, kind: ILink["kind"], basis: string): ILink {
 	return { from: { type: "fact", id: from }, to: { type: kind === "materializes" ? "revision" : "fact", id: to }, confidence: "confirmed", kind, basis };
 }
 
@@ -203,8 +210,9 @@ function effects(entity: IEntity, links: ILink[], time: number | undefined, requ
 		const { raw: _raw, ...location } = entity.evidence[0]!;
 		const index = entity.evidence.push({ ...location, pointer }) - 1;
 		const key = entity.keys?.[0];
-		(entity.facts ??= []).push({ id, role: "effect", artifact, change: operation, previousArtifact: move ? path : undefined,
-			evidence: [index], at: clock(entity.end ?? time), action: { kind, targets, nativeName: "FileChange" },
+		const at = clock(entity.end ?? time);
+		(entity.facts ??= []).push({ id, role: "effect", artifact, change: operation, ...(move && { previousArtifact: path }),
+			evidence: [index], ...(at && { at }), action: { kind, targets, nativeName: "FileChange" },
 			identity: { namespace: "codex.record", scope: key?.scope ?? entity.scope.segment, value: JSON.stringify([key?.value ?? location.line, path]) } });
 		links.push(link(id, id, "materializes", "item.changes"));
 		if (request) links.push(link(request, id, "produces", "item.call_id"));
@@ -260,6 +268,7 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 		const fields = row.attributes;
 		const call = string(fields?.callId);
 		const key = JSON.stringify([scope.stream, scope.turn, call]);
+		const at = clock(written.get(row));
 		if (row.kind === "tool") {
 			if (call && scope.turn) {
 				unique(calls, key, row);
@@ -267,19 +276,19 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 			}
 			const fact = invocation(row);
 			requests.set(row, fact);
-			fact.at = clock(written.get(row));
+			if (at) fact.at = at;
 			row.facts = [fact];
 		} else if (row.kind === "command" || row.kind === "codex.execution") {
 			// 已拒绝且没有实际进程退出证据的条目只表明授权决定，不能据此新增运行尝试
 			if (row.status === "denied" && !Number.isSafeInteger(fields?.exitCode)) continue;
 			const fact = execution(row);
-			fact.identity = row.keys?.[0] ?? fact.identity;
+			if (row.keys?.[0]) fact.identity = row.keys[0];
 			if (row.keys?.[0] && scope.turn) {
 				const item = JSON.stringify([scope.stream, row.keys[0].value]);
 				const turn = itemTurns.get(item);
 				itemTurns.set(item, turn === undefined || turn === scope.turn ? scope.turn : null);
 			}
-			fact.at = clock(written.get(row));
+			if (at) fact.at = at;
 			row.facts = [fact];
 			if (row.kind !== "command") continue;
 			if (call && scope.turn) unique(byCall, key, row);
@@ -289,7 +298,7 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 			const owner = owners.get(row)!;
 			const request = requests.get(owner);
 			const result = receipt(row, request);
-			result.fact.at = clock(written.get(row));
+			if (at) result.fact.at = at;
 			row.facts = [result.fact];
 			if (!request) continue;
 			const replies = responses.get(owner) ?? [];
@@ -387,12 +396,6 @@ export function prepare(trace: Required<ITraceBatch>, owners: Map<IEntity, IEnti
 			for (const fact of row.facts ?? []) if (fact.identity) fact.identity = retired(fact.identity);
 		}
 
-		// 请求端不携带回执内容，原输出只在回执端参与语义搜索
-		if (row.kind === "tool" && row.attributes) {
-			const { output: _output, ...rest } = row.attributes;
-			row.attributes = rest;
-			row.evidence = row.evidence.slice(0, 1);
-		}
 		if (row.kind === "message.user") row.message = { speaker: "user", stage: delegated && row.scope.history === "current" ? "delegatedInput" : "input" };
 		if (row.kind === "message.assistant") {
 			const phase = row.attributes?.phase;

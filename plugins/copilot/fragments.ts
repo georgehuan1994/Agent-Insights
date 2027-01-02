@@ -11,7 +11,9 @@ const editGroups = new Set(["copilot.textEditGroup", "copilot.notebookEditGroup"
  */
 function inheritAgent(item: IEntity, marker: IEntity) {
 	if (item.attributes?.subAgentInvocationId !== undefined) return;
-	item.attributes!.subAgentInvocationId = marker.attributes!.subAgentInvocationId;
+	const agent = marker.attributes!.subAgentInvocationId;
+	if (agent !== undefined) item.attributes!.subAgentInvocationId = agent;
+	else delete item.attributes!.subAgentInvocationId;
 	extendExplanation(item.attributes!, "relatedEdit");
 	item.evidence.push({ ...marker.evidence[0]!, ...localized("label", "subagentAttributionEditTarget") });
 }
@@ -110,7 +112,7 @@ export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 		if (!boundary) continue;
 		item.kind = "copilot.editBoundary";
 		item.type = "observation";
-		Object.assign(item, localized("title", "editCodeBlockBoundary"));
+		Object.assign(item, localized("label", "editCodeBlockBoundary"));
 		delete item.text;
 		Object.assign(item.attributes!, { track: "file", ...localized("explanation", "theWorkbenchMarksEditBoundariesWith") });
 		if (boundary !== true) inheritAgent(item, boundary);
@@ -130,7 +132,7 @@ export function connectFragments(trace: TTrace, parts: IEntity[]): void {
 			text.push(referenceText(ref), tail.text);
 			tail.kind = "copilot.messageFragment";
 			tail.type = "observation";
-			Object.assign(tail, localized("title", "assistantTextContinuation"));
+			Object.assign(tail, localized("label", "assistantTextContinuation"));
 			Object.assign(tail.attributes!, { track: "message", ...localized("explanation", "originalTextFollowingAnInlineReference") });
 			for (const fragment of [ref, tail]) {
 				first.evidence.push(...fragment.evidence);

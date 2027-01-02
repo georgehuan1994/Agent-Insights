@@ -38,7 +38,7 @@ test("代理工具和排队协作消息保留明确的来源，不把正文作�
 	const sender = attachmentActivity({ type: "queued_command", origin: { kind: "peer", senderTaskId: "private id" } });
 	const coordinator = attachmentActivity({ type: "queued_command", origin: { kind: "coordinator" }, prompt: "private-instruction" });
 	assert.equal(peer.displayName, "子代理交回消息");
-	assert.deepEqual(peer.facts, { handback: true, senderTaskId: "agent-1" });
+	assert.deepEqual(peer.metadata, { handback: true, senderTaskId: "agent-1" });
 	assert.equal(sender.displayName, "排队同伴消息");
 	assert.equal(coordinator.displayName, "协调者消息");
 	assert.doesNotMatch(JSON.stringify([send, anonymous, protectedSend, handback, peer, sender, coordinator]), /private/);
@@ -52,9 +52,9 @@ test("区分请求后台运行、实际启动和任务状态，拒绝不可信�
 	assert.deepEqual([dispatch.requestBackground, dispatch.backgroundTask, command.requestBackground, command.backgroundTask],
 		[true, undefined, false, undefined]);
 	const status = { type: "task_status", taskType: "local_bash", status: "running" };
-	assert.deepEqual(attachmentActivity({ ...status, taskId: "job-1" }).facts, { taskId: "job-1", taskType: "local_bash", taskStatus: "running" });
+	assert.deepEqual(attachmentActivity({ ...status, taskId: "job-1" }).metadata, { taskId: "job-1", taskType: "local_bash", taskStatus: "running" });
 	for (const taskId of ["private id", "sk-abcdefghijklmnopqrstuvwxyz", "x".repeat(97)]) {
-		assert.deepEqual(attachmentActivity({ ...status, taskId }).facts, { taskId: undefined, taskType: "local_bash", taskStatus: "running" });
+		assert.deepEqual(attachmentActivity({ ...status, taskId }).metadata, { taskId: undefined, taskType: "local_bash", taskStatus: "running" });
 	}
 });
 
@@ -62,11 +62,11 @@ test("剩余 Token 只取完整提醒中的安全整数，模型附件只识别�
 	const remaining = attachmentActivity({ type: "total_tokens_reminder", text: "<total_tokens>0 tokens left</total_tokens>" });
 	assert.equal(remaining.previewMessages?.[0]?.key, "tokenBalance");
 	assert.deepEqual(remaining.previewMessages?.[0]?.args, { count: 0 });
-	assert.deepEqual(remaining.facts, { remainingTokens: 0 });
+	assert.deepEqual(remaining.metadata, { remainingTokens: 0 });
 	for (const text of ["<total_tokens>8 tokens left</total_tokens>private", "<total_tokens>999999999999999999 tokens left</total_tokens>",
 		"<total_tokens>-1 tokens left</total_tokens>", "9 tokens left", { value: "private" }]) {
 		const invalid = attachmentActivity({ type: "total_tokens_reminder", text });
-		assert.equal(invalid.previewMessages, undefined);
+		assert.deepEqual(invalid.previewMessages, []);
 		assert.doesNotMatch(JSON.stringify(invalid), /private/);
 	}
 	for (const modelId of ["gpt-1.0-demo[1m]", "deepseek-v1.0-demo[32k]", "claude-demo"]) {
@@ -83,8 +83,8 @@ test("截断与思考块丢弃的摘要保留关联和计数，不重复原始�
 		newlyDropped: { blockCount: 5, turnCount: 2, first: "private-first" }, blockHashes: ["private-hash"] });
 	const prompt = attachmentActivity({ type: "prompt_snapshot", systemPrompt: ["private-message"], tools: ["private-tool"] });
 	assert.equal(notice.displayName, "读取截断提示");
-	assert.deepEqual(notice.facts, { callId: "read-1" });
-	assert.deepEqual(drop.facts, { droppedBlocks: 5, droppedTurns: 2, sentThinkingBlocks: 0, sentThinkingTurns: 0 });
+	assert.deepEqual(notice.metadata, { callId: "read-1" });
+	assert.deepEqual(drop.metadata, { droppedBlocks: 5, droppedTurns: 2, sentThinkingBlocks: 0, sentThinkingTurns: 0 });
 	assert.deepEqual(drop.previewMessages?.map(ref => [ref.key, ref.args?.count]), [["droppedBlockCount", 5], ["affectedTurnCount", 2]]);
 	assert.deepEqual(prompt.previewMessages?.map(ref => [ref.key, ref.args?.count]), [["fragments", 1], ["tools", 1]]);
 	assert.doesNotMatch(JSON.stringify([notice, drop, prompt]), /private/);
@@ -101,7 +101,7 @@ test("附件区分环境与日期更新、已有计划和文件范围，缺少�
 	assert.deepEqual(plan.previewMessages?.map(ref => ref.key), ["subagent", "noPlanYet"]);
 	assert.deepEqual(file.previewMessages?.map(ref => [ref.key, ref.args]), [["readStart", { start: 7 }], ["lineCount", { count: 2 }]]);
 	assert.equal(attachmentActivity({ type: "remote_session_change", managedCommit: false }).previewMessages?.[0]?.key, "unmanagedCommits");
-	assert.equal(attachmentActivity({ type: "plan_mode" }).previewMessages, undefined);
+	assert.deepEqual(attachmentActivity({ type: "plan_mode" }).previewMessages, []);
 	assert.doesNotMatch(JSON.stringify([environment, plan, file]), /private/);
 });
 

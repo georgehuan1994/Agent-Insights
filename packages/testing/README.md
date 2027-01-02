@@ -43,6 +43,12 @@ test("根授权与批次快照", async () => {
 });
 ```
 
+## 检查失败位置
+
+在临时项目里，把第二行换成 `{"tasks":[null]}`，保留首行。用 `readPlugin` 打开时应收到 `ContractError`。核对 `code` 为 `source.format`，`args` 中的根内路径、行号和指针分别为 `demo.log`、`2`、`/tasks/0`。缺少整个数组时核对 `field: "tasks"`，此时没有任务指针。恢复原文件后再运行完整测试。
+
+测试助手直接校验交付的批次。不要在断言前用 JSON 往返清除缺值或自定义属性。可选字段没有值时直接省略，运行时仍会拒绝显式的 `undefined`。
+
 ## 入口与断言
 
 `readPlugin(plugin, root, options?)` 默认打开首个可用会话的 `preferred` 入口，未设置时取首个入口。`sessionId` 与 `entryId` 可独立指定。指定目标不存在时抛出 `testing.missingEntry`，只指定 `entryId` 且多个会话均匹配时抛出 `testing.ambiguousEntry`。传入 `roots` 授权附加的合成目录，传入 `signal` 可取消发现和还原。调用方负责管理这些目录。

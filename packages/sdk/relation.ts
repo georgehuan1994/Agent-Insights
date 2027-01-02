@@ -19,8 +19,10 @@ interface ILinkBase {
 	/** 关联的确定程度 */
 	confidence: "confirmed" | "inferred";
 
-	/** 稳定的业务关系名称，如 `executes` 从执行尝试指向请求 */
-	kind: string;
+	/** 稳定的业务关系名称，如 `executes` 从执行尝试指向请求，扩展关系使用当前插件 ID */
+	kind: "submittedAs" | "executes" | "respondsTo" | "reports" | "observes" | "produces"
+		| "materializes" | "delegates" | "contains" | "continues" | "retries" | "sameAs"
+		| `plugin.${string}.${string}`;
 
 	/** 关联依据码，如 `nativeReference` */
 	basis: string;

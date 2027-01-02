@@ -393,6 +393,11 @@ test("打包应用共享目录、双向关联、来源证据与跨快照隔离",
 	const stale = await detail(first.snapshot, first.entity);
 	assert.equal(stale.related.length, 0);
 	assert.equal(stale.notice, "snapshot.stale");
-	assert.equal(stale.entity.attributes?.output, "主会话v1");
+	assert.equal(stale.entity.attributes?.output, undefined);
+	const receipt = first.items.find(item => item.kind === "tool.result");
+	assert.ok(receipt);
+	const original = await detail(first.snapshot, receipt.id);
+	assert.equal(original.entity.attributes?.output, "主会话v1");
+	assert.doesNotMatch(JSON.stringify(original), /new-version/);
 	assert.doesNotMatch(JSON.stringify(stale), /new-version/);
 });

@@ -1,5 +1,5 @@
 import {
-	definePlugin, type IAction, type IEntity, type IEvidenceRef, type ILink, type IMessageRole, type ISourceProvider,
+	ContractError, definePlugin, type IAction, type IEntity, type IEvidenceRef, type ILink, type IMessageRole, type ISourceProvider,
 	type ITraceBatch, type TFact, type TOutcome,
 } from "@agent-insights/sdk";
 
@@ -16,7 +16,7 @@ const source: ISourceProvider = {
 			// 在已授权的根内枚举日志，仅用首批标题补充目录
 			for await (const file of root.files.glob("*.log")) {
 				for await (const { value } of root.jsonl(file.key)) {
-					if (Array.isArray(value?.tasks) && typeof value.session === "string") {
+					if (typeof value?.session === "string") {
 						yield { ...root.session.fromFile(file), label: { raw: value.session }, workspace: "MapEditor", client: "My Agent CLI" };
 					}
 					break;
@@ -31,7 +31,8 @@ const source: ISourceProvider = {
 	 * @param entry 目录返回的入口及根别名
 	 */
 	async *open(ctx, entry) {
-		const root = ctx.root(entry.root ?? "default")!;
+		const root = ctx.root(entry.root ?? "default");
+		if (!root) throw new ContractError("root.unavailable");
 		const path = await root.files.resolve(entry);
 		yield { actors: [
 			{ id: "main", name: "Engineering assistant", nameMessage: { key: "engineer" } },
@@ -42,16 +43,13 @@ const source: ISourceProvider = {
 		let sequence = 0;
 		const files = new Set<string>();
 		for await (const { value, ref } of root.jsonl(path)) {
-			for (const [index, task] of (value.tasks as ITask[]).entries()) {
+			const tasks: unknown = value?.tasks;
+			if (!Array.isArray(tasks)) throw formatError(ref, "tasks");
+			for (const [index, task] of tasks.entries()) {
 				ctx.signal.throwIfAborted();
-				const batch = decode(task, entry.id, ++sequence, { ...ref, pointer: "/tasks/" + index });
-
-				// 同一文件只登记一次，每次修改单独保留修订和事实
-				if (batch.revisions && task.file && !files.has(task.file)) {
-					files.add(task.file);
-					batch.artifacts = [{ id: task.file, path: task.file }];
-				}
-				yield batch;
+				const proof = { ...ref, pointer: "/tasks/" + index };
+				checkTask(task, proof);
+				yield decode(task, entry.id, ++sequence, proof, files);
 			}
 		}
 	},
@@ -63,11 +61,24 @@ const source: ISourceProvider = {
  * @param stream 本次打开的入口 ID
  * @param sequence 从 1 开始的来源顺序
  * @param proof 当前任务在批次行内的物理证据
+ * @param files 本次打开已经登记的文件路径
  */
-function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceRef): ITraceBatch {
+function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceRef, files: Set<string>): ITraceBatch {
 	const { id, title, kind, time, until, file, text, command, uri } = task;
 	const facts: TFact[] = [];
 	const relations: ILink[] = [];
+
+	// 保留产品原文和原始角色，派生字段分别进入展示属性与结构查询
+	const row: IEntity = {
+		id, label: { raw: title }, kind, sequence, actor: task.actor ?? "main", facts, evidence: [proof],
+		scope: { stream, segment: "tasks", history: "current" },
+		start: time, type: until === undefined ? "event" : "span", ...(until !== undefined && { end: until, duration: until - time }),
+		...(task.message && { message: task.message }), ...(text !== undefined && { text }), ...(task.outcome && { status: task.outcome }),
+		attributes: { ...(task.stage && { stage: task.stage }), ...(file && { path: file }), ...(task.model && { model: task.model }) },
+	};
+	const batch: ITraceBatch = { entities: [row], relations };
+
+	// 请求、执行与回执可以出现在同一条活动上，各自需要独立的原始依据
 	const at = { clock: "unix", ms: time };
 	const end = until === undefined ? at : { clock: "unix", ms: until };
 	const link = { confidence: "confirmed", basis: "nativeReference" } as const;
@@ -82,7 +93,7 @@ function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceR
 	if (task.parent) relations.push({ ...link, kind: "contains",
 		from: { type: "entity", id: task.parent }, to: { type: "entity", id } });
 
-	// submit 证明本次提交，request 只表示回执指向先前的请求
+	// submit 证明本次提交，request 指向先前已经提交的请求
 	const action: IAction | undefined = command ? { kind: "command.run", command: { raw: command } } :
 		uri ? { kind: "plugin.my-agent.render", targets: [{ kind: "uri", value: uri, basis: "argument" }] } : undefined;
 	const request = task.submit ?? task.request;
@@ -109,18 +120,14 @@ function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceR
 		relations.push({ ...link, kind: "respondsTo", from: fact(receipt), to: fact("call:" + request) });
 	}
 
-	// 保留产品原文和原始角色，派生字段分别进入展示属性与结构查询
-	const row: IEntity = {
-		id, label: { raw: title }, kind, sequence, actor: task.actor ?? "main", facts, evidence: [proof],
-		scope: { stream, segment: "tasks", history: "current" },
-		start: time, type: until === undefined ? "event" : "span", ...(until !== undefined && { end: until, duration: until - time }),
-		...(task.message && { message: task.message }), ...(text !== undefined && { text }), ...(task.outcome && { status: task.outcome }),
-		attributes: { ...(task.stage && { stage: task.stage }), ...(file && { path: file }), ...(task.model && { model: task.model }) },
-	};
-	const batch: ITraceBatch = { entities: [row], relations };
-
 	// 仅完整的文件前后版本证明修改，远端 URI 不进入本机文件读取路径
 	if (file && task.before !== undefined && task.after !== undefined) {
+		// 同一文件在整个入口只登记一次，每次修改都有自己的修订
+		if (!files.has(file)) {
+			files.add(file);
+			batch.artifacts = [{ id: file, path: file }];
+		}
+
 		const revision = id + "-revision";
 		const effect = "edit:" + id;
 		facts.push({ id: effect, role: "effect", change: "modify", at: end, artifact: file, evidence: [0],
@@ -137,6 +144,36 @@ function decode(task: ITask, stream: string, sequence: number, proof: IEvidenceR
 	}];
 
 	return batch;
+}
+
+/**
+ * 报告错误字段与原始位置，不把日志正文或本机绝对路径带入错误
+ * @param ref 日志行或行内的任务定位
+ * @param field 不符合协议的字段名
+ */
+function formatError(ref: IEvidenceRef, field: string) {
+	return new ContractError("source.format", {
+		root: ref.root, path: ref.path, field,
+		...(ref.line !== undefined && { line: ref.line }), ...(ref.pointer && { pointer: ref.pointer }),
+	});
+}
+
+/**
+ * 检查单个任务的必填字段和时间范围，零时刻与零耗时均合法
+ * @param value 日志行中的一项任务
+ * @param proof 已定位到任务下标的证据
+ */
+function checkTask(value: unknown, proof: IEvidenceRef): asserts value is ITask {
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw formatError(proof, "task");
+
+	// 先验证标识与展示文本，再用毫秒时点计算持续时间
+	const task: Partial<ITask> = value;
+	for (const field of ["id", "kind", "title"] as const) {
+		const text = task[field];
+		if (typeof text !== "string" || !text.trim()) throw formatError(proof, field);
+	}
+	if (typeof task.time !== "number" || !Number.isSafeInteger(task.time)) throw formatError(proof, "time");
+	if (task.until !== undefined && (!Number.isSafeInteger(task.until) || task.until < task.time)) throw formatError(proof, "until");
 }
 
 /** 一条任务快照，来自日志行的 tasks 数组，如归档首行的第二项 */

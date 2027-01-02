@@ -70,6 +70,8 @@ function peerId(item: IEntity) {
 export function linkPeers(trace: Required<ITraceBatch>, parents: Map<string, string>) {
 	if (!parents.size) return;
 	const main = trace.entities.find(item => item.kind === "session")?.id;
+	const successes = new Set(trace.entities.filter(item => item.kind === "tool.result" && item.status === "success")
+		.map(item => item.attributes?.callEntity));
 	const sent = new Map<string, IEntity | null>();
 	const received = new Map<string, IEntity | null>();
 	for (const item of trace.entities) {
@@ -80,7 +82,7 @@ export function linkPeers(trace: Required<ITraceBatch>, parents: Map<string, str
 
 		// main 只是角色别名，仅允许主会话的直接子代理使用，必须另有唯一交付记录才能反查调用
 		if (main && owner === main && item.kind === "tool" && peer === "main") {
-			if (item.status === "success") remember(sent, item, actor, main);
+			if (successes.has(item.id)) remember(sent, item, actor, main);
 			continue;
 		}
 		if (main && owner === main && item.attributes?.origin === "coordinator" && !item.attributes.humanTurn) {
@@ -96,7 +98,7 @@ export function linkPeers(trace: Required<ITraceBatch>, parents: Map<string, str
 		trace.relations.push({ from: { type: "entity", id: item.id }, to: { type: "entity", id: peer },
 			kind: "plugin.claude.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 		if (item.kind !== "tool") remember(received, item, peer, actor);
-		else if (item.status === "success") remember(sent, item, actor, peer);
+		else if (successes.has(item.id)) remember(sent, item, actor, peer);
 	}
 
 	// 异步日志按流读取，不能按读取顺序推断收发先后，遇到时间倒置或重复候选时不补配

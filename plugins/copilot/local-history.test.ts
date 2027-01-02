@@ -1,5 +1,5 @@
 import { withFiles } from "../../tests/fixtures/files.js";
-import { semantics } from "./semantics.js";
+import { localSemantics } from "./semantics.js";
 import plugin from "./index.js";
 import { caption, checkBatch, previews, withSourceRoot } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
@@ -22,10 +22,9 @@ async function replay(operations: unknown[], timeline?: unknown) {
 	if (timeline) await withFiles({ "state.json": JSON.stringify({ version: 2, timeline }) }, root =>
 		withSourceRoot(plugin, root, ctx => edits(trace, ctx, "state.json", log)));
 
-	// 按发布路径核验归属和计量，同时保留协议层对原生用量的断言
-	const batch = structuredClone(trace);
-	semantics(batch, { id: "demo" }, false);
-	checkBatch(plugin, batch);
+	// 按实际交付顺序核对归属、读数与属性，不预处理待检查的批次
+	localSemantics(trace, { id: "demo" });
+	checkBatch(plugin, trace);
 	return trace;
 }
 
@@ -153,7 +152,7 @@ test("摘要耗时与本轮完成时刻分开，窗口读数和完整请求用�
 	assert.deepEqual(turns.map(row => row.attributes?.includesSubagents), [true, undefined]);
 	assert.deepEqual([turns[0]?.attributes?.contextLimit, turns[0]?.attributes?.contextQuality], [2048, "measured"]);
 	assert.deepEqual(trace.measurements.filter(m => m.subject === turns[0]?.id).map(m => [m.metric, m.value, m.at?.ms]),
-		[["context.tokens", 143, 42], ["tokens.input", 120, 42], ["tokens.output", 28, 42]]);
+		[["context.tokens", 143, 42], ["copilot.turn.input", 120, 42], ["copilot.turn.output", 28, 42]]);
 	assert.ok(trace.measurements.filter(m => m.subject === turns[1]?.id).every(m => m.at === undefined));
 	const [summary, hidden] = trace.entities.filter(row => row.kind === "compaction");
 	assert.deepEqual([summary?.attributes?.compactionStage, summary?.duration, summary?.start, summary?.end, summary?.status],
