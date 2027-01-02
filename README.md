@@ -150,7 +150,7 @@ node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-ag
 ```
 
 - [Architecture](docs/architecture/README.md) · [Release process](docs/release.md)
-- [Plugin development guide](docs/architecture/plugin-development.md) · [Plugin SDK](packages/sdk/README.md) · [Testing tools](packages/testing/README.md) · [Localization](docs/localization.md)
+- [Plugin development guide](docs/architecture/plugin-development.md) · [Activity model and SDK migration](docs/architecture/sdk-interface-refactoring.md) · [Plugin SDK](packages/sdk/README.md) · [Testing tools](packages/testing/README.md) · [Localization](docs/localization.md)
 
 <a name="许可证"></a>
 

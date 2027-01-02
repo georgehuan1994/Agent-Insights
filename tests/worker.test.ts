@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -12,6 +12,8 @@ import { openSnapshot, publishSnapshot } from "../packages/engine/snapshot.js";
 import { IndexStore } from "../packages/engine/index-store.js";
 import { snapshotSchema } from "../packages/engine/protocol.js";
 import { TraceStage } from "../packages/engine/staging.js";
+import codex from "../plugins/codex/index.js";
+import { codexRead } from "./fixtures/products/codex.js";
 import { inline } from "./fixtures/plugins.js";
 import { Workspace } from "../packages/engine/workspace.js";
 
@@ -305,4 +307,41 @@ test("旧派生索引拒绝直接读取，重开同一入口从未修改的原�
 	assert.equal(after.count, before.count);
 	assert.ok(workspace.get(after.id)?.store.currentSchema());
 	assert.deepEqual(readFileSync(file), original);
+});
+
+test("Codex 正式插件经 Worker 暂存长回执，取消重建后仍能从已发布快照取回全文", async t => {
+	const sample = fixture();
+	t.after(sample.close);
+
+	// 真实调用键连接请求和回执，让输出跨过暂存阈值并保留末尾的非 ASCII 字符
+	const output = "x".repeat(64 * 1024) + "输出末尾";
+	const [path, log] = Object.entries(codexRead)[0]!;
+	const file = join(sample.root, path);
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, log.replace("example", output));
+	const source = { id: codex.id, module: resolve("dist/plugins/codex.mjs"), root: sample.root, apiVersion: codex.apiVersion, packageVersion: codex.version };
+	const { sessions } = await run(source, undefined, worker);
+	const job = { ...source, file: sample.file, entry: sessions[0]!.entries[0]!, snapshotId: "codex-original" };
+	const report = await run(job, undefined, worker);
+	assert.ok(report.metrics && report.metrics.spilled > 0);
+	const previous = readFileSync(job.file);
+
+	// 改写同一入口，等到已暂存新内容再取消，确保旧快照仍能独立回查证据
+	writeFileSync(file, log.replace("example", "y".repeat(output.length)));
+	const controller = new AbortController();
+	await assert.rejects(run({ ...job, snapshotId: "codex-replacement" }, controller.signal, worker, {
+		progress: status => { if (status.stage === "associate") controller.abort(); },
+	}), { code: "worker.cancelled" });
+	assert.equal(controller.signal.aborted, true);
+	assert.deepEqual(readFileSync(job.file), previous);
+
+	const reader = openSnapshot(job.file, job.snapshotId, new AbortController().signal);
+	try {
+		const entities = await reader.view.page("entities", 0, 10);
+		const reply = entities.find(row => row.evidence[0]?.line === 5)!;
+		assert.equal(reply.attributes?.output, "Process exited with code 0\nOutput:\n" + output);
+		assert.equal(JSON.parse(reply.evidence[0]!.raw!).payload.output, reply.attributes?.output);
+	} finally {
+		reader.close();
+	}
 });

@@ -58,6 +58,6 @@ test("根授权与批次快照", async () => {
 
 使用 `readAnalysis(plugin, view, signal?)` 向分析器提供实现 `IReadonlySnapshot` 的只读合成视图，检查它追加的 `measurements` 与 `diagnostics`。命令行 `ainsights plugin check ./map-agent --bind archive=./map-agent/archive` 还会执行实际的重复发现、回放和取消校验。
 
-`readDecoder` 和 `readDecoderFiles` 只用于单独测试产品解码器的中间记录。正式插件接入测试使用 `readPlugin`。发布后的检索、统计与浏览器交互应另做宿主集成验证。
+测试包的运行时入口为 `readPlugin` 和 `readAnalysis`。迁移旧测试时，把合成日志写到独立的临时根，显式选择会话和入口。原生格式的边界条件在产品自己的测试中核对。发布后的检索、统计与浏览器交互由宿主集成测试覆盖。
 
 [插件开发教材](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/plugin-development.md) · [SDK](https://github.com/georgehuan1994/Agent-Insights/blob/main/packages/sdk/README.md) · [MIT 许可证](https://github.com/georgehuan1994/Agent-Insights/blob/main/LICENSE)

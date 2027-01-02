@@ -18,6 +18,8 @@
 
 ## 验证插件和语言资源
 
+所有来源按[活动与事实模型](docs/architecture/sdk-interface-refactoring.md)交付标准批次。先用一个真实协议的合成样本写出预期归属，再检查整批、逐项和前向引用的结果是否一致。比较时保留零值、空文本、证据顺序、诊断候选和未决关系。仓库的 `tests/fixtures` 只为测试提供合成材料和核验环境，插件运行时代码仍限于自己的目录、公开 SDK 和 Node 内置模块。
+
 从仓库根目录执行下列命令。`--manifest` 运行可信插件入口并输出声明。普通检查以默认根读取负坐标拾取案例，绑定 `archive` 后再读取分批任务快照。检查输出应从一个入口和 16 个实体变成两个入口和 20 个实体。`plugin dev` 仅加载被调试的插件，请在检查完成后用 `Ctrl+C` 停止服务。
 
 ```sh
@@ -34,7 +36,7 @@ node dist/cli.mjs plugin dev ./examples/my-agent --bind archive=./examples/my-ag
 
 ## TypeScript 约定
 
-接口、类型别名和枚举分别以 `I`、`T` 和 `E` 开头，后接 PascalCase 名称，例如 `IEntity`、`TFact` 和 `EStatus`。同一概念在不同处理阶段有不同结构时，用职责区分，例如解码器的 `IDecodedEntity` 和公开契约的 `IEntity`。相邻接口声明之间留一行空行，JSDoc 紧贴对应声明。
+接口、类型别名和枚举分别以 `I`、`T` 和 `E` 开头，后接 PascalCase 名称，例如 `IEntity`、`TFact` 和 `EStatus`。同一概念在不同处理阶段有不同结构时，用职责区分，例如来源交付的 `IEntity` 和引擎投影的 `IActivityView`。相邻接口声明之间留一行空行，JSDoc 紧贴对应声明。
 
 同一行内，逗号、分号和字段冒号后留空格，例如 `new Map<string, IGroup>()`。二元运算符和箭头两侧留空格，例如 `s => s.plugin !== host` 和 `Date.now() - period * 86400000`。
 
