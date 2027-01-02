@@ -1,10 +1,9 @@
-import type { IActivityView, IViewRelation } from "./view.js";
+import { emptyTrace, type IActivityView, type IViewRelation } from "./view.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { emptyTrace, validateTrace } from "./contract.js";
 import { IndexStore, publish } from "./index-store.js";
 import { hasSearchText, searchable } from "./search.js";
 
@@ -29,7 +28,6 @@ function snapshot(t: TestContext, entities: IActivityView[], links?: IViewRelati
 		db?.close();
 		rmSync(directory, { recursive: true, force: true });
 	});
-	validateTrace(trace);
 	publish(file, trace);
 	db = new IndexStore(file);
 	return { db, file };

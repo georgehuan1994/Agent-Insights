@@ -191,3 +191,11 @@ export interface IViewData {
 	/** 数据缺失或关联歧义等诊断信息 */
 	diagnostics?: IDiagnosticView[];
 }
+
+/** 查询索引使用的完整展示数据 */
+export type TTrace = Required<IViewData>;
+
+/** 为索引投影建立可独立填充的集合 */
+export function emptyTrace(): TTrace {
+	return { actors: [], entities: [], artifacts: [], revisions: [], relations: [], measurements: [], diagnostics: [] };
+}

@@ -22,7 +22,7 @@ test("包范围遵循运行依赖、随包资源和构建来源，忽略纯测�
 	const changed = (path: string) => slugs.filter(slug => affects(slug, path));
 	assert.deepEqual(changed("packages/sdk/index.ts"), slugs);
 	assert.deepEqual(changed("packages/sdk/README.md"), ["sdk", "cli"]);
-	assert.deepEqual(changed("packages/engine/contract.ts"), ["testing", "cli"]);
+	assert.deepEqual(changed("packages/engine/staging.ts"), ["testing", "cli"]);
 	assert.deepEqual(changed("packages/engine/identity.ts"), ["testing", "cli"]);
 
 	// 授权根读取依赖证据定位和图片解析，发布测试工具时需要同步包含这两处改动

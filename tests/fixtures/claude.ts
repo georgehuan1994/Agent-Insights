@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { withSourceRoot } from "./source.js";
 import { discoverSessions } from "../../packages/engine/ingest.js";
-import claude, { readStreams } from "../../plugins/claude-code/index.js";
+import claude from "../../plugins/claude-code/index.js";
+import { readStreams } from "../../plugins/claude-code/streams.js";
 
 /**
  * 核对 Claude 原生调用跨度、通知和备份，保留拆分为独立请求与回执前的协议状态

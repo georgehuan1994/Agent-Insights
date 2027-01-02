@@ -839,7 +839,7 @@ export async function workbenchParams(snapshot: string, params: Record<string, s
 
 /**
  * 按已发布快照取单页，反向定位时由宿主计算实体在结果内的偏移
- * @param snapshot 不可变快照版本
+ * @param snap 不可变快照版本
  * @param at 本次查询的完整筛选条件
  * @param offset 请求的零基结果偏移
  * @param signal 新查询或切入口时取消

@@ -1,10 +1,9 @@
-import type { IActivityView, ISessionView } from "./view.js";
+import { emptyTrace, type IActivityView, type ISessionView } from "./view.js";
 import { DatabaseSync } from "node:sqlite";
 import type { TImageIndex } from "./images.js";
 import { ContractError, type IAnalysisBatch, type IDiagnostic, type IEntity, type IEvidenceRef, type IMessageRef, type IPlugin, type IReadonlySnapshot, type ISessionDescriptor, type ISnapshotTables, type TDisplayText } from "@agent-insights/sdk";
 import type { IManifest } from "./process.js";
 import type { TStagedTrace } from "./staging.js";
-import { emptyTrace } from "./contract.js";
 import { protect, publish } from "./index-store.js";
 import { safeActor, visibleRecord } from "./redact.js";
 import { project } from "./projection.js";

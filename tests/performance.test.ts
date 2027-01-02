@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { emptyTrace, validateTrace } from "../packages/engine/contract.js";
+import { emptyTrace } from "../packages/engine/view.js";
 import { IndexStore, publish } from "../packages/engine/index-store.js";
 
 test("十万项合成追踪支持分页、取消、选择与执行边界检查", async t => {
@@ -25,7 +25,6 @@ test("十万项合成追踪支持分页、取消、选择与执行边界检查",
 		});
 	}
 	const started = performance.now();
-	validateTrace(trace);
 	publish(file, trace);
 	const published = Math.round(performance.now() - started);
 	db = new IndexStore(file);

@@ -68,7 +68,6 @@
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "packages/sdk/*.ts",
-    "packages/sdk/decoder/*.ts",
     "packages/sdk/validation/*.ts",
     "!packages/sdk/*.test.ts",
     "packages/testing/index.ts",

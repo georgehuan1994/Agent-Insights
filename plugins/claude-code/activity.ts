@@ -1,4 +1,4 @@
-import { redactSecrets, redactValues, type IEntity, type IField, type IContributions, type IPreviewMessage } from "@agent-insights/sdk";
+import { redactSecrets, redactValues, type IEntity, type IField, type IInspector, type IPreviewMessage } from "@agent-insights/sdk";
 import { localized, type translations, phrase, phrases, tally } from "./translations.js";
 
 /**
@@ -514,12 +514,12 @@ export function recordActivity(row: any) {
 }
 
 // 详情字段和分组共用一份定义，避免字段名与插件声明不一致
-const fields: NonNullable<IContributions["fields"]> = [
+const fields: IField[] = [
 	{ id: "model", type: "string", label: { key: "model" }, searchable: true },
 	{ id: "path", type: "string", label: { key: "filePath" }, searchable: true },
 	{ id: "samples", type: "string", label: { key: "usageSample" } }
 ];
-const inspectors: NonNullable<IContributions["inspectors"]> = [];
+const inspectors: IInspector[] = [];
 
 /**
  * 注册同组的标量字段和对应的属性面板

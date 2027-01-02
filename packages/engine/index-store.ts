@@ -1,9 +1,8 @@
-import type { IActivityView, IEvidenceView, IMeasurementView } from "./view.js";
+import type { IActivityView, IEvidenceView, IMeasurementView, TTrace } from "./view.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { ContractError, type IAction, type ICorrelationKey, type IMeasurement } from "@agent-insights/sdk";
-import type { TTrace } from "./contract.js";
 import type { IImageLocation, TImageIndex } from "./images.js";
 import { snapshotSchema, type IActivitySummary, type IOverview, type IRow } from "./protocol.js";
 import { bodyPreview, commandSummary } from "./command-summary.js";

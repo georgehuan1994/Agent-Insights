@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { compactLines } from "../apps/workbench/chat-lines.ts";
-import { emptyTrace } from "../packages/engine/contract.ts";
+import { emptyTrace } from "../packages/engine/view.ts";
 import { IndexStore, publish } from "../packages/engine/index-store.ts";
 import type { IRow } from "../packages/engine/protocol.ts";
 

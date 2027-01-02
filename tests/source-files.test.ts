@@ -5,7 +5,7 @@ import { test } from "node:test";
 import codex from "../plugins/codex/index.js";
 import { codexRead } from "./fixtures/products/codex.js";
 
-test("合成来源只允许根内相对路径，各次解码隔离文件", async () => {
+test("合成来源只允许根内相对路径，各次读取隔离文件", async () => {
 	for (const path of ["/absolute", "../outside", "folder/../../outside", "D:/absolute", "folder\\file"]) {
 		await assert.rejects(withFiles({ [path]: "demo" }, root => readPlugin(codex, root)), /根内相对路径/);
 	}

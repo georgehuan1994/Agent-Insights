@@ -24,7 +24,12 @@ function rebatch(plugin: IPlugin, split: boolean): IPlugin {
 	const source = plugin.source!;
 	return { ...plugin, source: {
 		discover: source.discover,
-		/** 收齐合成样本中的各个集合，不拆开活动与所属事实 */
+
+		/**
+		 * 收齐合成样本中的各个集合，不拆开活动与所属事实
+		 * @param ctx 当前来源绑定的读取服务
+		 * @param entry 本次核验的合成入口
+		 */
 		async *open(ctx, entry) {
 			const trace: Required<ITraceBatch> = {
 				relations: [], references: [], actors: [], artifacts: [], revisions: [], entities: [], measurements: [], diagnostics: [],
