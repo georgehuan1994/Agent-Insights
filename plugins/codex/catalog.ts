@@ -155,12 +155,14 @@ export async function catalog(ctx: IPluginContext, discover: boolean): Promise<I
 		const meta = discover && preferred && (!row.originator || !row.cwd) ? await preview(ctx, preferred) : undefined;
 		const workspace = string(row.cwd ?? meta?.cwd)?.replace(/^\\\\\?\\/, "");
 		const fallback = workspace?.split(/[\\/]/).pop();
+		const parent = string(meta?.parent_thread_id) ?? parents.get(id);
+		const source = client(row.originator ?? meta?.originator, row.source ?? meta?.source);
 		sessions.set(id, {
-			id, entries, preferred: preferred?.physical, workspace,
+			id, entries, ...(preferred && { preferred: preferred.physical }), ...(workspace !== undefined && { workspace }),
 			label: { raw: names.get(id) ?? caption(row.name) ?? caption(row.title) ?? (fallback || "Codex") + " · " + id.slice(-8) },
 			updatedAt: row.recency_at_ms ?? row.updated_at_ms ?? (row.updated_at ? row.updated_at * 1000 : Math.max(...group.map(file => file.mtime))),
-			client: client(row.originator ?? meta?.originator, row.source ?? meta?.source),
-			parent: string(meta?.parent_thread_id) ?? parents.get(id),
+			...(source !== undefined && { client: source }),
+			...(parent !== undefined && { parent }),
 			archived: !!row.archived || group.every(file => file.key.startsWith("archived_sessions/")),
 			keys: [{ namespace: "codex.session", scope: "", value: id }],
 			...(group.length !== available.length ? localized("notice", "conflictingPhysicalLogIdsDuplicateEntries")
@@ -304,7 +306,7 @@ export async function history(ctx: IPluginContext, files: ICatalog["files"], seg
 		visited.add(current.physical);
 		const first = await metadata(ctx, current);
 		header ??= first;
-		parts.push({ file: current, header: first, until, offset });
+		parts.push({ file: current, header: first, ...(until !== undefined && { until }), ...(offset !== undefined && { offset }) });
 		const base = first.payload.history_base;
 		if (base == null) {
 			if ((first.ordinal ?? 0) !== 0) throw new HistoryError("日志起始序号缺少对应前缀");

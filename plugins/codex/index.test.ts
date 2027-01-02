@@ -637,7 +637,7 @@ function observed(hooks: {
 	signal?: AbortSignal;
 }) {
 	return { ...plugin, source: {
-		...plugin.source!,
+		...plugin.source,
 		/**
 		 * 在每次资源访问和批次交付处调用相应的测试钩子
 		 * @param ctx 合成数据根的只读服务
@@ -838,6 +838,18 @@ test("模型侧缺图时只回退到已配对的本机附件，内部来源和�
 	assert.doesNotMatch(JSON.stringify(trace), /hidden-|data:image/);
 });
 
+test("线程活动在 512 项边界逐批交付，序号不重排", async t => {
+	for (const size of [511, 512, 513]) {
+		const { root, write } = fixture(t);
+		write(thread, [header, ...Array.from({ length: size - 1 }, () => event("other"))]);
+		const sizes: number[] = [];
+		const source = observed({ batch: count => sizes.push(count), read: () => {} });
+		const { trace } = await readSource(source, root, thread);
+		assert.deepEqual(sizes, size > 512 ? [512, 1] : [size]);
+		assert.deepEqual(trace.entities.map(row => row.sequence), Array.from({ length: size }, (_, i) => i));
+	}
+});
+
 test("跨批次核对迟到的重复键，父级交付后读取子代理并保留长输出及原始定位", async t => {
 	const { root, write } = fixture(t);
 	const call = { type: "response_item", payload: { type: "function_call", name: "exec_command", arguments: "{}", call_id: "call" } };
@@ -863,10 +875,12 @@ test("跨批次核对迟到的重复键，父级交付后读取子代理并保�
 	assert.deepEqual(trace.entities.map(row => row.sequence), trace.entities.map((_, index) => index));
 	const replies = trace.relations.filter(edge => edge.kind === "respondsTo");
 	assert.deepEqual(replies.map(row => [row.from.id, row.to.id]), [[thread + "/1206", thread + "/2"], [subagent + "/3", subagent + "/2"]]);
-	assert.ok(staged.includes(thread + "/1206") && staged.includes(thread + "/2"));
+	assert.deepEqual(staged, [thread + "/4", thread + "/1206", subagent + "/3"]);
 	const request = trace.entities[2]!;
 	const reply = trace.entities.find(row => row.id === replies[0]!.from.id)!;
 	assert.equal(reply.attributes?.output, result.payload.output);
+	assert.equal(request.evidence.length, 1);
+	assert.equal(Object.hasOwn(request.attributes!, "output"), false);
 	assert.deepEqual([request, reply].map(row => row.evidence[0]!.line), [3, 1207]);
 	assert.equal(JSON.parse(reply.evidence[0]!.raw!).payload.output, result.payload.output);
 	assert.equal(trace.diagnostics.find(issue => issue.entity === thread + "/4")?.candidates?.length, 2);

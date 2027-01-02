@@ -144,7 +144,7 @@ function facts(state: TState, patch?: TState) {
 	 */
 	function put(path: string, label: TLabel, value: unknown, original?: unknown, valueMessage?: IMessageRef) {
 		if (typeof value === "string" && value && value.length <= 1024 && !/[\r\n<>]/.test(value)) {
-			result.set(path, { ...(typeof label === "string" ? { label } : label), value: visible(value), original, valueMessage });
+			result.set(path, { ...(typeof label === "string" ? { label } : label), value: visible(value), original, ...(valueMessage && { valueMessage }) });
 		} else if (typeof value === "number" || typeof value === "boolean") result.set(path, { ...(typeof label === "string" ? { label } : label), value, original });
 	}
 
@@ -313,7 +313,8 @@ function compare(prior: Map<string, IFact>, current: Map<string, IFact>): IDelta
 			}
 		}
 		const { label, labelKey, labelArgs } = (next ?? old)!;
-		changes.push({ path, label, ...(labelKey && { labelKey }), ...(labelArgs && { labelArgs }), action: !old ? "add" : !next ? "remove" : "change", before, after,
+		changes.push({ path, label, ...(labelKey && { labelKey }), ...(labelArgs && { labelArgs }), action: !old ? "add" : !next ? "remove" : "change",
+			...(before !== undefined && { before }), ...(after !== undefined && { after }),
 			...(beforeMessage && { beforeMessage }), ...(afterMessage && { afterMessage }) });
 	}
 	return changes;
@@ -405,7 +406,7 @@ export class WorldState {
 		const patch = payload.state;
 		const title = localized("title", full === true ? "environmentSnapshot" : full === false ? "environmentUpdate" : "environment2");
 		if (full === undefined || !object(patch)) {
-			this.current = undefined;
+			delete this.current;
 			return {
 				...title, fields: { full }, ...localized("preview", "unknownStateFormat"),
 				...localized("explanation", "invalidCompletenessFlagOrStateWait")
@@ -422,8 +423,9 @@ export class WorldState {
 		let explanation: keyof typeof translations;
 		if (full || !this.current) {
 			stateDelta = Array.from(direct, ([path, fact]) => ({
-				path, label: fact.label, labelKey: fact.labelKey, labelArgs: fact.labelArgs,
-				action: full ? "snapshot" : "record", after: fact.value, afterMessage: fact.valueMessage
+				path, label: fact.label, ...(fact.labelKey && { labelKey: fact.labelKey }), ...(fact.labelArgs && { labelArgs: fact.labelArgs }),
+				action: full ? "snapshot" : "record", ...(fact.value !== undefined && { after: fact.value }),
+				...(fact.valueMessage && { afterMessage: fact.valueMessage })
 			}));
 			for (const [path, label] of removed) stateDelta.push({ path, ...(typeof label === "string" ? { label } : label), action: "record" });
 			if (full) this.current = patch;
@@ -439,7 +441,7 @@ export class WorldState {
 		const text = typeof patch.multi_agent_usage_hint === "string" ? visible(patch.multi_agent_usage_hint) : undefined;
 		const description = localized("explanation", explanation);
 		return {
-			...title, ...description, text,
+			...title, ...description, ...(text !== undefined && { text }),
 			...(text !== undefined && { explanation: description.explanation + "，正文为本条记录中的多代理使用提示",
 				explanationKey: "worldWithHint", explanationArgs: { summary: { key: explanation } } }),
 			...(stateDelta.length ? summary(stateDelta, full) : localized("preview", full ? "noSnapshotFieldsToShow" : "noVerifiedChangesToPublicFields")), fields: { full, state, stateDelta },

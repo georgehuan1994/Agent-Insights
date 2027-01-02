@@ -143,7 +143,7 @@ function contextBlock(role: string, kind: string, text: string): IContext | unde
 	if (/(?:reasoning|thinking|attachment|input_image)/i.test(kind)) {
 		const content = visible(text);
 		return { ...localized("title", "otherContext"), ...localized("explanation", "thisBlockRecordsAnAttachmentOr"),
-			text: content || undefined, masked: content !== text,
+			...(content && { text: content }), masked: content !== text,
 			...(content ? { preview: content.slice(0, 200) } : localized("preview", "noTextRecorded")) };
 	}
 
