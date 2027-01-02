@@ -1,10 +1,10 @@
+import type { TContributionView } from "../../packages/engine/view.js";
 import { getLanguagePacks, direction } from "../../packages/i18n/index.ts";
 import { getLocale, number, tr, useLanguageVersion } from "./i18n.ts";
 import { quantity, tokenCount, w } from "./messages.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Checkbox, Toolbar } from "radix-ui";
 import { ArrowDown, ArrowUp, Bookmark, bookmarkIcon, Check, CaretDown, CaretRight, Focus, Maximize, Minus, Plus, Restore, FitTimeline, SlidersHorizontal, X, groups } from "./icons.ts";
-import type { IDecodedContributions } from "@agent-insights/sdk";
 import { ActivityCaption } from "./chat.tsx";
 import { roleLabels } from "./operation-members.ts";
 import { axisFor, timelineLabel, tracks, type IAxis } from "./timeline-data.ts";
@@ -215,7 +215,7 @@ interface ITimeline {
 	usage: ReturnType<typeof useTimelinePage>["usage"];
 
 	/** 已注册的轨道和字段 */
-	extensions?: IDecodedContributions;
+	extensions?: TContributionView;
 
 	/** 是否使用浅色方案 */
 	light: boolean;

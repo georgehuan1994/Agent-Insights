@@ -1,8 +1,8 @@
-import type { ICorrelationKey, IDecodedEntity, IEntity, IResult, ITime, ITraceBatch, TFact } from "@agent-insights/sdk";
+import type { ICorrelationKey, IEntity, IResult, ITime, ITraceBatch, TFact } from "@agent-insights/sdk";
 import { visible } from "./sdk-display.js";
 
 /** 当前入口的完整产品批次，关联只引用同一入口内的端点 */
-export type TBatch = Required<ITraceBatch>;
+export type TTrace = Required<ITraceBatch>;
 
 /** 由宿主实体补充本地标识前的各类事实 */
 type TFactInput<T extends TFact = TFact> = T extends TFact ? Omit<T, "id"> : never;
@@ -40,7 +40,7 @@ export function attach(row: IEntity, fact: TFactInput): string {
  * @param basis 可复核的原始字段
  * @param inferred 是否仅为宿主卡片与模型提议间的推断
  */
-export function connect(batch: TBatch, kind: string, from: string, to: string, basis: string, inferred = false) {
+export function connect(batch: TTrace, kind: string, from: string, to: string, basis: string, inferred = false) {
 	batch.relations.push({ from: { type: "fact", id: from }, to: { type: kind === "materializes" ? "revision" : "fact", id: to },
 		kind, basis, confidence: inferred ? "inferred" : "confirmed" });
 }
@@ -58,8 +58,8 @@ export function instant(ms: number | undefined): ITime | undefined {
  * @param item 产品原始事件
  * @param output 当前端点持有的可见结果
  */
-export function result(item: IDecodedEntity, output?: string): IResult {
+export function result(item: IEntity, output?: string): IResult {
 	const { exitCode, errorCode, decision } = item.attributes ?? {};
-	return { outcome: item.outcome === "pending" || !item.outcome ? "unknown" : item.outcome,
+	return { outcome: item.status === "pending" || !item.status ? "unknown" : item.status,
 		exitCode: typeof exitCode === "number" ? exitCode : undefined, reasonCode: visible(errorCode ?? decision), output };
 }

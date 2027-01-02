@@ -1,3 +1,5 @@
+import plugin from "./index.js";
+import { caption } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { attachmentActivity, fields, hidden, inspectors, queueActivity, recordActivity, toolActivity, toolInput } from "./activity.js";
@@ -121,7 +123,7 @@ test("内部记录的列表摘要保留来源和级别，不复制草稿、未�
 });
 
 test("详情面板使用唯一的字段定义，新增任务与文件字段具备中文标题", () => {
-	const labels = new Map(fields.map(field => [field.id, field.title]));
+	const labels = new Map(fields.map(field => [field.id, caption(plugin, field.label)]));
 	assert.equal(labels.size, fields.length);
 	for (const inspector of inspectors) for (const id of inspector.fields ?? []) assert.ok(labels.has(id));
 	for (const id of ["taskId", "taskItemId", "notificationStatus", "backgroundTask", "persistedOutputSize", "fileOperation"]) {

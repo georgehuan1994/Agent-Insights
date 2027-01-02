@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { IMeasurement, ITime } from "@agent-insights/sdk";
-import type { TTrace } from "./contract.js";
+import type { TTrace } from "./view.js";
 import type { IRow } from "./protocol.js";
 import type { ITimeMark } from "./timeline.js";
 import { measurements } from "./measurements.js";

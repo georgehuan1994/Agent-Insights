@@ -1,10 +1,9 @@
-import { indexed, localized, phrase } from "./translations.js";
-import type { IDecodedEntity, IDecodedEntryPoint, IDecodedEvidenceRef, IDecoderContext, IDecodedSourceLine, IDecodedTraceBatch } from "@agent-insights/sdk";
+import { localized, phrase } from "./translations.js";
+import type { IEntity, IEntryPoint, IEvidenceRef, IPluginContext, ISourceLine } from "@agent-insights/sdk";
 import { argumentsOf, describe, visible } from "./sdk-display.js";
 import { privateImage, rememberAsset, sdkImages, type ISdkImages } from "./images.js";
 
-/** 一份 SDK 日志还原的活动、关系和证据 */
-type TTrace = Required<IDecodedTraceBatch>;
+import type { TTrace } from "./facts.js";
 
 /** 已校验外层结构的 SDK 事件，具体字段按事件种类读取 */
 interface IEvent {
@@ -56,7 +55,7 @@ function tokens(value: unknown): number | undefined {
  * 保留原始记录中的补充字段和物理位置，避免用活动摘要替换证据
  * @param line 当前物理行
  */
-function evidence(line: IDecodedSourceLine): IDecodedEvidenceRef {
+function evidence(line: ISourceLine): IEvidenceRef {
 	const raw = JSON.stringify(argumentsOf(line.value));
 	return { ...line.ref, projected: true, raw, masked: raw.includes("〔内容已遮盖〕") || undefined };
 }
@@ -70,9 +69,9 @@ function evidence(line: IDecodedSourceLine): IDecodedEvidenceRef {
  * @param event 与起点配对的完成事件
  * @param ref 完成事件的来源
  */
-function finish(trace: TTrace, item: IDecodedEntity, end: number | undefined, outcome: IDecodedEntity["outcome"], event: IEvent, ref: IDecodedEvidenceRef) {
+function finish(trace: TTrace, item: IEntity, end: number | undefined, outcome: IEntity["status"], event: IEvent, ref: IEvidenceRef) {
 	item.evidence.push(ref);
-	item.outcome = outcome;
+	item.status = outcome;
 	Object.assign(item.attributes!, { endSourceType: event.type, endEventId: event.id });
 	if (item.start !== undefined && end !== undefined && end < item.start) {
 		trace.diagnostics.push({ ...localized("message", "completionPrecedesStartDurationUnknown"), entity: item.id, evidence: [ref] });
@@ -83,7 +82,7 @@ function finish(trace: TTrace, item: IDecodedEntity, end: number | undefined, ou
  * 按权限决定、取消原因和实际进程退出码判定完成状态
  * @param event 工具、子代理或权限请求的结束事件
  */
-function outcome(event: IEvent): IDecodedEntity["outcome"] {
+function outcome(event: IEvent): IEntity["status"] {
 	const { type, data } = event;
 	if (type === "permission.completed") {
 		const decision = string(data.result?.kind);
@@ -112,7 +111,7 @@ function outcome(event: IEvent): IDecodedEntity["outcome"] {
  * @param edits 完成事件中的文件变更列表
  * @param ref 完成事件的证据
  */
-function recordEdits(trace: TTrace, files: Set<string>, item: IDecodedEntity, edits: unknown, ref: IDecodedEvidenceRef) {
+function recordEdits(trace: TTrace, files: Set<string>, item: IEntity, edits: unknown, ref: IEvidenceRef) {
 	if (!Array.isArray(edits)) return;
 	for (const [i, edit] of edits.entries()) {
 		const path = string(edit?.path);
@@ -123,7 +122,7 @@ function recordEdits(trace: TTrace, files: Set<string>, item: IDecodedEntity, ed
 		}
 
 		// SDK 只保证路径和操作类型，不用当前磁盘内容补齐历史版本
-		trace.revisions.push({ id: item.id + ":" + i, artifact: path, entity: item.id, epoch: ref.line,
+		trace.revisions.push({ kind: "change", id: item.id + ":" + i, artifact: path, entity: item.id, epoch: ref.line,
 			evidence: [{ ...ref, pointer: "/data/fileEdits/" + i }] });
 	}
 }
@@ -133,16 +132,16 @@ function recordEdits(trace: TTrace, files: Set<string>, item: IDecodedEntity, ed
  * @param ctx 当前快照的只读资源服务
  * @param entry 由会话目录枚举得到的日志入口
  */
-export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGenerator<IDecodedTraceBatch> {
+export async function open(ctx: IPluginContext, entry: IEntryPoint): Promise<TTrace> {
 	const path = await ctx.files.resolve(entry);
-	const trace: TTrace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+	const trace: TTrace = { actors: [], entities: [], references: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	const seen = new Set<string>();
 	const files = new Set<string>();
 	const actors = new Map<string, string>();
-	const users = new Map<string, IDecodedEntity>();
-	const turns = new Map<string, IDecodedEntity>();
-	const agents = new Map<string, IDecodedEntity>();
-	const pending = new Map<string, IDecodedEntity | null>();
+	const users = new Map<string, IEntity>();
+	const turns = new Map<string, IEntity>();
+	const agents = new Map<string, IEntity>();
+	const pending = new Map<string, IEntity | null>();
 	const images: ISdkImages = { assets: new Map(), deferred: [] };
 	let model: string | undefined;
 	let verified = false;
@@ -152,7 +151,7 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 	 * @param item 已结束或无法唯一识别的派发活动
 	 * @param key 派发调用标识
 	 */
-	function releaseAgent(item: IDecodedEntity, key: string) {
+	function releaseAgent(item: IEntity, key: string) {
 		// 只移除本次派发的引用，避免覆盖之后复用代理标识的其他任务
 		for (const alias of ["call:" + key, item.actor]) {
 			if (!alias || agents.get(alias) !== item) continue;
@@ -161,7 +160,7 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 
 			// 派发已结束时，缺少轮次结束记录也不能沿用旧轮次或借派发时间补齐耗时
 			const turn = turns.get(alias);
-			if (turn?.outcome === "pending") turn.outcome = "unknown";
+			if (turn?.status === "pending") turn.status = "unknown";
 			turns.delete(alias);
 		}
 	}
@@ -209,16 +208,18 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 		 * @param fields 选取的 SDK 证据字段
 		 * @param owner 从当前执行上下文确定的上级
 		 */
-		function add(kind: string, title: string | Pick<IDecodedEntity, "title" | "titleMessage">, fields: Record<string, unknown>, owner?: IDecodedEntity): IDecodedEntity {
+		function add(kind: string, title: string | Pick<IEntity, "label">, fields: Record<string, unknown>, owner?: IEntity): IEntity {
 			// 仅登记已识别事件的执行者，不从未知载荷中的同名字段推断身份
-			if (!actors.has(actor)) actors.set(actor, agents.get(actor)?.title ?? agentId ?? "Copilot");
+			const label = agents.get(actor)?.label;
+			if (!actors.has(actor)) actors.set(actor, label && "raw" in label ? label.raw : agentId ?? "Copilot");
 
 			// 消息正文单独渲染，避免再将全文复制到属性表和检索字段
 			const { content, ...attributes } = fields;
-			const item: IDecodedEntity = { id, type: "event", kind, ...(typeof title === "string" ? { title } : title), sequence: line.ref.line!, start, actor,
+			const item: IEntity = { scope: { stream: "copilot", segment: entry.id, history: "current" }, id, type: "event", kind, ...(typeof title === "string" ? { label: { raw: title } } : title), sequence: line.ref.line!, start, actor,
 				text: string(content), attributes: { sourceType: type, eventId: id, agentId, parentToolCallId: caller, ...attributes }, evidence: [evidence(line)] };
 			trace.entities.push(item);
-			if (owner) trace.relations.push({ from: owner.id, to: id, kind: "contains", confidence: "confirmed" });
+			if (owner) trace.relations.push({ from: { type: "entity", id: owner.id }, to: { type: "entity", id },
+				kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
 			return item;
 		}
 
@@ -249,8 +250,8 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 			// 冷恢复中断旧配对，保留实际结果未知的事实，不用恢复时间代替结束时间
 			if (type === "session.resume" && !item.attributes!.continuePendingWork && !item.attributes!.sessionWasActive) {
 				for (const active of [...turns.values(), ...pending.values()]) {
-					if (active?.outcome !== "pending") continue;
-					active.outcome = "unknown";
+					if (active?.status !== "pending") continue;
+					active.status = "unknown";
 					trace.diagnostics.push({ ...localized("message", "missingCompletionBeforeResume"), entity: active.id, evidence: item.evidence });
 				}
 				turns.clear();
@@ -283,14 +284,14 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 			const item = add("turn", current ?? localized("title", "assistantTurn"), { turnId, model: visible(data.model), parentToolCallId: caller }, users.get(actor) ?? agents.get(actor));
 			item.attributes!.model = current;
 			item.type = "span";
-			item.outcome = "pending";
-			if (turn) trace.diagnostics.push({ ...localized("message", "previousTurnLacksAnEndEvent"), entity: turn.id });
+			item.status = "pending";
+			if (turn) trace.diagnostics.push({ evidence: [], ...localized("message", "previousTurnLacksAnEndEvent"), entity: turn.id });
 			turns.set(actor, item);
 			continue;
 		}
 		if (type === "assistant.turn_end") {
 			if (turn && turnId === turn.attributes?.turnId) {
-				finish(trace, turn, start, turn.outcome === "pending" ? "success" : turn.outcome, event, evidence(line));
+				finish(trace, turn, start, turn.status === "pending" ? "success" : turn.status, event, evidence(line));
 				turns.delete(actor);
 			} else {
 				// 轮次号不匹配时，不能挂到碰巧仍在进行中的另一轮
@@ -304,8 +305,8 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 				{ turnId, reason: visible(data.reason), errorType: visible(data.errorType), message: visible(data.message),
 					originatingMessageId: string(data.originatingMessageId) }, turn && turnId && turnId !== turn.attributes?.turnId ? agents.get(actor) : parent);
 			item.text = visible(data.message) ?? visible(data.reason);
-			item.outcome = type === "abort" ? "cancelled" : "failed";
-			if (turn && (!turnId || turnId === turn.attributes?.turnId)) turn.outcome = item.outcome;
+			item.status = type === "abort" ? "cancelled" : "failed";
+			if (turn && (!turnId || turnId === turn.attributes?.turnId)) turn.status = item.status;
 			continue;
 		}
 
@@ -329,7 +330,7 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 			const scope = actor === "copilot" ? entry.id : JSON.stringify([entry.id, actor]);
 			const at = start === undefined ? undefined : { clock: "unix", ms: start };
 			if (usage && tokens(data.totalTokens) !== undefined && tokens(data.inputTokens) === undefined && tokens(data.outputTokens) === undefined) {
-				trace.measurements.push({ metric: "tokens.total", value: data.totalTokens, unit: "token", mode: "delta", scope,
+				trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, metric: "tokens.total", value: data.totalTokens, unit: "token", mode: "delta", scope,
 					subject: id, at, deduplicationKey: string(data.apiCallId) ?? id, evidence: item.evidence });
 			}
 
@@ -337,7 +338,7 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 			for (const [field, metric] of [["inputTokens", "tokens.input"], ["outputTokens", "tokens.output"], ["cacheReadTokens", "tokens.cached"]] as const) {
 				const value = item.attributes![field];
 				if ((usage || field === "outputTokens") && typeof value === "number") {
-					trace.measurements.push({ metric: usage ? metric : "copilot.contextOutput", value, unit: "token", mode: "delta", scope, subject: id, at,
+					trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, metric: usage ? metric : "copilot.contextOutput", value, unit: "token", mode: "delta", scope, subject: id, at,
 						deduplicationKey: string(data.apiCallId) ?? id, evidence: item.evidence });
 				}
 			}
@@ -350,7 +351,7 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 		if (!permission && !agent && type !== "tool.execution_start" && type !== "tool.execution_complete") {
 			// 未核实的事件仅在证据中展示原始字段，不能从同名参数推断工具执行关系
 			const sourceType = /^[a-z][\w.:-]{0,127}$/i.test(type) ? type : undefined;
-			trace.entities.push({ id, kind: "copilot.record", type: "observation", ...localized("title", "unknownSdkEvent"),
+			trace.entities.push({ scope: { stream: "copilot", segment: entry.id, history: "current" }, id, kind: "copilot.record", type: "observation", ...localized("title", "unknownSdkEvent"),
 				sequence: line.ref.line!, attributes: { sourceType, ...localized("explanation", "onlyTheRecognizedTypeAndLog") },
 				evidence: [evidence(line)] });
 			continue;
@@ -366,7 +367,7 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 			const label = visible(data.agentDisplayName) ?? visible(data.agentName);
 			const permissionKind = visible(data.permissionRequest?.kind);
 			const title = permission ? permissionKind ? {
-				title: indexed("permissionKind", { kind: permissionKind }), titleMessage: phrase("permissionKind", { kind: permissionKind }),
+				label: { message: phrase("permissionKind", { kind: permissionKind }) },
 			} : localized("title", "permissionRequest")
 				: agent ? label ?? localized("title", "subagent") : (shell ? command : undefined) ?? visible(data.toolTitle) ?? name ?? localized("title", "tool");
 			const fields = permission ? { requestId, toolCallId, permissionRequest: { kind: permissionKind,
@@ -381,15 +382,15 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 			const item = add(!permission && !agent && shell ? "command" : kind, title, fields, source);
 			if (permission) item.attributes!.permissionKind = permissionKind;
 			item.type = "span";
-			item.outcome = "pending";
+			item.status = "pending";
 
 			// 重叠且同键时没有唯一候选，保留两份开始证据并停止该键的自动关联
 			if (!key || pending.has(token)) {
-				trace.diagnostics.push({ ...localized("message", "missingExecutionIdOrMultiplePending"), entity: id });
+				trace.diagnostics.push({ evidence: [], ...localized("message", "missingExecutionIdOrMultiplePending"), entity: id });
 				const previous = pending.get(token);
-				if (previous) previous.outcome = "unknown";
+				if (previous) previous.status = "unknown";
 				if (agent && previous && key) releaseAgent(previous, key);
-				item.outcome = "unknown";
+				item.status = "unknown";
 				if (key) pending.set(token, null);
 			} else {
 				pending.set(token, item);
@@ -435,8 +436,8 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 		} else {
 			// 冲突结果独立保留，不能挂到另一位代理或消耗仍待配对的起点
 			item = add(kind, localized("title", permission ? "permissionResult" : agent ? "subagentResult" : "toolResult"), fields, conflict ? undefined : parent);
-			item.outcome = outcome(event);
-			trace.diagnostics.push({ ...localized("message", conflict ? "subagentStartAndEndIdsDiffer" : "noUniqueMatchingStartEvent"), entity: item.id });
+			item.status = outcome(event);
+			trace.diagnostics.push({ evidence: [], ...localized("message", conflict ? "subagentStartAndEndIdsDiffer" : "noUniqueMatchingStartEvent"), entity: item.id });
 		}
 		item.text = [error, detailedContent ?? content].filter(Boolean).join("\n") || undefined;
 		Object.assign(item.attributes!, { decision, exitCode, fileEdits, errorCode, cancelled });
@@ -452,7 +453,7 @@ export async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): As
 
 	// 先核对完整区间及冷恢复边界，最后生成活动摘要和用途说明
 	for (const item of trace.entities) describe(item);
-	if (!verified && !trace.diagnostics.length) trace.diagnostics.push({ ...localized("message", "emptySdkEventLog"), severity: "error" });
+	if (!verified && !trace.diagnostics.length) trace.diagnostics.push({ evidence: [], ...localized("message", "emptySdkEventLog"), severity: "error" });
 	for (const [id, name] of actors) trace.actors.push({ id, name, nameMessage: id === "user" ? { key: "user" } : undefined, role: id === "user" ? "user" : "agent" });
-	yield trace;
+	return trace;
 }

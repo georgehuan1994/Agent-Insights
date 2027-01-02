@@ -1,6 +1,8 @@
+import { previews } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { conversation, type TTrace } from "./conversation.js";
+import { conversation } from "./conversation.js";
+import type { TTrace } from "./facts.js";
 import { describePart } from "./local-parts.js";
 import { Replay, type TRecordData } from "./replay.js";
 
@@ -10,8 +12,8 @@ import { Replay, type TRecordData } from "./replay.js";
  */
 function replay(response: TRecordData[]): TTrace {
 	const requests = [{ requestId: "demo", response }];
-	const log = new Replay("chatSessions/demo.json", JSON.stringify({ version: 3, requests }));
-	const trace: TTrace = { actors: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
+	const log = new Replay({ root: "default", path: "chatSessions/demo.json", resourceVersion: "fixture" }, JSON.stringify({ version: 3, requests }));
+	const trace: TTrace = { actors: [], references: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
 	conversation(trace, log);
 	return trace;
 }
@@ -29,12 +31,12 @@ test("工作台固定进度短语保留先后顺序，压缩提示和错误恢�
 		"正在压缩对话", "已压缩对话", "已优化工具选择", "已从请求错误中恢复",
 	]);
 	assert.deepEqual(parts.map(item => item.attributes?.progressCount), [undefined, 0, 0, 0]);
-	assert.deepEqual(parts.map(item => item.previewMessages?.[0]?.key), [
+	assert.deepEqual(parts.map(item => previews(item)?.[0]?.key), [
 		"compactingConversation", "conversationCompacted", "toolSelectionOptimized", "recoveredFromRequestError",
 	]);
 	assert.deepEqual(parts.map(item => item.attributes?.sourceType), response.map(part => part.kind));
 	assert.deepEqual(parts.map(item => item.evidence[0]?.pointer), response.map((_, i) => "/requests/0/response/" + i));
-	assert.ok(parts.every(item => item.attributes?.track === "event" && !item.outcome && !item.start && !item.end));
+	assert.ok(parts.every(item => item.attributes?.track === "event" && !item.status && !item.start && !item.end));
 	assert.equal(trace.diagnostics.length, 0);
 });
 
@@ -50,8 +52,8 @@ test("非标准进度保留正文与附加条数，凭据仅替换对应值", ()
 	const attrs = trace.entities.filter(item => item.attributes?.responseKind).map(item => item.attributes!);
 	assert.deepEqual(attrs.map(item => item.progressCount), [2, undefined, undefined, undefined]);
 	const first = trace.entities.find(item => item.attributes?.progressCount === 2)!;
-	assert.deepEqual(first.previewMessages?.[0]?.args, { count: 2 });
-	assert.equal(first.previewMessages?.[0]?.key, "progressExtra");
+	assert.deepEqual(previews(first)?.[0]?.args, { count: 2 });
+	assert.equal(previews(first)?.[0]?.key, "progressExtra");
 	assert.deepEqual(attrs.map(item => item.preview), ["Optimized tool selection\nprivate-command · 2 条附加进度", "Compacted conversation", "private-nested", "token=〔内容已遮盖〕"]);
 	assert.match(first.evidence[0]!.raw!, /private-input/);
 	assert.doesNotMatch(JSON.stringify(trace), /private-token/);
@@ -71,7 +73,7 @@ test("工作区编辑按条目分别计数新旧资源，原始内容仅作为�
 	assert.deepEqual(parts.map(item => item.attributes?.oldResourceCount), [2, 0, undefined]);
 	assert.deepEqual(parts.map(item => item.attributes?.newResourceCount), [1, 0, undefined]);
 	assert.equal(parts[0]!.attributes!.preview, "4 项编辑 · 2 项含原资源 · 1 项含新资源");
-	assert.ok(parts.every(item => item.attributes?.track === "file" && !item.outcome));
+	assert.ok(parts.every(item => item.attributes?.track === "file" && !item.status));
 	assert.equal(trace.revisions.length, 0);
 	assert.equal(trace.artifacts.length, 0);
 	assert.match(parts[0]!.evidence[0]!.raw!, /private-demo\.ts/);

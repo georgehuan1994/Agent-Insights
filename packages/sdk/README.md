@@ -56,7 +56,9 @@ export default definePlugin({
 
 ## 从记录到操作
 
-- `source.discover` 枚举轻量目录，`source.open` 按需交付 `ITraceBatch`。原始记录按稳定 ID 定位，证据使用读取上下文签发的根与版本。只在实际需要时申请附加根，缺少可选根时保留其余来源。
+从[教学插件](https://github.com/georgehuan1994/Agent-Insights/blob/main/examples/my-agent/index.ts)的 `discover`、`open` 和 `decode` 开始。四款官方插件也通过 `definePlugin` 声明来源。使用早期产品解码接口的项目请对照[源码迁移表](https://github.com/georgehuan1994/Agent-Insights/blob/main/docs/architecture/sdk-interface-refactoring.md#从旧源码迁移)更新类型和读取逻辑。
+
+- `source.discover` 枚举轻量目录，`source.open` 读取一个入口，交付一个或多个 `ITraceBatch`。一次提交完整活动和它的事实。宿主收齐整个入口后统一核验并发布。原始记录按稳定 ID 定位，证据使用读取上下文签发的根与版本。只在实际需要时申请附加根，缺少可选根时保留其余来源。
 - 通过 `IEntity.facts` 表达提议、请求、执行尝试、观察、回执和影响。保留每个角色自身的 ID，用有方向的 `ILink` 或原生键引用连接记录。关联、去重、统计和投影交由宿主完成。
 - `messages` 提供组件内的默认文案与参数声明。用 `{ raw: text }` 保留原文，用 `{ message: { key, args } }` 引用生成的标题。扩展动作使用 `plugin.<id>.` 命名空间。
 - `analyze(view, signal)` 可独立提供，或随来源一起声明。它读取已发布的 `IReadonlySnapshot`，只能分批追加独立读数和诊断。来源与分析器至少提供一项。

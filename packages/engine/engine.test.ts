@@ -1,10 +1,11 @@
+import { emptyTrace, type IActivityView, type IMeasurementView } from "./view.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { validatePlugin, type IDecodedEntity, type IDecodedMeasurement } from "@agent-insights/sdk";
-import { emptyTrace, merge, validateDecodedSessions, validateTrace } from "./contract.js";
+import { TraceStage, validateSessions } from "./staging.js";
+import { validatePlugin, type IEntity, type ILink, type IPlugin } from "@agent-insights/sdk";
 import { identity, IndexStore, publish, readings, safe } from "./index-store.js";
 import { visibleRecord } from "./redact.js";
 import { changed, context, editorLocation, ReadBoundary, type TStamps } from "./resources.js";
@@ -24,7 +25,7 @@ function directory(t: TestContext) {
  * 生成无真实会话内容的合成活动
  * @param sequence 零基活动序号
  */
-function event(sequence: number): IDecodedEntity {
+function event(sequence: number): IActivityView {
 	return { id: "id" + sequence, type: "event", kind: "message.user", title: "用户", sequence, evidence: [] };
 }
 
@@ -54,19 +55,43 @@ test("动作目标中的查询凭据按值替换，关联键的同名字段保�
 });
 
 test("允许跨批次前向引用，发布前拒绝重复键、断开的边以及越界证据", () => {
-	const t = emptyTrace();
-	merge(t, { relations: [{ from: "id1", to: "id2", kind: "contains", confidence: "confirmed" }] });
-	assert.throws(() => validateTrace(t), { name: "ContractError", code: "contract.relationTarget" });
-	merge(t, { entities: [event(2), event(1)] });
-	validateTrace(t);
-	t.relations.push({ from: "id2", to: "id1", kind: "contains", confidence: "confirmed" });
-	assert.throws(() => validateTrace(t), /循环/);
-	t.relations.pop();
-	t.entities[0]!.evidence.push({ path: "../secret", line: 0 });
-	assert.throws(() => validateTrace(t), /位置/);
-	merge(t, { entities: [event(2)] });
-	assert.throws(() => validateTrace(t), /重复/);
-	assert.throws(() => validateDecodedSessions([{ id: "root", title: "测试", entries: [], preferred: "missing" }]), /目录/);
+	const plugin: IPlugin = {
+		id: "sample", name: "Sample", version: "1.0.0", apiVersion: 2,
+		source: {
+			/** 声明合成会话 */
+			async *discover() { yield { id: "root", label: { raw: "测试" }, entries: [] }; },
+
+			/** 批次由各个用例直接提交 */
+			async *open() { yield {}; },
+		},
+	};
+	const scope = { stream: "main", segment: "main", history: "current" as const };
+	const first: IEntity = { id: "id1", sequence: 1, scope, type: "event", kind: "task", evidence: [] };
+	const second: IEntity = { ...first, id: "id2", sequence: 2 };
+	const edge: ILink = { from: { type: "entity", id: first.id }, to: { type: "entity", id: second.id },
+		kind: "contains", confidence: "confirmed", basis: "source.record" };
+
+	/**
+	 * 分开提交关系和活动，每组无效样本使用独立入口
+	 * @param entities 后一个批次提供的活动
+	 * @param relations 先于端点交付的关系
+	 */
+	function finish(entities: IEntity[], relations = [edge]) {
+		const stage = new TraceStage(plugin, new AbortController().signal);
+		stage.append({ relations });
+		stage.append({ entities });
+		return stage.finish();
+	}
+
+	assert.throws(() => finish([]), { code: "stage.danglingRef" });
+	assert.equal(finish([second, first]).entities.length, 2);
+	assert.throws(() => finish([first, second], [edge, { ...edge, from: edge.to, to: edge.from }]), { code: "stage.cycle" });
+	assert.throws(() => finish([first, { ...second, evidence: [
+		{ root: "default", resourceVersion: "fixture", path: "../secret", line: 0 },
+	] }]), { code: "stage.invalidEvidence" });
+	assert.throws(() => finish([first, second, second]), { code: "stage.duplicateId" });
+	assert.throws(() => validateSessions(plugin, [{ id: "root", label: { raw: "测试" }, entries: [], preferred: "missing" }]),
+		{ code: "stage.invalidEntry" });
 
 	// 运行时和 SDK 入口均拒绝旧协议，贡献项的约束由插件契约测试覆盖
 	assert.throws(() => validatePlugin({ apiVersion: 1 }), { code: "plugin.apiVersion" });
@@ -120,7 +145,7 @@ test("资源边界、缺失文件、字节偏移和取消信号", async t => {
 });
 
 test("计量按口径、作用域和去重键隔离，展示先后使用最后一次更新时间", () => {
-	const m: IDecodedMeasurement = { metric: "output", subject: "id1", value: 23, mode: "delta", unit: "token", scope: "parent", deduplicationKey: "same" };
+	const m: IMeasurementView = { metric: "output", subject: "id1", value: 23, mode: "delta", unit: "token", scope: "parent", deduplicationKey: "same" };
 	const values = readings([m, { ...m, scope: "child", value: 11 }, { ...m, value: 36 }, { ...m, mode: "gauge", value: 110 }]);
 	assert.deepEqual(values.map(v => v.value), [11, 36, 110]);
 	const key = { namespace: "demo.item", scope: "a/b", value: "c" };
@@ -169,7 +194,6 @@ test("查询投影、时钟域、文件边界和敏感信息覆盖缓存与全�
 	trace.actors = [{ id: "agent", name: "password=secret_name" }];
 	trace.artifacts = [{ id: "cart", path: "src/cart.ts" }];
 	trace.revisions = [{ id: "saved", artifact: "cart", entity: "id1", before: "before", after: "access_token=secret_version" }];
-	validateTrace(trace);
 	publish(path, trace);
 	db = new IndexStore(path);
 	const row = db.entity("id2")!;

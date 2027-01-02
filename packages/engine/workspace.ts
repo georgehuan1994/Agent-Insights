@@ -1,8 +1,9 @@
+import type { IEntryView, ISessionView } from "./view.js";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ContractError, type IDecodedEntryPoint, type IDecodedSessionDescriptor } from "@agent-insights/sdk";
+import { ContractError } from "@agent-insights/sdk";
 import { identity, IndexStore, readings } from "./index-store.js";
 import { ImageError, readImage } from "./images.js";
 import { jointProjection } from "./joint.js";
@@ -24,7 +25,7 @@ interface ISource {
 	meta?: IManifest;
 
 	/** 原始会话及发现它的数据根，绝对路径仅供宿主定位 */
-	sessions: Map<IDecodedSessionDescriptor, string>;
+	sessions: Map<ISessionView, string>;
 }
 
 /** 浏览器可用的入口对应的私有解析参数 */
@@ -36,10 +37,10 @@ interface ITarget {
 	root: string;
 
 	/** 所属逻辑会话 */
-	session: IDecodedSessionDescriptor;
+	session: ISessionView;
 
 	/** 原生分支 */
-	entry: IDecodedEntryPoint;
+	entry: IEntryView;
 
 	/** 跨进程稳定的公开入口标识 */
 	key: string;
@@ -62,7 +63,7 @@ interface ICached {
 	/** 最近一次成功核对的依赖和结论，包含打开后才出现的分支 */
 	checked: {
 		/** 目录提供的解析入口 */
-		entry: IDecodedEntryPoint;
+		entry: IEntryView;
 
 		/** 本次核对实际访问的资源版本 */
 		stamps: TStamps;

@@ -1,4 +1,4 @@
-import { redactSecrets, type IDecodedEntryPoint, type IDecoderContext, type IResource, type IDecodedSessionDescriptor, type IDecodedSourceLine } from "@agent-insights/sdk";
+import { redactSecrets, type IEntryPoint, type IPluginContext, type IResource, type ISessionDescriptor, type ISourceLine } from "@agent-insights/sdk";
 
 const uuid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 const rollout = new RegExp("^rollout-\\d{4}-\\d\\d-\\d\\dT\\d\\d-\\d\\d-\\d\\d-(" + uuid + ")(?:_(" + uuid + "))?\\.jsonl(?:\\.zst)?$", "i");
@@ -18,7 +18,7 @@ export interface ICatalog {
 	files: Map<string, ISegment | null>;
 
 	/** 各逻辑线程的可用入口 */
-	sessions: Map<string, IDecodedSessionDescriptor>;
+	sessions: Map<string, ISessionDescriptor>;
 }
 
 /**
@@ -65,7 +65,7 @@ function client(originator: unknown, source: unknown): string | undefined {
  * @param ctx 插件资源服务
  * @param file 预览的物理文件
  */
-async function preview(ctx: IDecoderContext, file: ISegment) {
+async function preview(ctx: IPluginContext, file: ISegment) {
 	try {
 		const text = await ctx.files.text(file.key, 128 * 1024);
 		const header = JSON.parse(text.split("\n", 1)[0]!);
@@ -89,7 +89,7 @@ function logName(path: unknown) {
  * @param ctx 来源根为 Codex 主目录的资源服务
  * @param discover 是否需要为列表采样标题和客户端
  */
-export async function catalog(ctx: IDecoderContext, discover: boolean): Promise<ICatalog> {
+export async function catalog(ctx: IPluginContext, discover: boolean): Promise<ICatalog> {
 	const files = new Map<string, ISegment | null>();
 	const groups = new Map<string, ISegment[]>();
 	for (const pattern of ["sessions/**/*", "archived_sessions/**/*"]) {
@@ -140,24 +140,24 @@ export async function catalog(ctx: IDecoderContext, discover: boolean): Promise<
 	}
 
 	// 只在物理身份唯一且库中路径匹配，或文件本身唯一时提供默认入口
-	const sessions = new Map<string, IDecodedSessionDescriptor>();
+	const sessions = new Map<string, ISessionDescriptor>();
 	for (const [id, group] of groups) {
 		const row = state.get(id) ?? {};
 		const current = logName(row.rollout_path);
 		const available = group.filter(file => files.get(file.physical));
 		const preferred = group.length === 1 ? available[0] : available.find(file => logName(file.name) === current);
-		const entries: IDecodedEntryPoint[] = available.map(file => {
+		const entries: IEntryPoint[] = available.map(file => {
 			const original = file.physical === id;
 			const suffix = file.name.slice(8, 27) + " · " + file.physical.slice(-8);
-			return { id: file.physical, resource: file.key, title: (original ? "原始日志" : "历史分支") + " · " + suffix,
-				titleMessage: { key: original ? "originalEntry" : "historyEntry", args: { suffix } } };
+			return { id: file.physical, root: "default", resource: file.key,
+				label: { message: { key: original ? "originalEntry" : "historyEntry", args: { suffix } } } };
 		});
 		const meta = discover && preferred && (!row.originator || !row.cwd) ? await preview(ctx, preferred) : undefined;
 		const workspace = string(row.cwd ?? meta?.cwd)?.replace(/^\\\\\?\\/, "");
 		const fallback = workspace?.split(/[\\/]/).pop();
 		sessions.set(id, {
 			id, entries, preferred: preferred?.physical, workspace,
-			title: names.get(id) ?? caption(row.name) ?? caption(row.title) ?? (fallback || "Codex") + " · " + id.slice(-8),
+			label: { raw: names.get(id) ?? caption(row.name) ?? caption(row.title) ?? (fallback || "Codex") + " · " + id.slice(-8) },
 			updatedAt: row.recency_at_ms ?? row.updated_at_ms ?? (row.updated_at ? row.updated_at * 1000 : Math.max(...group.map(file => file.mtime))),
 			client: client(row.originator ?? meta?.originator, row.source ?? meta?.source),
 			parent: string(meta?.parent_thread_id) ?? parents.get(id),
@@ -176,7 +176,7 @@ export async function catalog(ctx: IDecoderContext, discover: boolean): Promise<
  * @param index 打开主会话时枚举的物理日志
  * @param thread 派发记录中声明的子线程 ID
  */
-export async function activeChild(ctx: IDecoderContext, index: ICatalog, thread: string) {
+export async function activeChild(ctx: IPluginContext, index: ICatalog, thread: string) {
 	const session = index.sessions.get(thread);
 	if (!session?.entries.length) return;
 	if (session.preferred) return index.files.get(session.preferred);
@@ -211,7 +211,7 @@ interface IHistoryPart {
  * @param ctx 插件资源服务
  * @param file 依赖链中的物理日志
  */
-async function metadata(ctx: IDecoderContext, file: ISegment) {
+async function metadata(ctx: IPluginContext, file: ISegment) {
 	for await (const line of ctx.jsonl(file.key)) {
 		const { value, ref } = line;
 		if (value?.type !== "session_meta" || value.payload?.id !== file.thread) throw new HistoryError("日志首行与线程身份不符");
@@ -228,7 +228,7 @@ async function metadata(ctx: IDecoderContext, file: ISegment) {
 }
 
 /** 已核对物理片段身份和逻辑序号的一条日志 */
-export interface IHistoryLine extends IDecodedSourceLine {
+export interface IHistoryLine extends ISourceLine {
 	/** 记录所在的原始物理段，不随打开的派生分支变化 */
 	segment: ISegment;
 }
@@ -238,7 +238,7 @@ export interface IHistoryLine extends IDecodedSourceLine {
  * @param ctx 插件资源服务
  * @param parts 从最早的历史前缀到所选物理日志的读取计划
  */
-async function* records(ctx: IDecoderContext, parts: IHistoryPart[]): AsyncGenerator<IHistoryLine> {
+async function* records(ctx: IPluginContext, parts: IHistoryPart[]): AsyncGenerator<IHistoryLine> {
 	for (const { file, header, until, offset } of parts) {
 		let ordinal = header.ordinal;
 		let end: number | undefined;
@@ -262,7 +262,7 @@ async function* records(ctx: IDecoderContext, parts: IHistoryPart[]): AsyncGener
  * @param ctx 读取当前入口的只读服务与取消信号
  * @param part 已核实与所选分支同线程的祖段
  */
-async function* replaced(ctx: IDecoderContext, part: IHistoryPart) {
+async function* replaced(ctx: IPluginContext, part: IHistoryPart) {
 	const { file, header, until, offset } = part;
 	let crossed = false;
 	try {
@@ -292,7 +292,7 @@ async function* replaced(ctx: IDecoderContext, part: IHistoryPart) {
  * @param files 完整的物理日志索引
  * @param segment 要打开的物理日志
  */
-export async function history(ctx: IDecoderContext, files: ICatalog["files"], segment: ISegment) {
+export async function history(ctx: IPluginContext, files: ICatalog["files"], segment: ISegment) {
 	const parts: IHistoryPart[] = [];
 	const visited = new Set<string>();
 	let current: ISegment | null | undefined = segment;

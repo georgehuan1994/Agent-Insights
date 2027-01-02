@@ -1,11 +1,13 @@
+import { readConversation } from "./fixtures/claude.js";
+import { caption, readSource } from "./fixtures/source.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readDecoder, readPlugin } from "@agent-insights/testing";
-import plugin, { decoder as claude } from "../plugins/claude-code/index.ts";
-import { decoder as ued } from "../plugins/ued/index.ts";
+import { readPlugin } from "@agent-insights/testing";
+import claude from "../plugins/claude-code/index.ts";
+import ued from "../plugins/ued/index.ts";
 
 const { writeClaude, writeUed } = await import(new URL("../examples/demo/claude.mjs", import.meta.url).href);
 const { measureTaa } = await import(new URL("../examples/demo/taa.mjs", import.meta.url).href);
@@ -19,31 +21,31 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	const host = join(root, "ued");
 	writeClaude(native);
 	writeUed(host);
-	const { sessions } = await readDecoder(claude, native);
+	const { sessions } = await readSource(claude, native);
 	assert.equal(sessions.length, 4);
-	const entry = sessions.find(item => item.title.includes("TAA 拖影"))?.entries[0];
+	const entry = sessions.find(item => caption(claude, item.label).includes("TAA 拖影"))?.entries[0];
 	assert.ok(entry);
-	const { trace } = await readDecoder(claude, native, entry.id);
-	const { trace: observed } = await readDecoder(ued, host, "claude~" + entry.id);
+	const { trace } = await readConversation(native, entry.id);
+	const { trace: observed } = await readSource(ued, host, "claude~" + entry.id);
 	assert.deepEqual(trace.diagnostics, []);
 	assert.deepEqual(observed.diagnostics, []);
 
 	// 首屏的读取上限与文件总行数来自不同记录，目录记忆应出现在读取之后
 	const main = trace.entities.filter(item => item.actor === entry.id);
 	const tools = main.filter(item => item.kind === "tool");
-	const read = tools.find(item => item.title === "Read" && item.attributes?.path === "/workspace/Renderer/src/TAAHistory.hlsli")!;
+	const read = tools.find(item => caption(claude, item.label) === "Read" && item.attributes?.path === "/workspace/Renderer/src/TAAHistory.hlsli")!;
 	assert.equal(read.attributes?.path, "/workspace/Renderer/src/TAAHistory.hlsli");
 	assert.deepEqual([read.attributes?.offset, read.attributes?.limit, read.attributes?.readLineCount], [1, 80, 12]);
 	assert.ok(main.some(item => item.attributes?.sourceType === "nested_memory" && item.start! > read.end!));
 
 	// 主线的单帧读取后发先回，子代理也在相邻帧探针结束前开始搜索
-	const dispatch = tools.find(item => item.title === "Agent")!;
+	const dispatch = tools.find(item => caption(claude, item.label) === "Agent")!;
 	const probe = tools.find(item => String(item.attributes?.command).includes("CaptureProbe"))!;
 	const frame = tools.find(item => item.attributes?.path === "/workspace/Renderer/captures/Dock/1842.json")!;
 	assert.ok(dispatch.start! < probe.start! && probe.start! < frame.start!);
 	assert.ok(frame.end! < probe.end! && probe.end! < dispatch.end!);
 	const child = trace.entities.find(item => item.kind === "agent")!;
-	assert.ok(trace.relations.some(link => link.from === dispatch.id && link.to === child.id && link.kind === "contains"));
+	assert.ok(trace.relations.some(link => link.from.id === dispatch.id && link.to.id === child.id && link.kind === "contains"));
 	const checks = trace.entities.filter(item => item.actor === child.id && item.kind === "tool");
 	assert.equal(checks.length, dispatch.attributes?.totalToolUseCount);
 	assert.ok(checks.some(item => item.start! > probe.start! && item.end! < probe.end!));
@@ -56,7 +58,7 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	assert.match(questions.at(-2)!.text!, /先查原因，别改代码/);
 	assert.equal(tools.filter(tool => tool.start! < questions.at(-2)!.start!).length, 6);
 	const runs = tools.filter(item => String(item.attributes?.command).includes("ctest"));
-	assert.deepEqual(runs.map(item => [item.outcome, item.attributes?.exitCode]), [["failed", 8], ["success", 0]]);
+	assert.deepEqual(runs.map(item => [item.status, item.attributes?.exitCode]), [["failed", 8], ["success", 0]]);
 	const [failed, passed] = runs;
 	assert.equal(failed!.attributes?.command, passed!.attributes?.command);
 	assert.notEqual(failed!.attributes?.callId, passed!.attributes?.callId);
@@ -76,7 +78,7 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	assert.match(mark.text!, /原版测试.*都失败，固定尺寸通过.*尚未修改代码/);
 	assert.doesNotMatch(mark.text!, /复测通过|已经改成/);
 	const diagnosis = main.find(row => row.text?.includes("下一帧两次渲染尺寸相同"))!;
-	assert.deepEqual(trace.relations.filter(link => link.from === mark.id && link.kind === "retains").map(link => link.to),
+	assert.deepEqual(trace.relations.filter(link => link.from.id === mark.id && link.kind === "plugin.claude.record.retains").map(link => link.to.id),
 		[diagnosis.id, permission.id]);
 
 	// UED 记录窗口本地时刻，合成时钟与原生 UTC 同步，子代理的工具仅在独立日志出现
@@ -88,9 +90,9 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 		const result = main.find(item => item.attributes?.callEntity === call.id)!;
 		const observation = observations.find(item => item.attributes?.toolCallId === call.attributes?.callId)!;
 		assert.equal(call.duration, result.start! - call.start!);
-		assert.equal(result.attributes?.error, call.outcome === "failed");
+		assert.equal(result.attributes?.error, call.status === "failed");
 		assert.equal(observation.start, call.start! % 86_400_000);
-		assert.equal(observation.attributes?.status, call.outcome === "failed" ? "failed" : "completed");
+		assert.equal(observation.attributes?.status, call.status === "failed" ? "failed" : "completed");
 		assert.equal(observation.attributes?.output, result.attributes?.output);
 	}
 });
@@ -99,13 +101,13 @@ test("只有演示入口能用同一主流的计时旁证扩展检查点，冲�
 	const dir = mkdtempSync(join(tmpdir(), "insights-demo-clock-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	writeClaude(dir);
-	const demo = withDemoTiming(plugin);
-	const { sessions } = await readPlugin(plugin, dir);
+	const demo = withDemoTiming(claude);
+	const { sessions } = await readPlugin(claude, dir);
 	const entry = sessions.find(row => "raw" in row.label && row.label.raw.includes("TAA 拖影"))!.entries[0]!;
 	const options = { entryId: entry.id };
 	const path = join(dir, entry.resource! + ".timing.json");
 	const timing = JSON.parse(readFileSync(path, "utf8"));
-	const native = (await readPlugin(plugin, dir, options)).trace!;
+	const native = (await readPlugin(claude, dir, options)).trace!;
 	const original = native.entities.find(row => row.kind === "compaction")!;
 	assert.equal(original.attributes?.compactionStage, "checkpoint");
 	assert.equal(original.start, timing.end);
@@ -140,8 +142,8 @@ test("只改变工具结果体量，影响在回执抵达后出现，压缩及�
 	const dir = mkdtempSync(join(tmpdir(), "insights-demo-budget-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	writeClaude(dir);
-	const { sessions } = await readDecoder(claude, dir);
-	const entry = sessions.find(row => row.title.includes("TAA 拖影"))!.entries[0]!;
+	const { sessions } = await readSource(claude, dir);
+	const entry = sessions.find(row => caption(claude, row.label).includes("TAA 拖影"))!.entries[0]!;
 	const file = join(dir, entry.resource!);
 	const main = readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
 	const call = main.find(row => row.toolUseResult?.agentId);

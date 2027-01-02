@@ -1,31 +1,28 @@
-import type { IEntity, IEntryPoint, TFactOf, TSemanticMapper } from "@agent-insights/sdk";
+import type { IEntity, IEntryPoint, TFactOf } from "@agent-insights/sdk";
 import { action, serialized } from "./actions.js";
-import type { TTrace } from "./conversation.js";
-import { attach, connect, identity, instant, result, type TBatch } from "./facts.js";
+import { attach, connect, identity, instant, result, type TTrace } from "./facts.js";
 import { list } from "./replay.js";
 import { sdkFacts } from "./sdk-facts.js";
 import { visible } from "./sdk-display.js";
 
 /**
  * 用已核实的归属关系找到实际轮次，工作台下标只用于恢复轮次，不用来配对调用
- * @param source 当前入口的原始记录
- * @param batch 同序号的标准化记录
+ * @param batch 已完成协议配对的标准活动
  * @param entry 目录中实际打开的会话
  * @param sdk 是否为 CLI 或 SDK 事件流
  */
-function scopes(source: TTrace, batch: TBatch, entry: IEntryPoint, sdk: boolean) {
-	const owners = new Map(source.relations.filter(edge => edge.kind === "contains" && edge.confidence === "confirmed").map(edge => [edge.to, edge.from]));
-	const turns = new Map(source.entities.filter(item => item.kind === "turn").map(item => [item.id, item]));
+function scopes(batch: TTrace, entry: IEntryPoint, sdk: boolean) {
+	const owners = new Map(batch.relations.filter(edge => edge.kind === "contains" && edge.confidence === "confirmed").map(edge => [edge.to.id, edge.from.id]));
+	const turns = new Map(batch.entities.filter(row => row.kind === "turn").map(row => [row.id, row]));
 	const last = new Map<string, IEntity>();
 	let segment = entry.id;
-	for (const [i, row] of batch.entities.entries()) {
-		const item = source.entities[i]!;
-		const attrs = item.attributes ?? {};
+	for (const row of batch.entities) {
+		const attrs = row.attributes ?? {};
 		const type = attrs.responseKind ?? attrs.sourceType;
 		if (type === "session.resume" && !attrs.continuePendingWork && !attrs.sessionWasActive) segment = JSON.stringify([entry.id, row.id]);
 
 		// 提议直接归属模型轮次，卡片可嵌套在委派之下，两者都回到同一请求核对
-		let owner: string | undefined = item.id;
+		let owner: string | undefined = row.id;
 		while (owner && !turns.has(owner)) owner = owners.get(owner);
 		const turn = owner && turns.get(owner);
 		const delegate = visible(attrs.subAgentInvocationId);
@@ -58,16 +55,15 @@ function scopes(source: TTrace, batch: TBatch, entry: IEntryPoint, sdk: boolean)
 			|| type === "initialFileContents" || type === "recentSnapshot" || type === "fileBaselines") row.auxiliary = "metadata";
 	}
 	for (const [id, row] of last) {
-		if (turns.get(id)?.outcome === "success" && row.message?.stage === "unknown") row.message.stage = "turnEnd";
+		if (turns.get(id)?.status === "success" && row.message?.stage === "unknown") row.message.stage = "turnEnd";
 	}
 }
 
 /**
  * 将 VS Code 的模型提议、模型回执和宿主卡片分别映射到原始端点
- * @param source 已按完整标识校验结果的工作台快照
  * @param batch 带物理证据的待发布记录
  */
-function localFacts(source: TTrace, batch: TBatch) {
+function localFacts(batch: TTrace) {
 	const proposals = new Map<string, string>();
 	const cards = new Map<string, string>();
 	// VS Code 保存请求级累计值或最近一次读数，与 SDK 以 API 调用去重的增量指标隔离
@@ -76,9 +72,8 @@ function localFacts(source: TTrace, batch: TBatch) {
 		const prefix = reading.mode === "gauge" ? "copilot.last." : "copilot.turn.";
 		reading.metric = prefix + reading.metric.slice("tokens.".length);
 	}
-	for (const [i, row] of batch.entities.entries()) {
-		const item = source.entities[i]!;
-		const attrs = item.attributes ?? {};
+	for (const row of batch.entities) {
+		const attrs = row.attributes ?? {};
 		const indexes = row.evidence.map((_, n) => n);
 		if (row.kind === "copilot.toolCall" || row.kind === "copilot.modelResult") {
 			// 回执可为空。使用解码时记录的证据分界，不能按输出是否为真判定有无回执
@@ -107,17 +102,17 @@ function localFacts(source: TTrace, batch: TBatch) {
 			const card = attach(row, { role: "observation", observer: "vscode", evidence: indexes, action: action(attrs, true),
 				identity: key,
 				progress: attrs.complete === true ? "complete" : attrs.complete === false ? "pending" : "unknown",
-				result: result(item, serialized(attrs.output)), at: typeof at === "number" ? instant(at) : undefined,
+				result: result(row, serialized(attrs.output)), at: typeof at === "number" ? instant(at) : undefined,
 				reported: typeof value === "number" ? [{ value, ms: value, unit: "ms", source: "terminalCommandState.duration" }] : undefined });
 			cards.set(row.id, card);
 		}
 	}
 
 	// 只消费已在请求内核验名称、参数和唯一性的候选边。跨请求续接仍然是推断
-	for (const edge of source.relations) {
-		const card = cards.get(edge.from);
-		const proposal = proposals.get(edge.to);
-		if (edge.kind === "observes" && card && proposal) connect(batch, "observes", card, proposal, "toolCallId+toolId", true);
+	for (const edge of batch.relations) {
+		const card = cards.get(edge.from.id);
+		const proposal = proposals.get(edge.to.id);
+		if (edge.kind === "plugin.copilot.record.observes" && card && proposal) connect(batch, "observes", card, proposal, "toolCallId+toolId", true);
 	}
 }
 
@@ -132,7 +127,7 @@ const changes = new Map<string, TFactOf<"effect">["change"]>([
  * @param batch 当前已登记工具事实的产品批次
  * @param sdk 是否为 CLI 或 SDK 日志
  */
-function files(batch: TBatch, sdk: boolean) {
+function files(batch: TTrace, sdk: boolean) {
 	const rows = new Map(batch.entities.map(row => [row.id, row]));
 	for (const revision of batch.revisions) {
 		const row = rows.get(revision.entity)!;
@@ -157,15 +152,24 @@ function files(batch: TBatch, sdk: boolean) {
 }
 
 /**
- * 构造当前会话的 语义映射，两个产品协议均只发布当前入口的证据
- * @param entry 由目录校验过的入口
+ * 两种来源确认轮次和协议配对后，将事实附到原活动上
+ * @param batch 本次打开的标准活动
+ * @param entry 已核实的会话入口
+ * @param sdk 是否使用 CLI 事件日志
  */
-export function semantics(entry: IEntryPoint): TSemanticMapper {
-	const sdk = entry.resource?.startsWith("session-state/") === true;
-	return (source, batch) => {
-		scopes(source, batch, entry, sdk);
-		if (sdk) sdkFacts(source, batch);
-		else localFacts(source, batch);
-		files(batch, sdk);
-	};
+export function semantics(batch: TTrace, entry: IEntryPoint, sdk: boolean) {
+	scopes(batch, entry, sdk);
+	if (sdk) sdkFacts(batch);
+	else localFacts(batch);
+	files(batch, sdk);
+
+	// 只把无提议、无请求且结果唯一的摘要归入结果
+	for (const row of batch.entities) {
+		if (!row.annotations?.length || !row.facts) continue;
+		const results = row.facts.flatMap(f => "result" in f && f.result ? [f.result] : []);
+		if (results.length === 1 && !row.facts.some(f => f.role === "invocation" || f.role === "proposal")) {
+			results[0]!.summaries ??= row.annotations;
+			delete row.annotations;
+		}
+	}
 }

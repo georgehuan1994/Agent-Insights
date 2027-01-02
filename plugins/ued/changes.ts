@@ -1,6 +1,6 @@
 import { localized } from "./translations.js";
 import { createHash } from "node:crypto";
-import { redactSecrets, type IDecodedEntity, type IDecoderContext, type IResource, type IDecodedTraceBatch } from "@agent-insights/sdk";
+import { redactSecrets, type IEntity, type IPluginContext, type IResource, type ITraceBatch } from "@agent-insights/sdk";
 import { fields, identifier, protectLine, type TFields } from "./payload.js";
 
 /**
@@ -15,7 +15,7 @@ function digest(key: string): string {
  * 列举可验证身份的会话变更索引，同一工作区以分片版本优先
  * @param ctx 只读资源服务
  */
-export async function indexes(ctx: IDecoderContext): Promise<Map<string, IResource[]>> {
+export async function indexes(ctx: IPluginContext): Promise<Map<string, IResource[]>> {
 	const paths = new Map<string, IResource>();
 	for (const suffix of ["*.json", "*/index.json"]) {
 		for await (const file of ctx.files.glob("session-changes/*/sessions/" + suffix)) {
@@ -79,9 +79,11 @@ export function patch(hunks: unknown): string | undefined {
  * @param path 索引路径
  * @param session 外层会话 ID
  */
-export async function changes(trace: Required<IDecodedTraceBatch>, ctx: IDecoderContext, path: string, session: string): Promise<void> {
+export async function changes(trace: Required<ITraceBatch>, ctx: IPluginContext, path: string, session: string): Promise<void> {
 	if (path.endsWith("/manifest.json")) {
-		trace.diagnostics.push({ ...localized("message", "fileManifestReferencesAMissingIndex"), evidence: [{ path, pointer: "/manifest/sessions" }] });
+		// 打开时重新读取清单，证据只对本次读取的版本有效
+		await ctx.json(path);
+		trace.diagnostics.push({ ...localized("message", "fileManifestReferencesAMissingIndex"), evidence: [{ ...ctx.evidence(path), pointer: "/manifest/sessions" }] });
 		return;
 	}
 	const data = (await ctx.json(path))?.data;
@@ -91,7 +93,7 @@ export async function changes(trace: Required<IDecodedTraceBatch>, ctx: IDecoder
 	}
 
 	// 按原始调用 ID 收集实时展示，历史重放不能作为文件修改的发起方
-	const tools = new Map<string, IDecodedEntity[]>();
+	const tools = new Map<string, IEntity[]>();
 	for (const entity of trace.entities) {
 		const key = identifier(entity.attributes?.toolCallId);
 		if (entity.kind === "tool" && entity.phase === "live" && key) tools.set(key, [...tools.get(key) ?? [], entity]);
@@ -99,7 +101,7 @@ export async function changes(trace: Required<IDecodedTraceBatch>, ctx: IDecoder
 	for (const [index, raw] of data.files.entries()) {
 		const file: TFields = fields(raw);
 		if (typeof file.path !== "string" || !file.path) {
-			trace.diagnostics.push({ ...localized("message", "missingTrackingPath"), evidence: [{ path, pointer: "/data/files/" + index }] });
+			trace.diagnostics.push({ ...localized("message", "missingTrackingPath"), evidence: [{ ...ctx.evidence(path), pointer: "/data/files/" + index }] });
 			continue;
 		}
 		const id = path + "#" + index;
@@ -110,8 +112,8 @@ export async function changes(trace: Required<IDecodedTraceBatch>, ctx: IDecoder
 
 		// 旧版索引直接保存基线正文，只在文件证据中保留一次，避免复制到每个变更批次
 		const baselineText = !sharded && typeof file.baseline === "string" ? file.baseline : undefined;
-		const ref = { path, pointer: "/data/files/" + index, projected: true, ...protectLine(JSON.stringify({ ...attrs, baselineText })) };
-		const entity: IDecodedEntity = { id, type: "observation", kind: "file", title: attrs.path, sequence: trace.entities.length,
+		const ref = { ...ctx.evidence(path), pointer: "/data/files/" + index, projected: true, ...protectLine(JSON.stringify({ ...attrs, baselineText })) };
+		const entity: IEntity = { scope: { stream: session, segment: path, history: "current" }, id, type: "observation", kind: "file", label: { raw: attrs.path }, sequence: trace.entities.length,
 			attributes: attrs, evidence: [ref] };
 		trace.entities.push(entity);
 		trace.artifacts.push({ id, path: attrs.path });
@@ -132,11 +134,11 @@ export async function changes(trace: Required<IDecodedTraceBatch>, ctx: IDecoder
 				batches = shard.batches;
 			} catch {
 				ctx.signal.throwIfAborted();
-				trace.diagnostics.push({ entity: id, ...localized("message", "missingOrMismatchedFileChangeShard") });
+				trace.diagnostics.push({ evidence: [], entity: id, ...localized("message", "missingOrMismatchedFileChangeShard") });
 				continue;
 			}
 		}
-		if (batchCount !== (Array.isArray(batches) ? batches.length : 0)) trace.diagnostics.push({ entity: id, ...localized("message", "batchCountMismatch") });
+		if (batchCount !== (Array.isArray(batches) ? batches.length : 0)) trace.diagnostics.push({ evidence: [], entity: id, ...localized("message", "batchCountMismatch") });
 		if (!Array.isArray(batches)) continue;
 		for (const [batchIndex, batch] of batches.entries()) {
 			const child = id + "/" + batchIndex;
@@ -144,22 +146,24 @@ export async function changes(trace: Required<IDecodedTraceBatch>, ctx: IDecoder
 			// 补丁保留完整行号和非敏感内容，证据与版本使用相同文本
 			const original = patch(batch?.hunks);
 			const diff = original === undefined ? undefined : redactSecrets(original);
-			const evidence = [{ path: source, pointer: (sharded ? "/data" : ref.pointer) + "/batches/" + batchIndex,
+			const evidence = [{ ...ctx.evidence(source), pointer: (sharded ? "/data" : ref.pointer) + "/batches/" + batchIndex,
 				projected: true, raw: JSON.stringify({ toolCallId: tool, patch: diff }), masked: original !== diff }];
-			const item: IDecodedEntity = { id: child, type: "observation", kind: "file", title: attrs.path + " · " + (batchIndex + 1),
+			const item: IEntity = { scope: { stream: session, segment: path, history: "current" }, id: child, type: "observation", kind: "file", label: { raw: attrs.path + " · " + (batchIndex + 1) },
 				sequence: trace.entities.length, attributes: { ...attrs, toolCallId: tool }, evidence };
 			trace.entities.push(item);
-			trace.relations.push({ from: id, to: child, kind: "contains", confidence: "confirmed" });
-			trace.revisions.push({ id: child, entity: child, artifact: id, patch: diff, evidence });
+			trace.relations.push({ from: { type: "entity", id }, to: { type: "entity", id: child },
+				kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
+			trace.revisions.push({ kind: "change", id: child, entity: child, artifact: id, patch: diff, evidence });
 
 			// 监听到的变更不推定为智能体写入，多个匹配也不任取一个
 			if (!tool || origin !== "agent") continue;
 			const candidates = tools.get(tool) ?? [];
 			if (candidates.length === 1) {
 				item.keys = candidates[0]!.keys;
-				trace.relations.push({ from: candidates[0]!.id, to: child, kind: "writes", confidence: "confirmed" });
+				trace.relations.push({ from: { type: "entity", id: candidates[0]!.id }, to: { type: "entity", id: child },
+					kind: "plugin.ued.record.writes", confidence: "confirmed", basis: "source.record", evidence: [] });
 			} else if (candidates.length) {
-				trace.diagnostics.push({ entity: child, ...localized("message", "multipleLiveToolCandidatesForFile"), candidates: candidates.map(tool => tool.id) });
+				trace.diagnostics.push({ evidence: [], entity: child, ...localized("message", "multipleLiveToolCandidatesForFile"), candidates: candidates.map(tool => tool.id) });
 			}
 		}
 	}

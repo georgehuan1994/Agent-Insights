@@ -1,10 +1,10 @@
 import { localized } from "./translations.js";
 import { createHash } from "node:crypto";
-import type { IDecodedEntity, IDecodedTraceBatch } from "@agent-insights/sdk";
-import { taskKey } from "./activity.js";
+import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
+import { toolName, taskKey } from "./activity.js";
 
 // 只在本次回放中对照协作正文，临时摘要不写入追踪和检索索引
-const fingerprints = new WeakMap<IDecodedEntity, string>();
+const fingerprints = new WeakMap<IEntity, string>();
 const header = "The coordinator sent a message while you were working:\n";
 const footer = "\n\nAddress this before completing your current task.";
 
@@ -13,7 +13,7 @@ const footer = "\n\nAddress this before completing your current task.";
  * @param entity 发送工具、队列附件或直接交付的上下文
  * @param record 工具声明块、附件对象或内部消息原行
  */
-export function rememberPeer(entity: IDecodedEntity, record: any) {
+export function rememberPeer(entity: IEntity, record: any) {
 	let body: unknown;
 	if (entity.kind === "tool") body = record.input?.message;
 	else if (record.origin?.kind === "peer" && !record.origin.handback) body = record.origin.body;
@@ -35,7 +35,7 @@ export function rememberPeer(entity: IDecodedEntity, record: any) {
  * @param sender 已核验的发送执行流
  * @param target 已核验的接收执行流
  */
-function remember(index: Map<string, IDecodedEntity | null>, item: IDecodedEntity, sender: string, target: string) {
+function remember(index: Map<string, IEntity | null>, item: IEntity, sender: string, target: string) {
 	const digest = fingerprints.get(item);
 	if (!digest) return;
 	const key = JSON.stringify([sender, target, digest]);
@@ -46,10 +46,10 @@ function remember(index: Map<string, IDecodedEntity | null>, item: IDecodedEntit
  * 提取协作消息中明确记录的对端标识，不使用正文、昵称或上级角色别名
  * @param item 代理发送请求、队列交付或直接交付的同伴消息
  */
-function peerId(item: IDecodedEntity) {
+function peerId(item: IEntity) {
 	const attrs = item.attributes;
 	if (!attrs) return;
-	if (item.kind === "tool" && item.title === "SendMessage") {
+	if (item.kind === "tool" && toolName(item) === "SendMessage") {
 		// 同时存在的接收方字段必须一致，不能用其中一个覆盖冲突或无效的另一个
 		const input = attrs.input as Record<string, unknown> | undefined;
 		if (input?.type !== "message" || (input.recipient !== undefined && input.to !== undefined && input.recipient !== input.to)) return;
@@ -67,11 +67,11 @@ function peerId(item: IDecodedEntity) {
  * @param trace 同一主会话及子代理的活动和关系
  * @param parents 已核实的子代理标识到上级执行流标识的映射
  */
-export function linkPeers(trace: Required<IDecodedTraceBatch>, parents: Map<string, string>) {
+export function linkPeers(trace: Required<ITraceBatch>, parents: Map<string, string>) {
 	if (!parents.size) return;
 	const main = trace.entities.find(item => item.kind === "session")?.id;
-	const sent = new Map<string, IDecodedEntity | null>();
-	const received = new Map<string, IDecodedEntity | null>();
+	const sent = new Map<string, IEntity | null>();
+	const received = new Map<string, IEntity | null>();
 	for (const item of trace.entities) {
 		const actor = item.actor;
 		const peer = peerId(item);
@@ -80,7 +80,7 @@ export function linkPeers(trace: Required<IDecodedTraceBatch>, parents: Map<stri
 
 		// main 只是角色别名，仅允许主会话的直接子代理使用，必须另有唯一交付记录才能反查调用
 		if (main && owner === main && item.kind === "tool" && peer === "main") {
-			if (item.outcome === "success") remember(sent, item, actor, main);
+			if (item.status === "success") remember(sent, item, actor, main);
 			continue;
 		}
 		if (main && owner === main && item.attributes?.origin === "coordinator" && !item.attributes.humanTurn) {
@@ -93,16 +93,18 @@ export function linkPeers(trace: Required<IDecodedTraceBatch>, parents: Map<stri
 		const parent = parents.get(peer);
 		if (!parent) continue;
 		if (parent !== actor && owner !== peer && owner !== parent) continue;
-		trace.relations.push({ from: item.id, to: peer, kind: "references", confidence: "confirmed" });
+		trace.relations.push({ from: { type: "entity", id: item.id }, to: { type: "entity", id: peer },
+			kind: "plugin.claude.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 		if (item.kind !== "tool") remember(received, item, peer, actor);
-		else if (item.outcome === "success") remember(sent, item, actor, peer);
+		else if (item.status === "success") remember(sent, item, actor, peer);
 	}
 
 	// 异步日志按流读取，不能按读取顺序推断收发先后，遇到时间倒置或重复候选时不补配
 	for (const [key, delivery] of received) {
 		const call = sent.get(key);
 		if (!call || !delivery || call.start !== undefined && delivery.start !== undefined && call.start > delivery.start) continue;
-		trace.relations.push({ from: delivery.id, to: call.id, kind: "references", confidence: "confirmed" });
+		trace.relations.push({ from: { type: "entity", id: delivery.id }, to: { type: "entity", id: call.id },
+			kind: "plugin.claude.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 		delivery.attributes!.callEntity = call.id;
 		call.attributes!.deliveryEntity = delivery.id;
 		Object.assign(call.attributes!, localized("explanation", "senderRecipientAndDeliveredMessageMatch"));

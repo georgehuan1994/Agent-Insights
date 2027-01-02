@@ -5,7 +5,7 @@ import { basename, isAbsolute, join, matchesGlob, relative, resolve, sep } from 
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { createZstdDecompress } from "node:zlib";
-import { ContractError, type IDecoderContext, type IResource } from "@agent-insights/sdk";
+import { ContractError, type IEvidenceRef, type IPluginRoot, type ISourceLine, type IResource } from "@agent-insights/sdk";
 
 const maxSize = 256 * 1024 * 1024;
 const chunkSize = 128 * 1024;
@@ -332,6 +332,21 @@ async function* segments(file: string, version: string, signal: AbortSignal, bou
 	}
 }
 
+/** 单根的物理读取服务，资源版本在授权根中绑定 */
+interface IResourceReader extends Pick<IPluginRoot, "files" | "sqlite" | "json"> {
+	/** 本次读取的取消信号 */
+	signal: AbortSignal;
+
+	/**
+	 * 解析原始记录并标记文件中的物理位置
+	 * @param key 当前目录下的相对路径
+	 */
+	jsonl(key: string): AsyncIterable<Omit<ISourceLine, "ref"> & {
+		/** 解压后的物理行和起始字节位置 */
+		ref: Pick<IEvidenceRef, "path" | "line" | "offset" | "raw">;
+	}>;
+}
+
 /**
  * 创建只读插件服务，按需登记底层资源的读取版本
  * @param directory 配置的数据根目录
@@ -341,9 +356,8 @@ async function* segments(file: string, version: string, signal: AbortSignal, bou
  * @param observer 按数据根登记插件实际读取的文本及未写完的日志
  */
 export function context(directory: string, versions: TStamps = new Map(), signal = new AbortController().signal,
-	boundary?: ReadBoundary, observer?: IReadObserver): IDecoderContext {
+	boundary?: ReadBoundary, observer?: IReadObserver): IResourceReader {
 	const root = realpathSync(directory);
-	let sequence = 0;
 
 	/**
 	 * 标记首次访问的版本，缺失的可选文件也参与失效检查
@@ -610,12 +624,5 @@ export function context(directory: string, versions: TStamps = new Map(), signal
 				if (record) yield record;
 			}
 		},
-		session: { fromFile: file => ({
-			id: file.key, title: file.name, updatedAt: file.mtime, entries: [{ id: file.key, resource: file.key }],
-		}) },
-		events: { message: m => ({ entities: [{
-			type: "event", id: JSON.stringify([m.evidence.path, m.evidence.line, m.evidence.block, m.evidence.pointer]),
-			sequence: sequence++, title: m.role, kind: "message." + m.role, start: m.time, text: m.text, evidence: [m.evidence],
-		}] }) },
 	};
 }

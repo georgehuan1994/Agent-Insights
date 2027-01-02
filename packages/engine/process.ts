@@ -1,10 +1,11 @@
+import type { IEntryView, TContributionView, ISessionView, IViewData } from "./view.js";
 import childProcess from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IBuildMetrics, IBuildStatus, TBuildStage } from "./protocol.js";
-import { ContractError, type IDecodedEntryPoint, type IDecodedContributions, type IPlugin, type IDecodedSessionDescriptor, type IDecodedTraceBatch } from "@agent-insights/sdk";
+import { ContractError, type IPlugin } from "@agent-insights/sdk";
 import type { TStamps } from "./resources.js";
 
 /** 一份显式启用的插件配置 */
@@ -34,7 +35,7 @@ export interface IInstallation {
 /** 通过 IPC 传输的声明，排除可执行代码 */
 export interface IManifest extends Pick<IPlugin, "id" | "name" | "version" | "apiVersion" | "diagnostic" | "provides" | "consumes"> {
 	/** 附有目录消息的工作台展示声明 */
-	contributes?: IDecodedContributions;
+	contributes?: TContributionView;
 
 	/** 仅含数据的插件清单，完整保留字段、根与消息声明 */
 	declaration: Omit<IPlugin, "source" | "analyze">;
@@ -52,7 +53,7 @@ export interface IJob extends IInstallation {
 	spool?: string;
 
 	/** 需要还原的入口，省略时执行目录发现或独立分析 */
-	entry?: IDecodedEntryPoint;
+	entry?: IEntryView;
 
 	/** 索引发布路径，检查入口内容时省略以跳过分析和发布 */
 	file?: string;
@@ -76,13 +77,13 @@ export interface IReport {
 	metrics?: IBuildMetrics;
 
 	/** 独立分析器生成的附加数据 */
-	analysis?: Pick<IDecodedTraceBatch, "diagnostics" | "measurements">;
+	analysis?: Pick<IViewData, "diagnostics" | "measurements">;
 
 	/** 已校验的插件声明 */
 	meta: IManifest;
 
 	/** 私有目录 */
-	sessions: IDecodedSessionDescriptor[];
+	sessions: ISessionView[];
 
 	/** 是否缺少数据根目录 */
 	missing: boolean;

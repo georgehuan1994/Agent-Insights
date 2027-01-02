@@ -1,7 +1,7 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { localized, translations } from "./translations.js";
-import { semantics } from "./semantics.js";
-import { defineProduct, redactSecrets, type ISourceDecoder, type IDecodedEntryPoint, type IDecoderContext, type IDecodedSessionDescriptor, type IDecodedTraceBatch } from "@agent-insights/sdk";
+import { localized, messages } from "./translations.js";
+import { describeObservations } from "./semantics.js";
+import { definePlugin, redactSecrets, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
 import { observe } from "./observe.js";
 import { identifier } from "./payload.js";
@@ -73,7 +73,7 @@ function caption(value: unknown): string | undefined {
  * @param path 状态文件路径
  * @param details 是否为已打开的历史记录保留首轮提示
  */
-async function history(ctx: IDecoderContext, path: string, details = false): Promise<IHistory[]> {
+async function history(ctx: IPluginContext, path: string, details = false): Promise<IHistory[]> {
 	const entries = (await ctx.json(path))?.["acp.sessionHistory"]?.entries;
 	const rows: IHistory[] = [];
 	if (!Array.isArray(entries)) return rows;
@@ -93,7 +93,7 @@ async function history(ctx: IDecoderContext, path: string, details = false): Pro
  * 枚举窗口、宿主会话和文件追踪，每个原生键只由宿主会话对外提供
  * @param ctx 当前 UED 用户数据目录的资源服务
  */
-async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDescriptor> {
+async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
 	const hosts = new Map<string, IHost>();
 
 	/**
@@ -123,8 +123,8 @@ async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDe
 		const match = /^logs\/(\d{8}T\d{6})\/(window-\d+)\//.exec(file.key);
 		if (!match) continue;
 		const id = "window~" + match[1] + "~" + match[2];
-		yield { id, title: match[1] + " · " + match[2], updatedAt: file.mtime, diagnostic: "window", client: "UED",
-			entries: [{ id, resource: file.key }] };
+		yield { id, label: { raw: match[1] + " · " + match[2] }, updatedAt: file.mtime, diagnostic: "window", client: "UED",
+			entries: [{ id, root: "default", resource: file.key }] };
 		try {
 			for (const frame of catalogFrames(await ctx.files.text(file.key))) {
 				if (frame.type === "Gap" || !frame.session) continue;
@@ -146,17 +146,19 @@ async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDe
 		const first = history.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0];
 		const keys = Array.from(record.native, value => ({ namespace: backend + ".session", scope: "", value }));
 		const data = { session, logs: [...logs].sort(), states: [...new Set(history.map(row => row.path))],
-			files: files.get(session)?.map(file => file.key) };
-		yield { id, title: first?.title?.slice(0, 100) ?? session, workspace: first?.workspace, updatedAt: first?.updatedAt ?? record.last,
+			...(files.has(session) && { files: files.get(session)!.map(file => file.key) }) };
+		yield { id, label: { raw: first?.title?.slice(0, 100) ?? session },
+			...(first?.workspace !== undefined && { workspace: first.workspace }),
+			...((first?.updatedAt ?? record.last) !== undefined && { updatedAt: first?.updatedAt ?? record.last }),
 			client: "UED · " + (backend === "claude" ? "Claude Code" : "Codex"), diagnostic: "session", keys,
-			origin: record.created ? "UED" : undefined, originKeys: record.created ? keys.filter(key => key.value === session) : undefined,
-			entries: [{ id, data }] };
+			...(record.created && { origin: "UED", originKeys: keys.filter(key => key.value === session) }),
+			entries: [{ id, root: "default", data }] };
 	}
 	for (const [session, items] of files) {
 		const id = "changes~" + session;
-		yield { id, title: "文件追踪 · " + session, diagnostic: "files", client: "UED", updatedAt: Math.max(...items.map(file => file.mtime)),
-			titleMessage: { key: "trackedSession", args: { session } },
-			entries: [{ id, data: { session, files: items.map(file => file.key) } }] };
+		yield { id, diagnostic: "files", client: "UED", updatedAt: Math.max(...items.map(file => file.mtime)),
+			label: { message: { key: "trackedSession", args: { session } } },
+			entries: [{ id, root: "default", data: { session, files: items.map(file => file.key) } }] };
 	}
 }
 
@@ -165,28 +167,29 @@ async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDe
  * @param ctx 插件资源服务
  * @param entry 经过发现的入口
  */
-async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGenerator<IDecodedTraceBatch> {
-	const trace: Required<IDecodedTraceBatch> = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
+	const trace: Required<ITraceBatch> = { actors: [], entities: [], references: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	const data = entry.data;
 	for (const path of Array.isArray(data?.states) ? data.states : []) {
 		try {
 			for (const row of await history(ctx, path, true)) {
 				if (row.backend + "~" + row.session !== entry.id) continue;
-				trace.entities.push({ id: path + "#" + row.index, type: "observation", kind: "ued.history", title: row.title ?? row.session,
-					sequence: trace.entities.length, attributes: { ...row }, evidence: [{ path, pointer: "/acp.sessionHistory/entries/" + row.index,
+				trace.entities.push({ scope: { stream: entry.id, segment: entry.id, history: "current" }, id: path + "#" + row.index, type: "observation", kind: "ued.history", label: { raw: row.title ?? row.session },
+					sequence: trace.entities.length, attributes: { ...row }, evidence: [{ ...ctx.evidence(path), pointer: "/acp.sessionHistory/entries/" + row.index,
 						projected: true, raw: JSON.stringify(row) }] });
 			}
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ ...localized("message", "unableToReadSessionHistory"), evidence: [{ path }] });
+			trace.diagnostics.push({ ...localized("message", "unableToReadSessionHistory"), evidence: [ctx.evidence(path)] });
 		}
 	}
 	for (const path of entry.resource ? [entry.resource] : Array.isArray(data?.logs) ? data.logs : []) {
 		try {
-			observe(trace, path, await ctx.files.text(path), entry.resource ? undefined : entry.id, ctx.image);
+			const text = await ctx.files.text(path);
+			observe(trace, ctx.evidence(path), text, entry.resource ? undefined : entry.id, ctx.image);
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ ...localized("message", "unableToReadWindowLog"), evidence: [{ path }] });
+			trace.diagnostics.push({ ...localized("message", "unableToReadWindowLog"), evidence: [ctx.evidence(path)] });
 		}
 	}
 	for (const path of Array.isArray(data?.files) ? data.files : []) {
@@ -194,25 +197,27 @@ async function* open(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGene
 			await changes(trace, ctx, path, String(data?.session));
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ ...localized("message", "unableToVerifyChangeIndex"), evidence: [{ path }] });
+			trace.diagnostics.push({ ...localized("message", "unableToVerifyChangeIndex"), evidence: [ctx.evidence(path)] });
 		}
 	}
-	yield trace;
+
+	// 同一工具的后续帧可能补齐观察结果，读完全部窗口再确定事实
+	describeObservations(trace, entry);
+	yield JSON.parse(JSON.stringify(trace));
 }
 
-export const decoder = {
+export default definePlugin({
+	apiVersion: 2, roots: [],
 	id: "ued", name: "UED", version: pluginPackage.version, diagnostic: true, source: { discover, open },
 	consumes: ["claude.session", "claude.tool", "claude.message", "codex.session", "codex.tool", "codex.message", "codex.item"],
-	translations,
+	messages,
 	contributes: {
 		fields: (["method", "channel", "session", "inner", "toolCallId", "messageId", "origin"] as const)
-			.map(id => ({ id, ...localized("title", id), type: "string", searchable: true })),
-		metrics: [{ id: "context.tokens", ...localized("title", "hostContext"), mode: "gauge", unit: "token", aggregation: "last" }],
-		tracks: [{ id: "permission", ...localized("title", "permission"), kind: "permission", type: "event" },
-			{ id: "usage", ...localized("title", "context"), type: "counter", metric: "context.tokens" }],
-		columns: [{ id: "method", ...localized("title", "acpMethod"), field: "method" }],
-		inspectors: [{ id: "acp", ...localized("title", "hostRelations"), type: "properties", fields: ["channel", "session", "inner", "toolCallId", "messageId", "origin"] }],
+			.map(id => ({ id, label: { key: id }, type: "string", searchable: true })),
+		metrics: [{ id: "context.tokens", label: { key: "hostContext" }, mode: "gauge", unit: "token", aggregation: "last" }],
+		tracks: [{ id: "permission", label: { key: "permission" }, kind: "permission", type: "event" },
+			{ id: "usage", label: { key: "context" }, type: "counter", metric: "context.tokens" }],
+		columns: [{ id: "method", label: { key: "acpMethod" }, field: "method" }],
+		inspectors: [{ id: "acp", label: { key: "hostRelations" }, type: "properties", fields: ["channel", "session", "inner", "toolCallId", "messageId", "origin"] }],
 	},
-} satisfies ISourceDecoder;
-
-export default defineProduct(decoder, semantics);
+});

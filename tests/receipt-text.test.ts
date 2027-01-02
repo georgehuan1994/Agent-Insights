@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { emptyTrace } from "@agent-insights/testing";
+import { emptyTrace } from "../packages/engine/view.js";
 import { selectPlugin } from "../apps/workbench/messages.ts";
 import { receiptText } from "../apps/workbench/receipt-text.ts";
 import { IndexStore, publish } from "../packages/engine/index-store.ts";

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { BuildBudget } from "../packages/engine/budget.js";
-import { emptyTrace } from "../packages/engine/contract.js";
+import { emptyTrace } from "../packages/engine/view.js";
 import { IndexStore, publish } from "../packages/engine/index-store.js";
 import { publishSnapshot } from "../packages/engine/snapshot.js";
 import { TraceStage } from "../packages/engine/staging.js";

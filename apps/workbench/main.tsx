@@ -1,3 +1,4 @@
+import type { TContributionView } from "../../packages/engine/view.js";
 import { initializeLanguage, languageQuery, refreshWebLanguages, tr, useLanguageVersion, type ILanguagePack } from "./i18n.ts";
 import { localizedContributions, pluginText, quantity, sessionTitle, w } from "./messages.ts";
 import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
@@ -18,7 +19,6 @@ import { Browser } from "./events.tsx";
 import { Commands, Library, Plugins, useDirectory } from "./library.tsx";
 import { ManagementDialog } from "./management.tsx";
 import { SettingsMenu, Workspace } from "./workspace.tsx";
-import type { IDecodedContributions } from "@agent-insights/sdk";
 
 const standard = { left: 0, right: 0, height: 0, inspect: true, light: false, collapsed: false };
 /** 按像素保存手动调整的尺寸，宽度或高度为零时使用对应面板的默认比例 */
@@ -126,7 +126,7 @@ function Analysis({ data, layout, patch, expanded, setExpanded, extensions, shor
 	setExpanded: (value: boolean) => void;
 
 	/** 插件提供的列和轨道 */
-	extensions?: IDecodedContributions;
+	extensions?: TContributionView;
 
 	/** 转交独立时间轴中触发的全局快捷键 */
 	shortcut: (key: string) => void;

@@ -1,5 +1,5 @@
-import type { IDecodedEntity } from "@agent-insights/sdk";
-import type { TTrace } from "./conversation.js";
+import type { IEntity } from "@agent-insights/sdk";
+import type { TTrace } from "./facts.js";
 import { mismatch, protectedReason, toolName } from "./local-tools.js";
 import { list, type Replay } from "./replay.js";
 import { visible } from "./sdk-display.js";
@@ -8,16 +8,16 @@ import { extendExplanation, indexed, localized, phrase } from "./translations.js
 /** 一个已提交请求中可核对的模型工具提议、响应卡片与末尾确认提示 */
 export interface IRequestTools {
 	/** 请求对应的轮次活动 */
-	turn: IDecodedEntity;
+	turn: IEntity;
 
 	/** 以不含工作台后缀的调用标识分组的模型提议，如 `read` */
-	issued: Map<string, IDecodedEntity[]>;
+	issued: Map<string, IEntity[]>;
 
 	/** 以原始工具调用标识分组的卡片 */
-	cards: Map<string, IDecodedEntity[]>;
+	cards: Map<string, IEntity[]>;
 
 	/** 响应末尾的轮次上限确认，其他提示省略 */
-	prompt?: IDecodedEntity;
+	prompt?: IEntity;
 }
 
 /**
@@ -37,7 +37,7 @@ function usable(value: unknown): value is string {
  * @param next 后一请求的轮次
  * @returns 可在下一请求查找卡片的末轮提议完整标识，证据不足时返回空集合
  */
-function continuation(trace: TTrace, log: Replay, row: number, prompt: IDecodedEntity, next: IDecodedEntity): Set<string> {
+function continuation(trace: TTrace, log: Replay, row: number, prompt: IEntity, next: IEntity): Set<string> {
 	const current = log.state?.requests[row];
 	const following = log.state?.requests[row + 1];
 	const metadata = current.result?.metadata;
@@ -56,9 +56,10 @@ function continuation(trace: TTrace, log: Replay, row: number, prompt: IDecodedE
 	const number = position + 1;
 	prompt.attributes!.matchedButton = number;
 	prompt.attributes!.preview += " · " + indexed("matchedOption", { index: number });
-	(prompt.previewMessages ??= []).push(phrase("matchedOption", { index: number }));
+	(prompt.annotations ??= []).push({ message: phrase("matchedOption", { index: number }) });
 	prompt.evidence.push(...log.evidence(["requests", row + 1, "confirmation"], choice).map(ref => ({ ...ref, ...localized("label", "confirmationInSubsequentRequest") })));
-	trace.relations.push({ from: next.id, to: prompt.id, kind: "references", confidence: "inferred" });
+	trace.relations.push({ from: { type: "entity", id: next.id }, to: { type: "entity", id: prompt.id },
+		kind: "plugin.copilot.record.references", confidence: "inferred", basis: "source.record", evidence: [] });
 
 	// 只有上一请求的末轮提议可能延续到确认后的请求，不能扫描整个会话寻找同名调用
 	for (const call of list(list(metadata.toolCallRounds).at(-1)?.toolCalls)) {
@@ -96,7 +97,8 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 			const proposed = proposal.attributes!;
 			const problem = target && mismatch(target.attributes!, proposed);
 			if (target && !problem) {
-				trace.relations.push({ from: target.id, to: proposal.id, kind: "observes", confidence: "inferred" });
+				trace.relations.push({ from: { type: "entity", id: target.id }, to: { type: "entity", id: proposal.id },
+					kind: "plugin.copilot.record.observes", confidence: "inferred", basis: "source.record", evidence: [] });
 				const attrs = target.attributes!;
 				if (cross) {
 					extendExplanation(attrs, "proposalInPreviousRequest");
@@ -105,14 +107,14 @@ export function pairTools(trace: TTrace, log: Replay, row: number, current: IReq
 			} else {
 				// 空卡片可说明未能核对的原因，拒绝配对时不复制提议的参数、结果和计时
 				if (target && problem === protectedReason && !target.attributes!.preview) {
-					target.previewMessages = [phrase("redactedArgumentsPreventVerification")];
+					target.annotations = [{ message: phrase("redactedArgumentsPreventVerification") }];
 				}
 
 				// 错误文字不提供工具执行的起止和结果枚举，仍把提议与卡片分开
 				const errorText = typeof proposed.output === "string" && /^\s*(?:error\b|failed\b|错误|失败)/i.test(proposed.output);
 				const key = problem ?? (candidates.length ? "ambiguousCardOrConflictingRecord"
 					: errorText ? "modelReportedAnErrorNoMatching" : "noMatchingToolCard");
-				trace.diagnostics.push({ entity: proposal.id, ...localized("message", key),
+				trace.diagnostics.push({ evidence: [], entity: proposal.id, ...localized("message", key),
 					candidates: candidates.map(item => item.id) });
 			}
 		}

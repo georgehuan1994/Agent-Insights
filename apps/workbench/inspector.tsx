@@ -1,3 +1,4 @@
+import type { TContributionView, IActivityView, IEvidenceView, TInspectorView as Component, IMeasurementView } from "../../packages/engine/view.js";
 import { getLocale, languageQuery, number, tr, useLanguageVersion } from "./i18n.ts";
 import { embedded, pagesMode } from "./host.ts";
 import { pluginField, pluginText, w, type TKey } from "./messages.ts";
@@ -17,7 +18,6 @@ import { receiptText } from "./receipt-text.ts";
 import { SessionImages } from "./session-images.tsx";
 import { within } from "../../packages/engine/reading-plan.ts";
 import { redactionMarker } from "../../packages/engine/redact.ts";
-import type { IDecodedContributions, IDecodedEntity, IDecodedEvidenceRef, IInspector as Component, IDecodedMeasurement } from "@agent-insights/sdk";
 import type { IDetail, IRelated, ISnapshot } from "../../packages/engine/protocol.ts";
 import { CopyButton, duration, elapsed, format, group, IconButton, Markdown, outcomes, Status, Tabs, time, Summary } from "./display.tsx";
 import { api, inspectors, link, matchingEndpoints, move, restored, select, update, useApp, open, type IBaseline, type ILoaded } from "./model.ts";
@@ -171,7 +171,7 @@ export function diff(a: string, b: string) {
  * 把离散证据组合为可检索的精确位置
  * @param ref 证据中的资源与块定位
  */
-function address(ref: IDecodedEvidenceRef) {
+function address(ref: IEvidenceView) {
 	return ref.path + (ref.line === undefined ? "" : ":" + ref.line) + (ref.block === undefined ? "" : "[" + ref.block + "]") +
 		(ref.offset === undefined ? "" : " @" + ref.offset) + (ref.pointer ? " " + ref.pointer : "") +
 		(ref.logicalPointer ? " → " + ref.logicalPointer : "");
@@ -183,10 +183,10 @@ function address(ref: IDecodedEvidenceRef) {
  */
 export function Evidence({ refData, records, record = 0, openSource }: {
 	/** 采集记录 */
-	refData: IDecodedEvidenceRef;
+	refData: IEvidenceView;
 
 	/** 检查器中的全部证据，独立嵌入的证据省略 */
-	records?: IDecodedEvidenceRef[];
+	records?: IEvidenceView[];
 
 	/** 当前证据下标，从 0 开始 */
 	record?: number;
@@ -231,7 +231,7 @@ export function Evidence({ refData, records, record = 0, openSource }: {
  * @param entity 参与比较的对象
  * @param metrics 此对象的全部指标
  */
-function comparable(entity: IDecodedEntity, metrics: IDecodedMeasurement[]) {
+function comparable(entity: IActivityView, metrics: IMeasurementView[]) {
 	const values = new Map<string, unknown>(Object.entries({
 		name: activityTitle(entity), type: entity.kind, actor: entity.actor, duration: duration(elapsed(entity)),
 		result: entity.outcome ? w(outcomes[entity.outcome]) : "—"
@@ -293,10 +293,10 @@ function Compare({ base, entity, metrics }: {
 	base: IBaseline;
 
 	/** 当前对象 */
-	entity: IDecodedEntity;
+	entity: IActivityView;
 
 	/** 当前对象的计量 */
-	metrics: IDecodedMeasurement[];
+	metrics: IMeasurementView[];
 }) {
 	const a = base.detail.entity, b = entity;
 	const start = elapsed(a), end = elapsed(b);
@@ -325,7 +325,7 @@ interface IInspector {
 	data: ILoaded;
 
 	/** 插件声明 */
-	extensions?: IDecodedContributions;
+	extensions?: TContributionView;
 }
 
 /**
@@ -337,7 +337,7 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	detail: IDetail;
 
 	/** 当前对象对应的计量读数 */
-	metrics: IDecodedMeasurement[];
+	metrics: IMeasurementView[];
 }) {
 	const { entity, request: toolRequest } = detail;
 	const extra = entity.attributes ?? {};

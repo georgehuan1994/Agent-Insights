@@ -1,7 +1,6 @@
-import type { IDecodedEntity, IEntity } from "@agent-insights/sdk";
+import type { IEntity } from "@agent-insights/sdk";
 import { action } from "./actions.js";
-import type { TTrace } from "./conversation.js";
-import { attach, connect, identity, instant, result, type TBatch } from "./facts.js";
+import { attach, connect, identity, instant, result, type TTrace } from "./facts.js";
 import { toolName } from "./local-tools.js";
 import { list, record } from "./replay.js";
 
@@ -25,7 +24,7 @@ interface ICall {
  * @param call 原生工具及其参数
  * @param execution 执行事实的本地键
  */
-function confirmRead(batch: TBatch, artifacts: Set<string>, row: IEntity, call: ReturnType<typeof action>, execution: string) {
+function confirmRead(batch: TTrace, artifacts: Set<string>, row: IEntity, call: ReturnType<typeof action>, execution: string) {
 	if (toolName(call.nativeName) !== "readfile" || call.targets?.length !== 1 || !row.text) return;
 	const target = call.targets[0]!;
 	if (target.kind !== "file" || target.basis !== "argument") return;
@@ -45,20 +44,19 @@ function confirmRead(batch: TBatch, artifacts: Set<string>, row: IEntity, call: 
  * 从 SDK 执行生命周期提取调用、执行和独立完成回执，拒绝、取消和孤立结果不补造起点
  * @param batch 待发布的事实
  * @param artifacts 入口内已有的文件标识
- * @param item 起止配对后的原生工具记录
  * @param row 与该记录同序的标准化实体
  * @param group 同一原生调用键下的关联候选
  */
-function executionFacts(batch: TBatch, artifacts: Set<string>, item: IDecodedEntity, row: IEntity, group?: ICall) {
-	const attrs = item.attributes!;
+function executionFacts(batch: TTrace, artifacts: Set<string>, row: IEntity, group?: ICall) {
+	const attrs = row.attributes!;
 	const started = attrs.sourceType === "tool.execution_start";
 	const completed = !started || attrs.endSourceType === "tool.execution_complete";
-	const at = instant(item.start);
-	const end = started ? instant(item.end) : at;
+	const at = instant(row.start);
+	const end = started ? instant(row.end) : at;
 	const key = identity(row, "copilot.sdk.event", attrs.eventId);
 	const evidence = row.evidence.map((_, i) => i);
 	const call = action(attrs);
-	const status = result(item, item.text);
+	const status = result(row, row.text);
 	let invocation: string | undefined;
 	let execution: string | undefined;
 	if (started) {
@@ -84,15 +82,14 @@ function executionFacts(batch: TBatch, artifacts: Set<string>, item: IDecodedEnt
 /**
  * 关联权限回执和被阻止的工具提交。没有工具标识的权限提示不计入工具请求
  * @param batch 当前事实批次
- * @param item 权限请求或独立的权限决定
  * @param row 保留原始请求和决定证据的实体
  * @param group 可供关联的完整工具调用键分组
  */
-function permissionFacts(batch: TBatch, item: IDecodedEntity, row: IEntity, group?: ICall) {
-	const attrs = item.attributes!;
+function permissionFacts(batch: TTrace, row: IEntity, group?: ICall) {
+	const attrs = row.attributes!;
 	const requested = attrs.sourceType === "permission.requested";
 	if (requested && attrs.endSourceType !== "permission.completed") return;
-	const stopped = item.outcome === "denied" || item.outcome === "cancelled";
+	const stopped = row.status === "denied" || row.status === "cancelled";
 	let blocked: string | undefined;
 
 	// 只有协议明确给出调用键并已阻止提交时，才以权限请求作为该工具的请求证据
@@ -101,15 +98,15 @@ function permissionFacts(batch: TBatch, item: IDecodedEntity, row: IEntity, grou
 		const path = permission.path ?? permission.fileName;
 		const kind = permission.kind === "write" ? "file.write" : permission.kind === "read" ? "file.read"
 			: permission.kind === "shell" ? "command.run" : "tool.call";
-		blocked = attach(row, { role: "invocation", mode: "submit", evidence: [0, 1], at: instant(item.start),
+		blocked = attach(row, { role: "invocation", mode: "submit", evidence: [0, 1], at: instant(row.start),
 			identity: identity(row, "copilot.sdk.event", attrs.eventId), response: { channel: "control", coverage: "observable" },
-			decision: item.outcome === "denied" ? "denied" : "cancelled",
+			decision: row.status === "denied" ? "denied" : "cancelled",
 			action: { kind, targets: path && !path.includes("〔内容已遮盖〕") ? [{ kind: "file", value: path, basis: "argument" }] : undefined,
 				purposes: typeof attrs.commandSummary === "string" ? [{ source: "host", role: "display", text: attrs.commandSummary }] : undefined } });
 		group.invocations.push(blocked);
 	}
 	const receipt = attach(row, { role: "receipt", channel: "control", stage: "completed", finalForRequest: stopped,
-		evidence: [requested ? 1 : 0], at: instant(requested ? item.end : item.start), result: result(item),
+		evidence: [requested ? 1 : 0], at: instant(requested ? row.end : row.start), result: result(row),
 		identity: identity(row, "copilot.sdk.event", attrs.endEventId ?? attrs.eventId) });
 
 	// 权限请求本身已按 requestId 成对核实，后续重用工具键不能撤销这份拒绝决定
@@ -119,10 +116,9 @@ function permissionFacts(batch: TBatch, item: IDecodedEntity, row: IEntity, grou
 
 /**
  * 按执行流处理 CLI 和 SDK，包括模型提议、工具生命周期、权限和派发
- * @param source 分别依据工具、权限和派发标识解析的产品记录
  * @param batch 保留作用域和原始证据的事实批次
  */
-export function sdkFacts(source: TTrace, batch: TBatch) {
+export function sdkFacts(batch: TTrace) {
 	const calls = new Map<string, ICall>();
 	const artifacts = new Set(batch.artifacts.map(artifact => artifact.id));
 
@@ -140,28 +136,27 @@ export function sdkFacts(source: TTrace, batch: TBatch) {
 		return bucket;
 	}
 
-	for (const [i, row] of batch.entities.entries()) {
-		const item = source.entities[i]!;
-		const attrs = item.attributes!;
+	for (const row of batch.entities) {
+		const attrs = row.attributes!;
 		const type = attrs.sourceType;
 		if (type === "assistant.message") {
 			for (const raw of list(attrs.toolRequests)) {
 				const tool = record(raw);
-				const proposal = attach(row, { role: "proposal", modelResponse: "unavailable", evidence: [0], at: instant(item.start),
+				const proposal = attach(row, { role: "proposal", modelResponse: "unavailable", evidence: [0], at: instant(row.start),
 					identity: identity(row, "copilot.sdk.call", tool.toolCallId),
 					action: action({ toolName: tool.name, arguments: tool.arguments }) });
 				group(row, tool.toolCallId)?.proposals.push(proposal);
 			}
 		} else if (type === "tool.execution_start" || type === "tool.execution_complete") {
-			executionFacts(batch, artifacts, item, row, group(row, attrs.toolCallId));
+			executionFacts(batch, artifacts, row, group(row, attrs.toolCallId));
 		} else if (type === "permission.requested" || type === "permission.completed") {
-			permissionFacts(batch, item, row, group(row, attrs.toolCallId));
+			permissionFacts(batch, row, group(row, attrs.toolCallId));
 		} else if (type === "subagent.started") {
 			// 派发任务与普通工具执行的单位不同，不因子代理结束再制造一份工具回执
 			attach(row, { role: "execution", unit: "task", lifecycle: attrs.endSourceType ? "ended" : "started",
-				start: instant(item.start), end: instant(item.end), action: { kind: "agent.delegate" },
+				start: instant(row.start), end: instant(row.end), action: { kind: "agent.delegate" },
 				identity: identity(row, "copilot.sdk.event", attrs.eventId), evidence: row.evidence.map((_, index) => index),
-				result: attrs.endSourceType ? result(item, item.text) : undefined });
+				result: attrs.endSourceType ? result(row, row.text) : undefined });
 			if (row.actor && row.actor !== "copilot") batch.relations.push({ kind: "delegates", confidence: "confirmed",
 				basis: "subagent.started", from: { type: "entity", id: row.id }, to: { type: "actor", id: row.actor } });
 		}

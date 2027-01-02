@@ -1,7 +1,5 @@
 export { definePlugin } from "./plugin.js";
-export { pluginTranslations, pluginLabels } from "./localization.js";
-export { localizePreview } from "./decoder/trace.js";
-export { defineProduct } from "./product.js";
+export { pluginTranslations, pluginLabels, localizePreview } from "./localization.js";
 export { ContractError } from "./validation/contract.js";
 export { validateSerializable } from "./validation/serializable.js";
 export { validateMessages, validateMessageRef } from "./validation/messages.js";
@@ -9,7 +7,7 @@ export { validatePlugin } from "./validation/plugin.js";
 export { analyzeCommand } from "./commands.js";
 export { redactSecrets, redactValues } from "./redaction.js";
 
-// 标准插件从统一入口获取所需类型，解码器声明单独列在下方
+// 来源插件与分析插件共用标准活动和事实类型
 export type { IRootDeclaration, ISourceProvider, IPlugin } from "./plugin.js";
 export type {
 	ISourceLine, ISessionHelpers, IMessage, IEventHelpers, IFiles, IPluginRoot, IPluginContext,
@@ -40,17 +38,3 @@ export type {
 	IReadonlySnapshot,
 } from "./analysis.js";
 export type { ICommandAnalysis, IStaticStep } from "./commands.js";
-
-// 产品插件在映射为标准批次之前使用的解码契约
-export type {
-	ISourceDecoder, IDecoderSource, IDecodedEntryPoint, IDecodedSessionDescriptor, IDecodedContributions,
-} from "./decoder/source.js";
-export type {
-	IDecoderContext, IDecoderFiles, IDecodedSourceLine, IDecoderSessionHelpers, IDecoderEventHelpers,
-	IDecodedMessage,
-} from "./decoder/context.js";
-export type {
-	IDecodedTraceBatch, IDecodedEntity, IDecodedEvidenceRef, IRelation, IDecodedRevision, IDecodedMeasurement,
-	IDecodedDiagnostic,
-} from "./decoder/trace.js";
-export type { TSemanticMapper } from "./decoder/product.js";

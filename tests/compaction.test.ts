@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { readPlugin } from "@agent-insights/testing";
 import { compactLines } from "../apps/workbench/chat-lines.js";
 import { compactionReadings } from "../apps/workbench/compaction-readings.js";
-import { emptyTrace } from "../packages/engine/contract.js";
+import { emptyTrace } from "../packages/engine/view.js";
 import { IndexStore, publish } from "../packages/engine/index-store.js";
 import { publishSnapshot } from "../packages/engine/snapshot.js";
 import claude from "../plugins/claude-code/index.js";

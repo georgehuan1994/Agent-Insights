@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { redactSecrets, type IDecodedEntity, type IDecodedTraceBatch } from "@agent-insights/sdk";
+import { redactSecrets, type IEntity, type ITraceBatch } from "@agent-insights/sdk";
 import { string } from "./catalog.js";
 import { messageParts } from "./context.js";
 import { visibleSource } from "./images.js";
@@ -10,7 +10,7 @@ const redactionMarker = "〔内容已遮盖〕";
 /** 当前物理历史内的一组压缩记录，通知按原生条目标识归组 */
 interface IGroup {
 	/** 当前执行流内的检查点、开始和完成记录 */
-	rows: IDecodedEntity[];
+	rows: IEntity[];
 
 	/** 能核实的轮次标识，缺少时仅使用明确的原生键关联 */
 	turn?: string;
@@ -49,7 +49,7 @@ export interface IRetained {
  * @param payload 原生 compacted 载荷
  * @returns 需要进一步核对原活动的候选，缺省表示没有保留清单
  */
-export function checkpoint(entity: IDecodedEntity, payload: any): IRetained[] | undefined {
+export function checkpoint(entity: IEntity, payload: any): IRetained[] | undefined {
 	const attrs = entity.attributes!;
 	const history = payload.replacement_history;
 	const raw = string(payload.message);
@@ -93,9 +93,9 @@ export function checkpoint(entity: IDecodedEntity, payload: any): IRetained[] | 
  * @param retained 检查点对应的保留项，按替代历史原序排列
  * @param originals 原活动遮盖前的临时指纹
  */
-function linkMessages(trace: Required<IDecodedTraceBatch>, retained: Map<IDecodedEntity, IRetained[]>, originals: WeakMap<IDecodedEntity, string>) {
+function linkMessages(trace: Required<ITraceBatch>, retained: Map<IEntity, IRetained[]>, originals: WeakMap<IEntity, string>) {
 	if (!retained.size) return;
-	const messages = new Map<string, IDecodedEntity | null>();
+	const messages = new Map<string, IEntity | null>();
 	for (const row of trace.entities) {
 		const items = retained.get(row);
 		if (!items) {
@@ -118,7 +118,8 @@ function linkMessages(trace: Required<IDecodedTraceBatch>, retained: Map<IDecode
 				if (linked.has(target.id) || originals.get(target) !== item.fingerprint) continue;
 				if (target.text !== item.text && !(item.partial && !item.masked && target.text?.includes(item.text))) continue;
 				linked.add(target.id);
-				trace.relations.push({ from: row.id, to: target.id, kind: "retains", confidence: "confirmed" });
+				trace.relations.push({ from: { type: "entity", id: row.id }, to: { type: "entity", id: target.id },
+					kind: "plugin.codex.record.retains", confidence: "confirmed", basis: "source.record", evidence: [] });
 			}
 			confirmed.push({ role: item.role, entity: target?.id, partial: item.partial, masked: item.masked,
 				text: !target || item.partial || item.masked ? item.text : undefined });
@@ -133,7 +134,7 @@ function linkMessages(trace: Required<IDecodedTraceBatch>, retained: Map<IDecode
  * @param trace 当前执行流的完整活动及关系
  * @param group 已通过原生键或明确检查点序列核实的同一次压缩
  */
-function merge(trace: Required<IDecodedTraceBatch>, group: IGroup) {
+function merge(trace: Required<ITraceBatch>, group: IGroup) {
 	const rows = group.rows;
 	const checkpoint = rows.find(row => row.attributes?.compactionStage === "checkpoint");
 	const begun = rows.find(row => row.attributes?.compactionStage === "started");
@@ -159,7 +160,7 @@ function merge(trace: Required<IDecodedTraceBatch>, group: IGroup) {
 	}
 	owner.duration ??= done?.duration;
 	if (owner.start === undefined && owner.duration !== undefined && checkpoint) fields.compactionStage = "duration";
-	if (done?.outcome) owner.outcome = done.outcome;
+	if (done?.status) owner.status = done.status;
 	fields.trigger ??= begun?.attributes?.trigger ?? done?.attributes?.trigger;
 	fields.itemId ??= begun?.attributes?.itemId ?? done?.attributes?.itemId;
 	if (rows.length > 1) Object.assign(owner, localized("title", "contextCompaction"));
@@ -168,10 +169,11 @@ function merge(trace: Required<IDecodedTraceBatch>, group: IGroup) {
 	for (const row of rows) {
 		if (row === owner) continue;
 		row.kind = "codex.compactionNotice";
-		row.outcome = undefined;
+		row.status = undefined;
 		row.attributes!.compactionEntity = owner.id;
 		owner.evidence.push(...row.evidence);
-		trace.relations.push({ from: owner.id, to: row.id, kind: "references", confidence: "confirmed" });
+		trace.relations.push({ from: { type: "entity", id: owner.id }, to: { type: "entity", id: row.id },
+			kind: "plugin.codex.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 	}
 }
 
@@ -180,7 +182,7 @@ function merge(trace: Required<IDecodedTraceBatch>, group: IGroup) {
  * @param group 按原生标识找到的候选组
  * @param row 当前通知或检查点
  */
-function compatible(group: IGroup, row: IDecodedEntity) {
+function compatible(group: IGroup, row: IEntity) {
 	const attrs = row.attributes!;
 	return group.rows.every(entry => {
 		const prior = entry.attributes!;
@@ -196,13 +198,13 @@ function compatible(group: IGroup, row: IDecodedEntity) {
  * @param originals 原活动遮盖前的临时指纹，核实后随本次解析释放
  * @param excludedEstimates 已确认或无法排除是压缩调用的模型活动
  */
-export function resolveCompactions(trace: Required<IDecodedTraceBatch>, retained: Map<IDecodedEntity, IRetained[]>, originals: WeakMap<IDecodedEntity, string>,
-	excludedEstimates: Set<IDecodedEntity>) {
+export function resolveCompactions(trace: Required<ITraceBatch>, retained: Map<IEntity, IRetained[]>, originals: WeakMap<IEntity, string>,
+	excludedEstimates: Set<IEntity>) {
 	linkMessages(trace, retained, originals);
 	const groups = new Set<IGroup>();
 	const byItem = new Map<string, IGroup>();
 	const byResponse = new Map<string, IGroup>();
-	const latest = new Map<string, IDecodedEntity>();
+	const latest = new Map<string, IEntity>();
 	const pending = new Map<string, IGroup>();
 	const open = new Map<string, Set<IGroup>>();
 	for (const row of trace.entities) {
@@ -244,7 +246,7 @@ export function resolveCompactions(trace: Required<IDecodedTraceBatch>, retained
 		let group = itemGroup && compatible(itemGroup, row) ? itemGroup :
 			responseGroup && compatible(responseGroup, row) ? responseGroup : undefined;
 		const duplicate = group?.rows.find(entry => entry.attributes?.compactionStage === phase);
-		if (duplicate && group && (duplicate.start !== row.start || duplicate.outcome !== row.outcome)) {
+		if (duplicate && group && (duplicate.start !== row.start || duplicate.status !== row.status)) {
 			// 相同条目标识却给出多个时刻时保留独立记录，之后不能任取一条组成区间
 			group.conflict = true;
 			group = { rows: [], turn, conflict: true };

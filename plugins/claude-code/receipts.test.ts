@@ -1,10 +1,10 @@
+import { readConversation } from "../../tests/fixtures/claude.js";
+import { previews } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { readDecoder } from "@agent-insights/testing";
-import { decoder as plugin } from "./index.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174020";
 const prompt = { type: "user", uuid: "u1", cwd: "D:\\demo", message: { content: "检查结果" } };
@@ -20,7 +20,7 @@ async function replay(t: TestContext, records: unknown[]) {
 	const project = join(root, "projects", "D--demo");
 	mkdirSync(project, { recursive: true });
 	writeFileSync(join(project, sessionId + ".jsonl"), [prompt, ...records].map(row => JSON.stringify(row)).join("\n"));
-	const { trace } = await readDecoder(plugin, root);
+	const { trace } = await readConversation(root);
 	return { trace, calls: trace.entities.filter(e => e.kind === "tool"), results: trace.entities.filter(e => e.kind === "tool.result") };
 }
 
@@ -55,8 +55,8 @@ test("明确的后台启动回执优先于请求意图，停止必须核实同�
 		request(7, "Bash"), response(7, { backgroundTaskId: "repeat" }),
 		request(8, "TaskStop", { task_id: "repeat" }), response(8, { task_id: "repeat" })
 	]);
-	assert.deepEqual(calls.map(e => e.outcome), ["pending", "success", "pending", "success", "failed", "pending", "pending", "success"]);
-	assert.deepEqual(results.map(e => e.outcome), calls.map(e => e.outcome));
+	assert.deepEqual(calls.map(e => e.status), ["pending", "success", "pending", "success", "failed", "pending", "pending", "success"]);
+	assert.deepEqual(results.map(e => e.status), calls.map(e => e.status));
 	assert.match(String(calls[0]?.attributes?.explanation), /结果待确认/);
 	for (const e of [calls[0], results[0]]) {
 		assert.equal(e?.attributes?.backgroundTaskId, "job");
@@ -68,7 +68,7 @@ test("明确的后台启动回执优先于请求意图，停止必须核实同�
 	assert.equal(results[1]?.attributes?.status, "stopped");
 	assert.equal(calls[1]?.attributes?.taskId, "job");
 	assert.equal(results[2]?.attributes?.agentId, "worker");
-	assert.deepEqual(trace.relations.filter(r => r.kind === "references").map(r => [r.from, r.to]), [[calls[1]?.id, calls[0]?.id]]);
+	assert.deepEqual(trace.relations.filter(r => r.kind === "plugin.claude.record.references").map(r => [r.from.id, r.to.id]), [[calls[1]?.id, calls[0]?.id]]);
 	assert.match(results[0]!.evidence[0]!.raw!, /private-output/);
 	assert.doesNotMatch(JSON.stringify(calls[0]?.attributes), /private-output/);
 });
@@ -104,11 +104,11 @@ test("前向历史增量按检查点和精确声明匹配，同名异目录、�
 	assert.deepEqual(trace.revisions.map(r => r.artifact), [path, "elsewhere\\a.ts", "src\\..\\src\\a.ts", "src\\a.ts", path, path]);
 	assert.equal(trace.revisions.filter(r => r.after === "actual").length, 1);
 	assert.equal(trace.revisions.filter(r => r.before !== undefined).length, 0);
-	assert.equal(trace.relations.filter(r => r.kind === "references" && r.to === calls[0]?.id).length, 1);
+	assert.equal(trace.relations.filter(r => r.kind === "plugin.claude.record.references" && r.to.id === calls[0]?.id).length, 1);
 	assert.equal(calls[0]?.attributes?.fileOperation, "create");
 	assert.equal(calls[1]?.attributes?.fileOperation, "file_unchanged");
 	assert.equal(calls[1]?.attributes?.readLineCount, undefined);
-	assert.equal(trace.relations.find(r => r.kind === "reads")?.to, path);
+	assert.equal(trace.relations.find(r => r.kind === "plugin.claude.record.reads")?.to.id, path);
 });
 
 test("任务清单按已核实状态生成摘要，任务说明和未知状态仍保留在回执证据", async t => {
@@ -127,11 +127,11 @@ test("任务清单按已核实状态生成摘要，任务说明和未知状态�
 		assert.equal(records[2]?.attributes?.storedTaskCount, 1);
 		assert.equal(records[3]?.attributes?.taskStatus, undefined);
 		assert.equal(records[4]?.attributes?.updatedFieldCount, 0);
-		assert.equal(records[4]?.outcome, "failed");
+		assert.equal(records[4]?.status, "failed");
 	}
 
 	// 新建、变更和列举各有一个主结果，未确认状态或更新失败时不能重复编号来暗示成功
-	assert.deepEqual(results.map(item => item.previewMessages?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
+	assert.deepEqual(results.map(item => previews(item)?.filter(ref => ref.primary).map(ref => ref.key) ?? []),
 		[["taskItem"], ["inProgress"], ["taskCount"], [], []]);
 	assert.match(results[2]!.evidence[0]!.raw!, /private-description/);
 	assert.match(results[3]!.evidence[0]!.raw!, /private-unrecognized/);

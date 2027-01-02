@@ -1,11 +1,12 @@
-import type { IActor, IArtifact, IDecodedContributions, IDecodedDiagnostic, IDecodedEntity, IDecodedMeasurement, IPlugin, IRelation, IDecodedRevision, IDecodedSessionDescriptor } from "@agent-insights/sdk";
+import type { TContributionView, IDiagnosticView, IActivityView, IMeasurementView, IViewRelation, IRevisionView, ISessionView } from "./view.js";
+import type { IActor, IArtifact, IPlugin } from "@agent-insights/sdk";
 import type { ICommandStep, ICommandSummary } from "./command-summary.js";
 import type { ICompactionInfo } from "./compaction.js";
 import type { IEndpoint } from "./operation-query.js";
 import type { ITokenSeries } from "./token-protocol.js";
 
 /** 面向浏览器的目录行，entries 的 id 均为服务签发的稳定键 */
-export interface ISessionRow extends Omit<IDecodedSessionDescriptor, "keys" | "origin" | "originKeys"> {
+export interface ISessionRow extends Omit<ISessionView, "keys" | "origin" | "originKeys"> {
 	/** 插件 ID */
 	plugin: string;
 
@@ -40,7 +41,7 @@ export interface IPluginInfo {
 	unavailable?: string[];
 
 	/** 声明的扩展 */
-	contributes?: IDecodedContributions;
+	contributes?: TContributionView;
 
 	/** 插件校验过的消息目录，键为组件内的局部名称 */
 	messages?: IPlugin["messages"];
@@ -189,7 +190,7 @@ export interface IRowEndpoint extends Pick<IEndpoint, "operation" | "entity" | "
 }
 
 /** 摘要视图，text 截断，attributes 仅含短标量 */
-export interface IRow extends Omit<IDecodedEntity, "evidence" | "keys"> {
+export interface IRow extends Omit<IActivityView, "evidence" | "keys"> {
 	/** 归属于本行的图片数量，包含有记录但无法加载的图片 */
 	images?: number;
 
@@ -284,7 +285,7 @@ export interface IPage {
 	issueAfter?: string;
 
 	/** 当前窗口实体涉及的关系，包含与其他窗口的直接连接 */
-	relations?: IRelation[];
+	relations?: IViewRelation[];
 
 	/** 当前页 */
 	items: IRow[];
@@ -302,10 +303,10 @@ export interface ITimelinePage {
 	items: IRow[];
 
 	/** 代表行的指标读数，仅用于绘制轨道 */
-	measurements: IDecodedMeasurement[];
+	measurements: IMeasurementView[];
 
 	/** 两端都在本层中的直接关系 */
-	relations: IRelation[];
+	relations: IViewRelation[];
 
 	/** 当前时钟域 */
 	clock: string;
@@ -321,7 +322,7 @@ export interface ITimelinePage {
 }
 
 /** 文件版本索引 */
-export type TVersion = Omit<IDecodedRevision, "before" | "after" | "patch" | "evidence">;
+export type TVersion = Omit<IRevisionView, "before" | "after" | "patch" | "evidence">;
 /** 分析概览 */
 export interface IOverview {
 	/** 紧凑概览中的全入口异常次数，按调用归属去重 */
@@ -346,13 +347,13 @@ export interface IOverview {
 	revisions: TVersion[];
 
 	/** 局部关系 */
-	relations: IRelation[];
+	relations: IViewRelation[];
 
 	/** 读数 */
-	measurements: IDecodedMeasurement[];
+	measurements: IMeasurementView[];
 
 	/** 提示 */
-	diagnostics: (IDecodedDiagnostic & {
+	diagnostics: (IDiagnosticView & {
 		/** 未能完成分析的插件标识，仅宿主生成的失败记录提供 */
 		analysisFailure?: string;
 
@@ -373,7 +374,7 @@ export interface IRelated {
 	snapshot: string;
 
 	/** 另一端的内容及证据 */
-	entity: IDecodedEntity;
+	entity: IActivityView;
 
 	/** 判定 */
 	confidence: "confirmed" | "ambiguous";
@@ -391,7 +392,7 @@ export interface IDetail {
 	materials?: Pick<IOverview, "measurements" | "revisions" | "relations" | "artifacts">;
 
 	/** 含完整正文与证据 */
-	entity: IDecodedEntity & {
+	entity: IActivityView & {
 		/** 按原始顺序可定位的图片数量 */
 		images?: number;
 
@@ -435,7 +436,7 @@ export interface IDetail {
 		runningTools: Pick<IRow, "title" | "titleMessage">[];
 
 		/** 最近的原始计量值 */
-		latestReadings: IDecodedMeasurement[];
+		latestReadings: IMeasurementView[];
 
 		/** 最近可见的文件版本及材料种类 */
 		latestFileVersions: {

@@ -1,7 +1,7 @@
 import pluginPackage from "./package.json" with { type: "json" };
-import { localized, translations } from "./translations.js";
+import { localized, messages } from "./translations.js";
 import { semantics } from "./semantics.js";
-import { defineProduct, type ISourceDecoder, type IDecodedEntryPoint, type IDecoderContext, type IDecodedSessionDescriptor } from "@agent-insights/sdk";
+import { definePlugin, ContractError, type ITraceBatch, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { open as openSdk, string } from "./events.js";
 import { discoverLocal, openLocal } from "./local.js";
@@ -11,7 +11,7 @@ import { visible } from "./sdk-display.js";
  * 按原始文件发现 SDK 与 VS Code 本地会话，同一份 SDK 日志只列一次
  * @param ctx 当前数据根的只读服务
  */
-async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDescriptor> {
+async function* sessions(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
 	for await (const file of ctx.files.glob("session-state/*/events.jsonl")) {
 		const id = file.key.split("/")[1]!;
 		let title, prompt, workspace, producer, notice;
@@ -46,7 +46,7 @@ async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDe
 
 		// 通用 SDK 生产者无法证明启动界面，只有显式标记才细分客户端
 		const client = producer === "vscode-copilot-migration" ? "VS Code" : producer === "copilot-cli" ? "Copilot CLI" : "GitHub Copilot";
-		yield { id, title: title ?? prompt ?? id, workspace, client, updatedAt: file.mtime,
+		yield { id, label: { raw: title ?? prompt ?? id }, workspace, client, updatedAt: file.mtime,
 			entries: verified ? [{ id, resource: file.key }] : [], ...(verified ? {} : notice ?? localized("notice", "unableToVerifyTheCopilotEvent")) };
 	}
 
@@ -59,48 +59,65 @@ async function* discover(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDe
  * @param ctx 会话所在数据根的只读服务
  * @param entry 已核对的会话入口
  */
-function open(ctx: IDecoderContext, entry: IDecodedEntryPoint) {
-	return entry.resource?.startsWith("session-state/") ? openSdk(ctx, entry) : openLocal(ctx, entry);
+async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
+	const root = entry.root && entry.root !== "default" ? ctx.root(entry.root) : ctx;
+	if (!root) throw new ContractError("root.unavailable");
+	const input = root === ctx ? ctx : { ...ctx, ...root };
+	const sdk = entry.resource?.startsWith("session-state/") === true;
+	const trace = sdk ? await openSdk(input, entry) : await openLocal(input, entry);
+	ctx.signal.throwIfAborted();
+	semantics(trace, entry, sdk);
+	yield JSON.parse(JSON.stringify(trace));
 }
 
-export const decoder = {
+/**
+ * 逐根发现 CLI 和 VS Code 会话，独立安装时允许只绑定工作台目录
+ * @param ctx 当前任务的授权目录
+ */
+async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
+	for (const id of ["default", "vscode"]) {
+		const root = ctx.root(id);
+		if (!root) continue;
+		for await (const session of sessions({ ...ctx, ...root })) {
+			for (const entry of session.entries) entry.root = id;
+			yield JSON.parse(JSON.stringify(session));
+		}
+	}
+}
+
+export default definePlugin({
+	apiVersion: 2, roots: [{ id: "vscode", required: false, purpose: { key: "vsCodeWorkbench" } }],
 	provides: ["copilot.vscode.call", "copilot.vscode.card", "copilot.sdk.call", "copilot.sdk.event"],
 	id: "copilot", name: "GitHub Copilot", version: pluginPackage.version, source: { discover, open },
-	translations,
+	messages,
 	contributes: {
 		fields: Object.entries({
 			toolName: "toolName", toolCallId: "toolCallId", model: "model", turnId: "turnId", requestId: "requestId",
 			eventId: "eventId", endEventId: "endEventId", agentId: "agentId", parentId: "parentAgentId",
 			messageId: "messageId", apiCallId: "apiCallId", producer: "producer", toolId: "toolId", roundId: "modelTurnId",
 			responseKind: "responseType", subAgentInvocationId: "subagentCallId", mode: "mode"
-		} as const).map(([id, title]) => ({ id, ...localized("title", title), type: "string", searchable: true })),
-		columns: [{ id: "tool", ...localized("title", "tool"), field: "toolName" }],
+		} as const).map(([id, title]) => ({ id, label: { key: title }, type: "string", searchable: true })),
+		columns: [{ id: "tool", label: { key: "tool" }, field: "toolName" }],
 		inspectors: [
-			{ id: "source", ...localized("title", "copilotIds"), type: "properties",
+			{ id: "source", label: { key: "copilotIds" }, type: "properties",
 				fields: ["eventId", "endEventId", "turnId", "toolCallId", "requestId", "agentId", "parentId", "messageId", "apiCallId"] },
-			{ id: "local", ...localized("title", "vsCodeWorkbench"), type: "properties", fields: ["toolId", "responseKind", "roundId", "subAgentInvocationId"] },
+			{ id: "local", label: { key: "vsCodeWorkbench" }, type: "properties", fields: ["toolId", "responseKind", "roundId", "subAgentInvocationId"] },
 		],
 		metrics: [
-			{ id: "tokens.input", ...localized("title", "input"), unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "tokens.output", ...localized("title", "output"), unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "tokens.total", ...localized("title", "totalTokens"), unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "tokens.cached", ...localized("title", "cacheRead"), unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "context.tokens", ...localized("title", "contextReading"), unit: "token", mode: "gauge", aggregation: "last" },
-			{ id: "copilot.contextOutput", ...localized("title", "contextOutput"), unit: "token", mode: "delta", aggregation: "sum" },
-			{ id: "copilot.lastOutput", ...localized("title", "finalOutput"), unit: "token", mode: "gauge", aggregation: "last" },
-			{ id: "copilot.turn.input", ...localized("title", "input"), unit: "token", mode: "cumulative", aggregation: "last" },
-			{ id: "copilot.turn.output", ...localized("title", "output"), unit: "token", mode: "cumulative", aggregation: "last" },
-			{ id: "copilot.turn.cached", ...localized("title", "cacheRead"), unit: "token", mode: "cumulative", aggregation: "last" },
-			{ id: "copilot.last.input", ...localized("title", "input"), unit: "token", mode: "gauge", aggregation: "last" },
-			{ id: "copilot.last.cached", ...localized("title", "cacheRead"), unit: "token", mode: "gauge", aggregation: "last" },
+			{ id: "tokens.input", label: { key: "input" }, unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "tokens.output", label: { key: "output" }, unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "tokens.total", label: { key: "totalTokens" }, unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "tokens.cached", label: { key: "cacheRead" }, unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "context.tokens", label: { key: "contextReading" }, unit: "token", mode: "gauge", aggregation: "last" },
+			{ id: "copilot.contextOutput", label: { key: "contextOutput" }, unit: "token", mode: "delta", aggregation: "sum" },
+			{ id: "copilot.lastOutput", label: { key: "finalOutput" }, unit: "token", mode: "gauge", aggregation: "last" },
+			{ id: "copilot.turn.input", label: { key: "input" }, unit: "token", mode: "cumulative", aggregation: "last" },
+			{ id: "copilot.turn.output", label: { key: "output" }, unit: "token", mode: "cumulative", aggregation: "last" },
+			{ id: "copilot.turn.cached", label: { key: "cacheRead" }, unit: "token", mode: "cumulative", aggregation: "last" },
+			{ id: "copilot.last.input", label: { key: "input" }, unit: "token", mode: "gauge", aggregation: "last" },
+			{ id: "copilot.last.cached", label: { key: "cacheRead" }, unit: "token", mode: "gauge", aggregation: "last" },
 		],
-		tracks: [{ id: "output", ...localized("title", "outputTokens"), type: "counter", metric: "tokens.output" },
-			{ id: "context", ...localized("title", "contextOutput"), type: "counter", metric: "copilot.contextOutput" }],
+		tracks: [{ id: "output", label: { key: "outputTokens" }, type: "counter", metric: "tokens.output" },
+			{ id: "context", label: { key: "contextOutput" }, type: "counter", metric: "copilot.contextOutput" }],
 	},
-} satisfies ISourceDecoder;
-
-export default defineProduct(decoder, semantics, {
-	statusChange: ["before", "after"], relatedQuestion: ["summary"], relatedEdit: ["summary"],
-	proposalInPreviousRequest: ["summary"], cardInNextRequest: ["summary"], requiresExecutionEvidence: ["summary"],
-	missingStart: ["summary"], indexResponse: ["status"],
-}, [{ id: "vscode", required: false, purpose: { key: "vsCodeWorkbench" } }]);
+});

@@ -1,40 +1,31 @@
-import type { ILocalizedMessage, IMessageRef } from "./localization.js";
+import type { IMessageRef } from "./localization.js";
 import type { TMeasurementMode } from "./measurement.js";
-
-/** 带消息引用的声明项，沿用已有的字段与渲染类别 */
-type TContribution<T> = Omit<T, "title" | "titleMessage"> & {
-	/** 展示标题的局部消息引用 */
-	label: IMessageRef;
-};
 
 /** 声明式展示能力，不允许插件提供 UI 代码 */
 export interface IContributions {
 	/** 扩展字段 */
-	fields?: TContribution<IField>[];
+	fields?: IField[];
 
 	/** 指标定义 */
-	metrics?: TContribution<IMetric>[];
+	metrics?: IMetric[];
 
 	/** 轨道声明 */
-	tracks?: TContribution<ITrack>[];
+	tracks?: ITrack[];
 
 	/** 列声明 */
-	columns?: TContribution<IColumn>[];
+	columns?: IColumn[];
 
 	/** 详情分组 */
-	inspectors?: TContribution<IInspector>[];
+	inspectors?: IInspector[];
 }
 
 /** 活动属性在工作台中的字段定义 */
 export interface IField {
-	/** 活动属性在 `IDecodedEntity.attributes` 中的键名，如 `stage` */
+	/** 活动属性在 `IEntity.attributes` 中的键名，如 `stage` */
 	id: string;
 
-	/** 字段显示名称 */
-	title: string;
-
-	/** 可翻译的展示标题，缺省时保留原始标题 */
-	titleMessage?: ILocalizedMessage;
+	/** 字段显示名称的局部消息引用 */
+	label: IMessageRef;
 
 	/** 属性值的数据类型 */
 	type: "string" | "number" | "integer" | "boolean";
@@ -51,11 +42,8 @@ export interface IMetric {
 	/** 指标标识，如 `tokens.output` */
 	id: string;
 
-	/** 指标显示名称 */
-	title: string;
-
-	/** 可翻译的展示标题，缺省时保留原始标题 */
-	titleMessage?: ILocalizedMessage;
+	/** 指标显示名称的局部消息引用 */
+	label: IMessageRef;
 
 	/** 计量单位，如 `token` */
 	unit: string;
@@ -72,11 +60,8 @@ export interface ITrack {
 	/** 插件内唯一的轨道标识 */
 	id: string;
 
-	/** 轨道名称 */
-	title: string;
-
-	/** 可翻译的展示标题，缺省时保留原始标题 */
-	titleMessage?: ILocalizedMessage;
+	/** 轨道名称的局部消息引用 */
+	label: IMessageRef;
 
 	/** 轨道内容，分为指标读数、事件点和持续区间 */
 	type: "counter" | "event" | "span";
@@ -93,11 +78,8 @@ export interface IColumn {
 	/** 插件内唯一的列标识 */
 	id: string;
 
-	/** 列标题 */
-	title: string;
-
-	/** 可翻译的展示标题，缺省时保留原始标题 */
-	titleMessage?: ILocalizedMessage;
+	/** 列标题的局部消息引用 */
+	label: IMessageRef;
 
 	/** 该列对应的字段 ID，如 `stage` */
 	field: string;
@@ -108,11 +90,8 @@ export interface IInspector {
 	/** 插件内唯一的分组标识 */
 	id: string;
 
-	/** 分组标题 */
-	title: string;
-
-	/** 可翻译的展示标题，缺省时保留原始标题 */
-	titleMessage?: ILocalizedMessage;
+	/** 分组标题的局部消息引用 */
+	label: IMessageRef;
 
 	/** 分组的展示组件类型 */
 	type: "properties" | "json" | "code" | "markdown" | "diff" | "terminal" | "table";

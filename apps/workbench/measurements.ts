@@ -1,4 +1,4 @@
-import type { IDecodedContributions, IDecodedMeasurement } from "@agent-insights/sdk";
+import type { TContributionView, IMeasurementView } from "../../packages/engine/view.js";
 
 /**
  * 按覆盖范围、指标、口径与单位去重，向时间轴和统计提供同一组读数及其聚合规则
@@ -6,9 +6,9 @@ import type { IDecodedContributions, IDecodedMeasurement } from "@agent-insights
  * @param extensions 插件声明的指标名称和聚合方式
  * @param subjects 参与统计的活动标识，省略时保留整个快照
  */
-export function summarize(metrics: IDecodedMeasurement[], extensions?: IDecodedContributions, subjects?: ReadonlySet<string>) {
+export function summarize(metrics: IMeasurementView[], extensions?: TContributionView, subjects?: ReadonlySet<string>) {
 	// 主快照与后续分析可能重复报告同一读数，末次更新可以指向另一条活动
-	const groups = new Map<string, Map<string | number, IDecodedMeasurement>>();
+	const groups = new Map<string, Map<string | number, IMeasurementView>>();
 	for (const [i, m] of metrics.entries()) {
 		const key = JSON.stringify([m.scope, m.metric, m.mode, m.unit]);
 		if (!groups.has(key)) groups.set(key, new Map());

@@ -1,10 +1,9 @@
+import { emptyTrace, type IActivityView, type ISessionView } from "./view.js";
 import { DatabaseSync } from "node:sqlite";
 import type { TImageIndex } from "./images.js";
-import { ContractError, type IAnalysisBatch, type IDiagnostic, type IDecodedEntity, type IEntity, type IEvidenceRef, type IMessageRef, type IPlugin,
-	type IReadonlySnapshot, type IDecodedSessionDescriptor, type ISessionDescriptor, type ISnapshotTables, type TDisplayText } from "@agent-insights/sdk";
+import { ContractError, type IAnalysisBatch, type IDiagnostic, type IEntity, type IEvidenceRef, type IMessageRef, type IPlugin, type IReadonlySnapshot, type ISessionDescriptor, type ISnapshotTables, type TDisplayText } from "@agent-insights/sdk";
 import type { IManifest } from "./process.js";
 import type { TStagedTrace } from "./staging.js";
-import { emptyTrace } from "./contract.js";
 import { protect, publish } from "./index-store.js";
 import { safeActor, visibleRecord } from "./redact.js";
 import { project } from "./projection.js";
@@ -70,7 +69,7 @@ export function pluginManifest(plugin: IPlugin): IManifest {
  * @param plugin 会话来源
  * @param session 已核对的目录项
  */
-export function renderSession(plugin: IPlugin, session: ISessionDescriptor): IDecodedSessionDescriptor {
+export function renderSession(plugin: IPlugin, session: ISessionDescriptor): ISessionView {
 	const { label, notice, entries, ...fields } = session;
 	return {
 		...fields, title: display(plugin, label), titleMessage: "message" in label ? label.message : undefined,
@@ -173,7 +172,7 @@ export function publishSnapshot(file: string, id: string, plugin: IPlugin, stage
 	 * 写入当前活动时才展开完整投影和原文，交给 SQLite 后立即释放本行
 	 * @param position 已按全局顺序排列的载体坐标
 	 */
-	function materialize(position: IDecodedEntity) {
+	function materialize(position: IActivityView) {
 		const entity = stagedById.get(position.id)!;
 		const { label, facts, id, kind, sequence, type, scope, actor, start, end, clock, duration, phase, message, auxiliary, attributes, keys } = entity;
 		const invoked = facts?.filter(f => f.role === "invocation") ?? [];

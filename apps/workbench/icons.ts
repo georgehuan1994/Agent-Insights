@@ -1,7 +1,7 @@
+import type { IActivityView } from "../../packages/engine/view.js";
 import type { TKey } from "./messages.ts";
 import { createElement, type ReactElement } from "react";
 import type { Icon, IconProps, IconWeight } from "@phosphor-icons/react";
-import type { IDecodedEntity } from "@agent-insights/sdk";
 import { StackIcon } from "@phosphor-icons/react/Stack";
 import { ArrowsInLineVerticalIcon } from "@phosphor-icons/react/ArrowsInLineVertical";
 import { ChatCircleDotsIcon } from "@phosphor-icons/react/ChatCircleDots";
@@ -105,7 +105,7 @@ export const groups: Record<string, [TKey, ReactElement]> = {
 };
 
 /** 仅为需要关注的执行状态添加图形，其他结果保留文字 */
-export const statusIcons: Partial<Record<NonNullable<IDecodedEntity["outcome"]>, ReactElement>> = {
+export const statusIcons: Partial<Record<NonNullable<IActivityView["outcome"]>, ReactElement>> = {
 	failed: symbol(XCircleIcon),
 	denied: symbol(ProhibitIcon, "bold"),
 	pending: symbol(HourglassMediumIcon),

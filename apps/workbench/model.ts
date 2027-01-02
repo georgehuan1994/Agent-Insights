@@ -1,3 +1,4 @@
+import type { IMeasurementView } from "../../packages/engine/view.js";
 import { selectPlugin, sourceError, w } from "./messages.ts";
 import { embedded, pagesMode, scene } from "./host.ts";
 import { languageQuery, tr, useLanguageVersion } from "./i18n.ts";
@@ -6,7 +7,6 @@ import { create } from "zustand";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ICatalog, TChanges, IDetail, IOverview, IPage, IRow, IRowMatch, ISessionRow, ISnapshot } from "../../packages/engine/protocol.ts";
 import { hasSearchText } from "../../packages/engine/search.ts";
-import type { IDecodedMeasurement } from "@agent-insights/sdk";
 import { conversation, messageRole, type IConversation } from "./conversation.ts";
 import { isTaaDemo, taaExcerpt } from "./demo-scene.ts";
 import type { IScene } from "./static/protocol.ts";
@@ -196,7 +196,7 @@ export interface IBaseline {
 	detail: IDetail;
 
 	/** 固定对象的计量 */
-	measurements: IDecodedMeasurement[];
+	measurements: IMeasurementView[];
 
 	/** 固定时的状态边界 */
 	side: ILocation["side"];
@@ -839,7 +839,7 @@ export async function workbenchParams(snapshot: string, params: Record<string, s
 
 /**
  * 按已发布快照取单页，反向定位时由宿主计算实体在结果内的偏移
- * @param snapshot 不可变快照版本
+ * @param snap 不可变快照版本
  * @param at 本次查询的完整筛选条件
  * @param offset 请求的零基结果偏移
  * @param signal 新查询或切入口时取消

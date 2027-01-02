@@ -1,8 +1,9 @@
 import { localized, localizePreview, phrase, translations } from "./translations.js";
 import { fileURLToPath } from "node:url";
-import type { IDecodedEntryPoint, IDecoderContext, IResource, IDecodedSessionDescriptor, IDecodedTraceBatch } from "@agent-insights/sdk";
+import type { IEntity, IEntryPoint, IPluginContext, IResource, ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
-import { conversation, responseStatus, type TTrace } from "./conversation.js";
+import { conversation, responseStatus } from "./conversation.js";
+import type { TTrace } from "./facts.js";
 import { edits, resource } from "./edits.js";
 import { count, list, record, Replay, type TRecordData } from "./replay.js";
 import { visible } from "./sdk-display.js";
@@ -21,7 +22,7 @@ interface IWorkspace {
  * @param ctx VS Code 用户目录的只读服务
  * @param scope 窗口的相对存储路径，如 `workspaceStorage/demo`
  */
-async function workspaceName(ctx: IDecoderContext, scope: string): Promise<string> {
+async function workspaceName(ctx: IPluginContext, scope: string): Promise<string> {
 	if (scope === "globalStorage") return "空窗口";
 	try {
 		const data = await ctx.json(scope + "/workspace.json");
@@ -40,7 +41,7 @@ async function workspaceName(ctx: IDecoderContext, scope: string): Promise<strin
  * @param path 当前窗口的数据库，如 `workspaceStorage/demo/state.vscdb`
  * @returns 按会话标识索引的元数据，缺失或损坏时由文件预览补充
  */
-async function readIndex(ctx: IDecoderContext, path: string): Promise<TRecordData> {
+async function readIndex(ctx: IPluginContext, path: string): Promise<TRecordData> {
 	try {
 		const [row] = await ctx.sqlite.openReadonly(path, "SELECT value FROM ItemTable WHERE key = ?", ["chat.ChatSessionStore.index"]);
 		if (!row) return {};
@@ -57,7 +58,7 @@ async function readIndex(ctx: IDecoderContext, path: string): Promise<TRecordDat
  * 从会话正文枚举 VS Code 本地聊天，排除空白草稿和其他提供方的索引占位
  * @param ctx 当前数据根的只读服务
  */
-export async function* discoverLocal(ctx: IDecoderContext): AsyncGenerator<IDecodedSessionDescriptor> {
+export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor> {
 	const spaces = new Map<string, IWorkspace>();
 	for (const root of ["workspaceStorage/*", "globalStorage"]) {
 		const folder = root === "globalStorage" ? "emptyWindowChatSessions" : "chatSessions";
@@ -91,7 +92,8 @@ export async function* discoverLocal(ctx: IDecoderContext): AsyncGenerator<IDeco
 			const limit = 128 * 1024;
 			let preview: Replay;
 			try {
-				preview = new Replay(file.key, await ctx.files.text(file.key, limit));
+				const raw = await ctx.files.text(file.key, limit);
+				preview = new Replay(ctx.evidence(file.key), raw);
 			} catch {
 				ctx.signal.throwIfAborted();
 				continue;
@@ -116,7 +118,7 @@ export async function* discoverLocal(ctx: IDecoderContext): AsyncGenerator<IDeco
 			const title = indexedTitle ?? caption(visible(state?.customTitle)) ?? caption(visible(first?.text ?? first)) ?? session;
 			const updatedAt = count(row?.lastMessageDate) ?? count(row?.timing?.lastRequestStarted)
 				?? (complete ? count(requests.at(-1)?.timestamp) : undefined) ?? file.mtime;
-			yield { id, title, workspace, client: "VS Code", updatedAt, ...notice,
+			yield { id, label: { raw: title }, workspace, client: "VS Code", updatedAt, ...notice,
 				entries: notice ? [] : [{ id, resource: file.key, data: { session, database: row ? database : undefined, edit: space.edits.get(session) } }] };
 		}
 	}
@@ -127,21 +129,20 @@ export async function* discoverLocal(ctx: IDecoderContext): AsyncGenerator<IDeco
  * @param ctx 会话所在的 VS Code 用户目录服务
  * @param entry 目录发现时登记的工作台入口
  */
-export async function* openLocal(ctx: IDecoderContext, entry: IDecodedEntryPoint): AsyncGenerator<IDecodedTraceBatch> {
+export async function openLocal(ctx: IPluginContext, entry: IEntryPoint): Promise<TTrace> {
 	const path = await ctx.files.resolve(entry);
 	const { session, database, edit } = record(entry.data);
-	const log = new Replay(path, await ctx.files.text(path));
-	const trace: TTrace = { actors: [], entities: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
+	const raw = await ctx.files.text(path);
+	const log = new Replay(ctx.evidence(path), raw);
+	const trace: TTrace = { actors: [], entities: [], references: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	if (log.issue) trace.diagnostics.push(log.issue);
 	if (log.state?.sessionId && log.state.sessionId !== session) {
 		trace.diagnostics.push({ ...localized("message", "sessionIdDiffersFromFileName2"), severity: "error", evidence: log.evidence(["sessionId"]) });
-		yield trace;
-		return;
+		return trace;
 	}
 	if (!Array.isArray(log.state?.requests)) {
-		trace.diagnostics.push({ ...localized("message", "workbenchSnapshotLacksRequests"), evidence: [{ path }] });
-		yield trace;
-		return;
+		trace.diagnostics.push({ ...localized("message", "workbenchSnapshotLacksRequests"), evidence: [ctx.evidence(path)] });
+		return trace;
 	}
 
 	// 打开时重新只读核验索引，避免把目录发现时的旧读数签入本次快照
@@ -156,13 +157,13 @@ export async function* openLocal(ctx: IDecoderContext, entry: IDecodedEntryPoint
 		const attributes = { ...index, sourceType: "chat.ChatSessionStore.index", ...(status && localized("responseStatus", status)),
 			preview: preview.filter(Boolean).join(" · ") || index.title,
 			...localized("explanation", "vsCodeUsesThisIndexSnapshot") };
-		const entity = { id: "index", type: "observation" as const, kind: "copilot.index", ...localized("title", "workbenchIndex"), attributes, sequence: 0,
-			evidence: [{ path: database, logicalPointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] };
+		const entity: IEntity = { scope: { stream: entry.id, segment: entry.id, history: "current" }, id: "index", type: "observation" as const, kind: "copilot.index", ...localized("title", "workbenchIndex"), attributes, sequence: 0,
+			evidence: [{ ...ctx.evidence(database), logicalPointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] };
 		localizePreview(entity, undefined, status ? phrase("indexResponse", { status: { key: status } }) : undefined,
 			typeof index.hasPendingEdits === "boolean" ? phrase(index.hasPendingEdits ? "pendingEdits" : "noPendingEdits2") : undefined);
 		trace.entities.push(entity);
 	}
-	if (log.state?.version !== 3) trace.diagnostics.push({ ...localized("message", "unexpectedWorkbenchSnapshotVersionOnlyKnown") });
+	if (log.state?.version !== 3) trace.diagnostics.push({ evidence: [], ...localized("message", "unexpectedWorkbenchSnapshotVersionOnlyKnown") });
 	conversation(trace, log, ctx.image);
 
 	// 编辑状态损坏时仍保留对话和工具证据
@@ -171,8 +172,8 @@ export async function* openLocal(ctx: IDecoderContext, entry: IDecodedEntryPoint
 			await edits(trace, ctx, edit, log);
 		} catch {
 			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ ...localized("message", "cannotRestoreEditState"), evidence: [{ path: edit }] });
+			trace.diagnostics.push({ ...localized("message", "cannotRestoreEditState"), evidence: [ctx.evidence(edit)] });
 		}
 	}
-	yield trace;
+	return trace;
 }

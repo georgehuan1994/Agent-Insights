@@ -1,5 +1,6 @@
+import type { TContributionView } from "../../packages/engine/view.js";
 import { pluginMessage, number } from "../../packages/i18n/index.ts";
-import type { IDecodedContributions, ILocalizedMessage } from "@agent-insights/sdk";
+import type { ILocalizedMessage } from "@agent-insights/sdk";
 import type { IPluginInfo, ISessionRow } from "../../packages/engine/protocol.ts";
 import { tr, type TWebKey } from "./catalog.ts";
 
@@ -97,7 +98,7 @@ export function sessionNotice(row: ISessionRow, plugins: IPluginInfo[]) {
  * @param plugin 当前插件的公开元数据
  * @returns 仅替换展示标题的声明副本，不覆盖目录中的原始字段
  */
-export function localizedContributions(plugin?: IPluginInfo): IDecodedContributions | undefined {
+export function localizedContributions(plugin?: IPluginInfo): TContributionView | undefined {
 	if (!plugin?.contributes) return;
 	const { contributes } = plugin;
 

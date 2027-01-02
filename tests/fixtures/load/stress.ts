@@ -1,3 +1,4 @@
+import type { IEvidenceView } from "../../../packages/engine/view.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -8,7 +9,6 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { createZstdCompress } from "node:zlib";
 import { buildFixture } from "../../build-fixture.js";
-import type { IDecodedEvidenceRef } from "@agent-insights/sdk";
 import plugin, { actors, segments, type ILogLine } from "./stress-source.js";
 
 const operations = 25_000;
@@ -85,7 +85,7 @@ export async function stressFixture(root: string) {
  * 用首屏 e7 行完整证据的字节摘要、原始行号及解压偏移校验长输出未被截断
  * @param ref 检查器或只读快照返回的 e7 的首条原始证据
  */
-export function assertStressEvidence(ref: IDecodedEvidenceRef) {
+export function assertStressEvidence(ref: IEvidenceView) {
 	const lines = block(1).trimEnd().split("\n");
 	const expected = lines[3]!;
 	const digest = (raw: string) => createHash("sha256").update(raw).digest("hex");

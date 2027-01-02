@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { IDecodedEntity, IDecodedTraceBatch } from "@agent-insights/sdk";
-import { string } from "./activity.js";
+import type { IEntity, ITraceBatch } from "@agent-insights/sdk";
+import { toolName, string } from "./activity.js";
 import { localized, phrase } from "./translations.js";
 
 /** 已通过来源和通知头核验的任务通知，关联键不保存正文、附件或输出地址 */
@@ -21,20 +21,20 @@ interface INotice {
 /** 已在同一执行流核对的后台调用和启动回执 */
 interface ILaunch {
 	/** 原始工具声明 */
-	call: IDecodedEntity;
+	call: IEntity;
 
 	/** 工具返回的启动提示，时间范围只覆盖工具派发 */
-	result: IDecodedEntity;
+	result: IEntity;
 
 	/** 经委派关系确认的子代理，后台命令没有此字段 */
-	agent?: IDecodedEntity;
+	agent?: IEntity;
 }
 
 /** 任务通知暂存到各自的活动，待全部执行流完成配对后统一核验 */
-const notices = new WeakMap<IDecodedEntity, INotice>();
+const notices = new WeakMap<IEntity, INotice>();
 
 /** 同一执行流下的唯一调用或任务，空值表示标识重复 */
-type TIndex = Map<string, IDecodedEntity | null>;
+type TIndex = Map<string, IEntity | null>;
 
 const labels = new Map([["completed", "已完成"], ["failed", "失败"], ["killed", "已终止"], ["stopped", "已停止"]]);
 const header = /^<task-notification>\r?\n<task-id>([\w-]{1,96})<\/task-id>\r?\n(?:<tool-use-id>([\w-]{1,160})<\/tool-use-id>\r?\n)?<output-file>([^<>\r\n]{1,4096})<\/output-file>\r?\n<status>(completed|failed|killed|stopped)<\/status>\r?\n<summary>/;
@@ -52,7 +52,7 @@ function digest(value: string) {
  * @param entity 已投影为排队附件或内部消息的活动
  * @param row 客户端原始交付记录
  */
-export function rememberNotification(entity: IDecodedEntity, row: any) {
+export function rememberNotification(entity: IEntity, row: any) {
 	const queued = row.type === "attachment";
 	const item = queued ? row.attachment : row;
 	if (item?.origin?.kind !== "task-notification" || item.origin.producer !== "session-task" || row.isMeta || item.isMeta) return;
@@ -74,7 +74,7 @@ export function rememberNotification(entity: IDecodedEntity, row: any) {
  * @param item 调用、通知或状态快照
  * @param id 对应的调用或任务标识
  */
-function key(item: IDecodedEntity, id: unknown) {
+function key(item: IEntity, id: unknown) {
 	return JSON.stringify([item.actor, id]);
 }
 
@@ -84,7 +84,7 @@ function key(item: IDecodedEntity, id: unknown) {
  * @param id 已限定范围的索引键
  * @param item 候选活动
  */
-function unique(index: TIndex, id: string, item: IDecodedEntity) {
+function unique(index: TIndex, id: string, item: IEntity) {
 	index.set(id, index.has(id) ? null : item);
 }
 
@@ -96,7 +96,7 @@ function unique(index: TIndex, id: string, item: IDecodedEntity) {
 function matchesTextReceipt(launch: ILaunch, notice: INotice): boolean {
 	const { call, result } = launch;
 	const output = string(result.attributes?.output);
-	if (!output || result.attributes?.receipt || result.outcome !== "success" || !call.attributes?.uuid
+	if (!output || result.attributes?.receipt || result.status !== "success" || !call.attributes?.uuid
 		|| result.attributes?.assistant !== call.attributes.uuid) return false;
 
 	// 只有命令启动信息、任务标识和完整输出地址同时吻合才接受，普通命令输出中的孤立标识无效
@@ -111,14 +111,14 @@ function matchesTextReceipt(launch: ILaunch, notice: INotice): boolean {
  * @param notice 已与任务核对的通知头
  * @param launch 唯一的启动回执与调用
  */
-function connect(trace: Required<IDecodedTraceBatch>, event: IDecodedEntity, notice: INotice, launch: ILaunch) {
+function connect(trace: Required<ITraceBatch>, event: IEntity, notice: INotice, launch: ILaunch) {
 	const { call, agent } = launch;
 	const { taskId, callId, status } = notice;
 	const attrs = event.attributes!;
 	const subject = agent ? "子代理" : "后台命令";
-	event.outcome = status === "completed" ? "success" : status === "failed" ? "failed" : "cancelled";
+	event.status = status === "completed" ? "success" : status === "failed" ? "failed" : "cancelled";
 	const state = status === "completed" ? "completed" : status === "failed" ? "failed" : status === "killed" ? "terminated" : "stopped";
-	event.previewMessages = [phrase(state), ...event.previewMessages ?? []];
+	event.annotations = [{ message: phrase(state) }, ...event.annotations ?? []];
 	Object.assign(attrs, {
 		taskId, callId, taskType: agent ? "local_agent" : "local_bash", taskStatus: status, callEntity: call.id,
 		...localized("displayName", agent ? "subagentNotification" : "backgroundCommandNotification"),
@@ -129,8 +129,10 @@ function connect(trace: Required<IDecodedTraceBatch>, event: IDecodedEntity, not
 	// 只在原始交付证据上追加通知头的公开字段，排队移除等额外证据保留各自的位置
 	const ref = event.evidence[0]!;
 	ref.raw = JSON.stringify({ ...JSON.parse(ref.raw ?? "{}"), taskId, callId, taskStatus: status });
-	trace.relations.push({ from: event.id, to: call.id, kind: "references", confidence: "confirmed" });
-	if (agent) trace.relations.push({ from: event.id, to: agent.id, kind: "references", confidence: "confirmed" });
+	trace.relations.push({ from: { type: "entity", id: event.id }, to: { type: "entity", id: call.id },
+		kind: "plugin.claude.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
+	if (agent) trace.relations.push({ from: { type: "entity", id: event.id }, to: { type: "entity", id: agent.id },
+		kind: "plugin.claude.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 }
 
 /**
@@ -139,12 +141,12 @@ function connect(trace: Required<IDecodedTraceBatch>, event: IDecodedEntity, not
  * @param launch 已验证的后台调用
  * @param events 同一后台任务的所有可信交付通知
  */
-function finish(trace: Required<IDecodedTraceBatch>, launch: ILaunch, events: IDecodedEntity[]) {
+function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]) {
 	const { call, result, agent } = launch;
 	const final = events.find(item => item.attributes?.callId) ?? events[0]!;
 	const status = notices.get(final)!.status;
-	if (events.some(item => notices.get(item)!.status !== status) || agent?.outcome === "cancelled" && final.outcome !== "cancelled") {
-		trace.diagnostics.push({ entity: call.id, ...localized("message", "conflictingBackgroundTaskOutcomesAllNotifications"), candidates: events.map(item => item.id) });
+	if (events.some(item => notices.get(item)!.status !== status) || agent?.status === "cancelled" && final.status !== "cancelled") {
+		trace.diagnostics.push({ evidence: [], entity: call.id, ...localized("message", "conflictingBackgroundTaskOutcomesAllNotifications"), candidates: events.map(item => item.id) });
 		return;
 	}
 
@@ -155,15 +157,15 @@ function finish(trace: Required<IDecodedTraceBatch>, launch: ILaunch, events: ID
 		attrs.notificationEntity = final.id;
 		item.evidence.push({ ...final.evidence[0]!, ...localized("label", "subsequentTaskNotification") });
 	}
-	call.outcome = final.outcome;
+	call.status = final.status;
 	const state = { key: status === "killed" ? "terminated" : status };
 	Object.assign(call.attributes!, { explanationKey: "taskEndSummary", explanationArgs: { state } });
 	call.attributes!.explanation = "后台任务" + labels.get(status) + "，结果来自后续通知。调用计时截至收到启动回执";
 	if (agent) {
-		agent.outcome = final.outcome;
+		agent.status = final.status;
 		agent.attributes!.callEntity = call.id;
 	}
-	result.outcome = "success";
+	result.status = "success";
 
 	// 子代理流有时只能通过文本启动回执与后续通知核实后台执行
 	result.attributes!.backgroundTask = true;
@@ -176,7 +178,7 @@ function finish(trace: Required<IDecodedTraceBatch>, launch: ILaunch, events: ID
  * 在全部工具与代理配对完成后核对本流的后台任务、状态快照和终态通知
  * @param trace 同一主会话下的所有已核验执行流
  */
-export function linkNotifications(trace: Required<IDecodedTraceBatch>) {
+export function linkNotifications(trace: Required<ITraceBatch>) {
 	const calls: TIndex = new Map(), tasks: TIndex = new Map(), results: TIndex = new Map(), agents: TIndex = new Map();
 	const byId = new Map(trace.entities.map(item => [item.id, item]));
 	for (const item of trace.entities) {
@@ -190,20 +192,21 @@ export function linkNotifications(trace: Required<IDecodedTraceBatch>) {
 		}
 	}
 	for (const link of trace.relations) {
-		const target = byId.get(link.to);
-		if (link.kind === "contains" && target?.kind === "agent") unique(agents, link.from, target);
+		const target = byId.get(link.to.id);
+		if (link.kind === "contains" && target?.kind === "agent") unique(agents, link.from.id, target);
 	}
 
-	const matched = new Map<IDecodedEntity, IDecodedEntity[]>();
+	const matched = new Map<IEntity, IEntity[]>();
 	for (const event of trace.entities) {
 		const attrs = event.attributes;
 
 		// 任务快照只描述当时的状态，运行中或完成快照都不代替最终交付的独立通知
 		if (attrs?.attachmentType === "task_status" && attrs.taskType === "local_bash" && string(attrs.taskId)) {
 			const call = tasks.get(key(event, attrs.taskId));
-			if (call?.title === "Bash" && call.sequence < event.sequence) {
+			if (call && toolName(call) === "Bash" && call.sequence < event.sequence) {
 				attrs.callEntity = call.id;
-				trace.relations.push({ from: event.id, to: call.id, kind: "references", confidence: "confirmed" });
+				trace.relations.push({ from: { type: "entity", id: event.id }, to: { type: "entity", id: call.id },
+					kind: "plugin.claude.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 			}
 		}
 		const notice = notices.get(event);
@@ -217,12 +220,12 @@ export function linkNotifications(trace: Required<IDecodedTraceBatch>) {
 		// 代理通知须同时对应已确认的委派目标和异步启动回执，缺少工具标识时仅接受同一任务的唯一委派
 		const agent = agents.get(call.id) ?? undefined;
 		const launch = { call, result, agent };
-		if (call.title === "Agent" || call.title === "Task") {
+		if (toolName(call) === "Agent" || toolName(call) === "Task") {
 			if (!agent || agent.id !== notice.taskId || task !== call || call.attributes?.status !== "async_launched"
-				|| call.outcome !== "pending") continue;
-		} else if (call.title === "Bash" && notice.callId) {
+				|| call.status !== "pending") continue;
+		} else if (toolName(call) === "Bash" && notice.callId) {
 			const structured = call.attributes?.backgroundTaskId;
-			if (structured ? structured !== notice.taskId || call.outcome !== "pending"
+			if (structured ? structured !== notice.taskId || call.status !== "pending"
 				: byId.get(event.actor!)?.kind !== "agent" || !matchesTextReceipt(launch, notice)) continue;
 		} else continue;
 
@@ -237,7 +240,7 @@ export function linkNotifications(trace: Required<IDecodedTraceBatch>) {
 
 	// 只有启动回执的任务仍待确认，不能把日志结束时的等待标记解读为当前仍在运行
 	for (const call of calls.values()) {
-		if (call?.outcome !== "pending" || !call.attributes?.backgroundTask || matched.has(call)) continue;
+		if (call?.status !== "pending" || !call.attributes?.backgroundTask || matched.has(call)) continue;
 		Object.assign(call.attributes, localized("explanation", "backgroundLaunchConfirmedNoVerifiedCompletion"));
 	}
 }

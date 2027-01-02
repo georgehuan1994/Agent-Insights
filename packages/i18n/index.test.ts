@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { getLocale, matchLocale, number, setLanguagePacks, setLocale, message, validateLanguagePack, type ILanguagePack } from "./index.js";
 import { localizedContributions, pluginText, quantity, selectPlugin, sessionTitle, w } from "../../apps/workbench/messages.js";
-import { emptyTrace } from "../engine/contract.js";
+import { emptyTrace } from "../engine/view.js";
 import { IndexStore, publish } from "../engine/index-store.js";
 
 const french: ILanguagePack = {
