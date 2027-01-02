@@ -388,6 +388,12 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 
 	const versions = data.info.revisions.filter(v => v.entity === entity.id);
 	const read = data.info.relations.some(r => r.kind === "reads" && r.confidence === "confirmed" && r.from === entity.id);
+
+	// 工具输出只在当前快照内按唯一回执取回，避免把长输出复制到请求或串到其他尝试
+	const receipts = entity.kind === "tool" && extra.output === undefined
+		? detail.endpoints?.filter(point => point.role === "receipt" && point.entity !== entity.id) : undefined;
+	const [, reply] = useDetail(data.snap.id, receipts?.length === 1 ? receipts[0]!.entity : "");
+	const output = reply?.entity.attributes?.callEntity === entity.id ? reply.entity.attributes.output : undefined;
 	const call = typeof extra.callEntity === "string" ? data.byId.get(extra.callEntity) : undefined;
 	const notification = typeof extra.notificationEntity === "string" ? data.byId.get(extra.notificationEntity) : undefined;
 	if (notification) handled.add("notificationEntity");
@@ -427,6 +433,7 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 	const fields = Object.entries(extra).filter(([k]) => !handled.has(k) && !primary.includes(k));
 	const compact = fields.filter(([k, v]) => labels.has(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"));
 	const blockLabels = labeled ? activityBlocks : undefined;
+	const outputLabel = blockLabels?.get("output");
 
 	/**
 	 * 仅对拥有显式词典键的属性应用译文，原生参数继续交给原文或代码视图
@@ -474,6 +481,8 @@ function Properties({ detail, data, extensions, metrics }: IInspector & {
 			return <Block key={k} name={k} label={label && w(label)} value={value} type={code ? "code" : undefined}
 				collapsed={!!duplicate || !!detail.endpoints?.length && largeOutput}/>;
 		})}
+		{typeof output === "string" && <Block name="output" label={outputLabel && w(outputLabel)} value={output}
+			collapsed={output.length > 4096} type={read && typeof extra.path === "string" && sourceFile.test(extra.path) && !output.includes("\x1b") ? "code" : undefined}/>}
 		{!detail.compaction && entity.text !== undefined && <Block name={terminal ? w("result2") : w("text")} value={entity.text} type={key === "message" ? "markdown" : terminal ? "terminal" : "code"}/>}
 		<details open={!detail.compaction}>
 			<Summary>{w("activityProperties")}</Summary>

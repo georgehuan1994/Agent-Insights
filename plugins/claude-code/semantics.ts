@@ -1,4 +1,4 @@
-import { analyzeCommand, type ITraceBatch, type IAction, type IEntity, type IEntryPoint, type IFactBase, type ILink, type IResourceTarget, type IRevision, type TFact } from "@agent-insights/sdk";
+import { analyzeCommand, type ITraceBatch, type IAction, type IEntity, type IEntryPoint, type IFactBase, type ILink, type IResourceTarget, type IRevision, type IReceiptFact, type TFact } from "@agent-insights/sdk";
 import { toolName, count, hidden, string } from "./activity.js";
 
 /**
@@ -61,8 +61,9 @@ function action(call: IEntity): IAction {
 		case "Grep": case "Glob":
 			result.kind = toolName(call) === "Grep" ? "text.search" : "file.search";
 			if (directory) result.targets = [{ kind: toolName(call) === "Glob" ? "directory" : "other", value: directory, basis: "argument", ...base }];
-			if (visible(args.pattern)) result.pattern = string(args.pattern);
-			if (visible(args.glob)) result.glob = string(args.glob);
+			const pattern = visible(args.pattern), glob = visible(args.glob);
+			if (pattern) result.pattern = pattern;
+			if (glob) result.glob = glob;
 			break;
 		case "WebFetch":
 			result.kind = "web.fetch";
@@ -70,7 +71,8 @@ function action(call: IEntity): IAction {
 			break;
 		case "WebSearch":
 			result.kind = "web.search";
-			if (visible(args.query)) result.pattern = string(args.query);
+			const query = visible(args.query);
+			if (query) result.pattern = query;
 			break;
 		case "Agent": case "Task":
 			result.kind = "agent.delegate";
@@ -129,7 +131,7 @@ function effect(row: IEntity, request: string, artifact: string, links: ILink[],
 	links.push({ kind: "produces", from: { type: "fact", id: request }, to: target,
 		confidence: "confirmed", basis: "protocolBinding", evidence: [row.evidence[0]!] });
 	if (revision) links.push({ kind: "materializes", from: target, to: { type: "revision", id: revision.id },
-		confidence: "confirmed", basis: "protocolBinding", evidence: revision.evidence });
+		confidence: "confirmed", basis: "protocolBinding", evidence: revision.evidence ?? [] });
 }
 
 /**
@@ -146,15 +148,37 @@ function background(row: IEntity, call: IEntity, request: string, links: ILink[]
 
 	// 任务号可能在同一执行流复用，同号的两次独立启动必须保留各自的请求归属
 	const scope = JSON.stringify([launch.scope, launch.value]);
-	const ended = !!call.attributes?.notificationEntity && row.evidence.length > 1;
+	const ended = !!row.attributes?.notificationEntity && row.evidence.length > 1;
+	const status = row.attributes?.notificationStatus;
+	const outcome = status === "completed" ? "success" : status === "failed" ? "failed" : "cancelled";
 	const task: TFact = {
 		id: row.id + "/task", role: "execution", unit: "task", lifecycle: ended ? "ended" : "started",
 		identity: { namespace: "claude.task", scope, value: taskId }, evidence: ended ? [0, row.evidence.length - 1] : [0],
-		...(ended && call.status && call.status !== "pending" && { result: { outcome: call.status } }),
+		...(ended && { result: { outcome } }),
 	};
 	row.facts!.push(task);
 	links.push({ kind: "executes", from: { type: "fact", id: task.id }, to: { type: "fact", id: request },
 		confidence: "confirmed", basis: "protocolBinding", evidence: [row.evidence[0]!] });
+}
+
+/**
+ * 仅按本条回执生成结果，后台启动成功与任务结局分别记录
+ * @param row 已解析的工具返回块
+ */
+export function receiptFact(row: IEntity): IReceiptFact & Required<Pick<IReceiptFact, "result">> {
+	const attrs = row.attributes!;
+	const accepted = attrs.backgroundTask === true;
+	return {
+		id: row.id + "/receipt", role: "receipt", evidence: [0], channel: "tool",
+		stage: accepted ? "accepted" : "completed", finalForRequest: true,
+		...time(row), ...reported(attrs.receipt),
+		result: {
+			outcome: accepted ? "success" : row.status === "pending" || !row.status ? "unknown" : row.status,
+			...(typeof attrs.output === "string" && { output: attrs.output }),
+			...(typeof attrs.exitCode === "number" && { exitCode: attrs.exitCode }),
+			...(typeof attrs.denialKind === "string" && { reasonCode: attrs.denialKind }),
+		},
+	};
 }
 
 /**
@@ -168,17 +192,9 @@ function background(row: IEntity, call: IEntity, request: string, links: ILink[]
 function response(row: IEntity, call: IEntity | undefined, links: ILink[], read?: string, revisions?: IRevision[]) {
 	const attrs = row.attributes!;
 	const accepted = attrs.backgroundTask === true;
-	const receipt: TFact = {
-		id: row.id + "/receipt", role: "receipt", evidence: [0], channel: "tool",
-		stage: accepted ? "accepted" : "completed", finalForRequest: true,
-		...time(row), ...reported(attrs.receipt),
-		result: {
-			outcome: accepted ? "success" : row.status === "pending" || !row.status ? "unknown" : row.status,
-			...(typeof attrs.output === "string" && { output: attrs.output }),
-			...(typeof attrs.exitCode === "number" && { exitCode: attrs.exitCode }),
-			...(typeof attrs.denialKind === "string" && { reasonCode: attrs.denialKind }),
-		},
-	};
+	const existing = row.facts?.[0];
+	const receipt = existing?.role === "receipt" ? existing : receiptFact(row);
+	if (accepted) receipt.stage = "accepted";
 	row.facts = [receipt];
 	if (!call) return;
 	const request = call.id + "/invocation";
@@ -221,7 +237,7 @@ export function complete(batch: Required<ITraceBatch>, entry: IEntryPoint, plugi
 		if (link.confidence !== "confirmed") continue;
 		const parent = byId.get(link.from.id)!;
 		if (link.kind === "plugin.claude.record.reads") reads.set(link.from.id, link.to.id);
-		if (link.kind === "plugin.claude.record.references" && parent.kind === "tool" && toolName(parent) === "TaskStop" && parent.attributes?.status === "stopped") {
+		if (link.kind === "plugin.claude.record.references" && parent.kind === "tool" && toolName(parent) === "TaskStop" && responses.get(parent.id)?.attributes?.status === "stopped") {
 			batch.relations.push({ from: { type: "fact", id: parent.id + "/invocation" }, to: { type: "fact", id: link.to.id + "/invocation" },
 				kind: "continues", confidence: "confirmed", basis: "nativeReference" });
 		}
@@ -236,24 +252,16 @@ export function complete(batch: Required<ITraceBatch>, entry: IEntryPoint, plugi
 		}
 	}
 
-	batch.revisions = batch.revisions.filter(revision => {
+	for (const revision of batch.revisions) {
 		const owner = byId.get(revision.entity)!;
 		if (owner.kind === "file") {
 			revision.kind = owner.attributes?.sourceType === "file-history-snapshot" ? "snapshot" : "baseline";
-			return true;
-		}
-		const result = responses.get(owner.id);
-		const receipt = result?.attributes?.receipt as Record<string, unknown> | undefined;
-		if (!receipt || result?.status !== "success") return false;
-		if (toolName(owner) !== "Bash") {
-			if (!visible(receipt.changedPath) || !receipt.fileOperation && !revision.patch) return false;
-			if (typeof receipt.written !== "string") delete revision.after;
+			continue;
 		}
 		const list = writes.get(owner.id) ?? [];
 		list.push(revision);
 		writes.set(owner.id, list);
-		return true;
-	});
+	}
 
 	for (const row of batch.entities) {
 		const { id, kind, actor, attributes } = row;
@@ -267,10 +275,6 @@ export function complete(batch: Required<ITraceBatch>, entry: IEntryPoint, plugi
 		if (kind === "tool") {
 			const declared = declarations.get(JSON.stringify([actor, attributes?.callId]));
 			const identity = declared === 1 ? row.keys?.[0] : undefined;
-			row.type = "event";
-			delete row.end;
-			delete row.duration;
-			row.evidence = row.evidence.slice(0, 1);
 			row.facts = [{
 				id: id + "/invocation", role: "invocation", mode: toolName(row) === "TaskStop" ? "cancel" : "submit",
 				evidence: [0], action: action(row), response: { channel: "tool", coverage: "observable" },
@@ -294,16 +298,6 @@ export function complete(batch: Required<ITraceBatch>, entry: IEntryPoint, plugi
 		} else if (kind === "context" && attributes?.sourceType === "isCompactSummary") row.auxiliary = "boundary";
 	}
 
-	// 后续通知决定后台任务的结果，请求本身不声明完成状态
-	for (const row of batch.entities) {
-		if (row.kind === "tool") delete row.status;
-		if (!row.annotations?.length || !row.facts) continue;
-		const results = row.facts.flatMap(f => "result" in f && f.result ? [f.result] : []);
-		if (results.length === 1 && !row.facts.some(f => f.role === "invocation" || f.role === "proposal")) {
-			results[0]!.summaries ??= row.annotations;
-			delete row.annotations;
-		}
-	}
 	for (const link of batch.relations) {
 		if (link.kind.startsWith("plugin.claude.record.")) link.kind = link.kind.replace("plugin.claude.", "plugin." + plugin + ".");
 	}

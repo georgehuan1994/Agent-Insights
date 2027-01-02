@@ -410,8 +410,8 @@ test("Claude 同次失败保留两份证据，读取不生成修改版本，累�
 
 	// 标题使用调用至返回的时间跨度，两种计时的毫秒值均可核对
 	await page.locator("#detail .identity").getByText("2 s", { exact: true }).waitFor();
-	await page.locator("#detail").getByText("900 ms", { exact: true }).waitFor();
-	await page.locator("#detail").getByText("2,000 ms", { exact: true }).waitFor();
+	await page.locator('#detail [data-endpoint="receipt"]').getByText("上报耗时 900 ms", { exact: true }).waitFor();
+	await page.locator('#detail [data-endpoint="invocation"]').getByText("响应耗时 2,000 ms", { exact: true }).waitFor();
 	await page.getByRole("button", { name: "仅看异常" }).click();
 	await page.locator(".match-count").filter({ hasText: /^2$/ }).waitFor();
 	await page.getByRole("button", { name: "仅看异常" }).click();

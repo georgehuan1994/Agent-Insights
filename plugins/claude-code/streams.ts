@@ -1,8 +1,35 @@
 import { localized, phrase, phrases, tally, translations } from "./translations.js";
-import { redactSecrets, localizePreview, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type IPreviewMessage, type ITraceBatch } from "@agent-insights/sdk";
+import { redactSecrets, localizePreview, type IEntity, type IEntryPoint, type IEvidenceRef, type IPluginContext, type IPreviewMessage, type ITraceBatch, type ISourceLine, type IResultSummary } from "@agent-insights/sdk";
 import { linkNotifications, rememberNotification } from "./notifications.js";
 import { linkPeers, rememberPeer } from "./peers.js";
 import { toolName, attachmentActivity, count, flag, hidden, preview, queueActivity, recordActivity, string, taskKey, taskStates, toolActivity, toolInput } from "./activity.js";
+import { receiptFact } from "./semantics.js";
+
+/**
+ * 只保留本条原生记录提供的显示字段，不改动工具载荷和子对象
+ * @param values 解析器刚刚选出的元数据
+ */
+function metadata<T extends Record<string, unknown>>(values: T): T {
+	for (const key of Object.keys(values)) if (values[key] === undefined) delete values[key];
+	return values;
+}
+
+/**
+ * 将已知的预览短语放在对应的结果上，保留高亮标记
+ * @param parts 由原生读数组成的短语
+ */
+function summaries(parts?: IPreviewMessage[]): IResultSummary[] | undefined {
+	if (parts?.length) return parts.map(({ primary, ...message }) => ({ message, ...(primary !== undefined && { primary }) }));
+}
+
+/**
+ * 没有结果的请求与附件把预览保留在活动上
+ * @param parts 请求参数或附件中的短语
+ */
+function annotations(parts?: IPreviewMessage[]) {
+	const items = summaries(parts);
+	return items ? { annotations: items } : {};
+}
 
 /** 一个主会话和其已核验子代理共同构成的追踪 */
 type TTrace = Required<ITraceBatch>;
@@ -162,11 +189,11 @@ export async function* discover(ctx: IPluginContext) {
 			// 读取失败不影响目录中已确认的字段
 			ctx.signal.throwIfAborted();
 		}
-		yield JSON.parse(JSON.stringify({
+		yield {
 			id: file.key.slice(9, -6), label: { raw: custom ?? auto ?? prompt ?? "Claude Code · " + id.slice(-8) },
-			client, workspace, updatedAt: file.mtime, preferred: id, entries: [{ id, root: "default", resource: file.key }],
+			...(client && { client }), ...(workspace && { workspace }), updatedAt: file.mtime, preferred: id, entries: [{ id, root: "default", resource: file.key }],
 			keys: [{ namespace: "claude.session", scope: "", value: id }]
-		}));
+		};
 	}
 }
 
@@ -191,8 +218,8 @@ function add(index: TCandidates, key: unknown, entity: IEntity) {
  */
 function project(ref: IEvidenceRef, value: unknown, block?: number): IEvidenceRef {
 	const raw = JSON.stringify(toolInput(value));
-	return { ...ref, projected: true, block, raw, masked: raw?.includes(hidden) || undefined,
-		pointer: block === undefined ? undefined : "/message/content/" + block };
+	return { ...ref, projected: true, ...(raw !== undefined && { raw }), ...(raw?.includes(hidden) && { masked: true }),
+		...(block !== undefined && { block, pointer: "/message/content/" + block }) };
 }
 
 /**
@@ -321,7 +348,7 @@ function bashChanges(diff: any) {
 			patches.set(path, patches.has(path) ? undefined : patchHunks(file.hunks));
 		}
 	}
-	return { unavailable, files: [...paths].map(path => ({ path, hunks: patches.get(path) })) };
+	return metadata({ unavailable, files: [...paths].map(path => metadata({ path, hunks: patches.get(path) })) });
 }
 
 /**
@@ -342,7 +369,7 @@ function toolReceipt(value: any) {
 	const filePath = receiptKey(file?.filePath);
 	const stdout = value.isImage ? undefined : string(value.stdout);
 	const stderr = string(value.stderr);
-	return {
+	return metadata({
 		status: string(value.status), interrupted: flag(value.interrupted),
 		success: flag(value.success), backgroundTaskId: taskKey(value.backgroundTaskId),
 		persistedOutputSize: count(value.persistedOutputSize), timedOutAfterMs: count(value.timedOutAfterMs),
@@ -351,8 +378,8 @@ function toolReceipt(value: any) {
 		durationMs: reading(value.durationMs), totalDurationMs: reading(value.totalDurationMs), durationSeconds: reading(value.durationSeconds),
 		stdout: stdout && redactSecrets(stdout), stderr: stderr && redactSecrets(stderr),
 		agentId: string(value.agentId), agentType: string(value.agentType), totalToolUseCount: count(value.totalToolUseCount),
-		file: file && typeof file === "object" ? { filePath, startLine: count(file.startLine), numLines: count(file.numLines),
-			totalLines: count(file.totalLines) } : undefined,
+		file: file && typeof file === "object" ? metadata({ filePath, startLine: count(file.startLine), numLines: count(file.numLines),
+			totalLines: count(file.totalLines) }) : undefined,
 		numFiles: count(value.numFiles), numLines: count(value.numLines), totalLines: count(value.totalLines),
 		truncated: flag(value.truncated), totalMatches: count(value.totalMatches), countIsComplete: flag(value.countIsComplete),
 		code: count(value.code), bytes: count(value.bytes), searchCount: count(value.searchCount),
@@ -364,7 +391,7 @@ function toolReceipt(value: any) {
 		unchanged: value.type === "file_unchanged" ? true : undefined, fileOperation, changedPath,
 		written: typeof written === "string" ? written : undefined,
 		structuredPatch: patchHunks(value.structuredPatch), originalFile: typeof value.originalFile === "string" ? value.originalFile : undefined
-	};
+	});
 }
 
 /**
@@ -483,9 +510,8 @@ function describeReceipt(call: IEntity, result: IEntity, receipt: NonNullable<Re
 
 	// 主结果与完整预览共享同一条翻译引用，不将展示顺序或语言写入协议字段
 	if (highlight) highlight.primary = true;
-	Object.assign(call.attributes!, fields);
-	Object.assign(result.attributes!, fields);
-	if (summary) result.annotations = summary.map(({ primary, ...message }) => ({ message, primary }));
+	Object.assign(result.attributes!, metadata(fields));
+	return summaries(summary);
 }
 
 /**
@@ -514,7 +540,8 @@ function measure(trace: TTrace, model: IEntity) {
 	// 仅使用有采样时间和完整输入分项的普通调用估算占用，摘要及其他内部行不提供估值
 	if (at && value.ordinary && input.length === 3 && values.get("tokens.input") > 0) {
 		model.attributes!.contextInputEstimate = true;
-		model.attributes!.contextLimit = count(usage.context_window) || undefined;
+		const limit = count(usage.context_window);
+		if (limit) model.attributes!.contextLimit = limit;
 	}
 
 	// 显式总量独立于分项，缺少全部输入输出时仍可计入累计总消耗
@@ -524,7 +551,7 @@ function measure(trace: TTrace, model: IEntity) {
 		if (!input.length && count(usage.output_tokens) === undefined) values.set("tokens.total", total);
 	}
 	for (const [metric, amount] of values) if (count(amount) !== undefined) {
-		trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, metric, mode: "delta", unit: "token", scope: model.actor!, subject: model.id, value: amount, at,
+		trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, metric, mode: "delta", unit: "token", scope: model.actor!, subject: model.id, value: amount, ...(at && { at }),
 			deduplicationKey: model.id + "/" + metric, evidence: [model.evidence[value.evidence]!] });
 	}
 }
@@ -542,7 +569,7 @@ function resolveCompactions(trace: TTrace, boundaries: Map<IEntity, unknown[] | 
 		const fields = entity.attributes!;
 		const candidates = summaries.get(string(fields.anchor) ?? "");
 		const summary = candidates?.length === 1 ? candidates[0] : undefined;
-		entity.text = summary?.text;
+		if (summary?.text !== undefined) entity.text = summary.text;
 		fields.summaryState = summary?.attributes?.summaryState ?? (candidates?.length ? "ambiguous" : "missing");
 		if (summary) entity.evidence.push(...summary.evidence);
 		if (!ids) continue;
@@ -560,7 +587,7 @@ function resolveCompactions(trace: TTrace, boundaries: Map<IEntity, unknown[] | 
 			if (matches.some(row => row.evidence[0]?.line !== target.evidence[0]?.line || row.message?.speaker !== target.message?.speaker)) continue;
 			const body = matches.length === 1 ? target.text : redactSecrets(matches.map(row => row.text).join("\n"));
 			const masked = body?.includes(hidden) || undefined;
-			retained.push({ role: target.message.speaker, entity: target.id, masked, text: masked || matches.length > 1 ? body : undefined });
+			retained.push(metadata({ role: target.message.speaker, entity: target.id, masked, text: masked || matches.length > 1 ? body : undefined }));
 			for (const row of matches) trace.relations.push({ from: { type: "entity", id: entity.id }, to: { type: "entity", id: row.id },
 				kind: "plugin.claude.record.retains", confidence: "confirmed", basis: "source.record", evidence: [] });
 		}
@@ -595,7 +622,7 @@ async function backupRevision(ctx: IPluginContext, trace: TTrace, session: strin
 		}
 	}
 	if (!trace.artifacts.some(file => file.path === path)) trace.artifacts.push({ id: path, path });
-	trace.revisions.push({ kind: "change", id: entity.id + "/" + path, artifact: path, entity: entity.id, before, checkpoint, epoch: entity.sequence, evidence });
+	trace.revisions.push({ kind: "change", id: entity.id + "/" + path, artifact: path, entity: entity.id, ...(before !== undefined && { before }), ...(checkpoint && { checkpoint }), epoch: entity.sequence, evidence });
 }
 
 /**
@@ -628,10 +655,11 @@ function linkFileHistory(trace: TTrace, owners: Map<IEntity, IEntity>) {
 	const paths = new Set<string>();
 	const turns: TCandidates = new Map();
 	const written = new Map(trace.revisions.map(revision => [revision.entity, revision.artifact]));
+	const successes = new Set([...owners].filter(([row]) => row.kind === "tool.result" && row.status === "success").map(([, owner]) => owner));
 	for (const [entity] of owners) {
 		if (entity.kind === "file") history.set(entity.id, entity);
 		if (entity.kind === "turn") add(turns, entity.attributes?.uuid, entity);
-		if (entity.kind !== "tool" || entity.status !== "success" || !["Edit", "Write", "MultiEdit", "Read"].includes(toolName(entity))) continue;
+		if (entity.kind !== "tool" || !successes.has(entity) || !["Edit", "Write", "MultiEdit", "Read"].includes(toolName(entity))) continue;
 		const read = string(entity.attributes?.readPath ?? entity.attributes?.path);
 		const path = toolName(entity) === "Read" ? read : written.get(entity.id);
 		const absolute = path && historyPath(path);
@@ -681,19 +709,20 @@ function patchText(hunks: ReturnType<typeof patchHunks>) {
 /**
  * 关联已收到停止回执的唯一同流后台任务，不根据请求本身改写后台任务终态
  * @param trace 本次追踪
- * @param launched 已收到后台启动回执的工具
+ * @param launched 以任务标识登记的后台启动回执
  * @param stops 停止调用、回执和双方一致的任务标识
  */
 function linkStops(trace: TTrace, launched: TCandidates, stops: [IEntity, IEntity, string][]) {
 	for (const [call, result, key] of stops) {
 		const targets = launched.get(key);
 		const target = targets?.[0];
-		if (!target || targets?.length !== 1 || target.sequence >= call.sequence) continue;
-		const started = target.evidence[1]?.line;
+		const request = string(target?.attributes?.callEntity);
+		if (!request || !target || targets?.length !== 1 || target.sequence >= call.sequence) continue;
+		const started = target.evidence[0]?.line;
 		const requested = call.evidence[0]?.line;
 		if (!started || !requested || started >= requested) continue;
-		for (const entity of [call, result]) Object.assign(entity.attributes!, { taskId: key, status: "stopped" });
-		trace.relations.push({ from: { type: "entity", id: call.id }, to: { type: "entity", id: target.id },
+		Object.assign(result.attributes!, { taskId: key, status: "stopped" });
+		trace.relations.push({ from: { type: "entity", id: call.id }, to: { type: "entity", id: request },
 			kind: "plugin.claude.record.references", confidence: "confirmed", basis: "source.record", evidence: [] });
 	}
 }
@@ -728,10 +757,9 @@ function numberedRead(call: IEntity, result: IEntity, path: string) {
 	const end = count(start + lines - 1);
 	if (!end) return;
 	const fields = { readPath: path, readStartLine: start, readLineCount: lines, readSource: "numberedOutput" };
-	Object.assign(call.attributes!, fields);
 	Object.assign(attrs, fields);
 	const summary = lines === 1 ? phrase("readLine", { line: start }) : phrase("readRange", { start, end });
-	result.annotations = [{ message: summary, primary: true }];
+	return [{ message: summary, primary: true }];
 }
 
 /**
@@ -755,58 +783,41 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 			continue;
 		}
 
-		// 仅在返回行只有一个结果块时采用行级回执
+		// 回执保留原始输出，只有已核实的派发标识用于后续跨流配对
 		owners.set(result, call);
-		call.evidence.push(...result.evidence);
 		const attr = call.attributes!;
 		const receipt = result.attributes?.receipt as ReturnType<typeof toolReceipt>;
 		const input = attr.input as any;
-		attr.output = result.attributes?.output;
-		attr.agentId = receipt?.agentId;
-		attr.agentType ??= receipt?.agentType;
-		attr.totalToolUseCount = receipt?.totalToolUseCount;
-		attr.exitCode = receipt?.exitCode;
-		attr.status = receipt?.status;
-		attr.interrupted = result.attributes?.interrupted;
-		attr.denialKind = result.attributes?.denialKind;
-		if (receipt?.stdout && receipt.stdout !== attr.output) attr.stdout = receipt.stdout;
-		if (receipt?.stderr && receipt.stderr !== attr.output) attr.stderr = receipt.stderr;
-		if (receipt) describeReceipt(call, result, receipt);
+		if (receipt?.agentId) attr.agentId = receipt.agentId;
+		if (receipt?.agentType) attr.agentType ??= receipt.agentType;
+		const fields = result.attributes!;
+		const summary = receipt && describeReceipt(call, result, receipt);
 
 		// 采用包含执行流、物理行号和块下标的活动标识，避免同名工具或复用的原生标识合并异常
 		result.attributes!.callEntity = call.id;
 		result.attributes!.displayName = attr.displayName ?? toolName(call);
-		result.attributes!.displayNameKey = attr.displayNameKey ?? (call.label && "message" in call.label ? call.label.message.key : undefined);
+		const displayNameKey = attr.displayNameKey ?? (call.label && "message" in call.label ? call.label.message.key : undefined);
+		if (displayNameKey) fields.displayNameKey = displayNameKey;
 		if (attr.track) result.attributes!.track = attr.track;
-
-		// 工具回执优先采用明确的毫秒字段，WebSearch 的秒数换算后再次排除溢出
-		const seconds = receipt?.durationSeconds;
-		call.duration = receipt?.durationMs ?? receipt?.totalDurationMs ?? (seconds === undefined ? undefined : reading(seconds * 1000));
-		attr.reportedDuration = call.duration;
-
-		// 消息时间戳只说明从调用到收到结果的跨度，倒序时间不能用于构造执行区间
-		if (result.start !== undefined && call.start !== undefined && result.start >= call.start) {
-			call.end = result.start;
-			attr.wallDuration = result.start - call.start;
-		}
-		// 终端可在运行一段时间后才切到后台，以真实启动回执为准，不能凭请求参数判断
 		const backgroundTaskId = toolName(call) === "Bash" ? receipt?.backgroundTaskId : undefined;
 		const background = receipt?.status === "async_launched" || backgroundTaskId && !receipt?.status;
-		call.status = result.attributes?.denied ? "denied" : attr.interrupted ? "cancelled"
-			: result.attributes?.error || receipt?.success === false || receipt?.status === "failed"
-				|| (typeof attr.exitCode === "number" && attr.exitCode !== 0) ? "failed"
-			: background ? "pending" : "success";
-		result.status = call.status;
-		if (call.status === "pending") {
-			for (const entity of [call, result]) Object.assign(entity.attributes!, {
-				backgroundTask: true, backgroundTaskId, status: "async_launched", agentId: receipt?.agentId
-			});
+		const status = fields.denied ? "denied" : fields.interrupted ? "cancelled"
+			: fields.error || receipt?.success === false || receipt?.status === "failed"
+				|| (typeof receipt?.exitCode === "number" && receipt.exitCode !== 0) ? "failed"
+			: background ? "accepted" : "success";
+		result.status = status === "accepted" ? "success" : status;
+		if (status === "accepted") {
+			if (backgroundTaskId) attr.backgroundTaskId = backgroundTaskId;
+			Object.assign(fields, metadata({ backgroundTask: true, backgroundTaskId, status: "async_launched", agentId: receipt?.agentId }));
 			Object.assign(result.attributes!, localized("displayName", toolName(call) === "Bash" ? "backgroundCommandLaunchReceipt"
 				: toolName(call) === "Agent" || toolName(call) === "Task" ? "subagentLaunchReceipt" : "backgroundTaskLaunchReceipt"));
-			result.annotations = [{ message: phrase("startedInBackground") }, ...result.annotations ?? []];
-			add(launched, backgroundTaskId ?? receipt?.agentId, call);
+			add(launched, backgroundTaskId ?? receipt?.agentId, result);
 		}
-		if (call.status !== "success") continue;
+		const fact = receiptFact(result);
+		result.facts = [fact];
+		if (status === "accepted") fact.result.summaries = [{ message: phrase("startedInBackground") }, ...summary ?? []];
+		else if (summary) fact.result.summaries = summary;
+		if (status !== "success") continue;
 
 		// 停止请求需要独立回执中的任务标识，禁止用命令行或相邻事件反推关联
 		if (toolName(call) === "TaskStop" && receipt?.stoppedTaskId && receipt.stoppedTaskId === input?.task_id) {
@@ -818,8 +829,9 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 			for (const [i, change] of receipt.bashEditDiff.files.entries()) {
 				const path = historyPath(change.path) ?? change.path;
 				if (!trace.artifacts.some(artifact => artifact.path === path)) trace.artifacts.push({ id: path, path });
+				const patch = patchText(change.hunks)?.text;
 				trace.revisions.push({ kind: "change", id: call.id + "/file/" + i, entity: call.id, artifact: path, epoch: result.sequence,
-					evidence: call.evidence, patch: patchText(change.hunks)?.text });
+					evidence: [...call.evidence, ...result.evidence], ...(patch !== undefined && { patch }) });
 			}
 			continue;
 		}
@@ -832,7 +844,10 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 
 		// 读取保留到文件的关联和证据，只有实际编辑才生成修改版本
 		if (toolName(call) === "Read") {
-			if (!receipt) numberedRead(call, result, rawPath);
+			if (!receipt) {
+				const range = numberedRead(call, result, rawPath);
+				if (range) fact.result.summaries = range;
+			}
 			if (result.attributes?.readPath) trace.relations.push({ from: { type: "entity", id: call.id }, to: { type: "artifact", id: path },
 				kind: "plugin.claude.record.reads", confidence: "confirmed", basis: "source.record", evidence: [] });
 			continue;
@@ -840,11 +855,13 @@ function pair(trace: TTrace, calls: TCandidates, results: TCandidates, owners: M
 
 		// 写入回执可能带有客户端补充的内容，优先采用实际回执，同路径缺少回执正文时才保留请求文本
 		const patch = patchText(receipt?.structuredPatch);
-		if (patch) attr.patchRange = patch.range;
-		const written = receipt?.written ?? (rawPath === input?.file_path ? input?.content : undefined);
-		trace.revisions.push({ kind: "change", id: call.id, entity: call.id, artifact: path, epoch: result.sequence, evidence: call.evidence, patch: patch?.text,
-			before: typeof receipt?.originalFile === "string" ? receipt.originalFile : undefined,
-			after: toolName(call) === "Write" && typeof written === "string" && written !== hidden ? written : undefined });
+		if (!receipt?.changedPath?.trim() || !receipt.fileOperation && !patch) continue;
+		if (patch) fields.patchRange = patch.range;
+		const written = receipt?.written;
+		trace.revisions.push({ kind: "change", id: call.id, entity: call.id, artifact: path, epoch: result.sequence,
+			evidence: [...call.evidence, ...result.evidence], ...(patch && { patch: patch.text }),
+			...(typeof receipt?.originalFile === "string" && { before: receipt.originalFile }),
+			...(toolName(call) === "Write" && typeof written === "string" && written !== hidden && { after: written }) });
 	}
 	linkStops(trace, launched, stops);
 	linkFileHistory(trace, owners);
@@ -878,12 +895,12 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 	}
 	const title = agentId ? (string(meta?.agentType) ?? "Agent") + " · " + agentId : "Claude Code";
 	const agent: IEntity = { scope: { stream: scope, segment: session, history: "current" }, id: scope, actor: scope, kind: agentId ? "agent" : "session", label: { raw: title }, type: "event",
-		attributes: agentId ? { sessionId: session, agentId, ...localized("displayName", "subagent"), callId: meta?.toolUseId, agentType: meta?.agentType,
+		attributes: agentId ? metadata({ sessionId: session, agentId, ...localized("displayName", "subagent"), callId: meta?.toolUseId, agentType: meta?.agentType,
 			parentAgentId: meta?.parentAgentId, stoppedByUser: meta?.stoppedByUser, spawnDepth: meta?.spawnDepth,
 			description: meta?.description, preview: preview(meta?.agentType, meta?.description ?? agentId),
-			...localized("explanation", "theSubagentRunsSeparatelyAUnique") }
+			...localized("explanation", "theSubagentRunsSeparatelyAUnique") })
 			: { sessionId: session, ...localized("displayName", "mainClaudeCodeSession"), ...localized("explanation", "questionsModelResponsesAndToolCalls") },
-		sequence: trace.entities.length, status: meta?.stoppedByUser ? "cancelled" : undefined, evidence };
+		sequence: trace.entities.length, ...(meta?.stoppedByUser && { status: "cancelled" }), evidence };
 	trace.actors.push({ id: scope, name: title, role: "agent" });
 	trace.entities.push(agent);
 
@@ -904,413 +921,7 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 	let turn: IEntity | undefined;
 	let closingModel: IEntity | undefined;
 
-	for await (const { value: row, ref: location } of ctx.jsonl(path)) {
-		// 保留物理位置和资源版本，各内容块按自身用途标记证据
-		const { label: _label, ...ref } = location;
-		if (!belongs(row, session, agentId)) {
-			trace.diagnostics.push({ ...localized("message", "skippedARecordFromAnotherExecution"), entity: scope, evidence: [project(ref, { type: row?.type })] });
-			continue;
-		}
-
-		// 只接受带明确时区的时间文本，禁止用查看者的本机时区补齐记录
-		const timestamp = string(row.timestamp) ?? string(row.snapshot?.timestamp);
-		const at = timestamp && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp) ? Date.parse(timestamp) : NaN;
-		const start = Number.isFinite(at) ? at : undefined;
-		const base = scope + "/" + ref.line;
-
-		// 子代理的时间坐标只表示首条有时间的记录，不能据此推定实际启动和结束时刻
-		if (agentId && start !== undefined && agent.start === undefined) {
-			agent.start = start;
-			agent.attributes!.firstRecordTime = start;
-			agent.attributes!.explanation += "，时间定位到子代理日志首条有时间的记录";
-			agent.attributes!.explanationArgs = { reason: { key: agent.attributes!.explanationKey } };
-			agent.attributes!.explanationKey = "subagentStartTime";
-			agent.evidence.push({ ...project(ref, { timestamp }), ...localized("label", "firstTimestampedRecord") });
-		}
-
-		/**
-		 * 建立带当前行位置和执行归属的活动，内容块沿用原始下标
-		 * @param kind 活动类别
-		 * @param title 保留配对与角色识别所需的原始名称
-		 * @param ev 当前活动允许展示的证据
-		 * @param extra 状态、结构化属性和关联标识
-		 * @param owner 已确认的上级活动，缺省归入当前轮次或执行流
-		 */
-		const emit = (kind: string, title: string | Pick<IEntity, "label">, ev: IEvidenceRef, extra: Partial<IEntity> = {}, owner = turn ?? agent): IEntity => {
-			const entity: IEntity = { scope: { stream: scope, segment: session, history: "current" }, id: base + "/" + kind + "/" + (ev.block ?? ""), actor: scope, kind, type: "event", ...(typeof title === "string" ? { label: { raw: title } } : title),
-				start, sequence: trace.entities.length, evidence: [ev], ...extra };
-			trace.entities.push(entity);
-			owners.set(entity, owner);
-			return entity;
-		};
-		const msg = row.message;
-		const content = msg?.content;
-		const blocks = Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];
-		const resultCount = blocks.filter((block: any) => block?.type === "tool_result").length;
-
-		// 快照指向用户输入，增量的 messageId 则指向工具声明所在的助手行
-		if (row.type === "file-history-snapshot" || row.type === "file-history-delta") {
-			const snapshot = row.type === "file-history-snapshot";
-			const checkpoint = snapshot ? row.messageId : row.snapshotMessageId;
-			const files = snapshot ? row.snapshot?.trackedFileBackups : string(row.trackingPath) && { [row.trackingPath]: row.backup };
-			const entries = files && typeof files === "object" && !Array.isArray(files) ? Object.entries(files) : undefined;
-			const trackedCount = snapshot ? entries?.length : undefined;
-			const backupVersion = count(row.backup?.version);
-			const facts = { checkpoint, fileMessageId: string(row.messageId), path: string(row.trackingPath),
-				trackedCount, backupVersion, isSnapshotUpdate: flag(row.isSnapshotUpdate) };
-			const attributes = { ...facts, sourceType: row.type, preview: snapshot
-				? trackedCount === undefined ? undefined : "跟踪 " + trackedCount + " 个文件"
-				: preview(facts.path, backupVersion === undefined ? undefined : "备份 v" + backupVersion),
-				...localized("explanation", snapshot ? "fileCheckpointAndTrackedBackupsRecorded" : "filesAtThisCheckpointBackupsReflect") };
-			const entity = emit("file", localized("title", snapshot ? "fileHistorySnapshot" : "fileHistoryDelta"), ref, { attributes });
-			localizePreview(entity, facts.path, snapshot ? tally("trackedFileCount", trackedCount) :
-				backupVersion === undefined ? undefined : phrase("backupNumber", { version: String(backupVersion) }));
-			if (snapshot) add(snapshots, checkpoint, entity);
-			else links.push([entity, snapshots, checkpoint, "checkpoint"]);
-			links.push([entity, uuids, row.messageId, "references"]);
-			for (const [path, backup] of entries ?? []) await backupRevision(ctx, trace, session, entity, path, backup, checkpoint);
-			continue;
-		}
-
-		// 压缩摘要按上下文展示，允许边界引用文件后方的摘要，不作为新的用户提问
-		if (row.subtype === "compact_boundary" || row.isCompactSummary) {
-			const m = row.compactMetadata;
-			const duration = reading(m?.durationMs);
-
-			// 保留段内可能夹有独立队列记录，仅统计显式列出的标识，不根据行号差值估算
-			const preserved = m?.preservedMessages;
-			const facts = { before: count(m?.preTokens), after: count(m?.postTokens), trigger: string(m?.trigger),
-				preservedCount: Array.isArray(preserved?.uuids) ? preserved.uuids.length : undefined,
-				referenceCount: Array.isArray(preserved?.allUuids) ? preserved.allUuids.length : undefined,
-				headUuid: string(m?.preservedSegment?.headUuid), tailUuid: string(m?.preservedSegment?.tailUuid),
-				anchor: string(m?.preservedSegment?.anchorUuid), uuid: string(row.uuid) };
-			// 摘要本身属于上下文，正文只保留明确可见的文本块，避免把私有块通过证据再次暴露
-			const readable = row.isCompactSummary && visibleSource(row) && visibleSource(msg);
-			const body = readable ? string(redactSecrets(text(blocks.filter(visibleSource)))) : undefined;
-			const summaryState = !readable ? "masked" : !body?.trim() ? "missing" : body.includes(hidden) ? "masked"
-				: row.truncated || blocks.some((block: any) => !visibleSource(block) || block?.truncated) ? "partial" : "available";
-			const attributes = { ...facts, sourceType: row.isCompactSummary ? "isCompactSummary" : "compact_boundary",
-				...(row.isCompactSummary ? { summaryState } : {
-					compactionStage: start === undefined && duration !== undefined ? "duration" : "checkpoint",
-					contextBefore: facts.before, contextBeforeQuality: facts.before === undefined ? undefined : "measured",
-					contextAfter: facts.after, contextAfterQuality: facts.after === undefined ? undefined : "measured",
-					contextQuality: facts.after === undefined ? undefined : "measured",
-					contextLimit: count(m?.contextWindow) || undefined,
-				}),
-				...localized("explanation", row.isCompactSummary ? "internalCompactionSummaryOnlyVerifiableMetadata" : "contextSizesBeforeAndAfterCompaction"),
-				masked: body?.includes(hidden) || undefined, preview: preview(facts.trigger,
-					facts.before === undefined ? undefined : "压缩前 " + facts.before + " Token",
-					facts.after === undefined ? undefined : "压缩后 " + facts.after + " Token") };
-			const entity = emit(row.isCompactSummary ? "context" : "compaction", localized("title", row.isCompactSummary ? "compactionSummary" : "contextCompaction"),
-				project(ref, { ...facts, durationMs: duration, isCompactSummary: flag(row.isCompactSummary), text: body }), { text: body, attributes, duration });
-			localizePreview(entity, facts.trigger, tally("beforeTokens", facts.before), tally("afterTokens", facts.after));
-			add(uuids, row.uuid, entity);
-			if (row.type === "user" && row.isCompactSummary) add(summaries, row.uuid, entity);
-			if (row.isCompactSummary) continue;
-			boundaries.set(entity, Array.isArray(preserved?.uuids) ? preserved.uuids : undefined);
-			if (attributes.anchor) links.push([entity, summaries, attributes.anchor, "references"]);
-			if (attributes.after !== undefined) trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, subject: entity.id,
-				at: start === undefined ? undefined : { clock: "unix", ms: start },
-				metric: "context.tokens", mode: "gauge", unit: "token", value: attributes.after, scope, evidence: entity.evidence });
-			continue;
-		}
-
-		// 同一执行流反复保存的费用是累计估算，保留定价不完整的标记
-		if (row.type === "cost-state") {
-			const cost = reading(row.totalCostUSD);
-			const facts = { cost, pricingIncomplete: flag(row.hasUnknownModelCost), modelUsage: row.modelUsage,
-				costStartTime: reading(row.startTime), totalDuration: reading(row.totalDuration), totalToolDuration: reading(row.totalToolDuration),
-				totalAPIDuration: reading(row.totalAPIDuration), totalAPIDurationWithoutRetries: reading(row.totalAPIDurationWithoutRetries),
-				totalLinesAdded: count(row.totalLinesAdded), totalLinesRemoved: count(row.totalLinesRemoved) };
-			const attributes = { ...facts, sourceType: row.type, ...localized("explanation", "cumulativeClientEstimateBasedOnKnown"),
-				preview: preview(cost === undefined ? undefined : cost + " USD", facts.pricingIncomplete ? "定价不完整" : undefined) };
-			const entity = emit("claude.cost", localized("title", "estimatedClientCostToDate"), project(ref, facts), { attributes });
-			localizePreview(entity, undefined, cost === undefined ? undefined : phrase("estimatedCost", { amount: String(cost) }),
-				facts.pricingIncomplete ? phrase("incompletePricing") : undefined);
-			if (cost !== undefined) trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1,
-				subject: entity.id, metric: "cost.usd", unit: "USD", value: cost, mode: "estimate",
-				scope, deduplicationKey: scope, evidence: entity.evidence
-			});
-			continue;
-		}
-		if (row.type === "system" && row.subtype === "api_error") {
-			const facts = { httpStatus: count(row.error?.status), retry: count(row.retryAttempt), retries: count(row.maxRetries), retryAfter: count(row.retryInMs) };
-			const attributes = { ...facts, sourceType: row.subtype, recordType: row.type,
-				...localized("explanation", "theModelRequestFailedRetryDelay"),
-				preview: preview(facts.httpStatus === undefined ? undefined : "HTTP " + facts.httpStatus,
-					facts.retryAfter === undefined ? undefined : facts.retryAfter + " ms 后重试") };
-			const error = emit("claude.apiError", localized("title", "modelRequestFailed"), project(ref, { ...facts, error: row.error }), { status: "failed", attributes });
-			if (facts.retryAfter !== undefined) localizePreview(error, facts.httpStatus === undefined ? undefined : "HTTP " + facts.httpStatus,
-				phrase("retryDelay", { ms: facts.retryAfter }));
-			continue;
-		}
-
-		// 只有移除记录可与补充输入核对，缺少任意关联键都不能按时间或位置补配
-		if (row.type === "queue-operation") {
-			const operation = string(row.operation);
-			const reason = string(row.reason);
-			const commandUuid = string(row.commandUuid);
-			const deliveryId = string(row.deliveryId);
-			const facts = { operation, reason, commandUuid, deliveryId, uuid: string(row.uuid) };
-			const attributes = { ...facts, sourceType: row.type, ...queueActivity(operation, reason) };
-			const queue = emit("claude.queue", attributes.displayName, project(ref, row), { attributes });
-			if (operation === "remove" && commandUuid && deliveryId) add(queues.removals, JSON.stringify([commandUuid, deliveryId]), queue);
-			continue;
-		}
-
-		// 仅已确认的人工补充进入发言列表，其他附件保留来源、摘要与原有的可读内容
-		if (row.type === "attachment") {
-			const attachment = row.attachment;
-			const attachmentType = string(attachment?.type);
-			const commandUuid = string(attachment?.source_uuid);
-			const deliveryId = string(attachment?.delivery_id);
-			const facts = { attachmentType, commandUuid, deliveryId, uuid: string(row.uuid),
-				origin: string(attachment?.origin?.kind), humanTurn: flag(attachment?.humanTurn), isMeta: flag(attachment?.isMeta) };
-			const sourceType = attachmentType ?? row.type;
-			if (attachmentType === "queued_command" && !row.isMeta && !attachment.isMeta && facts.humanTurn && facts.origin === "human") {
-				const prompt = redactSecrets(text(attachment.prompt));
-				const entity = emit("message.user", localized("title", "followUp"), project(ref, { ...facts, prompt }), { text: prompt,
-					message: { speaker: "user", stage: "followUp" },
-					attributes: { ...facts, sourceType, ...localized("explanation", "aUserFollowUpWasDelivered") } });
-				if (commandUuid && deliveryId) add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
-				add(uuids, row.uuid, entity);
-				if (visibleSource(row) && visibleSource(attachment) && (!Array.isArray(attachment.prompt) || attachment.prompt.every(visibleSource))) {
-					add(messages, row.uuid, entity);
-				}
-			} else {
-				const { facts: metadata, previewMessages, ...description } = attachmentActivity(attachment);
-				const visible = { ...facts, ...metadata };
-				const evidence = project(ref, { ...visible, attachment });
-				const attributes = { ...visible, ...description, sourceType, recordType: row.type, masked: evidence.masked };
-				const decision = attachmentType === "hook_permission_decision";
-				const entity = emit(decision || attachmentType === "command_permissions" ? "permission" : "claude.attachment",
-					description.displayName, evidence, { attributes, annotations: previewMessages?.map(({ primary, ...message }) => ({ message, primary })), status: decision && attachment.decision === "deny" ? "denied" : undefined });
-				if (attachmentType === "queued_command" && facts.origin === "task-notification") rememberNotification(entity, row);
-				if (attachmentType === "queued_command" && (facts.origin === "peer" || facts.origin === "coordinator")) rememberPeer(entity, attachment);
-				if (decision) decisions.push(entity);
-				if (!decision && string(entity.attributes?.callId)) links.push([entity, calls, attachment.toolUseID, "references"]);
-				if (attachmentType === "task_status" && attachment.taskType === "local_agent" && string(attachment.taskId)) {
-					tasks.set(entity, attachment.taskId);
-				}
-				if (attachmentType === "queued_command" && commandUuid && deliveryId && (facts.origin === "task-notification" || facts.origin === "peer")) {
-					add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
-				}
-			}
-			continue;
-		}
-
-		// 工具结果虽然由 user 行承载，不能据此开启下一轮
-		const assistant = row.type === "assistant";
-		if (!assistant && row.type !== "user") {
-			const { attributes } = recordActivity(row);
-			const kind = /permission/i.test(attributes.sourceType) ? "permission" : "claude.record";
-			emit(kind, attributes.sourceType, project(ref, row), { attributes });
-			continue;
-		}
-		const visible = assistant || human(row);
-		const allowImages = ctx.image && visible && visibleSource(row) && visibleSource(msg);
-		const position = { promptIndex: count(row.turnPosition?.promptIndex), turnIndex: count(row.turnPosition?.turnIndex) };
-		if (!visible && !resultCount) {
-			const cancelled = /^\[Request interrupted by user(?: for tool use)?\]$/.test(text(content).trim());
-			const notice = row.origin?.kind === "task-notification";
-			const facts = { uuid: string(row.uuid), origin: string(row.origin?.kind), isMeta: flag(row.isMeta),
-				senderTaskId: row.origin?.kind === "peer" ? taskKey(row.origin.senderTaskId) : undefined,
-				turnCompanion: flag(row.turnCompanion), callId: row.turnCompanion ? string(row.sourceToolUseID) : undefined, ...position };
-			const sender = facts.origin === "coordinator" ? "coordinatorMessage" : facts.origin === "peer" ? "peerMessage" : undefined;
-			const body = redactSecrets(text(content));
-			const attributes = { ...facts, sourceType: row.type, masked: body.includes(hidden) || undefined,
-				...localized("displayName", cancelled ? "userInterruption" : notice ? "taskNotification" : facts.turnCompanion ? "additionalTurnContext" : sender ?? "internalMessage"),
-				track: sender ? "agent" : undefined,
-				...localized("explanation", cancelled ? "theUserRequestedInterruptionOfThis" : notice ? "backgroundTaskNotificationWithinThisTurn"
-					: facts.turnCompanion ? "additionalContextForTheTurnA"
-					: sender ? "internalAgentMessageOnlyTheSource" : "internalClientDataOnlyTheSource") };
-
-			// 内部正文合并后处理，块级证据保留原始下标，不把通知或代理转发归为人工提问
-			const evidence = project(ref, cancelled ? { ...facts, interrupted: true, timestamp } : { ...facts, text: body }, Array.isArray(content) && blocks.length ? 0 : undefined);
-			const entity = emit(cancelled ? "claude.interrupt" : "context", attributes.displayName,
-				evidence, { text: body || undefined, attributes, status: cancelled ? "cancelled" : undefined });
-			for (let i = 1; i < blocks.length; i++) entity.evidence.push(project(ref, facts, i));
-			if (facts.callId) links.push([entity, calls, facts.callId, "references"]);
-			if (notice && !cancelled) rememberNotification(entity, row);
-			if (sender && !cancelled) rememberPeer(entity, row);
-			if (cancelled && turn) observeEnd(turn, "user_interrupt", evidence, start);
-			continue;
-		}
-		if (!assistant && visible && !resultCount && blocks.length) {
-			// 标题只说明轮次来源，提问交给宿主整体遮盖后生成短预览
-			const facts = { uuid: string(row.uuid), cwd: string(row.cwd), origin: string(row.origin?.kind),
-				permissionMode: string(row.permissionMode), ...position };
-			const attributes = { ...facts, sourceType: row.type, preview: string(redactSecrets(text(content))),
-				...localized("explanation", agentId ? "aParentAgentInputStartedThis" : "thisInputStartsAConversationTurn") };
-			turn = emit("turn", localized("title", agentId ? "subagentTurn" : "userInput"), project(ref, facts), { attributes }, agent);
-			closingModel = undefined;
-		}
-
-		// 停止原因可能单独写在没有用量的末行，不应丢失之前的有效采样
-		let model: IEntity | undefined;
-		if (assistant) {
-			const messageId = string(msg?.id);
-			const reference = project(ref, { id: messageId, model: msg?.model, usage: msg?.usage, stop: msg?.stop_reason, stop_sequence: msg?.stop_sequence, uuid: row.uuid });
-			model = messageId ? models.get(messageId) : undefined;
-			if (model) model.evidence.push(reference);
-			else {
-				model = emit("model", string(msg?.model) ?? localized("title", "modelResponse"), reference, {
-					keys: messageId ? [{ namespace: "claude.message", scope: nativeScope, value: messageId }] : [],
-					attributes: { sourceType: row.type, ...localized("displayName", "modelResponse"), model: string(msg?.model), messageId, samples: [],
-						...localized("explanation", "usageSamplesAreMergedByResponse") }
-				});
-				if (messageId) models.set(messageId, model);
-				else if (msg?.usage) {
-					model.attributes!.tokenIncomplete = true;
-					trace.diagnostics.push({ evidence: [], ...localized("message", "missingMessageIdUsageExcludedFrom"), entity: model.id });
-				}
-			}
-			const attributes = model.attributes!;
-			attributes.model ??= string(msg?.model);
-			if (string(msg?.stop_reason)) attributes.stopReason = msg.stop_reason;
-			attributes.preview = preview(string(attributes.model), string(attributes.stopReason));
-
-			// 迟到的其他轮次标记不能结束当前轮次，工具派发同样不算本轮结束
-			if (turn && owners.get(model) === turn && (msg?.stop_reason === "end_turn" || msg?.stop_reason === "stop_sequence")) {
-				const end = project(ref, { id: messageId, uuid: string(row.uuid), stop_reason: msg.stop_reason, timestamp });
-				const state = turn.attributes!;
-				if (!state.turnEndReason) {
-					closingModel = model;
-					observeEnd(turn, msg.stop_reason, end, start);
-				} else if (closingModel === model && state.turnEndReason === msg.stop_reason && start !== undefined
-					&& (turn.start === undefined || start >= turn.start) && (typeof state.observedEnd !== "number" || start > state.observedEnd)) {
-					// 同一响应的多个分块可能各带停止标记，保留最后一个有效时刻及其原始证据
-					state.observedEnd = start;
-					turn.evidence[turn.evidence.length - 1] = { ...end, ...localized("label", "turnEndReason") };
-				}
-			}
-			if (msg?.usage) (model.attributes!.samples as any[]).push({
-				usage: msg.usage, line: ref.line, time: start, stop: msg.stop_reason, evidence: model.evidence.length - 1,
-				ordinary: visibleSource(row) && visibleSource(msg) && !row.isApiErrorMessage && !row.isCompactSummary && msg.model !== "<synthetic>"
-			});
-			add(uuids, row.uuid, model);
-		}
-
-		// 同一行只产生一条人工发言，快照按整条消息的 UUID 引用，附件也可以单独定位
-		let imageOwner: IEntity | undefined;
-		if (!assistant && visible && !resultCount) {
-			const parts = blocks.flatMap((block: any, i: number) => block?.type === "text" && string(block.text) ? [i] : []);
-			const imageCount = blocks.filter((block: any) => block?.type === "image").length;
-			const documentCount = blocks.filter((block: any) => block?.type === "document").length;
-			const first = parts[0] ?? blocks.findIndex((block: any) => block?.type === "image" || block?.type === "document");
-			if (first >= 0) {
-				const body = redactSecrets(text(content));
-				const title = localized("title", agentId ? "dispatchedInput" : body ? "user" : imageCount ? "imageInput" : "documentInput");
-				const attributes = { sourceType: row.type, uuid: string(row.uuid), imageCount: imageCount || undefined,
-					inputKind: !body && imageCount ? "image" : undefined,
-					documentCount: documentCount || undefined, textBlockCount: parts.length > 1 ? parts.length : undefined,
-					masked: body.includes(hidden) || undefined, ...localized("explanation", agentId ? "taskInputSentFromTheParent"
-						: imageCount || documentCount ? "inputTextIsCombinedOnlyAttachment" : "visibleTextInThisInput") };
-
-				// 多段正文交由宿主整体遮盖，块级证据不再单独复制可能被截开的敏感文本
-				const evidence = blocks.flatMap((block: any, i: number) => {
-					if (block?.type !== "text" && block?.type !== "image" && block?.type !== "document") return [];
-					const facts = block.type === "text" && parts.length === 1 ? { type: block.type, text: block.text } : { type: block.type };
-					return [project(ref, facts, Array.isArray(content) ? i : undefined)];
-				});
-				const ev = evidence.find((item: IEvidenceRef) => item.block === first) ?? evidence[0]!;
-				const entity = emit("message.user", title, ev, { attributes, text: body || undefined, evidence,
-					message: { speaker: "user", stage: agentId ? "delegatedInput" : "input" } });
-				imageOwner = entity;
-				add(uuids, row.uuid, entity);
-				if (visibleSource(row) && visibleSource(msg) && blocks.every(visibleSource)) add(messages, row.uuid, entity);
-			}
-		}
-
-		// 原始下标包括遮盖的思考和图片块，不能依据过滤后的数组重新编号
-		for (const [i, block] of blocks.entries()) {
-			if (!block) continue;
-			const index = Array.isArray(content) ? i : undefined;
-			if (assistant && (block.type === "thinking" || block.type === "redacted_thinking")) {
-				// 只有实际记录的明文可作为模型观察查看，密文和校验签名不能当成回复正文
-				const body = block.type === "thinking" ? string(block.thinking) ?? string(block.text) : undefined;
-				const thought = body && redactSecrets(body);
-				const attributes = { sourceType: block.type, masked: !thought || thought !== body, track: "model",
-					...localized("explanation", "onlyTheModelResponseAndOriginal") };
-				emit("claude.thinking", localized("title", block.type === "thinking" ? "thinkingFragment" : "redactedThinkingFragment"),
-					project(ref, { type: block.type, thinking: thought }, index), { type: "observation", text: thought, attributes }, model);
-			} else if (assistant && block.type === "tool_use") {
-				// 保留工具原名用于派发和文件判断，预览消息不混入操作参数和证据
-				const rawName = string(block.name);
-				const name = rawName ?? translations.toolCall.zh;
-				const input = toolInput(block.input);
-				const { previewMessages, ...description } = toolActivity(name, input);
-				const attributes = { input, uuid: row.uuid, callId: block.id, cwd: string(row.cwd), sourceType: rawName ?? block.type, ...description };
-				const entity = emit("tool", rawName ?? localized("title", "toolCall"), project(ref, { type: block.type, name: block.name, id: block.id, input }, index), {
-					type: "span", status: "pending", attributes, annotations: previewMessages?.map(({ primary, ...message }) => ({ message, primary })),
-					keys: string(block.id) ? [{ namespace: "claude.tool", scope: nativeScope, value: block.id }] : []
-				}, model);
-				add(calls, block.id, entity);
-				if (name === "SendMessage") rememberPeer(entity, block);
-				if (!string(block.id)) trace.diagnostics.push({ evidence: [], ...localized("message", "toolDeclarationLacksACallId"), entity: entity.id });
-			} else if (!assistant && block.type === "tool_result") {
-				// 行级回执与拒绝标记都只归给唯一结果，附件块和思考块不进入输出
-				const receipt = resultCount === 1 ? toolReceipt(row.toolUseResult) : undefined;
-				const denialKind = resultCount === 1 ? string(row.toolDenialKind) : undefined;
-				const facts = { output: redactSecrets(text(block.content)), assistant: string(row.sourceToolAssistantUUID), error: flag(block.is_error),
-					callId: string(block.tool_use_id), denialKind, receipt };
-				const rule = denialKind === "permission-rule";
-				const attributes = { ...facts, sourceType: block.type, status: receipt?.status, contentString: typeof block.content === "string",
-					interrupted: denialKind === "interrupted" ? true : receipt?.interrupted,
-					denied: rule || denialKind === "user-rejected" ? true : undefined,
-					exitCode: receipt?.exitCode,
-					...localized("explanation", "visibleToolOutputTheRequestIs") };
-				const details = receiptDetails(row.toolUseResult, receipt, facts.output);
-				const entity = emit("tool.result", localized("title", "toolResult"), project(ref, { ...facts, details }, index), { attributes });
-				if (allowImages && visibleSource(block)) registerImages(ctx, entity, ref, block.content, resultCount === 1 ? row.toolUseResult : undefined);
-				if (attributes.denied) emit("permission", localized("title", rule ? "deniedByPolicy" : "markedAsDeniedByTheUser"), project(ref, { toolDenialKind: denialKind }), {
-					status: "denied", attributes: { sourceType: "toolDenialKind", denialKind, callId: facts.callId,
-						...localized("explanation", rule ? "permissionRulesBlockedTheToolA"
-							: "theClientMarkedThisCallAs") }
-				}, entity);
-				add(results, block.tool_use_id, entity);
-				add(uuids, row.uuid, entity);
-				if (!string(block.tool_use_id)) trace.diagnostics.push({ evidence: [], ...localized("message", "toolResultLacksACallId"), entity: entity.id });
-			} else if (visible && (assistant || resultCount) && block.type === "text" && string(block.text)) {
-				const attributes = { sourceType: row.type, uuid: string(row.uuid), ...localized("explanation", assistant
-					? "visibleTextFromTheModelResponse" : agentId ? "taskInputSentFromTheParent" : "visibleTextInThisInput") };
-				const body = redactSecrets(block.text);
-				const entity = emit(assistant ? "message.assistant" : "message.user", localized("title", assistant ? "assistant" : agentId ? "dispatchedInput" : "user"),
-					project(ref, { type: block.type, text: body }, index), { text: body, attributes,
-						message: assistant ? { speaker: "assistant", stage: "unknown" } : { speaker: "user", stage: agentId ? "delegatedInput" : "input" } }, model ?? turn);
-				if (visibleSource(row) && visibleSource(msg) && visibleSource(block)) add(messages, row.uuid, entity);
-				if (assistant) {
-					replies.push(entity);
-					imageOwner ??= entity;
-				} else add(uuids, row.uuid, entity);
-			} else if (!assistant && visible && (block.type === "image" || block.type === "document")) {
-				// 附件与正文分别提供证据，仅正文所在的消息进入对话目录
-				const image = block.type === "image";
-				const evidence = project(ref, block, index);
-				const attributes = { sourceType: block.type, masked: image || block.source?.type === "base64" || evidence.masked,
-					...localized("explanation", "onlyTheAttachmentTypeAndOriginal") };
-				const attachment = emit("claude.attachment", localized("title", image ? "imageInput" : "documentInput"),
-					evidence, { attributes });
-				if (allowImages && image && !imageOwner) registerImages(ctx, attachment, ref, [block]);
-			}
-		}
-
-		// 助手分段文字各自保留原定位，图片只附在同一物理行的首条回复，纯图另建一条发言
-		if (assistant && allowImages) {
-			const refs = blocks.flatMap((block: any, i: number) => block?.type === "image" && visibleSource(block) && visibleSource(block.source) ?
-				[project(ref, { type: block.type }, i)] : []);
-			if (refs.length) {
-				if (!imageOwner) {
-					imageOwner = emit("message.assistant", localized("title", "assistant"), refs[0]!, {
-						evidence: refs, attributes: { sourceType: row.type, uuid: string(row.uuid) },
-						message: { speaker: "assistant", stage: "unknown" }
-					}, model);
-					replies.push(imageOwner);
-				} else imageOwner.evidence.push(...refs);
-			}
-		}
-		if (allowImages && imageOwner) registerImages(ctx, imageOwner, ref, content);
-	}
+	for await (const record of ctx.jsonl(path)) await readRecord(record);
 	pair(trace, calls, results, owners);
 	resolveCompactions(trace, boundaries, summaries, messages);
 
@@ -1350,7 +961,439 @@ async function stream(ctx: IPluginContext, trace: TTrace, session: string, path:
 			kind: "plugin.claude.record." + kind, confidence: "confirmed", basis: "source.record", evidence: [] });
 		else if (candidates) trace.diagnostics.push({ evidence: [], entity: entity.id, ...localized("message", "multipleMatchesForThisCorrelationId"), candidates: candidates.map(e => e.id) });
 	}
-	return { calls, tasks, agent, tool: string(meta?.toolUseId), parent: string(meta?.parentAgentId) };
+	const tool = string(meta?.toolUseId), parent = string(meta?.parentAgentId);
+	return { calls, tasks, agent, ...(tool && { tool }), ...(parent && { parent }) };
+
+	/**
+	 * 按原始行确定上下文、轮次和工具块，保留物理定位
+	 * @param record 当前执行流中的原始记录
+	 */
+	async function readRecord(record: ISourceLine) {
+		const { value: row, ref: location } = record;
+		// 保留物理位置和资源版本，各内容块按自身用途标记证据
+		const { label: _label, ...ref } = location;
+		if (!belongs(row, session, agentId)) {
+			trace.diagnostics.push({ ...localized("message", "skippedARecordFromAnotherExecution"), entity: scope, evidence: [project(ref, { type: row?.type })] });
+			return;
+		}
+
+		// 只接受带明确时区的时间文本，禁止用查看者的本机时区补齐记录
+		const timestamp = string(row.timestamp) ?? string(row.snapshot?.timestamp);
+		const at = timestamp && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp) ? Date.parse(timestamp) : NaN;
+		const start = Number.isFinite(at) ? at : undefined;
+		const base = scope + "/" + ref.line;
+
+		// 子代理的时间坐标只表示首条有时间的记录，不能据此推定实际启动和结束时刻
+		if (agentId && start !== undefined && agent.start === undefined) {
+			agent.start = start;
+			agent.attributes!.firstRecordTime = start;
+			agent.attributes!.explanation += "，时间定位到子代理日志首条有时间的记录";
+			agent.attributes!.explanationArgs = { reason: { key: agent.attributes!.explanationKey } };
+			agent.attributes!.explanationKey = "subagentStartTime";
+			agent.evidence.push({ ...project(ref, { timestamp }), ...localized("label", "firstTimestampedRecord") });
+		}
+
+		/**
+		 * 建立带当前行位置和执行归属的活动，内容块沿用原始下标
+		 * @param kind 活动类别
+		 * @param title 保留配对与角色识别所需的原始名称
+		 * @param ev 当前活动允许展示的证据
+		 * @param extra 状态、结构化属性和关联标识
+		 * @param owner 已确认的上级活动，缺省归入当前轮次或执行流
+		 */
+		const emit = (kind: string, title: string | Pick<IEntity, "label">, ev: IEvidenceRef, extra: Partial<IEntity> = {}, owner = turn ?? agent): IEntity => {
+			const entity: IEntity = { scope: { stream: scope, segment: session, history: "current" }, id: base + "/" + kind + "/" + (ev.block ?? ""), actor: scope, kind, type: "event", ...(typeof title === "string" ? { label: { raw: title } } : title),
+				...(start !== undefined && { start }), sequence: trace.entities.length, evidence: [ev], ...extra };
+			if (entity.attributes) metadata(entity.attributes);
+			trace.entities.push(entity);
+			owners.set(entity, owner);
+			return entity;
+		};
+		const msg = row.message;
+		const content = msg?.content;
+		const blocks = Array.isArray(content) ? content : typeof content === "string" ? [{ type: "text", text: content }] : [];
+		const resultCount = blocks.filter((block: any) => block?.type === "tool_result").length;
+
+		if (row.type === "file-history-snapshot" || row.type === "file-history-delta") return readHistory();
+		if (row.subtype === "compact_boundary" || row.isCompactSummary) return readCompaction();
+
+		// 同一执行流反复保存的费用是累计估算，保留定价不完整的标记
+		if (row.type === "cost-state") {
+			const cost = reading(row.totalCostUSD);
+			const facts = { cost, pricingIncomplete: flag(row.hasUnknownModelCost), modelUsage: row.modelUsage,
+				costStartTime: reading(row.startTime), totalDuration: reading(row.totalDuration), totalToolDuration: reading(row.totalToolDuration),
+				totalAPIDuration: reading(row.totalAPIDuration), totalAPIDurationWithoutRetries: reading(row.totalAPIDurationWithoutRetries),
+				totalLinesAdded: count(row.totalLinesAdded), totalLinesRemoved: count(row.totalLinesRemoved) };
+			const attributes = { ...facts, sourceType: row.type, ...localized("explanation", "cumulativeClientEstimateBasedOnKnown"),
+				preview: preview(cost === undefined ? undefined : cost + " USD", facts.pricingIncomplete ? "定价不完整" : undefined) };
+			const entity = emit("claude.cost", localized("title", "estimatedClientCostToDate"), project(ref, facts), { attributes });
+			localizePreview(entity, undefined, cost === undefined ? undefined : phrase("estimatedCost", { amount: String(cost) }),
+				facts.pricingIncomplete ? phrase("incompletePricing") : undefined);
+			if (cost !== undefined) trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1,
+				subject: entity.id, metric: "cost.usd", unit: "USD", value: cost, mode: "estimate",
+				scope, deduplicationKey: scope, evidence: entity.evidence
+			});
+			return;
+		}
+		if (row.type === "system" && row.subtype === "api_error") {
+			const facts = { httpStatus: count(row.error?.status), retry: count(row.retryAttempt), retries: count(row.maxRetries), retryAfter: count(row.retryInMs) };
+			const attributes = { ...facts, sourceType: row.subtype, recordType: row.type,
+				...localized("explanation", "theModelRequestFailedRetryDelay"),
+				preview: preview(facts.httpStatus === undefined ? undefined : "HTTP " + facts.httpStatus,
+					facts.retryAfter === undefined ? undefined : facts.retryAfter + " ms 后重试") };
+			const error = emit("claude.apiError", localized("title", "modelRequestFailed"), project(ref, { ...facts, error: row.error }), { status: "failed", attributes });
+			if (facts.retryAfter !== undefined) localizePreview(error, facts.httpStatus === undefined ? undefined : "HTTP " + facts.httpStatus,
+				phrase("retryDelay", { ms: facts.retryAfter }));
+			return;
+		}
+
+		// 只有移除记录可与补充输入核对，缺少任意关联键都不能按时间或位置补配
+		if (row.type === "queue-operation") {
+			const operation = string(row.operation);
+			const reason = string(row.reason);
+			const commandUuid = string(row.commandUuid);
+			const deliveryId = string(row.deliveryId);
+			const facts = { operation, reason, commandUuid, deliveryId, uuid: string(row.uuid) };
+			const attributes = { ...facts, sourceType: row.type, ...queueActivity(operation, reason) };
+			const queue = emit("claude.queue", attributes.displayName, project(ref, row), { attributes });
+			if (operation === "remove" && commandUuid && deliveryId) add(queues.removals, JSON.stringify([commandUuid, deliveryId]), queue);
+			return;
+		}
+
+		if (row.type === "attachment") return readAttachment();
+
+		// 工具结果虽然由 user 行承载，不能据此开启下一轮
+		const assistant = row.type === "assistant";
+		if (!assistant && row.type !== "user") {
+			const { attributes } = recordActivity(row);
+			const kind = /permission/i.test(attributes.sourceType) ? "permission" : "claude.record";
+			emit(kind, attributes.sourceType, project(ref, row), { attributes });
+			return;
+		}
+		const visible = assistant || human(row);
+		const allowImages = ctx.image && visible && visibleSource(row) && visibleSource(msg);
+		const position = { promptIndex: count(row.turnPosition?.promptIndex), turnIndex: count(row.turnPosition?.turnIndex) };
+		if (!visible && !resultCount) return readInternal();
+		if (!assistant && visible && !resultCount && blocks.length) beginTurn();
+
+		let model: IEntity | undefined;
+		let imageOwner: IEntity | undefined;
+		if (assistant) readModel();
+		else if (visible && !resultCount) readInput();
+
+		readBlocks();
+
+		// 助手分段文字各自保留原定位，图片只附在同一物理行的首条回复，纯图另建一条发言
+		if (assistant && allowImages) {
+			const refs = blocks.flatMap((block: any, i: number) => block?.type === "image" && visibleSource(block) && visibleSource(block.source) ?
+				[project(ref, { type: block.type }, i)] : []);
+			if (refs.length) {
+				if (!imageOwner) {
+					imageOwner = emit("message.assistant", localized("title", "assistant"), refs[0]!, {
+						evidence: refs, attributes: { sourceType: row.type, uuid: string(row.uuid) },
+						message: { speaker: "assistant", stage: "unknown" }
+					}, model);
+					replies.push(imageOwner);
+				} else imageOwner.evidence.push(...refs);
+			}
+		}
+		if (allowImages && imageOwner) registerImages(ctx, imageOwner, ref, content);
+
+		/** 按快照或增量中声明的版本读取备份 */
+		async function readHistory() {
+			const snapshot = row.type === "file-history-snapshot";
+			const checkpoint = snapshot ? row.messageId : row.snapshotMessageId;
+			const files = snapshot ? row.snapshot?.trackedFileBackups : string(row.trackingPath) && { [row.trackingPath]: row.backup };
+			const entries = files && typeof files === "object" && !Array.isArray(files) ? Object.entries(files) : undefined;
+			const trackedCount = snapshot ? entries?.length : undefined;
+			const backupVersion = count(row.backup?.version);
+			const facts = { checkpoint, fileMessageId: string(row.messageId), path: string(row.trackingPath),
+				trackedCount, backupVersion, isSnapshotUpdate: flag(row.isSnapshotUpdate) };
+			const attributes = { ...facts, sourceType: row.type, preview: snapshot
+				? trackedCount === undefined ? undefined : "跟踪 " + trackedCount + " 个文件"
+				: preview(facts.path, backupVersion === undefined ? undefined : "备份 v" + backupVersion),
+				...localized("explanation", snapshot ? "fileCheckpointAndTrackedBackupsRecorded" : "filesAtThisCheckpointBackupsReflect") };
+			const entity = emit("file", localized("title", snapshot ? "fileHistorySnapshot" : "fileHistoryDelta"), ref, { attributes });
+			localizePreview(entity, facts.path, snapshot ? tally("trackedFileCount", trackedCount) :
+				backupVersion === undefined ? undefined : phrase("backupNumber", { version: String(backupVersion) }));
+			if (snapshot) add(snapshots, checkpoint, entity);
+			else links.push([entity, snapshots, checkpoint, "checkpoint"]);
+			links.push([entity, uuids, row.messageId, "references"]);
+			for (const [path, backup] of entries ?? []) await backupRevision(ctx, trace, session, entity, path, backup, checkpoint);
+		}
+
+		/** 分别登记压缩边界和可回查的摘要 */
+		function readCompaction() {
+			const m = row.compactMetadata;
+			const duration = reading(m?.durationMs);
+
+			// 保留段内可能夹有独立队列记录，仅统计显式列出的标识，不根据行号差值估算
+			const preserved = m?.preservedMessages;
+			const facts = { before: count(m?.preTokens), after: count(m?.postTokens), trigger: string(m?.trigger),
+				preservedCount: Array.isArray(preserved?.uuids) ? preserved.uuids.length : undefined,
+				referenceCount: Array.isArray(preserved?.allUuids) ? preserved.allUuids.length : undefined,
+				headUuid: string(m?.preservedSegment?.headUuid), tailUuid: string(m?.preservedSegment?.tailUuid),
+				anchor: string(m?.preservedSegment?.anchorUuid), uuid: string(row.uuid) };
+			// 摘要本身属于上下文，正文只保留明确可见的文本块，避免把私有块通过证据再次暴露
+			const readable = row.isCompactSummary && visibleSource(row) && visibleSource(msg);
+			const body = readable ? string(redactSecrets(text(blocks.filter(visibleSource)))) : undefined;
+			const summaryState = !readable ? "masked" : !body?.trim() ? "missing" : body.includes(hidden) ? "masked"
+				: row.truncated || blocks.some((block: any) => !visibleSource(block) || block?.truncated) ? "partial" : "available";
+			const attributes = { ...facts, sourceType: row.isCompactSummary ? "isCompactSummary" : "compact_boundary",
+				...(row.isCompactSummary ? { summaryState } : {
+					compactionStage: start === undefined && duration !== undefined ? "duration" : "checkpoint",
+					contextBefore: facts.before, contextBeforeQuality: facts.before === undefined ? undefined : "measured",
+					contextAfter: facts.after, contextAfterQuality: facts.after === undefined ? undefined : "measured",
+					contextQuality: facts.after === undefined ? undefined : "measured",
+					contextLimit: count(m?.contextWindow) || undefined,
+				}),
+				...localized("explanation", row.isCompactSummary ? "internalCompactionSummaryOnlyVerifiableMetadata" : "contextSizesBeforeAndAfterCompaction"),
+				masked: body?.includes(hidden) || undefined, preview: preview(facts.trigger,
+					facts.before === undefined ? undefined : "压缩前 " + facts.before + " Token",
+					facts.after === undefined ? undefined : "压缩后 " + facts.after + " Token") };
+			const entity = emit(row.isCompactSummary ? "context" : "compaction", localized("title", row.isCompactSummary ? "compactionSummary" : "contextCompaction"),
+				project(ref, { ...facts, durationMs: duration, isCompactSummary: flag(row.isCompactSummary), text: body }), { attributes, ...(body !== undefined && { text: body }), ...(duration !== undefined && { duration }) });
+			localizePreview(entity, facts.trigger, tally("beforeTokens", facts.before), tally("afterTokens", facts.after));
+			add(uuids, row.uuid, entity);
+			if (row.type === "user" && row.isCompactSummary) add(summaries, row.uuid, entity);
+			if (row.isCompactSummary) return;
+			boundaries.set(entity, Array.isArray(preserved?.uuids) ? preserved.uuids : undefined);
+			if (attributes.anchor) links.push([entity, summaries, attributes.anchor, "references"]);
+			if (attributes.after !== undefined) trace.measurements.push({ id: "reading:" + (trace.measurements.length + 1), sourceOrder: trace.measurements.length + 1, subject: entity.id,
+				...(start !== undefined && { at: { clock: "unix", ms: start } }),
+				metric: "context.tokens", mode: "gauge", unit: "token", value: attributes.after, scope, evidence: entity.evidence });
+		}
+
+		/** 区分人工补充、后台通知与普通附件 */
+		function readAttachment() {
+			const attachment = row.attachment;
+			const attachmentType = string(attachment?.type);
+			const commandUuid = string(attachment?.source_uuid);
+			const deliveryId = string(attachment?.delivery_id);
+			const facts = { attachmentType, commandUuid, deliveryId, uuid: string(row.uuid),
+				origin: string(attachment?.origin?.kind), humanTurn: flag(attachment?.humanTurn), isMeta: flag(attachment?.isMeta) };
+			const sourceType = attachmentType ?? row.type;
+			if (attachmentType === "queued_command" && !row.isMeta && !attachment.isMeta && facts.humanTurn && facts.origin === "human") {
+				const prompt = redactSecrets(text(attachment.prompt));
+				const entity = emit("message.user", localized("title", "followUp"), project(ref, { ...facts, prompt }), { text: prompt,
+					message: { speaker: "user", stage: "followUp" },
+					attributes: { ...facts, sourceType, ...localized("explanation", "aUserFollowUpWasDelivered") } });
+				if (commandUuid && deliveryId) add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
+				add(uuids, row.uuid, entity);
+				if (visibleSource(row) && visibleSource(attachment) && (!Array.isArray(attachment.prompt) || attachment.prompt.every(visibleSource))) {
+					add(messages, row.uuid, entity);
+				}
+			} else {
+				const { metadata: details, previewMessages, ...description } = attachmentActivity(attachment);
+				const visible = { ...facts, ...details };
+				const evidence = project(ref, { ...visible, attachment });
+				const attributes = { ...visible, ...description, sourceType, recordType: row.type, masked: evidence.masked };
+				const decision = attachmentType === "hook_permission_decision";
+				const entity = emit(decision || attachmentType === "command_permissions" ? "permission" : "claude.attachment",
+					description.displayName, evidence, { attributes, ...annotations(previewMessages),
+						...(decision && attachment.decision === "deny" && { status: "denied" }) });
+				if (attachmentType === "queued_command" && facts.origin === "task-notification") rememberNotification(entity, row);
+				if (attachmentType === "queued_command" && (facts.origin === "peer" || facts.origin === "coordinator")) rememberPeer(entity, attachment);
+				if (decision) decisions.push(entity);
+				if (!decision && string(entity.attributes?.callId)) links.push([entity, calls, attachment.toolUseID, "references"]);
+				if (attachmentType === "task_status" && attachment.taskType === "local_agent" && string(attachment.taskId)) {
+					tasks.set(entity, attachment.taskId);
+				}
+				if (attachmentType === "queued_command" && commandUuid && deliveryId && (facts.origin === "task-notification" || facts.origin === "peer")) {
+					add(queues.deliveries, JSON.stringify([commandUuid, deliveryId]), entity);
+				}
+			}
+		}
+
+		/** 保留内部消息的原始定位和遮盖结果 */
+		function readInternal() {
+			const cancelled = /^\[Request interrupted by user(?: for tool use)?\]$/.test(text(content).trim());
+			const notice = row.origin?.kind === "task-notification";
+			const facts = { uuid: string(row.uuid), origin: string(row.origin?.kind), isMeta: flag(row.isMeta),
+				senderTaskId: row.origin?.kind === "peer" ? taskKey(row.origin.senderTaskId) : undefined,
+				turnCompanion: flag(row.turnCompanion), callId: row.turnCompanion ? string(row.sourceToolUseID) : undefined, ...position };
+			const sender = facts.origin === "coordinator" ? "coordinatorMessage" : facts.origin === "peer" ? "peerMessage" : undefined;
+			const body = redactSecrets(text(content));
+			const attributes = { ...facts, sourceType: row.type, masked: body.includes(hidden) || undefined,
+				...localized("displayName", cancelled ? "userInterruption" : notice ? "taskNotification" : facts.turnCompanion ? "additionalTurnContext" : sender ?? "internalMessage"),
+				track: sender ? "agent" : undefined,
+				...localized("explanation", cancelled ? "theUserRequestedInterruptionOfThis" : notice ? "backgroundTaskNotificationWithinThisTurn"
+					: facts.turnCompanion ? "additionalContextForTheTurnA"
+					: sender ? "internalAgentMessageOnlyTheSource" : "internalClientDataOnlyTheSource") };
+
+			// 内部正文合并后处理，块级证据保留原始下标，不把通知或代理转发归为人工提问
+			const evidence = project(ref, cancelled ? { ...facts, interrupted: true, timestamp } : { ...facts, text: body }, Array.isArray(content) && blocks.length ? 0 : undefined);
+			const entity = emit(cancelled ? "claude.interrupt" : "context", attributes.displayName,
+				evidence, { ...(body && { text: body }), attributes, ...(cancelled && { status: "cancelled" }) });
+			for (let i = 1; i < blocks.length; i++) entity.evidence.push(project(ref, facts, i));
+			if (facts.callId) links.push([entity, calls, facts.callId, "references"]);
+			if (notice && !cancelled) rememberNotification(entity, row);
+			if (sender && !cancelled) rememberPeer(entity, row);
+			if (cancelled && turn) observeEnd(turn, "user_interrupt", evidence, start);
+		}
+
+		/** 为本次人工输入开启轮次 */
+		function beginTurn() {
+			// 标题只说明轮次来源，提问交给宿主整体遮盖后生成短预览
+			const facts = { uuid: string(row.uuid), cwd: string(row.cwd), origin: string(row.origin?.kind),
+				permissionMode: string(row.permissionMode), ...position };
+			const attributes = { ...facts, sourceType: row.type, preview: string(redactSecrets(text(content))),
+				...localized("explanation", agentId ? "aParentAgentInputStartedThis" : "thisInputStartsAConversationTurn") };
+			turn = emit("turn", localized("title", agentId ? "subagentTurn" : "userInput"), project(ref, facts), { attributes }, agent);
+			closingModel = undefined;
+		}
+
+		/** 按响应标识收集合并读数，并核对轮次结束信号 */
+		function readModel() {
+			const messageId = string(msg?.id);
+			const reference = project(ref, { id: messageId, model: msg?.model, usage: msg?.usage, stop: msg?.stop_reason, stop_sequence: msg?.stop_sequence, uuid: row.uuid });
+			model = messageId ? models.get(messageId) : undefined;
+			if (model) model.evidence.push(reference);
+			else {
+				model = emit("model", string(msg?.model) ?? localized("title", "modelResponse"), reference, {
+					keys: messageId ? [{ namespace: "claude.message", scope: nativeScope, value: messageId }] : [],
+					attributes: { sourceType: row.type, ...localized("displayName", "modelResponse"), model: string(msg?.model), messageId, samples: [],
+						...localized("explanation", "usageSamplesAreMergedByResponse") }
+				});
+				if (messageId) models.set(messageId, model);
+				else if (msg?.usage) {
+					model.attributes!.tokenIncomplete = true;
+					trace.diagnostics.push({ evidence: [], ...localized("message", "missingMessageIdUsageExcludedFrom"), entity: model.id });
+				}
+			}
+			const attributes = model.attributes!;
+			if (string(msg?.model)) attributes.model ??= msg.model;
+			if (string(msg?.stop_reason)) attributes.stopReason = msg.stop_reason;
+			const description = preview(string(attributes.model), string(attributes.stopReason));
+			if (description) attributes.preview = description;
+
+			// 迟到的其他轮次标记不能结束当前轮次，工具派发同样不算本轮结束
+			if (turn && owners.get(model) === turn && (msg?.stop_reason === "end_turn" || msg?.stop_reason === "stop_sequence")) {
+				const end = project(ref, { id: messageId, uuid: string(row.uuid), stop_reason: msg.stop_reason, timestamp });
+				const state = turn.attributes!;
+				if (!state.turnEndReason) {
+					closingModel = model;
+					observeEnd(turn, msg.stop_reason, end, start);
+				} else if (closingModel === model && state.turnEndReason === msg.stop_reason && start !== undefined
+					&& (turn.start === undefined || start >= turn.start) && (typeof state.observedEnd !== "number" || start > state.observedEnd)) {
+					// 同一响应的多个分块可能各带停止标记，保留最后一个有效时刻及其原始证据
+					state.observedEnd = start;
+					turn.evidence[turn.evidence.length - 1] = { ...end, ...localized("label", "turnEndReason") };
+				}
+			}
+			if (msg?.usage) (model.attributes!.samples as any[]).push(metadata({
+				usage: msg.usage, line: ref.line, time: start, stop: msg.stop_reason, evidence: model.evidence.length - 1,
+				ordinary: visibleSource(row) && visibleSource(msg) && !row.isApiErrorMessage && !row.isCompactSummary && msg.model !== "<synthetic>"
+			}));
+			add(uuids, row.uuid, model);
+		}
+
+		/** 按原始块位置组织同一行的人工发言和附件 */
+		function readInput() {
+			const parts = blocks.flatMap((block: any, i: number) => block?.type === "text" && string(block.text) ? [i] : []);
+			const imageCount = blocks.filter((block: any) => block?.type === "image").length;
+			const documentCount = blocks.filter((block: any) => block?.type === "document").length;
+			const first = parts[0] ?? blocks.findIndex((block: any) => block?.type === "image" || block?.type === "document");
+			if (first >= 0) {
+				const body = redactSecrets(text(content));
+				const title = localized("title", agentId ? "dispatchedInput" : body ? "user" : imageCount ? "imageInput" : "documentInput");
+				const attributes = { sourceType: row.type, uuid: string(row.uuid), imageCount: imageCount || undefined,
+					inputKind: !body && imageCount ? "image" : undefined,
+					documentCount: documentCount || undefined, textBlockCount: parts.length > 1 ? parts.length : undefined,
+					masked: body.includes(hidden) || undefined, ...localized("explanation", agentId ? "taskInputSentFromTheParent"
+						: imageCount || documentCount ? "inputTextIsCombinedOnlyAttachment" : "visibleTextInThisInput") };
+
+				// 多段正文交由宿主整体遮盖，块级证据不再单独复制可能被截开的敏感文本
+				const evidence = blocks.flatMap((block: any, i: number) => {
+					if (block?.type !== "text" && block?.type !== "image" && block?.type !== "document") return [];
+					const facts = block.type === "text" && parts.length === 1 ? { type: block.type, text: block.text } : { type: block.type };
+					return [project(ref, facts, Array.isArray(content) ? i : undefined)];
+				});
+				const ev = evidence.find((item: IEvidenceRef) => item.block === first) ?? evidence[0]!;
+				const entity = emit("message.user", title, ev, { attributes, ...(body && { text: body }), evidence,
+					message: { speaker: "user", stage: agentId ? "delegatedInput" : "input" } });
+				imageOwner = entity;
+				add(uuids, row.uuid, entity);
+				if (visibleSource(row) && visibleSource(msg) && blocks.every(visibleSource)) add(messages, row.uuid, entity);
+			}
+		}
+
+		/** 按原始下标记录思考、工具请求、回执及助手发言 */
+		function readBlocks() {
+			// 原始下标包括遮盖的思考和图片块，不能依据过滤后的数组重新编号
+			for (const [i, block] of blocks.entries()) {
+				if (!block) continue;
+				const index = Array.isArray(content) ? i : undefined;
+				if (assistant && (block.type === "thinking" || block.type === "redacted_thinking")) {
+					// 只有实际记录的明文可作为模型观察查看，密文和校验签名不能当成回复正文
+					const body = block.type === "thinking" ? string(block.thinking) ?? string(block.text) : undefined;
+					const thought = body && redactSecrets(body);
+					const attributes = { sourceType: block.type, masked: !thought || thought !== body, track: "model",
+						...localized("explanation", "onlyTheModelResponseAndOriginal") };
+					emit("claude.thinking", localized("title", block.type === "thinking" ? "thinkingFragment" : "redactedThinkingFragment"),
+						project(ref, { type: block.type, thinking: thought }, index), { type: "observation", ...(thought !== undefined && { text: thought }), attributes }, model);
+				} else if (assistant && block.type === "tool_use") {
+					// 保留工具原名用于派发和文件判断，预览消息不混入操作参数和证据
+					const rawName = string(block.name);
+					const name = rawName ?? translations.toolCall.zh;
+					const input = toolInput(block.input);
+					const { previewMessages, ...description } = toolActivity(name, input);
+					const attributes = { input, uuid: row.uuid, callId: block.id, cwd: string(row.cwd), sourceType: rawName ?? block.type, ...description };
+					const entity = emit("tool", rawName ?? localized("title", "toolCall"), project(ref, { type: block.type, name: block.name, id: block.id, input }, index), {
+						attributes, ...annotations(previewMessages),
+						keys: string(block.id) ? [{ namespace: "claude.tool", scope: nativeScope, value: block.id }] : []
+					}, model);
+					add(calls, block.id, entity);
+					if (name === "SendMessage") rememberPeer(entity, block);
+					if (!string(block.id)) trace.diagnostics.push({ evidence: [], ...localized("message", "toolDeclarationLacksACallId"), entity: entity.id });
+				} else if (!assistant && block.type === "tool_result") {
+					// 行级回执与拒绝标记都只归给唯一结果，附件块和思考块不进入输出
+					const receipt = resultCount === 1 ? toolReceipt(row.toolUseResult) : undefined;
+					const denialKind = resultCount === 1 ? string(row.toolDenialKind) : undefined;
+					const facts = { output: redactSecrets(text(block.content)), assistant: string(row.sourceToolAssistantUUID), error: flag(block.is_error),
+						callId: string(block.tool_use_id), denialKind, receipt };
+					const rule = denialKind === "permission-rule";
+					const attributes = { ...facts, sourceType: block.type, status: receipt?.status, contentString: typeof block.content === "string",
+						interrupted: denialKind === "interrupted" ? true : receipt?.interrupted,
+						denied: rule || denialKind === "user-rejected" ? true : undefined,
+						exitCode: receipt?.exitCode,
+						...localized("explanation", "visibleToolOutputTheRequestIs") };
+					const details = receiptDetails(row.toolUseResult, receipt, facts.output);
+					const entity = emit("tool.result", localized("title", "toolResult"), project(ref, { ...facts, details }, index), { attributes });
+					if (allowImages && visibleSource(block)) registerImages(ctx, entity, ref, block.content, resultCount === 1 ? row.toolUseResult : undefined);
+					if (attributes.denied) emit("permission", localized("title", rule ? "deniedByPolicy" : "markedAsDeniedByTheUser"), project(ref, { toolDenialKind: denialKind }), {
+						status: "denied", attributes: { sourceType: "toolDenialKind", denialKind, callId: facts.callId,
+							...localized("explanation", rule ? "permissionRulesBlockedTheToolA"
+								: "theClientMarkedThisCallAs") }
+					}, entity);
+					add(results, block.tool_use_id, entity);
+					add(uuids, row.uuid, entity);
+					if (!string(block.tool_use_id)) trace.diagnostics.push({ evidence: [], ...localized("message", "toolResultLacksACallId"), entity: entity.id });
+				} else if (visible && (assistant || resultCount) && block.type === "text" && string(block.text)) {
+					const attributes = { sourceType: row.type, uuid: string(row.uuid), ...localized("explanation", assistant
+						? "visibleTextFromTheModelResponse" : agentId ? "taskInputSentFromTheParent" : "visibleTextInThisInput") };
+					const body = redactSecrets(block.text);
+					const entity = emit(assistant ? "message.assistant" : "message.user", localized("title", assistant ? "assistant" : agentId ? "dispatchedInput" : "user"),
+						project(ref, { type: block.type, text: body }, index), { text: body, attributes,
+							message: assistant ? { speaker: "assistant", stage: "unknown" } : { speaker: "user", stage: agentId ? "delegatedInput" : "input" } }, model ?? turn);
+					if (visibleSource(row) && visibleSource(msg) && visibleSource(block)) add(messages, row.uuid, entity);
+					if (assistant) {
+						replies.push(entity);
+						imageOwner ??= entity;
+					} else add(uuids, row.uuid, entity);
+				} else if (!assistant && visible && (block.type === "image" || block.type === "document")) {
+					// 附件与正文分别提供证据，仅正文所在的消息进入对话目录
+					const image = block.type === "image";
+					const evidence = project(ref, block, index);
+					const attributes = { sourceType: block.type, masked: image || block.source?.type === "base64" || evidence.masked,
+						...localized("explanation", "onlyTheAttachmentTypeAndOriginal") };
+					const attachment = emit("claude.attachment", localized("title", image ? "imageInput" : "documentInput"),
+						evidence, { attributes });
+					if (allowImages && image && !imageOwner) registerImages(ctx, attachment, ref, [block]);
+				}
+			}
+		}
+	}
 }
 
 /**

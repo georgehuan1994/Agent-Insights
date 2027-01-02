@@ -14,7 +14,7 @@ import { dictionary } from "./translations.js";
 async function* open(ctx: IPluginContext, entry: IEntryPoint, id: string) {
 	const trace = await readStreams(ctx, entry);
 	complete(trace, entry, id);
-	yield JSON.parse(JSON.stringify(trace));
+	yield trace;
 }
 
 /** 官方来源和演示实例共用视图贡献项 */

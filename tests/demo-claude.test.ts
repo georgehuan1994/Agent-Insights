@@ -1,4 +1,4 @@
-import { readConversation } from "./fixtures/claude.js";
+import { replyTo } from "./fixtures/claude.js";
 import { caption, readSource } from "./fixtures/source.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,7 +25,7 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	assert.equal(sessions.length, 4);
 	const entry = sessions.find(item => caption(claude, item.label).includes("TAA 拖影"))?.entries[0];
 	assert.ok(entry);
-	const { trace } = await readConversation(native, entry.id);
+	const { trace } = await readSource(claude, native, entry.id);
 	const { trace: observed } = await readSource(ued, host, "claude~" + entry.id);
 	assert.deepEqual(trace.diagnostics, []);
 	assert.deepEqual(observed.diagnostics, []);
@@ -35,21 +35,21 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	const tools = main.filter(item => item.kind === "tool");
 	const read = tools.find(item => caption(claude, item.label) === "Read" && item.attributes?.path === "/workspace/Renderer/src/TAAHistory.hlsli")!;
 	assert.equal(read.attributes?.path, "/workspace/Renderer/src/TAAHistory.hlsli");
-	assert.deepEqual([read.attributes?.offset, read.attributes?.limit, read.attributes?.readLineCount], [1, 80, 12]);
-	assert.ok(main.some(item => item.attributes?.sourceType === "nested_memory" && item.start! > read.end!));
+	assert.deepEqual([read.attributes?.offset, read.attributes?.limit, replyTo(trace, read).attributes?.readLineCount], [1, 80, 12]);
+	assert.ok(main.some(item => item.attributes?.sourceType === "nested_memory" && item.start! > replyTo(trace, read).start!));
 
 	// 主线的单帧读取后发先回，子代理也在相邻帧探针结束前开始搜索
 	const dispatch = tools.find(item => caption(claude, item.label) === "Agent")!;
 	const probe = tools.find(item => String(item.attributes?.command).includes("CaptureProbe"))!;
 	const frame = tools.find(item => item.attributes?.path === "/workspace/Renderer/captures/Dock/1842.json")!;
 	assert.ok(dispatch.start! < probe.start! && probe.start! < frame.start!);
-	assert.ok(frame.end! < probe.end! && probe.end! < dispatch.end!);
+	assert.ok(replyTo(trace, frame).start! < replyTo(trace, probe).start! && replyTo(trace, probe).start! < replyTo(trace, dispatch).start!);
 	const child = trace.entities.find(item => item.kind === "agent")!;
 	assert.ok(trace.relations.some(link => link.from.id === dispatch.id && link.to.id === child.id && link.kind === "contains"));
 	const checks = trace.entities.filter(item => item.actor === child.id && item.kind === "tool");
-	assert.equal(checks.length, dispatch.attributes?.totalToolUseCount);
-	assert.ok(checks.some(item => item.start! > probe.start! && item.end! < probe.end!));
-	assert.ok(checks.every(item => item.start! > dispatch.start! && item.end! < dispatch.end!));
+	assert.equal(checks.length, JSON.parse(replyTo(trace, dispatch).evidence[0]!.raw!).receipt.totalToolUseCount);
+	assert.ok(checks.some(item => item.start! > probe.start! && replyTo(trace, item).start! < replyTo(trace, probe).start!));
+	assert.ok(checks.every(item => item.start! > dispatch.start! && replyTo(trace, item).start! < replyTo(trace, dispatch).start!));
 
 	// 早期三轮对照相机、分辨率和帧图，后两轮先诊断、再按授权修改
 	const questions = main.filter(item => item.kind === "message.user");
@@ -58,7 +58,7 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	assert.match(questions.at(-2)!.text!, /先查原因，别改代码/);
 	assert.equal(tools.filter(tool => tool.start! < questions.at(-2)!.start!).length, 6);
 	const runs = tools.filter(item => String(item.attributes?.command).includes("ctest"));
-	assert.deepEqual(runs.map(item => [item.status, item.attributes?.exitCode]), [["failed", 8], ["success", 0]]);
+	assert.deepEqual(runs.map(item => replyTo(trace, item)).map(item => [item.status, item.attributes?.exitCode]), [["failed", 8], ["success", 0]]);
 	const [failed, passed] = runs;
 	assert.equal(failed!.attributes?.command, passed!.attributes?.command);
 	assert.notEqual(failed!.attributes?.callId, passed!.attributes?.callId);
@@ -66,15 +66,15 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	const change = trace.revisions[0]!;
 	const edit = tools.find(item => item.id === change.entity)!;
 	const permission = questions.at(-1)!;
-	assert.ok(permission.start! < failed!.start! && failed!.end! < edit.start! && edit.end! < passed!.start!);
-	assert.equal(change.before, read.attributes?.output);
+	assert.ok(permission.start! < failed!.start! && replyTo(trace, failed!).start! < edit.start! && replyTo(trace, edit).start! < passed!.start!);
+	assert.equal(change.before, replyTo(trace, read).attributes?.output);
 	assert.match(change.patch!, /- +return prevUV \* ViewSize .*\n\+ +return prevUV \* PrevViewSize /);
 
 	// 正式解码器只看到完成时的检查点。摘要和原文不得提前包含修改及复测
 	const mark = main.find(row => row.kind === "compaction")!;
 	assert.equal(mark.attributes?.compactionStage, "checkpoint");
 	assert.equal(mark.end, undefined);
-	assert.ok(mark.start! > failed!.end! && mark.start! < edit.start!);
+	assert.ok(mark.start! > replyTo(trace, failed!).start! && mark.start! < edit.start!);
 	assert.match(mark.text!, /原版测试.*都失败，固定尺寸通过.*尚未修改代码/);
 	assert.doesNotMatch(mark.text!, /复测通过|已经改成/);
 	const diagnosis = main.find(row => row.text?.includes("下一帧两次渲染尺寸相同"))!;
@@ -87,12 +87,13 @@ test("TAA 演示通过原生插件还原并行调查、授权后的失败复现�
 	const observations = observed.entities.filter(item => item.kind === "tool");
 	assert.equal(observations.length, tools.length);
 	for (const call of tools) {
-		const result = main.find(item => item.attributes?.callEntity === call.id)!;
+		const result = replyTo(trace, call);
 		const observation = observations.find(item => item.attributes?.toolCallId === call.attributes?.callId)!;
-		assert.equal(call.duration, result.start! - call.start!);
-		assert.equal(result.attributes?.error, call.status === "failed");
+		assert.equal(call.duration, undefined);
+		assert.ok(result.start! >= call.start!);
+		assert.equal(result.attributes?.error, result.status === "failed");
 		assert.equal(observation.start, call.start! % 86_400_000);
-		assert.equal(observation.attributes?.status, call.status === "failed" ? "failed" : "completed");
+		assert.equal(observation.attributes?.status, result.status === "failed" ? "failed" : "completed");
 		assert.equal(observation.attributes?.output, result.attributes?.output);
 	}
 });

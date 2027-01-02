@@ -66,7 +66,7 @@ export function rememberNotification(entity: IEntity, row: any) {
 	if (!match || match[3]!.split(/[\\/]/).at(-1) !== match[1] + ".output") return;
 	const tail = text.slice(match[0].length, text.lastIndexOf("</task-notification>"));
 	if (!tail.includes("</summary>") || /<\/?(?:task-notification|task-id|tool-use-id|output-file|status)>/.test(tail)) return;
-	notices.set(entity, { taskId: match[1]!, callId: match[2], status: match[4]!, fileHash: digest(match[3]!) });
+	notices.set(entity, { taskId: match[1]!, ...(match[2] && { callId: match[2] }), status: match[4]!, fileHash: digest(match[3]!) });
 }
 
 /**
@@ -120,7 +120,7 @@ function connect(trace: Required<ITraceBatch>, event: IEntity, notice: INotice, 
 	const state = status === "completed" ? "completed" : status === "failed" ? "failed" : status === "killed" ? "terminated" : "stopped";
 	event.annotations = [{ message: phrase(state) }, ...event.annotations ?? []];
 	Object.assign(attrs, {
-		taskId, callId, taskType: agent ? "local_agent" : "local_bash", taskStatus: status, callEntity: call.id,
+		taskId, ...(callId && { callId }), taskType: agent ? "local_agent" : "local_bash", taskStatus: status, callEntity: call.id,
 		...localized("displayName", agent ? "subagentNotification" : "backgroundCommandNotification"),
 		explanationKey: "taskNoticeSummary", explanationArgs: { subject: { key: agent ? "subagent" : "backgroundCommand" }, state: { key: state } },
 		explanation: "已按任务标识核对原调用，通知报告" + subject + labels.get(status) + "，其中的用量不重复统计",
@@ -151,21 +151,17 @@ function finish(trace: Required<ITraceBatch>, launch: ILaunch, events: IEntity[]
 	}
 
 	// 同一任务可能再次交付不含调用标识的通知，优先选用标识完整的记录作为依据
-	for (const item of agent ? [call, result, agent] : [call, result]) {
+	for (const item of agent ? [result, agent] : [result]) {
 		const attrs = item.attributes!;
 		attrs.notificationStatus = status;
 		attrs.notificationEntity = final.id;
 		item.evidence.push({ ...final.evidence[0]!, ...localized("label", "subsequentTaskNotification") });
 	}
-	call.status = final.status;
 	const state = { key: status === "killed" ? "terminated" : status };
-	Object.assign(call.attributes!, { explanationKey: "taskEndSummary", explanationArgs: { state } });
-	call.attributes!.explanation = "后台任务" + labels.get(status) + "，结果来自后续通知。调用计时截至收到启动回执";
 	if (agent) {
 		agent.status = final.status;
 		agent.attributes!.callEntity = call.id;
 	}
-	result.status = "success";
 
 	// 子代理流有时只能通过文本启动回执与后续通知核实后台执行
 	result.attributes!.backgroundTask = true;
@@ -219,13 +215,13 @@ export function linkNotifications(trace: Required<ITraceBatch>) {
 
 		// 代理通知须同时对应已确认的委派目标和异步启动回执，缺少工具标识时仅接受同一任务的唯一委派
 		const agent = agents.get(call.id) ?? undefined;
-		const launch = { call, result, agent };
+		const launch = { call, result, ...(agent && { agent }) };
 		if (toolName(call) === "Agent" || toolName(call) === "Task") {
-			if (!agent || agent.id !== notice.taskId || task !== call || call.attributes?.status !== "async_launched"
-				|| call.status !== "pending") continue;
+			if (!agent || agent.id !== notice.taskId || task !== call || result.attributes?.status !== "async_launched"
+					|| !result.attributes.backgroundTask) continue;
 		} else if (toolName(call) === "Bash" && notice.callId) {
 			const structured = call.attributes?.backgroundTaskId;
-			if (structured ? structured !== notice.taskId || call.status !== "pending"
+			if (structured ? structured !== notice.taskId || !result.attributes?.backgroundTask
 				: byId.get(event.actor!)?.kind !== "agent" || !matchesTextReceipt(launch, notice)) continue;
 		} else continue;
 
@@ -235,12 +231,15 @@ export function linkNotifications(trace: Required<ITraceBatch>) {
 		matched.set(call, list);
 	}
 	for (const [call, events] of matched) {
-		finish(trace, { call, result: results.get(call.id)!, agent: agents.get(call.id) ?? undefined }, events);
+		const agent = agents.get(call.id);
+		finish(trace, { call, result: results.get(call.id)!, ...(agent && { agent }) }, events);
 	}
 
 	// 只有启动回执的任务仍待确认，不能把日志结束时的等待标记解读为当前仍在运行
 	for (const call of calls.values()) {
-		if (call?.status !== "pending" || !call.attributes?.backgroundTask || matched.has(call)) continue;
-		Object.assign(call.attributes, localized("explanation", "backgroundLaunchConfirmedNoVerifiedCompletion"));
+		if (!call || matched.has(call)) continue;
+		const result = results.get(call.id);
+		if (!result?.attributes?.backgroundTask) continue;
+		Object.assign(result.attributes, localized("explanation", "backgroundLaunchConfirmedNoVerifiedCompletion"));
 	}
 }
