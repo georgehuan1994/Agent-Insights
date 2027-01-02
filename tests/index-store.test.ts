@@ -1,3 +1,5 @@
+import { validateSerializable } from "@agent-insights/sdk";
+import type { TBindings } from "../packages/sdk/validation/serializable.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -147,4 +149,49 @@ test("时间窗、事实检索、详情和定位不加载全图，取消的扫�
 	} finally {
 		store.close();
 	}
+});
+
+test("长字段只在原读取尝试、原对象和原字段上还原，其他访问器一律不执行", t => {
+	const signal = new AbortController().signal;
+	const budget = new BuildBudget(join(directory(t), "bindings"), signal);
+	t.after(() => budget.close());
+	const bindings: TBindings = new WeakMap();
+	const detail = { text: "文".repeat(2048) + "\ud800" };
+	const row = { id: "e", type: "event" as const, kind: "message", sequence: 0,
+		scope: { stream: "s", segment: "a", history: "current" as const },
+		text: detail.text, attributes: { first: detail, second: detail }, evidence: [] };
+	budget.stageEntity(row, bindings);
+	budget.stageEntity(row, bindings);
+	const original = Object.getOwnPropertyDescriptor(detail, "text")!;
+	assert.equal(budget.metrics.spilled, 2 * detail.text.length * 2);
+	assert.throws(() => validateSerializable(row), { code: "serialization.property" });
+
+	// 交付时保留共享对象，已补写的字段采用新值，来源本身仍持有原绑定
+	row.text = "已覆盖";
+	const stage = new TraceStage(inline, signal);
+	stage.append({ entities: [row] }, undefined, bindings);
+	const [item] = stage.finish().entities;
+	assert.equal(item?.text, "已覆盖");
+	assert.equal(item?.attributes?.first, item?.attributes?.second);
+	assert.deepEqual(item?.attributes?.first, { text: "文".repeat(2048) + "\ud800" });
+	assert.equal(Object.getOwnPropertyDescriptor(detail, "text")!.get, original.get);
+
+	/**
+	 * 验证被移植或篡改的字段在复制前被拒绝
+	 * @param value 待检查的对象
+	 * @param current 当前批次的绑定表
+	 */
+	const reject = (value: object, current = bindings) => {
+		const pending = new TraceStage(inline, signal);
+		assert.throws(() => pending.append({ entities: [{ ...row, attributes: { value } }] }, undefined, current),
+			{ code: "serialization.property" });
+	};
+
+	// 即使获取了原描述符，也不能在新任务、同名副本或另一个键上复用
+	reject(detail, new WeakMap());
+	reject(Object.defineProperty({}, "text", original));
+	reject(Object.defineProperty(detail, "extra", original));
+	Reflect.deleteProperty(detail, "extra");
+	reject(Object.defineProperty(detail, "text", { ...original, set: () => assert.fail("禁止调用替换的写入器") }));
+	reject(Object.defineProperty(detail, "text", { ...original, get: () => assert.fail("禁止调用替换的读取器") }));
 });

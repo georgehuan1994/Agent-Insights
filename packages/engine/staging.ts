@@ -1,3 +1,4 @@
+import { copyBatch, type TBindings } from "../sdk/validation/serializable.js";
 import {
 	ContractError, validateMessageRef, validatePlugin, validateSerializable,
 	type IAction, type IAnalysisBatch, type ICorrelationKey, type IEntity, type IEntryPoint, type IEvidenceRef,
@@ -99,13 +100,12 @@ function register(ids: Set<string>, id: string) {
 }
 
 /**
- * 检查批次白名单和可序列化边界，禁止分析器夹带来源数据
+ * 检查已验证纯数据的集合白名单，禁止分析器夹带来源数据
  * @param batch 来自数据源或分析器的原始批次
  * @param allowed 当前阶段允许提交的集合
  */
 function envelope(batch: ITraceBatch, allowed: readonly string[]) {
 	check(record(batch), "invalidBatch");
-	validateSerializable(batch);
 	for (const [key, rows] of Object.entries(batch)) {
 		check(allowed.includes(key) && Array.isArray(rows), "invalidBatch");
 	}
@@ -463,6 +463,7 @@ function validateReadings(plugin: IPlugin, data: IAnalysisBatch, entityIds: Read
  * @param verify 宿主对分析证据的额外约束
  */
 export function validateAnalysis(plugin: IPlugin, batch: IAnalysisBatch, entityIds: ReadonlySet<string>, verify?: TVerifyEvidence) {
+	validateSerializable(batch);
 	envelope(batch, analysisCollections);
 	validateReadings(plugin, batch, entityIds, true, verify);
 }
@@ -632,13 +633,15 @@ export class TraceStage {
 	 * 逐批拒绝非法结构并复制数据，允许引用尚未到达的活动、参与者和修订
 	 * @param batch 插件本次交出的追踪数据，返回后允许插件复用输入对象
 	 * @param retain 仅由宿主在校验后迁出副本中的长字段，不改动插件的对象
+	 * @param bindings 当前解析尝试登记的长字段，普通插件测试沿用严格的纯数据校验
 	 */
-	append(batch: ITraceBatch, retain?: (batch: ITraceBatch) => void) {
+	append(batch: ITraceBatch, retain?: (batch: ITraceBatch) => void, bindings?: TBindings) {
 		try {
 			this.signal.throwIfAborted();
 			check(this.trace, "closed");
-			envelope(batch, collections);
-			const snapshot = structuredClone(batch);
+			if (!bindings) validateSerializable(batch);
+			const snapshot = bindings ? copyBatch(batch, bindings) : structuredClone(batch);
+			envelope(snapshot, collections);
 
 			// 先校验本批内能确定的字段和证据，出错后直接废弃整个暂存区
 			inspect("actors", snapshot.actors, actor => {

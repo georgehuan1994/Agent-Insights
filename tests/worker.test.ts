@@ -14,7 +14,8 @@ import { snapshotSchema } from "../packages/engine/protocol.js";
 import { TraceStage } from "../packages/engine/staging.js";
 import codex from "../plugins/codex/index.js";
 import { codexRead } from "./fixtures/products/codex.js";
-import { inline } from "./fixtures/plugins.js";
+import { readPlugin } from "@agent-insights/testing";
+import { inline, staged } from "./fixtures/plugins.js";
 import { Workspace } from "../packages/engine/workspace.js";
 
 const worker = pathToFileURL(resolve("dist/worker.mjs"));
@@ -341,6 +342,29 @@ test("Codex 正式插件经 Worker 暂存长回执，取消重建后仍能从已
 		const reply = entities.find(row => row.evidence[0]?.line === 5)!;
 		assert.equal(reply.attributes?.output, "Process exited with code 0\nOutput:\n" + output);
 		assert.equal(JSON.parse(reply.evidence[0]!.raw!).payload.output, reply.attributes?.output);
+	} finally {
+		reader.close();
+	}
+});
+
+test("来源暂存后原样交付，Worker 与普通读取在长字段边界得到相同正文", async t => {
+	const sample = fixture();
+	t.after(sample.close);
+	const plugin = sample.plugin("staged");
+	const entry = (await run(plugin, undefined, worker)).sessions[0]!.entries[0]!;
+	const snapshotId = "direct-staging";
+	const expected = [2047, 2048, 2049, 65536].map(size => "文".repeat(size));
+	const plain = await readPlugin(staged, sample.root);
+	assert.deepEqual(plain.trace?.entities.map(row => row.text), expected);
+	const { metrics } = await run({ ...plugin, entry, file: sample.file, snapshotId }, undefined, worker);
+	assert.ok(metrics && metrics.spilled > 0);
+
+	// 真实发布后从快照核对正文和嵌套字段，防止只保留暂存位置或摘要
+	const reader = openSnapshot(sample.file, snapshotId, new AbortController().signal);
+	try {
+		const rows = await reader.view.page("entities", 0, 10);
+		assert.deepEqual(rows.map(row => row.text), expected);
+		assert.deepEqual(rows.map(row => row.attributes?.detail), expected);
 	} finally {
 		reader.close();
 	}
