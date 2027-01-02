@@ -1,6 +1,6 @@
 import { indexed, localized, localizePreview, phrase, type translations } from "./translations.js";
 import type { IEntity, IEvidenceRef } from "@agent-insights/sdk";
-import type { TTrace } from "./facts.js";
+import { displayFields, type TTrace } from "./facts.js";
 import { resource } from "./edits.js";
 import { list, record, type Replay } from "./replay.js";
 import { visible } from "./sdk-display.js";
@@ -16,11 +16,11 @@ export function historyEvents(log: Replay): IEntity[] {
 		events.push({ scope: { stream: "copilot", segment: ref.path, history: "current" },
 			id: "hasPendingEdits/" + ref.line, type: "observation", kind: "copilot.hasPendingEdits", sequence: 0,
 			...localized("title", "pendingEditsChanged"),
-			attributes: {
+			attributes: displayFields({
 				sourceType: "hasPendingEdits", track: "file", previousValue, currentValue,
 				...localized("preview", currentValue ? "pendingEditsDetected" : "noPendingEdits"),
 				...localized("explanation", "thePendingEditFlagChangedClearing"),
-			},
+			}),
 			evidence: [{ ...ref, projected: true, raw: JSON.stringify(currentValue) }],
 		});
 	}
@@ -32,9 +32,9 @@ export function historyEvents(log: Replay): IEntity[] {
 		events.push({ scope: { stream: "copilot", segment: ref.path, history: "current" },
 			id: "customTitle/" + ref.line, type: "observation", kind: "copilot.customTitle", sequence: 0,
 			...localized("title", currentValue === undefined ? "clearSessionTitle" : "sessionTitleChanged"),
-			attributes: { sourceType: "customTitle", track: "event", title, preview: title, masked,
-				...localized("explanation", "sessionTitleUpdatedTheDirectoryMay") },
-			evidence: [{ ...ref, projected: true, masked, raw: JSON.stringify(value) }],
+			attributes: displayFields({ sourceType: "customTitle", track: "event", title, preview: title, masked,
+				...localized("explanation", "sessionTitleUpdatedTheDirectoryMay") }),
+			evidence: [{ ...ref, projected: true, ...(masked && { masked }), ...(value !== undefined && { raw: JSON.stringify(value) }) }],
 		});
 	}
 	return events;
@@ -55,6 +55,7 @@ function append(trace: TTrace, owner: IEntity, suffix: string, title: keyof type
 		id, type: "observation", kind: "copilot." + attributes.sourceType, sequence: trace.entities.length,
 		...localized("title", title), attributes, evidence,
 	};
+	displayFields(attributes);
 	trace.entities.push(entity);
 	trace.relations.push({ from: { type: "entity", id: owner.id }, to: { type: "entity", id },
 		kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });

@@ -1,4 +1,4 @@
-import type { ICorrelationKey, IEntity, IResult, ITime, ITraceBatch, TFact } from "@agent-insights/sdk";
+import type { ICorrelationKey, IEntity, IResult, ITime, ITraceBatch, IRevision, TFactOf, TFact } from "@agent-insights/sdk";
 import { visible } from "./sdk-display.js";
 
 /** 当前入口的完整产品批次，关联只引用同一入口内的端点 */
@@ -60,6 +60,42 @@ export function instant(ms: number | undefined): ITime | undefined {
  */
 export function result(item: IEntity, output?: string): IResult {
 	const { exitCode, errorCode, decision } = item.attributes ?? {};
+	const reasonCode = visible(errorCode ?? decision);
 	return { outcome: item.status === "pending" || !item.status ? "unknown" : item.status,
-		exitCode: typeof exitCode === "number" ? exitCode : undefined, reasonCode: visible(errorCode ?? decision), output };
+		...(typeof exitCode === "number" && { exitCode }), ...(reasonCode && { reasonCode }), ...(output !== undefined && { output }) };
+}
+
+/** 可由编辑协议直接核实的文件效果，未知操作只保留原始修订 */
+const changes = new Map<string, TFactOf<"effect">["change"]>([
+	["edit", "modify"], ["modify", "modify"], ["textEdit", "modify"], ["notebookEdit", "modify"],
+	["create", "create"], ["delete", "delete"], ["rename", "move"],
+]);
+
+/**
+ * 将协议明确声明的变更关联到文件版本
+ * @param batch 当前会话的事实和关系
+ * @param row 承载变更的活动
+ * @param revision 已按原始下标定位的版本
+ * @param type 协议中的变更类型
+ * @param index 证明变更的活动证据下标，从 0 开始
+ * @param basis 原始记录中的变更位置
+ */
+export function fileEffect(batch: TTrace, row: IEntity, revision: IRevision, type: unknown, index: number, basis: string) {
+	const change = typeof type === "string" && changes.get(type);
+	const previousArtifact = visible(row.attributes?.previousArtifact);
+	if (!change || change === "move" && !previousArtifact) return;
+	const effect = attach(row, { role: "effect", change, artifact: revision.artifact,
+		...(previousArtifact && { previousArtifact }), evidence: [index] });
+	connect(batch, "materializes", effect, revision.id, basis);
+	const execution = row.facts?.find(fact => fact.role === "execution");
+	if (execution) connect(batch, "produces", execution.id, effect, basis);
+}
+
+/**
+ * 只取解析器选出的显示属性，保留零值、空串、布尔值和原始嵌套载荷
+ * @param values 已选出的单层显示字段
+ */
+export function displayFields<T extends Record<string, unknown>>(values: T): T {
+	for (const key of Object.keys(values)) if (values[key] === undefined) delete values[key];
+	return values;
 }

@@ -122,7 +122,8 @@ function tool(item: IEntity) {
  * 在配对完成后生成工作台说明，派生的用途和概括不写入原始证据
  * @param item 已还原的 SDK 活动，同一执行区间保留开始和结束两份证据
  */
-export function describe(item: IEntity): void {
+export function describe(item: IEntity): ILocalizedMessage | undefined {
+	let summary: ILocalizedMessage | undefined;
 	const a = item.attributes!;
 	switch (a.sourceType) {
 		case "session.start":
@@ -189,7 +190,10 @@ export function describe(item: IEntity): void {
 				item.status === "cancelled" ? "canceled" : item.status === "pending" ? "awaitingDecision" : "decisionUnknown";
 			Object.assign(a, localized("displayName", item.type === "span" ? "permissionRequest" : "permissionResult"));
 			a.preview = preview(a.permissionKind, localized("preview", result).preview, a.commandSummary);
-			localizePreview(item, preview(a.permissionKind, a.commandSummary), phrase(result));
+			summary = phrase(result);
+			a.previewGenerated = true;
+			const original = preview(a.permissionKind, a.commandSummary);
+			if (original) a.previewOriginal = original;
 			Object.assign(a, localized("explanation", "permissionDecisionsDescribeAuthorizationSeeThe"));
 			break;
 		}
@@ -205,7 +209,7 @@ export function describe(item: IEntity): void {
 			break;
 		case "tool.execution_complete":
 			a.preview = preview(a.toolCallId);
-			if (typeof a.exitCode === "number") item.annotations = [{ message: phrase("commandExit", { code: String(a.exitCode) }) }];
+			if (typeof a.exitCode === "number") summary = phrase("commandExit", { code: String(a.exitCode) });
 			Object.assign(a, localized("explanation", "toolResult2"));
 			break;
 	}
@@ -215,4 +219,5 @@ export function describe(item: IEntity): void {
 		extendExplanation(a, "missingStart");
 	}
 	if (item.evidence.some(ref => ref.masked)) a.masked = true;
+	return summary;
 }

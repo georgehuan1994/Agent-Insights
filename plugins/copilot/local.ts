@@ -1,9 +1,10 @@
+import { localSemantics } from "./semantics.js";
 import { localized, localizePreview, phrase, translations } from "./translations.js";
 import { fileURLToPath } from "node:url";
 import type { IEntity, IEntryPoint, IPluginContext, IResource, ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { conversation, responseStatus } from "./conversation.js";
-import type { TTrace } from "./facts.js";
+import { displayFields, type TTrace } from "./facts.js";
 import { edits, resource } from "./edits.js";
 import { count, list, record, Replay, type TRecordData } from "./replay.js";
 import { visible } from "./sdk-display.js";
@@ -119,7 +120,7 @@ export async function* discoverLocal(ctx: IPluginContext): AsyncGenerator<ISessi
 			const updatedAt = count(row?.lastMessageDate) ?? count(row?.timing?.lastRequestStarted)
 				?? (complete ? count(requests.at(-1)?.timestamp) : undefined) ?? file.mtime;
 			yield { id, label: { raw: title }, workspace, client: "VS Code", updatedAt, ...notice,
-				entries: notice ? [] : [{ id, resource: file.key, data: { session, database: row ? database : undefined, edit: space.edits.get(session) } }] };
+				entries: notice ? [] : [{ id, resource: file.key, data: displayFields({ session, database: row ? database : undefined, edit: space.edits.get(session) }) }] };
 		}
 	}
 }
@@ -161,6 +162,7 @@ export async function openLocal(ctx: IPluginContext, entry: IEntryPoint): Promis
 			evidence: [{ ...ctx.evidence(database), logicalPointer: "ItemTable/chat.ChatSessionStore.index/entries/" + session, projected: true, raw: JSON.stringify(index) }] };
 		localizePreview(entity, undefined, status ? phrase("indexResponse", { status: { key: status } }) : undefined,
 			typeof index.hasPendingEdits === "boolean" ? phrase(index.hasPendingEdits ? "pendingEdits" : "noPendingEdits2") : undefined);
+		displayFields(attributes);
 		trace.entities.push(entity);
 	}
 	if (log.state?.version !== 3) trace.diagnostics.push({ evidence: [], ...localized("message", "unexpectedWorkbenchSnapshotVersionOnlyKnown") });
@@ -175,5 +177,7 @@ export async function openLocal(ctx: IPluginContext, entry: IEntryPoint): Promis
 			trace.diagnostics.push({ ...localized("message", "cannotRestoreEditState"), evidence: [ctx.evidence(edit)] });
 		}
 	}
+	ctx.signal.throwIfAborted();
+	localSemantics(trace, entry);
 	return trace;
 }

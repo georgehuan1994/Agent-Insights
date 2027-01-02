@@ -1,3 +1,4 @@
+import { localSemantics } from "./semantics.js";
 import plugin from "./index.js";
 import { caption, previews } from "../../tests/fixtures/source.js";
 import assert from "node:assert/strict";
@@ -19,6 +20,7 @@ function replay(response: TRecordData[], toolCalls: TRecordData[], toolCallResul
 	const log = new Replay({ root: "default", path: "chatSessions/demo.json", resourceVersion: "fixture" }, JSON.stringify({ version: 3, requests }));
 	const trace: TTrace = { actors: [], references: [], entities: [], relations: [], revisions: [], artifacts: [], measurements: [], diagnostics: [] };
 	conversation(trace, log);
+	localSemantics(trace, { id: "demo" });
 	return trace;
 }
 
@@ -141,9 +143,9 @@ test("任务、诊断、待办、图片和记忆保留提议对象和独立卡�
 
 	// 计数只在提供输入的模型侧展示，待办明细不进入预览
 	const messages = trace.entities.filter(e => e.kind === "copilot.toolCall").map(item => previews(item)?.map(ref => [ref.key, ref.args?.count]));
-	assert.deepEqual(messages, [undefined, [["fileCount", 3]], [
+	assert.deepEqual(messages, [[], [["fileCount", 3]], [
 		["todoCount", 3], ["todoCompleted", 1], ["todoInProgress", 1], ["todoNotStarted", 1]
-	], undefined, [["insert", undefined]]]);
+	], [], [["insert", undefined]]]);
 	assert.ok(proposals.every(item => item.inputSource === "模型工具提议"));
 	assert.equal(trace.relations.filter(link => link.kind === "plugin.copilot.record.observes").length, 5);
 });

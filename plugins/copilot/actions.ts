@@ -33,7 +33,7 @@ export function serialized(value: unknown): string | undefined {
 function range(args: TRecordData, fields: TRecordData) {
 	const [start, end] = Array.isArray(args.view_range) ? args.view_range : [fields.startLine, fields.endLine];
 	if (Number.isSafeInteger(start) && start > 0) {
-		return { firstLine: start, lineCount: Number.isSafeInteger(end) && end >= start ? end - start + 1 : undefined };
+		return { firstLine: start, ...(Number.isSafeInteger(end) && end >= start && { lineCount: end - start + 1 }) };
 	}
 }
 
@@ -51,14 +51,15 @@ export function action(attrs: TRecordData, host = false): IAction {
 	// SDK 旧预览可能以首个实际写入路径补空缺，只有宿主卡片才有独立的结构化参数
 	const fields = parameters(input, host ? attrs : undefined);
 	const kind = kinds.get(tool) ?? (attrs.track === "command" ? "command.run" : attrs.track === "agent" ? "agent.delegate" : "tool.call");
-	const result: IAction = { kind, nativeName, input: serialized(input) };
+	const payload = serialized(input);
+	const result: IAction = { kind, ...(nativeName && { nativeName }), ...(payload !== undefined && { input: payload }) };
 	const targets: IResourceTarget[] = [];
 	const cwd = resource(attrs.cwd ?? args.cwd);
 
 	// 原始参数优先于专供终端展示的缩短文案，不能将用途文本当命令执行
 	const raw = host ? visible(attrs.command) ?? visible(args.command) : visible(args.command);
 	if (kind === "command.run" && raw) {
-		result.command = { raw, cwd, shell: tool === "bash" || tool === "powershell" ? tool : undefined };
+		result.command = { raw, ...(cwd && { cwd }), ...((tool === "bash" || tool === "powershell") && { shell: tool }) };
 	}
 
 	// 保留每条用途的来源，不允许从同名卡片或相邻模型回复补值
@@ -74,24 +75,27 @@ export function action(attrs: TRecordData, host = false): IAction {
 	if (purposes.length) result.purposes = purposes;
 
 	// 区分路径、文本模式和文件匹配式。搜索位置既可为目录也可为单个文件
-	if (kind === "text.search" || kind === "web.search") result.pattern = fields.query ?? visible(args.pattern);
-	if (kind === "file.search") result.glob = fields.query ?? visible(args.pattern ?? args.glob);
-	if (kind === "text.search") result.glob = fields.includePattern ?? visible(args.glob);
+	const pattern = fields.query ?? visible(args.pattern);
+	if (pattern && (kind === "text.search" || kind === "web.search")) result.pattern = pattern;
+	const glob = kind === "file.search" ? fields.query ?? visible(args.pattern ?? args.glob)
+		: kind === "text.search" ? fields.includePattern ?? visible(args.glob) : undefined;
+	if (glob) result.glob = glob;
 	const path = fields.path ?? resource(args.file_path);
 	if (path && !path.includes("〔内容已遮盖〕")) {
 		const targetKind = kind === "file.list" ? "directory" : tool === "view" || kind.endsWith(".search") ? "other" : "file";
-		targets.push({ kind: targetKind, value: path, base: cwd, basis: "argument", range: kind === "file.read" ? range(args, fields) : undefined });
+		const lines = kind === "file.read" ? range(args, fields) : undefined;
+		targets.push({ kind: targetKind, value: path, ...(cwd && { base: cwd }), basis: "argument", ...(lines && { range: lines }) });
 	}
 
 	// 批量替换和补丁可能涉及多个目标，提到资源不等于修改已落盘
 	if (tool === "multireplacestringinfile") {
 		for (const replacement of list(args.replacements)) {
 			const value = resource(replacement?.filePath);
-			if (value) targets.push({ kind: "file", basis: "argument", value, base: cwd });
+			if (value) targets.push({ kind: "file", basis: "argument", value, ...(cwd && { base: cwd }) });
 		}
 	}
 	if (tool === "applypatch") {
-		for (const value of patchTargets(args.input ?? args.patch ?? input)) targets.push({ kind: "file", basis: "argument", value, base: cwd });
+		for (const value of patchTargets(args.input ?? args.patch ?? input)) targets.push({ kind: "file", basis: "argument", value, ...(cwd && { base: cwd }) });
 	}
 	if (kind === "web.fetch") {
 		for (const address of [args.url, ...list(args.urls)]) {

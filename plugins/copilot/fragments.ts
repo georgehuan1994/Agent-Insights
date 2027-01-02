@@ -11,7 +11,9 @@ const editGroups = new Set(["copilot.textEditGroup", "copilot.notebookEditGroup"
  */
 function inheritAgent(item: IEntity, marker: IEntity) {
 	if (item.attributes?.subAgentInvocationId !== undefined) return;
-	item.attributes!.subAgentInvocationId = marker.attributes!.subAgentInvocationId;
+	const agent = marker.attributes!.subAgentInvocationId;
+	if (agent !== undefined) item.attributes!.subAgentInvocationId = agent;
+	else delete item.attributes!.subAgentInvocationId;
 	extendExplanation(item.attributes!, "relatedEdit");
 	item.evidence.push({ ...marker.evidence[0]!, ...localized("label", "subagentAttributionEditTarget") });
 }

@@ -1,6 +1,5 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, messages } from "./translations.js";
-import { semantics } from "./semantics.js";
 import { definePlugin, ContractError, type ITraceBatch, type IEntryPoint, type IPluginContext, type ISessionDescriptor } from "@agent-insights/sdk";
 import { caption } from "./caption.js";
 import { open as openSdk, string } from "./events.js";
@@ -46,7 +45,7 @@ async function* sessions(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 
 		// 通用 SDK 生产者无法证明启动界面，只有显式标记才细分客户端
 		const client = producer === "vscode-copilot-migration" ? "VS Code" : producer === "copilot-cli" ? "Copilot CLI" : "GitHub Copilot";
-		yield { id, label: { raw: title ?? prompt ?? id }, workspace, client, updatedAt: file.mtime,
+		yield { id, label: { raw: title ?? prompt ?? id }, ...(workspace !== undefined && { workspace }), client, updatedAt: file.mtime,
 			entries: verified ? [{ id, resource: file.key }] : [], ...(verified ? {} : notice ?? localized("notice", "unableToVerifyTheCopilotEvent")) };
 	}
 
@@ -63,11 +62,9 @@ async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<IT
 	const root = entry.root && entry.root !== "default" ? ctx.root(entry.root) : ctx;
 	if (!root) throw new ContractError("root.unavailable");
 	const input = root === ctx ? ctx : { ...ctx, ...root };
-	const sdk = entry.resource?.startsWith("session-state/") === true;
-	const trace = sdk ? await openSdk(input, entry) : await openLocal(input, entry);
+	const trace = entry.resource?.startsWith("session-state/") ? await openSdk(input, entry) : await openLocal(input, entry);
 	ctx.signal.throwIfAborted();
-	semantics(trace, entry, sdk);
-	yield JSON.parse(JSON.stringify(trace));
+	yield trace;
 }
 
 /**
@@ -80,7 +77,7 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 		if (!root) continue;
 		for await (const session of sessions({ ...ctx, ...root })) {
 			for (const entry of session.entries) entry.root = id;
-			yield JSON.parse(JSON.stringify(session));
+			yield session;
 		}
 	}
 }
