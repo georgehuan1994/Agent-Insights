@@ -163,12 +163,14 @@ export function observe(trace: Required<ITraceBatch>, file: IEvidenceRef, raw: s
 		const messageKey = JSON.stringify([key, event, messageId]);
 		const declarations = tools.get(key) ?? [];
 
-		// 图片归属合并后的工具或发言，仍以实际写入图片的分片作为读取凭据
-		const assistant = event === "agent_message_chunk";
-		const user = event === "user_message_chunk";
-		const merge = (assistant || user) && messageId && frame.phaseStart;
+		// 发言角色由原始分片确定，只有同一请求内带标识的发言可以拼接
+		const message: IEntity["message"] = event === "agent_message_chunk" ? { speaker: "assistant", stage: "unknown" }
+			: event === "user_message_chunk" ? { speaker: "user", stage: "input" } : undefined;
+		const merge = message && messageId && frame.phaseStart;
 		const current = merge && messages.get(messageKey);
 		const cardUpdate = event === "tool_call_update" && frame.tool && declarations.length === 1 ? declarations[0] : undefined;
+
+		// 图片归属合并后的工具或发言，仍以实际写入图片的分片作为读取凭据
 		const values = images?.get(frame.line);
 		if (values) {
 			for (const value of values) image?.(cardUpdate?.id ?? (current ? current.id : id), ref, value);
@@ -192,7 +194,7 @@ export function observe(trace: Required<ITraceBatch>, file: IEvidenceRef, raw: s
 		}
 		const permission = event === "session/request_permission";
 		const call = event === "tool_call";
-		const kind = call ? "tool" : permission ? "permission" : user ? "message.user" : assistant ? "message.assistant"
+		const kind = call ? "tool" : permission ? "permission" : message ? "message." + message.speaker
 			: event === "session/prompt" ? "turn" : event === "usage_update" ? "context" : "ued." + event;
 		const actor = path + "#" + frame.channel;
 		if (!actors.has(actor)) {
@@ -212,7 +214,7 @@ export function observe(trace: Required<ITraceBatch>, file: IEvidenceRef, raw: s
 			id, type: "observation", actor, phase: phase(frame), kind, label: { raw: event }, sequence: trace.entities.length,
 			clock: "ued:" + path, ...(frame.time !== undefined && { start: day + frame.time }),
 			...(duration !== undefined && { duration }), status: outcome(update.status, reply),
-			...(content !== undefined && { text: content }),
+			...(message && { message }), ...(content !== undefined && { text: content }),
 			attributes: attributes({ method: frame.method, session: frame.session, inner: frame.inner, toolCallId: frame.tool, messageId,
 				phaseStart: frame.phaseStart, innerLine: frame.innerLine,
 				channel: frame.channel, direction: frame.direction, input: permission ? frame.data.toolCall : undefined,
@@ -240,7 +242,7 @@ export function observe(trace: Required<ITraceBatch>, file: IEvidenceRef, raw: s
 		if (scope && frame.tool && (card || permission)) {
 			const names = frame.backend === "codex" ? ["codex.item", "codex.tool"] : ["claude.tool"];
 			entity.keys = names.map(namespace => ({ namespace, scope, value: frame.tool! }));
-		} else if (scope && messageId && (assistant || user)) {
+		} else if (scope && messageId && message) {
 			entity.keys = [{ namespace: frame.backend + ".message", scope, value: messageId }];
 		}
 		if (frame.phaseCandidates) {

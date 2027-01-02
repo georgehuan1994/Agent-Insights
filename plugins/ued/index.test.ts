@@ -158,6 +158,7 @@ test("Codex 分块只在同一请求中合并，列表和加载都不证明创�
 		update: { sessionUpdate: "agent_message_chunk", messageId: "msg1", content: { type: "text", text } } });
 	log(root, 1, [
 		send + 'Request \'session/load\' (1) params={"sessionId":"codex-id"}', chunk("保留 "), chunk("空白"),
+		chunk("提问").replace("agent_message_chunk", "user_message_chunk"),
 		receive + "Response 'session/load' (1) result={}",
 		send + 'Request \'session/prompt\' (2) params={"sessionId":"codex-id"}', chunk("实时"),
 		receive + 'Response \'session/prompt\' (2) result={"stopReason":"end_turn"}',
@@ -168,6 +169,15 @@ test("Codex 分块只在同一请求中合并，列表和加载都不证明创�
 	const messages = trace.entities.filter(item => item.kind === "message.assistant");
 	assert.deepEqual(messages.map(item => item.text), ["保留 空白", "实时"]);
 	assert.equal(messages[0]?.keys?.[0]?.namespace, "codex.message");
+
+	// 同号的不同角色分别记录，只有同一请求中的助手分片共享证据
+	assert.deepEqual(messages.map(item => item.evidence.length), [2, 1]);
+	assert.deepEqual(messages.map(item => item.message), [
+		{ speaker: "assistant", stage: "unknown" }, { speaker: "assistant", stage: "unknown" },
+	]);
+	const question = trace.entities.find(item => item.kind === "message.user");
+	assert.equal(question?.text, "提问");
+	assert.deepEqual(question?.message, { speaker: "user", stage: "input" });
 });
 
 test("清单保留缺失索引，独立窗口保留无状态更新中的差异报告", async t => {

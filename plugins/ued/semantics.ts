@@ -96,10 +96,7 @@ export function describeObservations(batch: Required<ITraceBatch>) {
 	for (const row of batch.entities) {
 		const attrs = row.attributes!;
 
-		// 辅助记录和发言保持独立，消息分片已在原连接的同一请求区间内拼接
 		if (row.kind === "ued.history") row.auxiliary = "metadata";
-		if (row.kind === "message.assistant") row.message = { speaker: "assistant", stage: "unknown" };
-		if (row.kind === "message.user") row.message = { speaker: "user", stage: "input" };
 		if (row.kind !== "tool" && row.kind !== "ued.tool_call_update") continue;
 		const fact = observation(row);
 		row.facts = [fact];
