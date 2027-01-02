@@ -13,7 +13,8 @@ import { toolOutput } from "./local-result.js";
 import { count, list, projected, record, type IQueueChange, type TRecordData, type Replay } from "./replay.js";
 import { argumentsOf as protectToolData, visible } from "./sdk-display.js";
 
-import { displayFields, type TTrace } from "./facts.js";
+import { action } from "./actions.js";
+import { attach, displayFields, type TTrace } from "./facts.js";
 
 /** 区分重复标识的候选索引 */
 type TCandidates = Map<string, IEntity[]>;
@@ -462,6 +463,25 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 	const root = ["requests", row, "result", "metadata"];
 	const results = record(metadata.toolCallResults);
 	const issued: TCandidates = new Map();
+
+	/**
+	 * 将模型回执追加到提议或孤立结果，证据下标以本次追加前的长度为起点
+	 * @param entity 本次交付所在的活动
+	 * @param full 模型调用的完整标识，如 `read-0__vscode-0`
+	 * @param output 已提取的可见文本，缺少正文仍保留回执
+	 */
+	function appendReceipt(entity: IEntity, full: string, output: string | undefined) {
+		const result = record(results[full]);
+		const key = [...root, "toolCallResults", full];
+		localImages(images, log, entity.id, key, result, "result");
+		const refs = log.evidence(key, { output });
+		const offset = entity.evidence.length;
+		entity.evidence.push(...refs);
+		attach(entity, { role: "receipt", channel: "model", stage: "completed", finalForRequest: true,
+			evidence: refs.map((_, i) => offset + i), result: { ...(output !== undefined && { output }),
+				outcome: result.isError === true ? "failed" : result.isError === false ? "success" : "unknown" } });
+	}
+
 	// 结果字典的键没有轮次信息，同请求复用完整标识时不能把一份结果发给多个提议
 	const occurrences = new Map<string, number>();
 	for (const round of list(metadata.toolCallRounds)) {
@@ -497,14 +517,12 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 			if (call !== record(call)) continue;
 			const full = typeof call.id === "string" ? call.id : "";
 			const paired = occurrences.get(full) === 1 && Object.hasOwn(results, full);
-			const result = paired ? results[full] : undefined;
 			const input = protectToolData(argumentsOf(call.arguments));
-			const output = toolOutput(result);
+			const output = paired ? toolOutput(results[full]) : undefined;
 
 			// 重用完整标识时按模型轮次和调用槽位区分提议，两级下标均从 0 开始
 			const info = { toolCallId: full, toolId: call.name, input, output, ...parameters(input),
 				modelCallSlot: (occurrences.get(full) ?? 0) > 1 ? [position, i] : undefined,
-				modelResultsAvailable: metadata.toolCallResults === results, modelError: typeof result?.isError === "boolean" ? result.isError : undefined,
 				...(input != null ? localized("inputSource", "modelToolProposal") : {}), ...(output != null ? localized("outputSource", "modelToolResult") : {}),
 				subAgentInvocationId: call.subAgentInvocationId, track: "model",
 				...localized("explanation", "toolProposedByTheModelResults") };
@@ -514,11 +532,9 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 				kind: "copilot.toolCall", ...(name === undefined ? localized("label", "modelToolCall") : { label: { raw: name } }),
 				attributes: displayFields(info), ...(turn.actor && { actor: turn.actor }), ...(previewMessages && { annotations: previewMessages.map(message => ({ message })) }),
 				sequence: trace.entities.length, evidence: log.evidence([...ref, "toolCalls", i], { toolCallId: full, toolId: call.name, input }) };
-			if (paired) {
-				localImages(images, log, proposal.id, [...root, "toolCallResults", full], record(result), "result");
-				proposal.attributes!.modelResultFrom = proposal.evidence.length;
-				proposal.evidence.push(...log.evidence([...root, "toolCallResults", full], { output }));
-			}
+			attach(proposal, { role: "proposal", action: action(info), evidence: proposal.evidence.map((_, n) => n),
+				modelResponse: metadata.toolCallResults === results ? "observable" : "unknown" });
+			if (paired) appendReceipt(proposal, full, output);
 			trace.entities.push(proposal);
 			trace.relations.push({ from: { type: "entity", id }, to: { type: "entity", id: proposal.id },
 				kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
@@ -530,12 +546,12 @@ function models(trace: TTrace, log: Replay, metadata: TRecordData, row: number, 
 	for (const [full, result] of Object.entries(results)) {
 		if (occurrences.get(full) === 1) continue;
 		const id = turn.id + "/result/" + fingerprint(full);
-		localImages(images, log, id, [...root, "toolCallResults", full], record(result), "result");
 		const output = toolOutput(result);
-		const isError = record(result).isError;
-		trace.entities.push({ scope: turn.scope, id, kind: "copilot.modelResult", type: "event", ...localized("label", "toolResult"), ...(turn.actor && { actor: turn.actor }),
-			attributes: displayFields({ toolCallId: full, output, sourceType: "toolCallResults", modelError: typeof isError === "boolean" ? isError : undefined }),
-			sequence: trace.entities.length, evidence: log.evidence([...root, "toolCallResults", full], { output }) });
+		const orphan: IEntity = { scope: turn.scope, id, kind: "copilot.modelResult", type: "event", ...localized("label", "toolResult"),
+			...(turn.actor && { actor: turn.actor }), attributes: displayFields({ toolCallId: full, output, sourceType: "toolCallResults" }),
+			sequence: trace.entities.length, evidence: [] };
+		appendReceipt(orphan, full, output);
+		trace.entities.push(orphan);
 		trace.relations.push({ from: { type: "entity", id: turn.id }, to: { type: "entity", id },
 			kind: "contains", confidence: "confirmed", basis: "source.record", evidence: [] });
 		const candidates = issued.get(full.replace(/__vscode-\d+$/, ""))?.filter(item => item.attributes?.toolCallId === full);

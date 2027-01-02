@@ -50,7 +50,7 @@ export function messages(batch: TTrace) {
 }
 
 /**
- * 将 VS Code 的模型提议、模型回执和宿主卡片分别映射到原始端点
+ * 按最终轮次绑定模型事实的身份与关系，记录宿主卡片的独立观察
  * @param batch 带物理证据的待发布记录
  */
 function localFacts(batch: TTrace) {
@@ -64,25 +64,17 @@ function localFacts(batch: TTrace) {
 	}
 	for (const row of batch.entities) {
 		const attrs = row.attributes ?? {};
-		const indexes = row.evidence.map((_, n) => n);
 		if (row.kind === "copilot.toolCall" || row.kind === "copilot.modelResult") {
-			// 回执可为空。使用解码时记录的证据分界，不能按输出是否为真判定有无回执
-			const boundary = row.kind === "copilot.modelResult" ? 0 : Number(attrs.modelResultFrom ?? indexes.length);
+			// 完整调用键可能在不同轮次或同一轮次内重复，保留模型位置区分提议
 			const key = identity(row, "copilot.vscode.call", attrs.toolCallId);
-			if (row.kind === "copilot.toolCall") {
-				// 重复的完整调用键只能定位一组候选，保留原值、缩小作用域，防止同参数提议被宿主去重
-				if (key && attrs.modelCallSlot) key.scope = JSON.stringify([key.scope, attrs.modelCallSlot]);
-				const id = attach(row, { role: "proposal", ...(key && { identity: key }), evidence: indexes.slice(0, boundary), action: action(attrs),
-					modelResponse: attrs.modelResultsAvailable ? "observable" : "unknown" });
-				proposals.set(row.id, id);
-			}
-			if (boundary < indexes.length) {
-				const output = serialized(attrs.output);
-				const receipt = attach(row, { role: "receipt", ...(key && { identity: key }), evidence: indexes.slice(boundary), channel: "model",
-					stage: "completed", finalForRequest: true, result: { ...(output !== undefined && { output }),
-						outcome: attrs.modelError === true ? "failed" : attrs.modelError === false ? "success" : "unknown" } });
-				const proposal = proposals.get(row.id);
-				if (proposal) connect(batch, "respondsTo", receipt, proposal, "metadata.toolCallResults[toolCall.id]");
+			if (key && attrs.modelCallSlot) key.scope = JSON.stringify([key.scope, attrs.modelCallSlot]);
+			for (const fact of row.facts!) {
+				if (key) fact.identity = key;
+				if (fact.role === "proposal") proposals.set(row.id, fact.id);
+				if (fact.role === "receipt") {
+					const proposal = proposals.get(row.id);
+					if (proposal) connect(batch, "respondsTo", fact.id, proposal, "metadata.toolCallResults[toolCall.id]");
+				}
 			}
 		} else if (attrs.responseKind === "toolInvocationSerialized") {
 			// 终端状态的 Unix 时间与毫秒耗时独立于卡片起止。重复卡片保留各自槽位，不按短调用键合并
@@ -94,7 +86,7 @@ function localFacts(batch: TTrace) {
 			displayFields(attrs);
 			const status = result(row, serialized(attrs.output));
 			if (preview?.length) status.summaries = preview.map(message => ({ message }));
-			const card = attach(row, { role: "observation", observer: "vscode", evidence: indexes, action: action(attrs, true),
+			const card = attach(row, { role: "observation", observer: "vscode", evidence: row.evidence.map((_, n) => n), action: action(attrs, true),
 				...(key && { identity: key }),
 				progress: attrs.complete === true ? "complete" : attrs.complete === false ? "pending" : "unknown",
 				result: status, ...(typeof at === "number" && { at: { clock: "unix", ms: at } }),

@@ -59,6 +59,30 @@ test("Copilot 完整模型键绑定输入和回执，完成标志不提供工具
 	assert.deepEqual(trace.relations.filter(edge => edge.kind === "respondsTo").map(edge => [edge.from.id, edge.to.id]), [[receipt.id, proposal.id]]);
 });
 
+test("Copilot 模型提议和回执各自保留多次写入的位置，身份采用最终的子代理作用域", async () => {
+	const [file, original] = Object.entries(copilotReadCard())[0]!;
+	const root = ["requests", 0, "result", "metadata"];
+	const call = [...root, "toolCallRounds", 0, "toolCalls", 0];
+	const result = [...root, "toolCallResults", "read-0__vscode-0"];
+
+	// 两组证据长度不同，结果内容为空也能由完整键确认回执
+	const edits = [
+		{ kind: 1, k: [...call, "subAgentInvocationId"], v: "agent-1" },
+		{ kind: 1, k: [...result, "content"], v: [] },
+		{ kind: 1, k: [...result, "isError"], v: false },
+	];
+	const { trace, facts } = await replay({ [file]: [original, ...edits.map(edit => JSON.stringify(edit))].join("\n") });
+	const row = trace.entities.find(item => item.kind === "copilot.toolCall")!;
+	const proposal = facts.find(fact => fact.role === "proposal")!;
+	const receipt = facts.find(fact => fact.role === "receipt")!;
+	assert.deepEqual(row.evidence.map(ref => ref.line), [2, 3, 2, 4, 5]);
+	assert.deepEqual([proposal.evidence, receipt.evidence], [[0, 1], [2, 3, 4]]);
+	assert.equal(receipt.result?.outcome, "success");
+	assert.equal(row.scope.stream, JSON.stringify([row.scope.turn, "agent-1"]));
+	assert.equal(proposal.identity?.scope, JSON.stringify([row.scope.segment, row.scope.stream, row.scope.turn]));
+	assert.deepEqual(receipt.identity, proposal.identity);
+});
+
 test("Copilot 宿主独立上报毫秒值，不填卡片起止、不借同文命令用途", async () => {
 	const { trace, facts, stats } = await replay(copilotTerminal());
 	const cards = facts.filter(fact => fact.role === "observation");
