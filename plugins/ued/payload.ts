@@ -1,4 +1,4 @@
-import { redactValues } from "@agent-insights/sdk";
+import { ContractError, redactValues } from "@agent-insights/sdk";
 
 /** 尚未逐项校验的对象字段，每个值由读取方按业务规则判断 */
 export type TFields = Record<string, unknown>;
@@ -68,4 +68,22 @@ export function protectLine(raw: string): IProtectedLine {
 	const cleaned = JSON.stringify(redactValues(record));
 	masked ||= cleaned.includes(hidden) && cleaned !== JSON.stringify(record);
 	return { raw: masked ? cleaned : raw, masked };
+}
+
+/**
+ * 选取这一帧实际提供的属性，保留零值和显式空值
+ * @param values 已从原始载荷选出的显示字段
+ */
+export function attributes(values: TFields): TFields {
+	return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
+}
+
+/**
+ * 只允许跳过缺失或格式损坏的可选资料，取消、授权和版本错误交还宿主
+ * @param signal 当前读取的取消信号
+ * @param error 读取或解析报告的错误
+ */
+export function checkRead(signal: AbortSignal, error: unknown): void {
+	signal.throwIfAborted();
+	if (error instanceof ContractError && error.code !== "resource.read" && error.code !== "source.format") throw error;
 }

@@ -1,10 +1,10 @@
 import pluginPackage from "./package.json" with { type: "json" };
 import { localized, messages } from "./translations.js";
 import { describeObservations } from "./semantics.js";
-import { definePlugin, redactSecrets, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
+import { ContractError, definePlugin, redactSecrets, type IEntryPoint, type IPluginContext, type ISessionDescriptor, type ITraceBatch } from "@agent-insights/sdk";
 import { indexes, changes } from "./changes.js";
 import { observe } from "./observe.js";
-import { identifier } from "./payload.js";
+import { checkRead, identifier } from "./payload.js";
 import { catalogFrames, type TBackend } from "./protocol.js";
 
 /** 只保存历史记录中用于定位和显示的字段 */
@@ -82,9 +82,13 @@ async function history(ctx: IPluginContext, path: string, details = false): Prom
 		const session = identifier(entry?.sessionIdOnAgent);
 		if (!backend || !session) continue;
 		const date = Number(entry.lastUsedAt ?? entry.createdAt);
-		rows.push({ path, index, session, backend, workspace: caption(entry.cwd), title: caption(entry.title),
-			firstPrompt: details && typeof entry.firstPrompt === "string" ? redactSecrets(entry.firstPrompt) : undefined,
-			updatedAt: Number.isFinite(date) && Math.abs(date) <= 8.64e15 ? date : undefined });
+		const row: IHistory = { path, index, session, backend };
+		const workspace = caption(entry.cwd), title = caption(entry.title);
+		if (workspace !== undefined) row.workspace = workspace;
+		if (title !== undefined) row.title = title;
+			if (details && typeof entry.firstPrompt === "string") row.firstPrompt = redactSecrets(entry.firstPrompt);
+			if (Number.isFinite(date) && Math.abs(date) <= 8.64e15) row.updatedAt = date;
+			rows.push(row);
 	}
 	return rows;
 }
@@ -112,8 +116,8 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 		for await (const file of ctx.files.glob(pattern)) {
 			try {
 				for (const row of await history(ctx, file.key)) host(row.backend, row.session).history.push(row);
-			} catch {
-				ctx.signal.throwIfAborted();
+			} catch (error) {
+				checkRead(ctx.signal, error);
 			}
 		}
 	}
@@ -135,8 +139,8 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 				if (frame.method === "session/new" && frame.type === "Response" && frame.direction === "receive"
 					&& frame.pair && frame.kind === "result" && frame.data.sessionId === frame.session) record.created = true;
 			}
-		} catch {
-			ctx.signal.throwIfAborted();
+		} catch (error) {
+			checkRead(ctx.signal, error);
 		}
 	}
 
@@ -170,40 +174,54 @@ async function* discover(ctx: IPluginContext): AsyncGenerator<ISessionDescriptor
 async function* open(ctx: IPluginContext, entry: IEntryPoint): AsyncGenerator<ITraceBatch> {
 	const trace: Required<ITraceBatch> = { actors: [], entities: [], references: [], relations: [], artifacts: [], revisions: [], measurements: [], diagnostics: [] };
 	const data = entry.data;
+
+	/**
+	 * 读取尚未完成时宿主不会签发证据，诊断仍应保留
+	 * @param path 当前入口的资料路径
+	 */
+	function location(path: string) {
+		try {
+			return [ctx.evidence(path)];
+		} catch (error) {
+			if (error instanceof ContractError && error.code === "evidence.unread") return [];
+			throw error;
+		}
+	}
+
 	for (const path of Array.isArray(data?.states) ? data.states : []) {
 		try {
 			for (const row of await history(ctx, path, true)) {
 				if (row.backend + "~" + row.session !== entry.id) continue;
-				trace.entities.push({ scope: { stream: entry.id, segment: entry.id, history: "current" }, id: path + "#" + row.index, type: "observation", kind: "ued.history", label: { raw: row.title ?? row.session },
+				trace.entities.push({ scope: { stream: entry.id, segment: JSON.stringify([path, null, null]), history: "current" }, id: path + "#" + row.index, type: "observation", kind: "ued.history", label: { raw: row.title ?? row.session },
 					sequence: trace.entities.length, attributes: { ...row }, evidence: [{ ...ctx.evidence(path), pointer: "/acp.sessionHistory/entries/" + row.index,
 						projected: true, raw: JSON.stringify(row) }] });
 			}
-		} catch {
-			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ ...localized("message", "unableToReadSessionHistory"), evidence: [ctx.evidence(path)] });
+		} catch (error) {
+			checkRead(ctx.signal, error);
+			trace.diagnostics.push({ ...localized("message", "unableToReadSessionHistory"), evidence: location(path) });
 		}
 	}
 	for (const path of entry.resource ? [entry.resource] : Array.isArray(data?.logs) ? data.logs : []) {
 		try {
 			const text = await ctx.files.text(path);
 			observe(trace, ctx.evidence(path), text, entry.resource ? undefined : entry.id, ctx.image);
-		} catch {
-			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ ...localized("message", "unableToReadWindowLog"), evidence: [ctx.evidence(path)] });
+		} catch (error) {
+			checkRead(ctx.signal, error);
+			trace.diagnostics.push({ ...localized("message", "unableToReadWindowLog"), evidence: location(path) });
 		}
 	}
 	for (const path of Array.isArray(data?.files) ? data.files : []) {
 		try {
-			await changes(trace, ctx, path, String(data?.session));
-		} catch {
-			ctx.signal.throwIfAborted();
-			trace.diagnostics.push({ ...localized("message", "unableToVerifyChangeIndex"), evidence: [ctx.evidence(path)] });
+			await changes(trace, ctx, path, String(data?.session), entry.id);
+		} catch (error) {
+			checkRead(ctx.signal, error);
+			trace.diagnostics.push({ ...localized("message", "unableToVerifyChangeIndex"), evidence: location(path) });
 		}
 	}
 
 	// 同一工具的后续帧可能补齐观察结果，读完全部窗口再确定事实
-	describeObservations(trace, entry);
-	yield JSON.parse(JSON.stringify(trace));
+	describeObservations(trace);
+	yield trace;
 }
 
 export default definePlugin({

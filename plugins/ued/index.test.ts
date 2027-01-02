@@ -193,3 +193,14 @@ test("清单保留缺失索引，独立窗口保留无状态更新中的差异�
 	assert.equal(trace.revisions[0]?.evidence?.[0]?.line, 3);
 	assert.equal(trace.revisions[0]?.patch, "@@ -3,1 +3,1 @@\n-a\n+b");
 });
+
+test("缺失的可选资料保留无定位诊断，越界路径仍交给宿主拒绝", async t => {
+	const ctx = sourceContext(t, plugin, temporary(t));
+	const entry = { id: "demo", root: "default", resource: "missing.log" };
+	const { value: batch } = await plugin.source.open(ctx, entry).next();
+	assert.equal(batch?.diagnostics?.length, 1);
+	assert.deepEqual(batch?.diagnostics?.[0]?.evidence, []);
+
+	await assert.rejects(plugin.source.open(ctx, { ...entry, resource: "../outside.log" }).next(),
+		{ code: "resource.path" });
+});
